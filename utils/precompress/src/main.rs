@@ -1,17 +1,21 @@
 #![forbid(unsafe_code)]
 
+pub mod atomic_file;
 pub mod dictionary;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
 
 use std::io::Write as _;
 
+use crate::atomic_file::write_atomically;
 use crate::dictionary::{
-    DeltaOutcome, DeltaReport, DictionarySources, DirectoryIndexes, PlainSizes, PreviousBuild,
+    DeltaOutcome, DeltaReport, DictionarySources, DirectoryIndexes, PathError, PlainSizes,
+    PreviousBuild,
 };
 
 /// Default number of earlier versions to build deltas against.
@@ -246,55 +250,57 @@ fn sidecar_path(asset: &Path, ext: &str) -> PathBuf {
     )
 }
 
-fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = sidecar_path(path, "gz");
-    let mut input = std::fs::File::open(path)?;
-    let mut output = std::fs::File::create(&compressed_path)?;
-    let mut encoder = flate2::write::GzEncoder::new(&mut output, flate2::Compression::default());
-    std::io::copy(&mut input, &mut encoder)?;
-    encoder.finish()?;
-    Ok(())
+/// Writes the sidecar of `asset` with the extension `ext`, which `encode` writes
+/// from the open asset.
+fn write_sidecar(
+    asset: &Path,
+    ext: &str,
+    encode: impl FnOnce(&mut std::fs::File, &mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), PathError> {
+    let mut input = std::fs::File::open(asset).map_err(|error| PathError::new(asset, error))?;
+    write_atomically(&sidecar_path(asset, ext), |output| {
+        encode(&mut input, output)
+    })
 }
 
-fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = sidecar_path(path, "deflate");
-    let mut input = std::fs::File::open(path)?;
-    let mut output = std::fs::File::create(&compressed_path)?;
-    // RFC 9110 section 8.4.1.2: the `deflate` coding is the zlib format.
-    let mut encoder = flate2::write::ZlibEncoder::new(&mut output, flate2::Compression::default());
-    std::io::copy(&mut input, &mut encoder)?;
-    encoder.finish()?;
-    Ok(())
+fn compress_asset_gzip(path: &Path) -> Result<(), PathError> {
+    write_sidecar(path, "gz", |input, output| {
+        let mut encoder = flate2::write::GzEncoder::new(output, flate2::Compression::default());
+        std::io::copy(input, &mut encoder)?;
+        encoder.finish().map(|_output| ())
+    })
 }
 
-fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = sidecar_path(path, "br");
-    let mut input = std::fs::File::open(path)?;
-    let mut output = std::fs::File::create(&compressed_path)?;
-    brotli::enc::BrotliCompress(
-        &mut input,
-        &mut output,
-        &brotli::enc::BrotliEncoderParams::default(),
-    )?;
-    Ok(())
+fn compress_asset_deflate(path: &Path) -> Result<(), PathError> {
+    write_sidecar(path, "deflate", |input, output| {
+        // RFC 9110 section 8.4.1.2: the `deflate` coding is the zlib format.
+        let mut encoder = flate2::write::ZlibEncoder::new(output, flate2::Compression::default());
+        std::io::copy(input, &mut encoder)?;
+        encoder.finish().map(|_output| ())
+    })
 }
 
-fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
-    let compressed_path = sidecar_path(path, "zst");
-    let mut input = std::fs::File::open(path)?;
-    let output = std::fs::File::create(&compressed_path)?;
-    let mut encoder = zstd::Encoder::new(output, 0)?;
-    encoder.window_log(17)?; // Limit the Zstandard window size to 128K (2^17 bytes) to support many HTTP clients
-    std::io::copy(&mut input, &mut encoder)?;
-    encoder.finish()?;
-    Ok(())
+fn compress_asset_brotli(path: &Path) -> Result<(), PathError> {
+    write_sidecar(path, "br", |input, output| {
+        brotli::enc::BrotliCompress(input, output, &brotli::enc::BrotliEncoderParams::default())
+            .map(|_output_len| ())
+    })
+}
+
+fn compress_asset_zstd(path: &Path) -> Result<(), PathError> {
+    write_sidecar(path, "zst", |input, output| {
+        let mut encoder = zstd::Encoder::new(output, 0)?;
+        encoder.window_log(17)?; // Limit the Zstandard window size to 128K (2^17 bytes) to support many HTTP clients
+        std::io::copy(input, &mut encoder)?;
+        encoder.finish().map(|_output| ())
+    })
 }
 
 /// Why an asset could not be compressed.
 #[derive(Debug)]
 enum CompressError {
     /// Writing a `.gz`, `.deflate`, `.br` or `.zst` sidecar failed.
-    Sidecar(std::io::Error),
+    Sidecar(PathError),
     /// Reading the size of a sidecar failed.
     SidecarSize(std::io::Error),
     /// A sidecar is larger than `usize` can count, so a delta's size
@@ -309,9 +315,8 @@ enum CompressError {
 impl std::fmt::Display for CompressError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
-                error.fmt(formatter)
-            }
+            Self::Sidecar(error) => error.fmt(formatter),
+            Self::SidecarSize(error) | Self::Report(error) => error.fmt(formatter),
             Self::SidecarTooLarge { len } => write!(
                 formatter,
                 "a sidecar of {len} bytes is too large to compare with a delta"
@@ -324,9 +329,8 @@ impl std::fmt::Display for CompressError {
 impl std::error::Error for CompressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
-                std::error::Error::source(error)
-            }
+            Self::Sidecar(error) => std::error::Error::source(error),
+            Self::SidecarSize(error) | Self::Report(error) => std::error::Error::source(error),
             Self::SidecarTooLarge { .. } => None,
             Self::Delta(error) => std::error::Error::source(error),
         }
@@ -336,7 +340,7 @@ impl std::error::Error for CompressError {
 /// Compresses an asset using multiple compression algorithms, then builds
 /// dictionary deltas when `dictionaries` is set.
 fn compress_asset(
-    path: &PathBuf,
+    path: &Path,
     dictionaries: Option<(&DictionarySources, &DirectoryIndexes)>,
 ) -> Result<(), CompressError> {
     compress_asset_gzip(path).map_err(CompressError::Sidecar)?;
@@ -741,6 +745,8 @@ fn main() -> ExitCode {
     };
     let indexes = indexes.as_ref();
 
+    let has_failed = AtomicBool::new(false);
+    let has_failed_ref = &has_failed;
     thread_pool.scope(move |scope| {
         let mut progress = Some(std::io::stdout().lock());
         for (path, sources) in paths {
@@ -759,14 +765,16 @@ fn main() -> ExitCode {
                 let dictionaries = indexes.map(|indexes| (sources.as_ref(), indexes));
                 if let Err(err) = compress_asset(&path, dictionaries) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
-                    // FIXME: other workers can be in the middle of a sidecar,
-                    // which this leaves truncated under its final name.
-                    std::process::exit(1);
+                    has_failed_ref.store(true, Ordering::Relaxed);
                 }
             });
         }
     });
-    ExitCode::SUCCESS
+    if has_failed.into_inner() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 #[cfg(test)]

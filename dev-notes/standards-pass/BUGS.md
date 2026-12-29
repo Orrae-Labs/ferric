@@ -436,8 +436,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-canary/src/validator.rs:238` (high confidence): `set_cookie`, `secure` and `httponly` check only the argument count. `get_flag` treats any non-boolean as true, so `set_cookie "false"`, `secure 0` or `httponly "no"` are accepted and turn the flag on.
 - `modules/http-canary/src/lib.rs:144` (high confidence): The `cookie` directive takes no argument. The parser ignores any argument and the docs show `cookie { ... }`.
 
-### ferron-http-compression
-
 
 ### ferron-http-server
 
@@ -466,7 +464,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `types/http/src/trace_context.rs:92`: Existing bug left in place with a FIXME: parse_traceparent accepts version ff, any text as the version, and ids of only zeros, which W3C Trace Context makes invalid. A fix changes which requests keep their trace.
 - `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
 - `utils/precompress/src/main.rs:238`: An extension that is not UTF-8 is replaced by the sidecar extension instead of extended, so the sidecar gets the wrong name. Fixing it changes on-disk names, so it is left in place with a FIXME, and the added naming test does not cover it.
-- `utils/precompress/src/main.rs:765`: A worker that fails to compress an asset calls process::exit(1) while other workers can be in the middle of writing a .gz, .deflate, .br or .zst file, which leaves it truncated under its final name. Fixing it changes when the program exits and what it leaves on disk, so it is left in place with a FIXME.
 - `modules/http-server/src/server/client_auth_suppliers.rs:246`: Requiring a value from check_merged_client_auth would make build_listeners run that check, which could refuse a configuration it accepts. Left in place with a FIXME at the `.last()` call. The NormalizedPorts half is done.
 - `modules/http-server/src/client_auth.rs:341`: Reading HostMap and HostnameRadixTree shows the default is unreachable: an inserted block is always found under its own filters. Returning None would not fail closed either, because check_policy accepts a missing policy on cleartext connections and on TLS without client auth. A real refusal needs an added refusal state. No FIXME added, since there is no reachable problem.
 
@@ -526,9 +523,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-precompress
 
-- `utils/precompress/src/main.rs:244` (high confidence): A non-UTF-8 extension turns into None through `.and_then(|ext| ext.to_str())` and is treated as no extension. `with_extension("gz")` then replaces the real extension. For `app.<0xFF>` the sidecar is `app.gz`, which overwrites the sidecar of a sibling `app`, and both jobs can write it concurrently. The same code is at lines 259, 275, 292 and 401.
-- `utils/precompress/src/main.rs:721` (high confidence): A rayon worker calls process::exit while other workers are writing sidecars. Sidecars are written in place with File::create, so one unreadable asset can leave truncated .gz/.br/.zst files for other assets, or orphaned .tmp- delta files. clippy::exit does not flag it because the closure sits inside main.
-- `utils/precompress/src/main.rs:247` (high confidence): The .gz, .deflate, .br and .zst sidecars are truncated and written in place (also lines 262, 278, 295), while deltas use write_atomically. A read error, a full disk or an interrupt leaves a truncated sidecar next to the asset, where a server can serve it.
 - `utils/precompress/src/main.rs:222` (medium confidence): is_file and is_dir return false on any metadata error, so an entry that cannot be stat'ed (permission denied, dangling link, link loop) is skipped silently and the run exits 0 without sidecars for it. For an argument, the same swallowing reports a permission error as "Invalid path" (line 234).
 - `utils/precompress/src/dictionary.rs:380` (high confidence): A missing subdirectory of the previous build and a missing --previous root are treated the same. With a mistyped `--previous distt`, the run builds no deltas against the previous build, exits 0 and prints no warning. --check then has nothing to report for those assets either.
 - `utils/precompress/src/dictionary.rs:444` (high confidence): An earlier version whose bytes equal the current asset takes one of the max_dictionaries slots, and build_deltas filters it out afterwards (line 147). With --max-dictionaries 1, a newest earlier version identical to the asset (renamed only) yields no delta at all, even though an older, different version exists.

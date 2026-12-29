@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -18,6 +17,8 @@ use ferric_compression_dictionary::{
     AssetKey, DictionaryCoding, DictionaryHash, VersionedName, brotli_window_log,
     sidecar_file_name, zstd_window_log,
 };
+
+use crate::atomic_file::write_atomically;
 
 /// Zstandard level for deltas. Deltas are built once, so spend the time.
 const ZSTD_DELTA_LEVEL: i32 = 19;
@@ -153,7 +154,7 @@ pub fn build_deltas(
             let delta_path =
                 asset.with_file_name(sidecar_file_name(file_name, &dictionary.hash, coding));
             let outcome = if delta.len() < plain_sizes.for_coding(coding) {
-                write_atomically(&delta_path, &delta)?;
+                write_atomically(&delta_path, |file| io::Write::write_all(file, &delta))?;
                 DeltaOutcome::Written
             } else {
                 remove_if_present(&delta_path)?;
@@ -241,7 +242,8 @@ pub struct PathError {
 }
 
 impl PathError {
-    fn new(path: &Path, source: io::Error) -> Self {
+    #[must_use]
+    pub fn new(path: &Path, source: io::Error) -> Self {
         Self {
             path: path.to_path_buf(),
             source,
@@ -611,52 +613,6 @@ fn byte_count(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-/// Writes to a temporary file in the same directory, then renames it, so a
-/// server never reads a half-written delta.
-///
-/// Each call creates its own temporary file (`.tmp-<pid>-<attempt>`, the
-/// first attempt number not already taken), so two workers writing the
-/// same delta, as when overlapping inputs list one asset twice, never
-/// rename each other's file away. The last rename wins, and both write the
-/// same bytes.
-fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
-    use std::io::Write as _;
-
-    let mut attempt = 0_u64;
-    let (temporary, mut file) = loop {
-        let mut temporary_name = path.as_os_str().to_owned();
-        temporary_name.push(format!(".tmp-{}-{attempt}", std::process::id()));
-        attempt += 1;
-        let temporary = PathBuf::from(temporary_name);
-        // `create_new` makes the file this call's alone: a name taken by
-        // another worker, or left by an earlier run that had the same
-        // process ID, moves on to the next attempt.
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => {
-                // The error that led here is the one reported. A temporary
-                // file left behind is skipped by later runs, which ignore
-                // `.tmp-` files.
-                let remove_on_failure = DropGuard::new(temporary, |temporary| {
-                    let _earlier_error_is_reported = fs::remove_file(&temporary);
-                });
-                break (remove_on_failure, file);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(PathError::new(&temporary, error)),
-        }
-    };
-    let written = file.write_all(content).and_then(|()| file.sync_all());
-    drop(file);
-    written.map_err(|source| PathError::new(&temporary, source))?;
-    fs::rename(&*temporary, path).map_err(|source| PathError::new(path, source))?;
-    let _renamed_away = DropGuard::dismiss(temporary);
-    Ok(())
-}
-
 fn remove_if_present(path: &Path) -> Result<(), PathError> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(PathError::new(path, error)),
@@ -681,44 +637,6 @@ fn read_prefix(path: &Path, len: usize) -> Result<Vec<u8>, PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn concurrent_writers_of_one_delta_do_not_collide() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let path = directory.path().join("app.3f9a1c2b.js.aa.dcz");
-        for _ in 0..50 {
-            std::thread::scope(|scope| {
-                let writers: Vec<_> = (0..8)
-                    .map(|_| scope.spawn(|| write_atomically(&path, b"delta")))
-                    .collect();
-                for writer in writers {
-                    assert!(writer.join().expect("joined").is_ok());
-                }
-            });
-        }
-        assert_eq!(fs::read(&path).expect("read"), b"delta");
-        let left: Vec<_> = fs::read_dir(directory.path())
-            .expect("listed")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert_eq!(left, [path.file_name().expect("name")]);
-    }
-
-    #[test]
-    fn a_failed_rename_leaves_no_temporary_file() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        // A file cannot be renamed over a directory.
-        let path = directory.path().join("app.3f9a1c2b.js.aa.dcz");
-        fs::create_dir(&path).expect("mkdir");
-
-        let error = write_atomically(&path, b"delta").expect_err("refused");
-        assert_eq!(error.path, path);
-        let left: Vec<_> = fs::read_dir(directory.path())
-            .expect("listed")
-            .map(|entry| entry.expect("entry").path())
-            .collect();
-        assert_eq!(left, [path]);
-    }
 
     const OLD_NAME: &str = "app.0c1d2e3f.js";
     const NEW_NAME: &str = "app.3f9a1c2b.js";
