@@ -79,6 +79,14 @@ mod tests {
     struct TargetSink(Sender<String>, String);
 
     impl EventSink for TargetSink {
+        fn processes_traces(&self) -> bool {
+            self.1 == "second"
+        }
+
+        fn processes_access(&self) -> bool {
+            self.1 == "second"
+        }
+
         fn emit(&self, _event: Event) {
             self.0.send(self.1.clone()).unwrap();
         }
@@ -169,10 +177,12 @@ mod tests {
         drop(refused_load);
         assert_eq!(target_of(&first), "first");
         assert_eq!(target_of(&refused), "first");
+        assert!(!first.has_trace_sinks() && !first.has_access_sinks());
 
         let (second_load, second) = load("second");
         second_load.accept();
         assert_eq!(target_of(&first), "second");
         assert_eq!(target_of(&second), "second");
+        assert!(first.has_trace_sinks() && first.has_access_sinks());
     }
 }

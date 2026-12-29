@@ -155,16 +155,18 @@ impl CompositeEventSink {
     /// When `false`, callers can skip expensive trace event construction.
     #[inline]
     #[must_use]
-    pub const fn has_trace_sinks(&self) -> bool {
-        self.has_trace_sinks
+    pub fn has_trace_sinks(&self) -> bool {
+        self.successor()
+            .map_or(self.has_trace_sinks, |sink| sink.has_trace_sinks)
     }
 
     /// Returns `true` if at least one sink processes access log events.
     /// When `false`, callers can skip expensive header collection for access logging.
     #[inline]
     #[must_use]
-    pub const fn has_access_sinks(&self) -> bool {
-        self.has_access_sinks
+    pub fn has_access_sinks(&self) -> bool {
+        self.successor()
+            .map_or(self.has_access_sinks, |sink| sink.has_access_sinks)
     }
 
     #[inline]
@@ -174,6 +176,8 @@ impl CompositeEventSink {
             .map_or_else(|| self.sinks.is_empty(), |sink| sink.sinks.is_empty())
     }
 
+    /// The sampler of this sink, which [`emit`](Self::emit) uses also after a
+    /// reload.
     #[inline]
     #[must_use]
     pub const fn trace_sampler(&self) -> Option<&TraceSampler> {
