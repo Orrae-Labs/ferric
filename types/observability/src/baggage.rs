@@ -159,8 +159,8 @@ pub fn sanitize_attribute_value(s: &str) -> String {
 /// Parse a raw W3C Baggage header value into key-value pairs.
 ///
 /// Handles URL encoding, comma separation, and optional metadata (stripped).
-/// An item without `=`, without a key or with a value that does not decode to
-/// UTF-8 is skipped.
+/// An item without `=` or without a key is skipped. Bytes of a value that are
+/// no UTF-8 become U+FFFD (W3C Baggage, "value").
 #[must_use]
 pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
@@ -175,10 +175,8 @@ pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
             continue;
         };
         let key = key.trim().to_string();
-        let value = match urlencoding::decode(value.trim()) {
-            Ok(v) => v.into_owned(),
-            Err(_) => continue,
-        };
+        let value = urlencoding::decode_binary(value.trim().as_bytes());
+        let value = String::from_utf8_lossy(&value).into_owned();
         if !key.is_empty() {
             result.push((key, value));
         }
@@ -238,6 +236,15 @@ mod tests {
     fn parse_baggage_url_encoded() {
         let result = parse_baggage_string("key1=hello%20world");
         assert_eq!(result[0].1, "hello world");
+    }
+
+    // Requirement: W3C Baggage, "value": octets that are no UTF-8 after percent-decoding are
+    // replaced with U+FFFD.
+    #[test]
+    fn parse_baggage_that_is_not_utf8() {
+        let result = parse_baggage_string("key1=a%FFb,key2=caf%C3%A9");
+        assert_eq!(result[0].1, "a\u{fffd}b");
+        assert_eq!(result[1].1, "caf\u{e9}");
     }
 
     #[test]

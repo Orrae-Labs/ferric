@@ -681,6 +681,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`attribute_based` trace sampling keeps whole traces**: the rules were also applied to the inner spans of a request, which do not have the attributes of the request, so with `default_action drop` a sampled trace had only its `ferric.request` span. The inner spans now follow the decision for the request.
 - **Sampling rules work for `server.port`, and unusable rules are errors**: `rule exact server.port "8443"` never matched, because the attribute is a number. A rule with an argument that is not a plain string, such as `rule exact url.path 5`, was ignored and now fails configuration validation.
 - **`log`, `error_log` and `console_log` refuse a `provider`**: `log a.log { provider console }` wrote to the console instead of the file, while `error_log` ignored a `provider` in its block. Both, and a second path in the block, are now configuration errors. Use an `observability` block to choose the provider.
+- **Baggage values that are not UTF-8 are kept**: a promoted W3C Baggage value with such bytes was left out. The bytes now become the replacement character (U+FFFD), as the specification asks.
 
 #### CGI, FastCGI and SCGI
 

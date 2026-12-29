@@ -625,9 +625,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
-- `types/observability/src/sink.rs:160` (medium confidence): The cached flags has_trace_sinks and has_access_sinks describe this object's own sinks. emit and is_empty follow successor() after a reload, but these getters do not. A kept global sink whose first configuration had no trace sink answers false forever, even after a reload adds one (and the reverse). No current caller was seen using these getters on a build_composite_sink result, so this is latent. trace_sampler is likewise not taken from the successor.
 - `types/observability/src/module.rs:252` (high confidence): One process-wide Once is shared by all backends. After the first backend drops an event, drops in any other backend, or after a reload, are never warned about. The comment claims a single guard is sufficient because the text names the backend, but that is why it is not: only the first backend's name is ever printed.
-- `types/observability/src/baggage.rs:194` (medium confidence): W3C Baggage requires percent-decoded octets that are not UTF-8 to be replaced with U+FFFD. urlencoding::decode returns Err for them (urlencoding-2.1.3/src/dec.rs, String::from_utf8(s)?), so `k=%FF` drops the whole member. Keys are also not checked against the token grammar.
 
 ### ferron-precompress
 
