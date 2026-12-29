@@ -1,5 +1,5 @@
 use ahash::AHashMap;
-use http::header::{HeaderMap, HeaderName};
+use http::header::{self, HeaderMap, HeaderName};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -128,7 +128,8 @@ pub(super) fn build_entry_key<S: BuildHasher>(
     key
 }
 
-/// Normalize a vary header or cookie value for cache-key embedding.
+/// Normalize a cookie value, a `set_var` value or a header value whose syntax
+/// allows it for cache-key embedding.
 ///
 /// Trims the edges and collapses internal runs of whitespace into a single
 /// space, so equivalent representations that differ only in formatting
@@ -204,24 +205,25 @@ pub(crate) fn key_text(value: &[u8]) -> Cow<'_, str> {
     Cow::Owned(text)
 }
 
+/// The lines of a field in received order, joined as RFC 9110 section 5.3
+/// allows. The order can have a meaning to the upstream, and so can whitespace
+/// inside a value, such as in a quoted string (RFC 9111 section 4.1).
 fn header_values(headers: &HeaderMap, name: &HeaderName) -> String {
-    let mut iter = headers
-        .get_all(name)
-        .into_iter()
-        .map(|value| normalize_key_value(&key_text(value.as_bytes())));
-    let Some(first) = iter.next() else {
-        return String::new();
-    };
-    let Some(second) = iter.next() else {
-        return first;
-    };
-    // Two or more values: collect, sort, join.
-    let mut values = Vec::with_capacity(4);
-    values.push(first);
-    values.push(second);
-    values.extend(iter);
-    values.sort_unstable();
-    values.join(", ")
+    let ignores_inner_whitespace =
+        [header::ACCEPT_ENCODING, header::ACCEPT_LANGUAGE].contains(name);
+    let mut joined = String::new();
+    for (index, value) in headers.get_all(name).iter().enumerate() {
+        if index > 0 {
+            joined.push_str(", ");
+        }
+        let text = key_text(value.as_bytes());
+        if ignores_inner_whitespace {
+            joined.push_str(&normalize_key_value(&text));
+        } else {
+            joined.push_str(text.trim_matches([' ', '\t']));
+        }
+    }
+    joined
 }
 
 #[cfg(test)]
@@ -242,23 +244,56 @@ mod tests {
         }
     }
 
-    #[test]
-    fn header_values_collapse_whitespace_and_sort() {
+    fn header_key(name: &HeaderName, lines: &[&str]) -> String {
         let mut headers = HeaderMap::new();
-        headers.append(ACCEPT_LANGUAGE, "en  fr".parse().unwrap());
-        headers.append(ACCEPT_LANGUAGE, " de\tde".parse().unwrap());
-
-        let key = build_entry_key(
+        for line in lines {
+            headers.append(name, line.parse().unwrap());
+        }
+        build_entry_key(
             "base",
             CacheScope::Public,
             None,
-            &vary_on(&[ACCEPT_LANGUAGE]),
+            &vary_on(std::slice::from_ref(name)),
             &headers,
             &ahash::AHashMap::default(),
             &rustc_hash::FxHashMap::default(),
-        );
+        )
+    }
 
-        assert!(key.contains("h:accept-language=de de, en fr"), "{key}");
+    // Requirement: RFC 9111 section 4.1: requests match only when their fields
+    // differ in whitespace where the syntax allows it, in how lines are
+    // combined, or in a way with identical semantics. The order of the lines is
+    // none of these. This test once required sorted lines.
+    #[test]
+    fn header_values_keep_the_received_order() {
+        let variant = HeaderName::from_static("x-variant");
+        assert_ne!(
+            header_key(&variant, &["a", "b"]),
+            header_key(&variant, &["b", "a"])
+        );
+        assert_eq!(
+            header_key(&variant, &["a", "b"]),
+            header_key(&variant, &["a, b"])
+        );
+        let key = header_key(&ACCEPT_LANGUAGE, &["en  fr", " de\tde"]);
+        assert!(key.contains("h:accept-language=en fr, de de"), "{key}");
+    }
+
+    #[test]
+    fn inner_whitespace_counts_unless_the_syntax_ignores_it() {
+        let variant = HeaderName::from_static("x-variant");
+        assert_ne!(
+            header_key(&variant, &["\"a  b\""]),
+            header_key(&variant, &["\"a b\""])
+        );
+        assert_eq!(
+            header_key(&variant, &[" a\t"]),
+            header_key(&variant, &["a"])
+        );
+        assert_eq!(
+            header_key(&ACCEPT_LANGUAGE, &["en,  de"]),
+            header_key(&ACCEPT_LANGUAGE, &["en, de"])
+        );
     }
 
     #[test]

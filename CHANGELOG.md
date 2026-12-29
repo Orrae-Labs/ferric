@@ -167,6 +167,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`stale-if-error` covers `500`, `502`, `503` and `504` only**: any 5xx status, such as `501 Not Implemented` or `505`, was replaced by the stored page. Statuses that RFC 5861 does not list as an error now reach the client.
 - **A `304` no longer changes the `Content-Length` of a stored page**: when a backend sent `Content-Length: 0` or another size with `304 Not Modified`, clients got the stored page with that wrong length, so it was cut off or the connection failed. The stored length is now kept.
 - **A `304` for another version no longer refreshes an old page**: when a backend answered a revalidation with `304 Not Modified` and the `ETag` or `Last-Modified` of a different version, Ferric gave the old page the new `ETag` and kept serving it as current. The stored page is now removed instead, and the next request fetches the current one.
+- **The order of repeated `Vary` headers counts**: when a request repeated a header that `Vary` names, the cache sorted its lines, and it ignored extra spaces inside every value. A client could so make its own response answer other clients that sent the same lines in another order. The cache key now has the lines in their order, and only `Accept-Encoding` and `Accept-Language` ignore inner spaces.
 
 #### HTTP server core
 
