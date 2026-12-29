@@ -8,6 +8,7 @@ use ferric_http::access_log::CustomAccessLogField;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::variables::canonicalize_ip;
 use ferric_http::{HttpRequest, trace_context};
+use ferric_observability::sampler::TraceSamplingMode;
 use ferric_observability::{
     AccessEvent, AccessVisitor, CompositeEventSink, Event, EventTraceContext, LogAttributeValue,
     MetricAttributeValue, Parent, TraceAttributeValue, TraceEvent,
@@ -364,13 +365,11 @@ pub(super) fn next_span_key(prefix: &str) -> String {
 /// How a request's trace context is chosen, from the `http { trace }` and
 /// `trace_sampling` settings.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct TraceContextPolicy {
+pub(super) struct TraceContextPolicy<'a> {
     /// Generate a trace context for requests that arrive without one.
     pub generate: bool,
-    /// The sampled flag of a generated trace context.
-    pub default_sampled: bool,
-    /// The sampling probability recorded in a generated `tracestate`.
-    pub sampling_probability: Option<f64>,
+    /// Which generated trace contexts are sampled.
+    pub sampling: &'a TraceSamplingMode,
     /// Use the incoming `traceparent`, `tracestate` and `baggage` headers.
     pub trust_request: bool,
 }
@@ -396,13 +395,12 @@ fn joined_lines(headers: &http::HeaderMap, name: &str) -> Option<String> {
 #[inline]
 pub(super) fn resolve_request_trace_context(
     request: &HttpRequest,
-    policy: TraceContextPolicy,
+    policy: TraceContextPolicy<'_>,
     has_traces: bool,
 ) -> (Option<trace_context::TraceContext>, Option<Parent>) {
     let TraceContextPolicy {
         generate: generate_enabled,
-        default_sampled,
-        sampling_probability,
+        sampling,
         trust_request,
     } = policy;
     if trust_request {
@@ -441,14 +439,7 @@ pub(super) fn resolve_request_trace_context(
     }
 
     if generate_enabled {
-        let mut context = trace_context::generate_traceparent(default_sampled);
-        // Ferric owns the sampling decision for a trace it starts, so it also
-        // owns the reported probability. Recording it lets backends extrapolate
-        // counts from a partially sampled trace instead of under-reporting by
-        // the sampling ratio. An incoming `tracestate` is not overwritten: that
-        // decision belongs to the caller.
-        context.tracestate =
-            trace_context::format_sampling_tracestate(sampling_probability.unwrap_or(1.0));
+        let mut context = trace_context::generate_traceparent(sampling);
         if trust_request {
             context.baggage = joined_lines(request.headers(), "baggage");
         }
@@ -634,46 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_trace_context_records_the_sampling_probability() {
-        // Ferric owns the decision for a trace it starts, so it records the
-        // probability for backends to extrapolate from.
-        let request = trace_context_request(&[]);
-        let (context, parent) = resolve_request_trace_context(
-            &request,
-            TraceContextPolicy {
-                generate: true,
-                default_sampled: true,
-                sampling_probability: Some(0.1),
-                trust_request: false,
-            },
-            true,
-        );
-
-        assert!(parent.is_none(), "no external parent for a generated trace");
-        assert_eq!(
-            context.expect("trace context").tracestate.as_deref(),
-            Some("ot=0.1")
-        );
-    }
-
-    #[test]
-    fn generated_trace_context_omits_tracestate_without_a_ratio() {
-        let request = trace_context_request(&[]);
-        let (context, _) = resolve_request_trace_context(
-            &request,
-            TraceContextPolicy {
-                generate: true,
-                default_sampled: true,
-                sampling_probability: None,
-                trust_request: false,
-            },
-            true,
-        );
-
-        assert_eq!(context.expect("trace context").tracestate, None);
-    }
-
-    #[test]
     fn trusted_tracestate_is_preserved_not_overwritten() {
         // When the caller started the trace, its `tracestate` is authoritative.
         let request = trace_context_request(&[
@@ -687,8 +638,7 @@ mod tests {
             &request,
             TraceContextPolicy {
                 generate: true,
-                default_sampled: true,
-                sampling_probability: Some(0.1),
+                sampling: &TraceSamplingMode::TraceIdRatioBased { ratio: 0.1 },
                 trust_request: true,
             },
             true,
@@ -720,8 +670,7 @@ mod tests {
             }
             let policy = TraceContextPolicy {
                 generate: true,
-                default_sampled: true,
-                sampling_probability: None,
+                sampling: &TraceSamplingMode::AlwaysOn,
                 trust_request: true,
             };
             let request = trace_context_request(&headers);

@@ -550,7 +550,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-http
 
 - `types/http/src/trace_context.rs:38` (high confidence): parse_traceparent does not follow W3C Trace Context. The version is not checked at all (empty, `zz` or the forbidden `ff` pass), all-zero trace-id and parent-id are accepted, uppercase hex is accepted and lowercased, and a higher version with extra fields is refused. Scenario: `00-00000000000000000000000000000000-0000000000000000-01` from a trusted client is adopted and propagated as the request's trace.
-- `types/http/src/trace_context.rs:119` (medium confidence): The OpenTelemetry `ot` tracestate value is a list of `key:value` sub-keys (sampling threshold `th:<hex>`), so `ot=0.1` carries nothing a backend can read, which defeats the documented purpose. Also, `{:.6}` rounding turns 0.0000001 into `ot=0` and 0.9999999 into `ot=1`. The test test_format_sampling_tracestate pins the current form. The spec point is from knowledge of the OTel spec and was not checked against a source here.
 
 ### ferron-http-proxy
 

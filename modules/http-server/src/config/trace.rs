@@ -9,7 +9,7 @@
 //! keyed the same way as the observability sinks.
 
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferric_observability::sampler::{TraceSampler, TraceSamplingConfig, TraceSamplingMode};
+use ferric_observability::sampler::{TraceSampler, TraceSamplingConfig};
 
 /// Trace behaviour for one host.
 #[derive(Clone, Debug)]
@@ -47,34 +47,6 @@ impl HttpTraceSettings {
     #[must_use]
     pub(crate) fn sampler(&self) -> TraceSampler {
         TraceSampler::new(&self.sampling)
-    }
-
-    /// False only when `trace_sampling` drops every span.
-    ///
-    /// Used to stamp the `sampled` flag on a generated trace context so that
-    /// upstream services and access logs agree with what Ferric exports.
-    #[inline]
-    #[must_use]
-    pub(crate) const fn default_sampled(&self) -> bool {
-        match self.sampling.mode {
-            TraceSamplingMode::AlwaysOff => false,
-            TraceSamplingMode::AlwaysOn
-            | TraceSamplingMode::ParentBasedAlwaysOn
-            | TraceSamplingMode::TraceIdRatioBased { .. }
-            | TraceSamplingMode::ParentBasedTraceIdRatio { .. }
-            | TraceSamplingMode::AttributeBased { .. } => true,
-        }
-    }
-
-    /// The probability that `trace_sampling` applies to traces Ferric starts.
-    ///
-    /// Reported to backends as the W3C `ot` tracestate entry so they can
-    /// extrapolate counts from partially sampled traces. `None` when the
-    /// sampler is not probabilistic or the probability carries no information.
-    #[inline]
-    #[must_use]
-    pub(crate) fn sampling_probability(&self) -> Option<f64> {
-        self.sampling.mode.root_probability()
     }
 }
 

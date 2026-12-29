@@ -10,6 +10,7 @@ use http::header::HeaderValue;
 use rand::Rng;
 
 use ferric_observability::HexId;
+use ferric_observability::sampler::TraceSamplingMode;
 pub use ferric_observability::{InvalidHexId, SpanId, TraceId};
 
 fn random_id<const DIGITS: usize>() -> HexId<DIGITS> {
@@ -79,16 +80,24 @@ pub fn generate_span_id() -> SpanId {
     random_id()
 }
 
-/// Generate a new traceparent `TraceContext` (version 00) with random ids.
-#[inline]
+/// Starts a trace with the sampling decision of `sampling`.
+///
+/// When a ratio keeps the trace, `tracestate` gets the OpenTelemetry `ot` entry
+/// with the threshold, from which backends compute how many traces this one
+/// stands for.
 #[must_use]
-pub fn generate_traceparent(sampled: bool) -> TraceContext {
+pub fn generate_traceparent(sampling: &TraceSamplingMode) -> TraceContext {
+    let trace_id = random_id();
+    let sampled = sampling.keeps_root(&trace_id);
     TraceContext {
-        trace_id: random_id(),
+        trace_id,
         span_id: generate_span_id(),
         baggage: None,
         sampled,
-        tracestate: None,
+        tracestate: sampling
+            .root_threshold()
+            .filter(|_| sampled)
+            .map(|threshold| format!("ot=th:{threshold}")),
     }
 }
 
@@ -96,33 +105,6 @@ pub fn generate_traceparent(sampled: bool) -> TraceContext {
 pub fn format_traceparent(tc: &TraceContext) -> String {
     let flags = u8::from(tc.sampled);
     format!("00-{}-{}-{:02x}", tc.trace_id, tc.span_id, flags)
-}
-
-/// Build a W3C `tracestate` value carrying the OpenTelemetry sampling probability.
-///
-/// Backends use `ot` to extrapolate counts from traces that were only partially
-/// sampled. Without it, a trace sampled at 10% reports one request per stored
-/// trace and the totals silently disagree with the unsampled metrics.
-///
-/// Returns `None` when there is nothing to report: probabilities of `1.0` drop
-/// no traces, and anything outside `(0.0, 1.0)` or non-finite is rejected rather
-/// than written as a value a backend would have to guess about.
-#[must_use]
-pub fn format_sampling_tracestate(probability: f64) -> Option<String> {
-    // NaN fails the range check, and the open range excludes the infinities.
-    if !(probability > 0.0 && probability < 1.0) {
-        return None;
-    }
-    // Render with enough precision to round-trip a typical ratio, then drop
-    // trailing zeros so `0.10000000000000001` does not become a long literal.
-    let mut rendered = format!("{probability:.6}");
-    if rendered.contains('.') {
-        rendered = rendered
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string();
-    }
-    Some(format!("ot={rendered}"))
 }
 
 /// Replaces the `traceparent`, `tracestate` and `baggage` headers. One that `tc`
@@ -261,7 +243,7 @@ mod tests {
 
     #[test]
     fn test_generate_traceparent() {
-        let tc = generate_traceparent(true);
+        let tc = generate_traceparent(&TraceSamplingMode::AlwaysOn);
         assert!(tc.sampled);
         let is_lowercase_hex = |id: &str| {
             id.bytes()
@@ -274,30 +256,37 @@ mod tests {
         assert!(is_lowercase_hex(&span_id), "{span_id}");
     }
 
+    // Requirement: a trace that a ratio kept carries the sampling threshold
+    // (OpenTelemetry, `TraceState: Probability Sampling`), and one that it
+    // dropped is neither flagged as sampled nor carries it.
     #[test]
-    fn test_format_sampling_tracestate() {
-        assert_eq!(format_sampling_tracestate(0.1), Some("ot=0.1".to_string()));
-        assert_eq!(
-            format_sampling_tracestate(0.25),
-            Some("ot=0.25".to_string())
-        );
-        assert_eq!(
-            format_sampling_tracestate(0.001),
-            Some("ot=0.001".to_string())
-        );
+    fn a_ratio_decides_about_a_new_trace_and_reports_its_threshold() {
+        let sampling = TraceSamplingMode::TraceIdRatioBased { ratio: 0.5 };
+        let contexts: Vec<_> = (0..128).map(|_| generate_traceparent(&sampling)).collect();
+        for context in &contexts {
+            let kept = context.trace_id.low_u64() & (1 << 55) != 0;
+            assert_eq!(context.sampled, kept, "{context:?}");
+            assert_eq!(
+                context.tracestate.as_deref(),
+                kept.then_some("ot=th:8"),
+                "{context:?}"
+            );
+        }
+        assert!(contexts.iter().any(|context| context.sampled));
+        assert!(contexts.iter().any(|context| !context.sampled));
     }
 
     #[test]
-    fn test_format_sampling_tracestate_skips_uninformative_values() {
-        // 1.0 drops no traces, so there is nothing to extrapolate.
-        assert_eq!(format_sampling_tracestate(1.0), None);
-        // 0.0 means no trace is sampled at all.
-        assert_eq!(format_sampling_tracestate(0.0), None);
-        // Out-of-range and non-finite values would be a guess, not a probability.
-        assert_eq!(format_sampling_tracestate(1.5), None);
-        assert_eq!(format_sampling_tracestate(-0.1), None);
-        assert_eq!(format_sampling_tracestate(f64::NAN), None);
-        assert_eq!(format_sampling_tracestate(f64::INFINITY), None);
+    fn a_trace_without_a_ratio_has_no_threshold() {
+        for (sampling, sampled) in [
+            (TraceSamplingMode::AlwaysOn, true),
+            (TraceSamplingMode::ParentBasedAlwaysOn, true),
+            (TraceSamplingMode::AlwaysOff, false),
+        ] {
+            let context = generate_traceparent(&sampling);
+            assert_eq!(context.sampled, sampled, "{sampling:?}");
+            assert_eq!(context.tracestate, None, "{sampling:?}");
+        }
     }
 
     #[test]

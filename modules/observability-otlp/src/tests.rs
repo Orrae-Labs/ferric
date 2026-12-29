@@ -224,9 +224,9 @@ fn start_span_carries_tracestate_for_extrapolation() {
             span_id: SPAN_ID_HEX.parse().unwrap(),
             baggage: None,
             sampled: Some(true),
-            // `ot` is the OpenTelemetry sampling probability a backend reads to
+            // `ot` has the OpenTelemetry sampling threshold a backend reads to
             // extrapolate counts from a partially sampled trace.
-            tracestate: Some("ot=0.1".to_string()),
+            tracestate: Some("ot=th:e6666666666666".to_string()),
         }),
         builder_attributes: vec![],
         attributes: vec![],
@@ -236,7 +236,7 @@ fn start_span_carries_tracestate_for_extrapolation() {
     convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("test.span").unwrap();
-    assert_eq!(span.trace_state, "ot=0.1");
+    assert_eq!(span.trace_state, "ot=th:e6666666666666");
 }
 
 #[test]

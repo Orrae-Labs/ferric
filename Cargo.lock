@@ -1900,7 +1900,6 @@ dependencies = [
  "rustc-hash",
  "tokio-util",
  "urlencoding",
- "xxhash-rust",
 ]
 
 [[package]]

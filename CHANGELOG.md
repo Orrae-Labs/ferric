@@ -703,6 +703,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Prometheus time series do not depend on the first event**: if the first event of a metric had no labels, for example no promoted baggage, the labels of all later events were lost. The same labels in another order made a second time series.
 - **Dropped events do not count for `max_distinct`**: with `provider prometheus`, the baggage of an event that was not recorded used up one of the distinct values.
 - **Prometheus metrics survive a reload**: the metrics of an endpoint started again at zero with each reload, so gauges such as `http_server_active_requests` and `process_memory_usage_bytes` could be wrong or negative until a restart. They now go on while `endpoint_listen` stays the same.
+- **Sampling threshold in `tracestate`**: traces that `trace_sampling` keeps by ratio now carry `ot=th:<threshold>`, which OpenTelemetry backends read to scale counts back up, instead of `ot=0.1`, which no backend understands. Ferric now decides by the last 56 bits of the trace ID, as the OpenTelemetry specification asks, so services with the same ratio keep the same traces.
+- **Sampled flag of dropped traces**: with a ratio in `trace_sampling`, `traceparent` said that every trace was sampled, also the ones that Ferric dropped, so backends exported parts of traces without their start. The flag now follows the decision.
 
 #### CGI, FastCGI and SCGI
 

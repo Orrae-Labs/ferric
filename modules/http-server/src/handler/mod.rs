@@ -187,11 +187,12 @@ impl RequestMetadata {
     }
 }
 
-fn trace_context_policy(settings: &crate::config::HttpTraceSettings) -> TraceContextPolicy {
+const fn trace_context_policy(
+    settings: &crate::config::HttpTraceSettings,
+) -> TraceContextPolicy<'_> {
     TraceContextPolicy {
         generate: settings.generate,
-        default_sampled: settings.default_sampled(),
-        sampling_probability: settings.sampling_probability(),
+        sampling: &settings.sampling.mode,
         trust_request: settings.trust_request,
     }
 }

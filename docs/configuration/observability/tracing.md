@@ -21,9 +21,9 @@ If the request has no trace context, Ferric can still generate one when `generat
 
 With `trust_request`, Ferric also parses the incoming `baggage` header and attaches it to the local request span context. Ferric propagates the baggage to upstream services and includes it in OTLP span exports. Application-defined key-value pairs then flow through the request path.
 
-### Sampling probability in `tracestate`
+### Sampling threshold in `tracestate`
 
-When Ferric starts a trace, it owns the sampling decision. It records the sampling probability in the W3C `ot` `tracestate` entry:
+When Ferric starts a trace, it owns the sampling decision. With a ratio, it records the decision in the OpenTelemetry `ot` entry of the W3C `tracestate`:
 
 ```ferric
 http {
@@ -31,9 +31,11 @@ http {
 }
 ```
 
-Generated traces carry `tracestate: ot=0.1` in the headers sent to upstreams and on the exported span. Backends that extrapolate sampled traces read `ot` to scale trace-derived counts back up. Without `ot`, a 10% sampler looks like a 10x drop in traffic.
+Sampled traces carry `tracestate: ot=th:e6666666666666` in the headers sent to upstreams and on the exported span. `th` is the rejection threshold from [OpenTelemetry probability sampling](https://opentelemetry.io/docs/specs/otel/trace/tracestate-probability-sampling/): 0.9 as a fraction of 2^56, in hexadecimal without the zeros at the end. Backends that extrapolate sampled traces read it to scale trace-derived counts back up. Without it, a 10% sampler looks like a 10x drop in traffic.
 
-Ferric omits `ot` when the probability carries no information. This covers `always_on`, `always_off`, `parentbased_always_on`, any ratio of `1.0` or `0.0`, and `attribute_based`. `attribute_based` decides per trace, not by ratio.
+A trace is sampled when the last 56 bits of its trace ID reach the threshold. Other services that follow the OpenTelemetry rule with the same ratio sample the same traces. Traces that Ferric does not sample go upstream with the sampled flag of `traceparent` off and without `ot`.
+
+Ferric omits `ot` when no ratio applies. This covers `always_on`, `always_off`, `parentbased_always_on`, any ratio of `1.0` or `0.0`, and `attribute_based`. `attribute_based` decides per trace, not by ratio.
 
 With `trust_request` and an incoming `tracestate`, Ferric passes the value through unchanged. The caller owns the sampling decision for its own trace, so Ferric does not overwrite its `ot` entry.
 
@@ -243,7 +245,7 @@ Set `trace_sampling` per host. Ferric reads it before it routes the request, so 
 | `always_on`                | Sample every trace. Use it for development.                                                     |
 | `always_off`               | Sample no traces. This disables trace export.                                                   |
 | `parentbased_always_on`    | Follow the parent sampling decision. Always sample root spans, which have no parent. This is the default. |
-| `traceidratio`             | Sample a fixed ratio of traces by trace ID.                                                     |
+| `traceidratio`             | Sample a fixed ratio of traces by the last 56 bits of the trace ID.                                                     |
 | `parentbased_traceidratio` | Sample root spans by ratio and follow the parent decision for child spans. Recommended for production. |
 | `attribute_based`          | Sample by the attributes of the request span that Ferric knows when it creates that span.       |
 

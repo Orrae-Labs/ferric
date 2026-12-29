@@ -1,5 +1,7 @@
 use std::borrow::Cow;
+use std::fmt;
 
+use ferric_core::cast::{f64_to_u64_saturating, u64_to_f64};
 use ferric_core::config::validator::ConfigurationValidatorContext;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -36,25 +38,79 @@ pub enum TraceSamplingMode {
 }
 
 impl TraceSamplingMode {
-    /// The sampling probability this mode applies to a root trace.
+    /// Whether a trace without a parent starts as sampled.
     ///
-    /// Returns `None` when the mode is not a probabilistic sampler, or when the
-    /// probability carries no information: with `1.0` no trace is dropped, and
-    /// with `0.0` no trace has a probability to carry. Backends use this to extrapolate counts from partially
-    /// sampled traces, so reporting a wrong value silently skews every
-    /// aggregated number derived from traces.
-    #[inline]
+    /// `AttributeBased` decides about a trace once the attributes of its root span
+    /// are known, so its traces start as sampled.
     #[must_use]
-    pub fn root_probability(&self) -> Option<f64> {
-        let probability = match self {
-            Self::AlwaysOn | Self::ParentBasedAlwaysOn => 1.0,
-            Self::AlwaysOff => 0.0,
-            Self::TraceIdRatioBased { ratio } | Self::ParentBasedTraceIdRatio { ratio } => *ratio,
-            // Attribute-based sampling takes an all-or-nothing decision per trace,
-            // so there is no ratio to extrapolate from.
-            Self::AttributeBased { .. } => return None,
-        };
-        (probability > 0.0 && probability < 1.0 && probability.is_finite()).then_some(probability)
+    pub fn keeps_root(&self, trace_id: &TraceId) -> bool {
+        match self {
+            Self::AlwaysOn | Self::ParentBasedAlwaysOn | Self::AttributeBased { .. } => true,
+            Self::AlwaysOff => false,
+            Self::TraceIdRatioBased { ratio } | Self::ParentBasedTraceIdRatio { ratio } => {
+                trace_id_ratio_sample(trace_id, *ratio)
+            }
+        }
+    }
+
+    /// The threshold that decides about a trace without a parent.
+    ///
+    /// `None` when the mode does not sample by ratio, or when the ratio keeps
+    /// every trace or none.
+    #[must_use]
+    pub fn root_threshold(&self) -> Option<SamplingThreshold> {
+        match self {
+            Self::TraceIdRatioBased { ratio } | Self::ParentBasedTraceIdRatio { ratio } => {
+                SamplingThreshold::from_ratio(*ratio)
+            }
+            Self::AlwaysOn
+            | Self::ParentBasedAlwaysOn
+            | Self::AlwaysOff
+            | Self::AttributeBased { .. } => None,
+        }
+    }
+}
+
+/// The part of all traces that a ratio rejects, in units of 2^-56.
+///
+/// A trace is kept when its randomness, the last 56 bits of its ID, reaches the
+/// threshold. All services that follow this rule keep the same traces
+/// (OpenTelemetry, `TraceState: Probability Sampling`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplingThreshold(u64);
+
+impl SamplingThreshold {
+    const HEX_DIGITS: usize = 14;
+    const END: u64 = 1 << 56;
+
+    /// `None` for a ratio that keeps every trace or none.
+    #[must_use]
+    pub fn from_ratio(ratio: f64) -> Option<Self> {
+        if !(ratio > 0.0 && ratio < 1.0) {
+            return None;
+        }
+        let kept = f64_to_u64_saturating(ratio * u64_to_f64(Self::END));
+        // The smallest ratio that a threshold can express is 2^-56.
+        Some(Self(Self::END.saturating_sub(kept.max(1))))
+    }
+
+    #[must_use]
+    pub fn keeps(self, trace_id: &TraceId) -> bool {
+        trace_id.low_u64() % Self::END >= self.0
+    }
+}
+
+/// The `th` value of the `ot` entry in `tracestate`: 14 hex digits without the
+/// zeros at the end.
+impl fmt::Display for SamplingThreshold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digits = format!("{:0width$x}", self.0, width = Self::HEX_DIGITS);
+        let significant = digits.trim_end_matches('0');
+        f.write_str(if significant.is_empty() {
+            "0"
+        } else {
+            significant
+        })
     }
 }
 
@@ -173,28 +229,9 @@ impl TraceSampler {
     }
 }
 
-/// Deterministic ratio-based sampling using a simple hash of the trace ID.
-///
-/// Maps the hex digits of the trace ID to a float in [0.0, 1.0) using a fast,
-/// deterministic algorithm. Returns `true` if the hash is less than the ratio.
 #[inline]
 fn trace_id_ratio_sample(trace_id: &TraceId, ratio: f64) -> bool {
-    if ratio <= 0.0 {
-        return false;
-    }
-    if ratio >= 1.0 {
-        return true;
-    }
-
-    // xxh3 is deterministic across ALL architectures and has perfect avalanche
-    let hash = xxhash_rust::xxh3::xxh3_64(trace_id.as_bytes());
-
-    // Normalize correctly to [0.0, 1.0)
-    // The top 53 bits fit an f64 mantissa exactly.
-    let normalized =
-        ferric_core::cast::u64_to_f64(hash >> 11) / ferric_core::cast::u64_to_f64(1u64 << 53);
-
-    normalized < ratio
+    SamplingThreshold::from_ratio(ratio).map_or(ratio >= 1.0, |threshold| threshold.keeps(trace_id))
 }
 
 /// Evaluate attribute-based sampling rules.
@@ -822,44 +859,81 @@ mod tests {
         assert_eq!(first, second);
     }
 
+    // Requirement: the threshold is (1 - ratio) * 2^56 as up to 14 hex digits,
+    // without the zeros at the end (OpenTelemetry, `TraceState: Probability
+    // Sampling`, `th`).
     #[test]
-    fn root_probability_reports_the_configured_ratio() {
+    fn thresholds_are_written_as_shortened_hex_digits() {
+        for (ratio, expected) in [
+            (0.5, Some("8")),
+            (0.25, Some("c")),
+            (0.1, Some("e6666666666666")),
+            (0.0001, Some("fff972474538f")),
+            (1e-30, Some("ffffffffffffff")),
+            // Both lose nothing that a backend could scale back up.
+            (1.0, None),
+            (0.0, None),
+            (f64::NAN, None),
+        ] {
+            assert_eq!(
+                SamplingThreshold::from_ratio(ratio)
+                    .map(|threshold| threshold.to_string())
+                    .as_deref(),
+                expected,
+                "{ratio}"
+            );
+        }
+        // 1 - 2^-53 keeps so much that only the last digits are left.
         assert_eq!(
-            TraceSamplingMode::TraceIdRatioBased { ratio: 0.1 }.root_probability(),
-            Some(0.1)
-        );
-        assert_eq!(
-            TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 0.25 }.root_probability(),
-            Some(0.25)
+            SamplingThreshold::from_ratio(1.0 - f64::EPSILON / 2.0).map(|t| t.to_string()),
+            Some("00000000000008".to_string())
         );
     }
 
+    // Requirement: a trace is kept when the last 56 bits of its ID reach the
+    // threshold, so that other services keep the same traces.
     #[test]
-    fn root_probability_omits_uninformative_modes() {
-        // AlwaysOn and AlwaysOff drop nothing and everything respectively, so
-        // there is no ratio for a backend to extrapolate with.
-        assert_eq!(TraceSamplingMode::AlwaysOn.root_probability(), None);
-        assert_eq!(TraceSamplingMode::AlwaysOff.root_probability(), None);
-        assert_eq!(
-            TraceSamplingMode::ParentBasedAlwaysOn.root_probability(),
-            None
-        );
-        assert_eq!(
-            TraceSamplingMode::TraceIdRatioBased { ratio: 1.0 }.root_probability(),
-            None
-        );
-        assert_eq!(
-            TraceSamplingMode::TraceIdRatioBased { ratio: 0.0 }.root_probability(),
-            None
-        );
-        // Attribute-based sampling decides per trace, so it has no probability.
-        assert_eq!(
-            TraceSamplingMode::AttributeBased {
-                rules: vec![],
-                default_action: AttributeBasedDefaultAction::Drop,
+    fn a_ratio_keeps_the_traces_whose_last_56_bits_reach_the_threshold() {
+        for mode in [
+            TraceSamplingMode::TraceIdRatioBased { ratio: 0.5 },
+            TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 0.5 },
+        ] {
+            let sampler = TraceSampler::new(&TraceSamplingConfig { mode });
+            for (trace_id, kept) in [
+                ("00000000000000000080000000000000", true),
+                ("0000000000000000007fffffffffffff", false),
+                ("ffffffffffffffffff00000000000000", false),
+                ("000000000000000000ffffffffffffff", true),
+            ] {
+                assert_eq!(
+                    sampler.should_sample(None, Some(&trace_id.parse().unwrap()), &[]),
+                    kept,
+                    "{trace_id}"
+                );
             }
-            .root_probability(),
-            None
-        );
+        }
+    }
+
+    #[test]
+    fn only_a_ratio_has_a_root_threshold() {
+        for (mode, has_threshold) in [
+            (TraceSamplingMode::TraceIdRatioBased { ratio: 0.1 }, true),
+            (
+                TraceSamplingMode::ParentBasedTraceIdRatio { ratio: 0.1 },
+                true,
+            ),
+            (TraceSamplingMode::AlwaysOn, false),
+            (TraceSamplingMode::AlwaysOff, false),
+            (TraceSamplingMode::ParentBasedAlwaysOn, false),
+            (
+                TraceSamplingMode::AttributeBased {
+                    rules: vec![],
+                    default_action: AttributeBasedDefaultAction::Drop,
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(mode.root_threshold().is_some(), has_threshold, "{mode:?}");
+        }
     }
 }

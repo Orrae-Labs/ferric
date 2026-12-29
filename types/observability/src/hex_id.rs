@@ -21,6 +21,18 @@ impl<const DIGITS: usize> HexId<DIGITS> {
     pub const fn as_bytes(&self) -> &[u8; DIGITS] {
         &self.0
     }
+
+    /// The number that the last 16 digits write.
+    #[must_use]
+    pub fn low_u64(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0, |number, &digit| (number << 4) | digit_value(digit))
+    }
+}
+
+fn digit_value(digit: u8) -> u64 {
+    char::from(digit).to_digit(16).map_or(0, u64::from)
 }
 
 const fn low_nibble_digit(byte: u8) -> u8 {
@@ -77,6 +89,9 @@ mod tests {
         let id: SpanId = "00F067AA0ba902b7".parse().unwrap();
         assert_eq!(id.to_string(), "00f067aa0ba902b7");
         assert_eq!(id.as_bytes(), b"00f067aa0ba902b7");
+        assert_eq!(id.low_u64(), 0x00f0_67aa_0ba9_02b7);
+        let id: TraceId = "ffff3577b34da6a3ce929d0e0e4736af".parse().unwrap();
+        assert_eq!(id.low_u64(), 0xce92_9d0e_0e47_36af);
         for text in [
             "",
             "00f067aa0ba902b",
