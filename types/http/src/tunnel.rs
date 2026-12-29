@@ -79,7 +79,7 @@ pub enum TunnelSide {
     Backend,
 }
 
-type Timer = Pin<Box<dyn Future<Output = ()>>>;
+type Timer = Pin<Box<zincio::time::Sleep>>;
 
 /// What both sides of a tunnel have done.
 struct Activity {
