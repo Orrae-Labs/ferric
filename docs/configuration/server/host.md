@@ -225,7 +225,9 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_qpack_max_table_capacity`  | `<size: integer>` | `0`     | Maximum QPACK table capacity in bytes, for each connection. Range: `0` to `1073741823`.     |
 | `h3_qpack_blocked_streams`     | `<count: integer>`| `0`     | Number of blocked streams.                                                                  |
 | `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
-| `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferric answers every tunnel over HTTP/3 with `501`.                      |
+| `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now, see below.                                                               |
+
+Ferric opens no tunnels over HTTP/3 for now. It answers a `CONNECT` request with `501`. It does not offer extended CONNECT (RFC 9220), so a request that uses it anyway, for example for WebSocket, is malformed: Ferric resets its stream with `H3_MESSAGE_ERROR`.
 
 `h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferric announces the limit to the client. Ferric answers a request with a larger list, or with more than 1,000 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on, unless the compressed headers are more than 256 KiB larger than the limit: then Ferric closes the connection.
 
