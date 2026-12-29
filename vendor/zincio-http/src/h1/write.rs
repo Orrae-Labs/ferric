@@ -59,28 +59,7 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
     {
         let (parts, mut body) = response.into_parts();
 
-        let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
-        self.write_buf.push_written(estimated_head_len, |head| {
-            if self.version == Version::HTTP_10 {
-                head.extend_from_slice(b"HTTP/1.0 ");
-            } else {
-                head.extend_from_slice(b"HTTP/1.1 ");
-            }
-            let status = parts.status;
-            head.extend_from_slice(status.as_str().as_bytes());
-            if let Some(canonical_reason) = status.canonical_reason() {
-                head.extend_from_slice(b" ");
-                head.extend_from_slice(canonical_reason.as_bytes());
-            }
-            head.extend_from_slice(b"\r\n");
-            for (name, value) in &parts.headers {
-                head.extend_from_slice(name.as_str().as_bytes());
-                head.extend_from_slice(b": ");
-                head.extend_from_slice(value.as_bytes());
-                head.extend_from_slice(b"\r\n");
-            }
-            head.extend_from_slice(b"\r\n");
-        });
+        self.write_head(&parts);
 
         let mut missing = match self.framing {
             Framing::HeadOnly => {
@@ -127,55 +106,11 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             first_chunk = false;
             let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
             match chunk.into_data() {
-                Ok(mut data) => {
-                    let is_too_long = missing.as_mut().is_some_and(|missing| {
-                        let length = data.len() as u64;
-                        if let Ok(missing) = usize::try_from(*missing) {
-                            data.truncate(missing);
-                        }
-                        let is_too_long = length > *missing;
-                        *missing = missing.saturating_sub(length);
-                        is_too_long
-                    });
-                    if data.is_empty() && !is_too_long {
-                        continue;
-                    }
-                    if is_chunked {
-                        let mut chunk_size_buf = [0u8; 18];
-                        let chunk_size = write_chunk_size(&mut chunk_size_buf, data.len());
-                        self.write_buf.push_copy(chunk_size);
-                        self.write_buf.push_bytes(data);
-                        self.write_buf.push_static(b"\r\n");
-                    } else {
-                        self.write_buf.push_bytes(data);
-                    }
-                    if is_too_long {
-                        // The client has what it was promised.
-                        self.flush().await?;
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "the response body is longer than its Content-Length",
-                        ));
-                    }
-                    while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
-                        let bytes_written =
-                            self.write_buf.write(&mut self.io, self.options).await?;
-                        if bytes_written == 0 {
-                            return Err(std::io::ErrorKind::WriteZero.into());
-                        }
-                    }
-                }
+                Ok(data) => self.write_data(data, missing.as_mut()).await?,
                 Err(chunk) => {
                     if let Ok(trailers) = chunk.into_trailers() {
                         if is_chunked && self.write_trailers {
-                            self.write_buf.push_static(b"0\r\n");
-                            for (name, value) in &trailers {
-                                self.write_buf.push_copy(name.as_str().as_bytes());
-                                self.write_buf.push_static(b": ");
-                                self.write_buf.push_copy(value.as_bytes());
-                                self.write_buf.push_static(b"\r\n");
-                            }
-                            self.write_buf.push_static(b"\r\n");
+                            self.write_trailer_section(&trailers);
                             trailers_written = true;
                         }
                         break;
@@ -198,6 +133,90 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             headers: parts.headers,
             zerocopy: None,
         })
+    }
+
+    #[inline]
+    fn write_head(&mut self, parts: &http::response::Parts) {
+        let estimated_head_len = 30 + parts.headers.len() * 30; // Similar to Hyper's heuristic
+        self.write_buf.push_written(estimated_head_len, |head| {
+            if self.version == Version::HTTP_10 {
+                head.extend_from_slice(b"HTTP/1.0 ");
+            } else {
+                head.extend_from_slice(b"HTTP/1.1 ");
+            }
+            let status = parts.status;
+            head.extend_from_slice(status.as_str().as_bytes());
+            if let Some(canonical_reason) = status.canonical_reason() {
+                head.extend_from_slice(b" ");
+                head.extend_from_slice(canonical_reason.as_bytes());
+            }
+            head.extend_from_slice(b"\r\n");
+            for (name, value) in &parts.headers {
+                head.extend_from_slice(name.as_str().as_bytes());
+                head.extend_from_slice(b": ");
+                head.extend_from_slice(value.as_bytes());
+                head.extend_from_slice(b"\r\n");
+            }
+            head.extend_from_slice(b"\r\n");
+        });
+    }
+
+    /// Writes a part of the body. `missing` is how much of a body with a known
+    /// length is still to come. More than that is an error, once the client has
+    /// what it was promised.
+    #[inline]
+    async fn write_data(
+        &mut self,
+        mut data: bytes::Bytes,
+        missing: Option<&mut u64>,
+    ) -> Result<(), std::io::Error> {
+        let is_too_long = missing.is_some_and(|missing| {
+            let length = data.len() as u64;
+            if let Ok(missing) = usize::try_from(*missing) {
+                data.truncate(missing);
+            }
+            let is_too_long = length > *missing;
+            *missing = missing.saturating_sub(length);
+            is_too_long
+        });
+        if data.is_empty() && !is_too_long {
+            return Ok(());
+        }
+        if self.framing == Framing::Chunked {
+            let mut chunk_size_buf = [0u8; 18];
+            let chunk_size = write_chunk_size(&mut chunk_size_buf, data.len());
+            self.write_buf.push_copy(chunk_size);
+            self.write_buf.push_bytes(data);
+            self.write_buf.push_static(b"\r\n");
+        } else {
+            self.write_buf.push_bytes(data);
+        }
+        if is_too_long {
+            self.flush().await?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the response body is longer than its Content-Length",
+            ));
+        }
+        while self.write_buf.len() >= WRITE_BUF_BATCH_THRESHOLD {
+            let bytes_written = self.write_buf.write(&mut self.io, self.options).await?;
+            if bytes_written == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a chunked body with trailers.
+    fn write_trailer_section(&mut self, trailers: &HeaderMap) {
+        self.write_buf.push_static(b"0\r\n");
+        for (name, value) in trailers {
+            self.write_buf.push_copy(name.as_str().as_bytes());
+            self.write_buf.push_static(b": ");
+            self.write_buf.push_copy(value.as_bytes());
+            self.write_buf.push_static(b"\r\n");
+        }
+        self.write_buf.push_static(b"\r\n");
     }
 
     #[inline]

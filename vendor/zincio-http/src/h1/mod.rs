@@ -1,4 +1,5 @@
 mod body;
+mod exchange;
 mod head;
 mod io;
 mod options;
@@ -15,7 +16,7 @@ pub use options::*;
 pub use zerocopy::*;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     convert::Infallible,
     future::{Future as _, poll_fn},
     mem::MaybeUninit,
@@ -33,15 +34,16 @@ use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlyHints, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
+    EarlyHints, FramingError, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
     h1::{
-        body::{
-            BodyError, BodyMessage, BodyReader, ClientEnd, MAX_CHUNK_EXTENSIONS, ReadRequest,
-            watch_client,
+        body::{BodyReader, MAX_CHUNK_EXTENSIONS, ReadRequest},
+        exchange::{
+            BodyState, Progress, finish_body, finish_interim_responses, receive_body, run_handler,
+            send_early_hints, write_response,
         },
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
-        io::{SharedIo, fill_buf, within, write_100_continue, write_early_hints},
-        write::{Framing, ResponseWriter, send_file, set_framing},
+        io::{SharedIo, fill_buf, within},
+        write::{Framing, ResponseWriter, WrittenResponse, send_file, set_framing},
         writebuf::WriteBuf,
     },
 };
@@ -81,23 +83,30 @@ enum ConnectionEnd {
     Upgraded(oneshot::Sender<Upgraded>),
 }
 
-/// How a request handler ended.
-enum Handled<T> {
-    Done(T),
-    /// The rest of the request is malformed or did not come.
-    Refused,
-    Abandoned(ClientEnd),
-    /// An interim response broke off.
-    Broken(std::io::Error),
+/// Why a request got no response of its handler.
+enum Unanswered {
+    /// The request is malformed, which the server answers itself.
+    Refused(RequestError),
+    /// The response of the handler has no clear length.
+    WithoutLength(FramingError),
+    /// There is nobody to answer.
+    Ended(ConnectionEnd),
 }
 
-/// What is known about the end of a request body.
-enum BodyState {
-    Reading,
-    Complete,
-    /// The handler does not want the rest, which has not arrived yet.
-    Unwanted,
-    Failed(RequestError),
+impl Unanswered {
+    const fn broken(error: std::io::Error) -> Self {
+        Self::Ended(ConnectionEnd::Broken(error))
+    }
+}
+
+/// A request that has its response.
+struct Answered<B> {
+    written: WrittenResponse<B>,
+    /// Where the stream goes, if another protocol takes it over.
+    upgrade_tx: Option<oneshot::Sender<Upgraded>>,
+    /// What is known about the request body by then.
+    body_state: BodyState,
+    keep_alive: bool,
 }
 
 /// An HTTP/1.x connection handler.
@@ -493,369 +502,17 @@ where
         EResBE: std::error::Error + 'static,
         Z: ZerocopySend<Io>,
     {
-        let mut keep_alive = true;
-
-        while keep_alive {
-            let next_request = match self.options.header_read_timeout {
-                Some(timeout) => zincio::time::timeout(timeout, self.next_request()).await,
-                None => Ok(self.next_request().await),
+        loop {
+            let request = match self.request_in_time().await {
+                Ok(request) => request,
+                Err(None) => return ConnectionEnd::Orderly,
+                Err(Some(error)) => return self.refuse(error, error_fn).await,
             };
-            let ReadRequest {
-                mut request,
-                body_tx,
-                body_length,
-                send_continue_body,
-            } = match next_request {
-                Ok(Some(Ok(Some(d)))) => d,
-                Ok(Some(Ok(None))) => {
-                    return ConnectionEnd::Orderly;
-                }
-                Ok(Some(Err(RequestError::Io(e))))
-                    if self.connection_idle
-                        && matches!(
-                            e.kind(),
-                            std::io::ErrorKind::BrokenPipe
-                                | std::io::ErrorKind::ConnectionReset
-                                | std::io::ErrorKind::ConnectionAborted
-                                | std::io::ErrorKind::UnexpectedEof
-                        ) =>
-                {
-                    // HTTP/1.x abruptly closed when idle
-                    return ConnectionEnd::Orderly;
-                }
-                Ok(Some(Err(error))) => {
-                    return self.refuse(error, error_fn).await;
-                }
-                Ok(None) => {
-                    // Graceful shutdown
-                    return ConnectionEnd::Orderly;
-                }
-                Err(_) if self.read_buf.is_empty() => {
-                    // Without a request, there is nothing to respond to (RFC 9112 section 9.2).
-                    return ConnectionEnd::Orderly;
-                }
-                Err(_) => {
-                    // Timeout error
-                    let error = RequestError::Rejected(RequestRejection::Timeout);
-                    return self.refuse(error, error_fn).await;
-                }
-            };
-
-            keep_alive = !has_connection_option(request.headers(), "close")
-                && (request.version() == Version::HTTP_11
-                    || has_connection_option(request.headers(), "keep-alive"));
-
-            let version = request.version();
-            let is_head = request.method() == http::Method::HEAD; // Used to inhibit body sending (to keep HTTP protocol compliance)
-            let is_100_continue = send_continue_body.is_some();
-
-            let io = RefCell::new(&mut self.io);
-            // 103 Early Hints
-            let has_interim_responses = version != Version::HTTP_10;
-            // Interim responses come from two futures and must not mix.
-            let interim = tokio::sync::Mutex::new(());
-            let write_timeout = self.options.write_timeout;
-            let interim_error = Cell::new(None);
-            let early_hints = self.options.enable_early_hints.then(|| {
-                let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
-                request.extensions_mut().insert(early_hints);
-                let mut io = SharedIo(&io);
-                let interim = &interim;
-                let interim_error = &interim_error;
-                async move {
-                    while let Some((headers, sender)) =
-                        poll_fn(|cx| early_hints_rx.poll_recv(cx)).await
-                    {
-                        let sent = if has_interim_responses {
-                            let _written_alone = interim.lock().await;
-                            write_early_hints(&mut io, write_timeout, headers).await
-                        } else {
-                            // They are only hints, so the handler need not know.
-                            Ok(())
-                        };
-                        if let Err(error) = &sent {
-                            interim_error
-                                .set(Some(std::io::Error::new(error.kind(), error.to_string())));
-                        }
-                        // The handler may no longer wait for them.
-                        let _unwanted = sender.into_inner().send(sent);
-                    }
-                }
-            });
-
-            let write_trailers = request
-                .headers()
-                .get(header::TE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| {
-                    v.split(',')
-                        .any(|v| v.trim().eq_ignore_ascii_case("trailers"))
-                });
-
-            // Install HTTP upgrade
-            let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
-            let upgrade = Upgrade::new(upgrade_rx);
-            let upgraded = upgrade.upgraded.clone();
-            request.extensions_mut().insert(upgrade);
-
-            let continue_sent = Cell::new(false);
-            let is_body_optional = Cell::new(false);
-            let body_state = RefCell::new(BodyState::Reading);
-            let is_body_passed_on = Cell::new(false);
-            let is_handler_waiting = Cell::new(false);
-            let client_end = Cell::new(None);
-            let written = 'written: {
-                let mut reader = BodyReader {
-                    io: SharedIo(&io),
-                    read_buf: &mut self.read_buf,
-                    options: &self.options,
-                    body_tx,
-                    send_continue_body,
-                    continue_sent: &continue_sent,
-                    interim: &interim,
-                    is_optional: &is_body_optional,
-                    discard_budget: MAX_DISCARDED_BODY,
-                    extension_budget: MAX_CHUNK_EXTENSIONS,
-                };
-                let body = async {
-                    let state = match reader.read_body(body_length).await {
-                        Ok(()) => BodyState::Complete,
-                        Err(BodyError::Unwanted) => BodyState::Unwanted,
-                        Err(BodyError::Failed(error)) => BodyState::Failed(error),
-                    };
-                    let last_message = match &state {
-                        BodyState::Complete => Some(BodyMessage::End),
-                        BodyState::Failed(error) => Some(BodyMessage::Failed(error.to_io_error())),
-                        BodyState::Reading | BodyState::Unwanted => None,
-                    };
-                    let is_watched = matches!(state, BodyState::Complete | BodyState::Failed(_));
-                    let has_stopped_sending =
-                        matches!(&state, BodyState::Failed(error) if error.is_end_of_stream());
-                    body_state.replace(state);
-                    let BodyReader {
-                        mut io,
-                        read_buf,
-                        options,
-                        body_tx,
-                        ..
-                    } = reader;
-                    if let Some(message) = last_message {
-                        // The handler may have dropped the body.
-                        let _unwanted = body_tx.send(message).await;
-                    }
-                    is_body_passed_on.set(true);
-
-                    // This costs a read, so not for a handler that answers at once.
-                    poll_fn(|_cx| {
-                        if is_watched && is_handler_waiting.get() {
-                            Poll::Ready(())
-                        } else {
-                            Poll::Pending
-                        }
-                    })
-                    .await;
-                    let end = watch_client(&mut io, read_buf, options, has_stopped_sending).await;
-                    client_end.set(Some(end));
-                };
-                let mut body = pin!(body.fuse());
-                let mut handler = pin!(request_fn(request));
-                let mut early_hints = pin!(early_hints.map(FutureExt::fuse));
-                let handled = poll_fn(|cx| {
-                    // This ends once the client has left.
-                    let _watching = body.as_mut().poll(cx);
-                    if let BodyState::Failed(error) = &*body_state.borrow()
-                        && !error.is_end_of_stream()
-                    {
-                        return Poll::Ready(Handled::Refused);
-                    }
-                    if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
-                        // This ends when the handler drops the request.
-                        let _sending = early_hints.poll(cx);
-                    }
-                    if let Some(error) = interim_error.take() {
-                        return Poll::Ready(Handled::Broken(error));
-                    }
-                    if let Poll::Ready(result) = handler.as_mut().poll(cx) {
-                        return Poll::Ready(Handled::Done(result));
-                    }
-                    if !is_handler_waiting.replace(true) {
-                        let _watching = body.as_mut().poll(cx);
-                    }
-                    match client_end.take() {
-                        Some(end) => Poll::Ready(Handled::Abandoned(end)),
-                        None => Poll::Pending,
-                    }
-                })
-                .await;
-                match handled {
-                    Handled::Refused => None,
-                    Handled::Broken(error) => return ConnectionEnd::Broken(error),
-                    Handled::Abandoned(ClientEnd::Reset(error)) => {
-                        return ConnectionEnd::Broken(error);
-                    }
-                    Handled::Abandoned(ClientEnd::StoppedSending) => {
-                        return ConnectionEnd::Broken(std::io::Error::new(
-                            std::io::ErrorKind::ConnectionAborted,
-                            "the client stopped sending and got no response in time",
-                        ));
-                    }
-                    Handled::Done(Err(error)) => {
-                        return ConnectionEnd::Broken(match &*body_state.borrow() {
-                            // This is why the handler failed.
-                            BodyState::Failed(cause) => cause.to_io_error(),
-                            BodyState::Reading | BodyState::Complete | BodyState::Unwanted => {
-                                std::io::Error::other(error.to_string())
-                            }
-                        });
-                    }
-                    Handled::Done(Ok(mut response)) => {
-                        let is_upgrade = upgraded.load(std::sync::atomic::Ordering::Relaxed);
-                        // Another protocol can only start after the whole body.
-                        is_body_optional.set(!is_upgrade);
-                        poll_fn(|cx| {
-                            // This drops the part of an unwanted body that has arrived.
-                            let _reading = body.as_mut().poll(cx);
-                            if is_upgrade && matches!(*body_state.borrow(), BodyState::Reading) {
-                                Poll::Pending
-                            } else {
-                                Poll::Ready(())
-                            }
-                        })
-                        .await;
-                        let is_body_complete = matches!(*body_state.borrow(), BodyState::Complete);
-
-                        {
-                            let mut lock = pin!(interim.lock());
-                            let _written_alone = poll_fn(|cx| {
-                                // One of these can be in the middle of an interim response.
-                                let _reading = body.as_mut().poll(cx);
-                                if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
-                                    let _sending = early_hints.poll(cx);
-                                }
-                                lock.as_mut().poll(cx)
-                            })
-                            .await;
-                            if let Some(error) = interim_error.take() {
-                                return ConnectionEnd::Broken(error);
-                            }
-                            // An interim response after the final one would count as the next, so
-                            // the body gets its `100 Continue` now or never.
-                            let is_body_wanted = matches!(
-                                *body_state.borrow(),
-                                BodyState::Reading | BodyState::Complete
-                            );
-                            if is_100_continue
-                                && !continue_sent.replace(true)
-                                && is_body_wanted
-                                && !response.status().is_client_error()
-                                && !response.status().is_server_error()
-                                && let Err(error) =
-                                    write_100_continue(&mut SharedIo(&io), write_timeout).await
-                            {
-                                return ConnectionEnd::Broken(error);
-                            }
-                            early_hints.set(None);
-                        }
-
-                        // The client must not reuse a connection that ends after this response. If
-                        // the body is not complete by now, nobody knows whether it ever will be.
-                        let is_shutting_down = [&self.cancel_token, &self.last_response_token]
-                            .into_iter()
-                            .flatten()
-                            .any(CancellationToken::is_cancelled);
-                        let framing = match set_framing(&mut response, version, is_head, is_upgrade)
-                        {
-                            Ok(framing) => framing,
-                            Err(error) => break 'written Some(Err(error)),
-                        };
-                        self.is_ended_by_close = framing == Framing::UntilClose;
-                        if is_shutting_down
-                            || self.is_ended_by_close
-                            || !is_body_complete
-                            || has_connection_option(response.headers(), "close")
-                        {
-                            keep_alive = false;
-                        }
-                        let connection = if is_upgrade {
-                            Some("upgrade")
-                        } else if !keep_alive {
-                            Some("close")
-                        } else if version == Version::HTTP_10
-                            || response.headers().contains_key(header::CONNECTION)
-                        {
-                            Some("keep-alive")
-                        } else {
-                            None
-                        };
-                        if let Some(connection) = connection {
-                            response
-                                .headers_mut()
-                                .insert(header::CONNECTION, HeaderValue::from_static(connection));
-                        }
-                        if self.options.send_date_header {
-                            self.date.insert(response.headers_mut());
-                        }
-
-                        let writer = ResponseWriter {
-                            io: SharedIo(&io),
-                            write_buf: &mut self.write_buf,
-                            options: &self.options,
-                            version,
-                            framing,
-                            write_trailers,
-                            has_zerocopy: Z::IS_ENABLED,
-                        };
-                        let mut write = pin!(writer.write(response));
-                        let written = poll_fn(|cx| {
-                            // The response may need the rest of the request.
-                            let _watching = body.as_mut().poll(cx);
-                            let written = write.as_mut().poll(cx);
-                            if written.is_pending()
-                                && let Some(ClientEnd::Reset(error)) = client_end.take()
-                            {
-                                return Poll::Ready(Err(error));
-                            }
-                            written
-                        })
-                        .await;
-                        match written {
-                            Ok(written) => {
-                                // Another task may still read the body. A file goes first, since
-                                // the client may wait for the response.
-                                if written.zerocopy.is_none() {
-                                    let passed_on = poll_fn(|cx| {
-                                        let _watching = body.as_mut().poll(cx);
-                                        if is_body_passed_on.get() {
-                                            Poll::Ready(Ok(()))
-                                        } else {
-                                            Poll::Pending
-                                        }
-                                    });
-                                    // After that, the body breaks off for the task.
-                                    let _late = within(self.options.close_timeout, passed_on).await;
-                                }
-                                Some(Ok((written, is_upgrade)))
-                            }
-                            Err(error) => return ConnectionEnd::Broken(error),
-                        }
-                    }
-                }
-            };
-            let body_state = body_state.into_inner();
-            let Some(written) = written else {
-                return match body_state {
-                    BodyState::Failed(error @ RequestError::Rejected(_)) => {
-                        self.refuse(error, error_fn).await
-                    }
-                    BodyState::Failed(RequestError::Io(error)) => ConnectionEnd::Broken(error),
-                    BodyState::Reading | BodyState::Complete | BodyState::Unwanted => {
-                        ConnectionEnd::Orderly
-                    }
-                };
-            };
-            let (written, is_upgrade) = match written {
-                Ok(written) => written,
-                Err(error) => {
+            let answered = match self.answer(request, &request_fn, Z::IS_ENABLED).await {
+                Ok(answered) => answered,
+                Err(Unanswered::Ended(end)) => return end,
+                Err(Unanswered::Refused(error)) => return self.refuse(error, error_fn).await,
+                Err(Unanswered::WithoutLength(error)) => {
                     let mut response = Response::new(Empty::<Bytes>::new());
                     *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
                     self.reject(async { Ok::<_, Infallible>(response) }).await;
@@ -865,26 +522,230 @@ where
                     )));
                 }
             };
-            if let Some(body) = written.zerocopy
+            if let Some(body) = answered.written.zerocopy
                 && let Err(error) =
                     send_file(zerocopy, body, &mut self.io, self.options.write_timeout).await
             {
                 return ConnectionEnd::Broken(error);
             }
-            self.cached_headers = Some(written.headers);
+            self.cached_headers = Some(answered.written.headers);
 
-            match body_state {
-                BodyState::Complete if is_upgrade => return ConnectionEnd::Upgraded(upgrade_tx),
-                BodyState::Complete => {}
-                BodyState::Reading | BodyState::Unwanted => return ConnectionEnd::Early(Ok(())),
-                BodyState::Failed(error) => {
+            match (answered.body_state, answered.upgrade_tx) {
+                (BodyState::Complete, Some(upgrade_tx)) => {
+                    return ConnectionEnd::Upgraded(upgrade_tx);
+                }
+                (BodyState::Complete, None) => {}
+                (BodyState::Reading | BodyState::Unwanted, _) => {
+                    return ConnectionEnd::Early(Ok(()));
+                }
+                (BodyState::Failed(error), _) => {
                     return ConnectionEnd::Early(Err(error.to_io_error()));
                 }
             }
             self.connection_idle = self.read_buf.is_empty();
+            if !answered.keep_alive {
+                return ConnectionEnd::Orderly;
+            }
         }
-        ConnectionEnd::Orderly
     }
+
+    /// Reads the next request. If none comes, gives the error to answer, or `None` when the
+    /// connection just ends.
+    #[inline]
+    async fn request_in_time(&mut self) -> Result<ReadRequest, Option<RequestError>> {
+        let next_request = match self.options.header_read_timeout {
+            Some(timeout) => zincio::time::timeout(timeout, self.next_request()).await,
+            None => Ok(self.next_request().await),
+        };
+        match next_request {
+            Ok(Some(Ok(Some(request)))) => Ok(request),
+            // The client has closed the connection, or this is a graceful shutdown.
+            Ok(Some(Ok(None)) | None) => Err(None),
+            Ok(Some(Err(RequestError::Io(e))))
+                if self.connection_idle
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+            {
+                // HTTP/1.x abruptly closed when idle
+                Err(None)
+            }
+            Ok(Some(Err(error))) => Err(Some(error)),
+            // Without a request, there is nothing to respond to (RFC 9112 section 9.2).
+            Err(_) if self.read_buf.is_empty() => Err(None),
+            Err(_) => Err(Some(RequestError::Rejected(RequestRejection::Timeout))),
+        }
+    }
+
+    /// Runs the handler for a request and writes its response, except for a body that the stream
+    /// sends from a file.
+    #[inline]
+    async fn answer<F, Fut, ResB, ResBE, ResE>(
+        &mut self,
+        request: ReadRequest,
+        request_fn: &F,
+        has_zerocopy: bool,
+    ) -> Result<Answered<ResB>, Unanswered>
+    where
+        F: Fn(Request<Incoming>) -> Fut + 'static,
+        Fut: std::future::Future<Output = Result<Response<ResB>, ResE>> + 'static,
+        ResB: Body<Data = bytes::Bytes, Error = ResBE> + Unpin + 'static,
+        ResE: std::error::Error + 'static,
+        ResBE: std::error::Error + 'static,
+    {
+        let ReadRequest {
+            mut request,
+            body_tx,
+            body_length,
+            send_continue_body,
+        } = request;
+        let mut keep_alive = wants_keep_alive(&request);
+        let version = request.version();
+        let is_head = request.method() == http::Method::HEAD;
+        let is_100_continue = send_continue_body.is_some();
+        let write_trailers = accepts_trailers(request.headers());
+        let write_timeout = self.options.write_timeout;
+
+        let io = RefCell::new(&mut self.io);
+        let progress = Progress::new();
+        let early_hints = self.options.enable_early_hints.then(|| {
+            let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
+            request.extensions_mut().insert(early_hints);
+            let is_known = version != Version::HTTP_10;
+            send_early_hints(
+                early_hints_rx,
+                SharedIo(&io),
+                write_timeout,
+                is_known,
+                &progress,
+            )
+        });
+        let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
+        let upgrade = Upgrade::new(upgrade_rx);
+        let upgraded = upgrade.upgraded.clone();
+        request.extensions_mut().insert(upgrade);
+
+        let reader = BodyReader {
+            io: SharedIo(&io),
+            read_buf: &mut self.read_buf,
+            options: &self.options,
+            body_tx,
+            send_continue_body,
+            continue_sent: &progress.continue_sent,
+            interim: &progress.interim,
+            is_optional: &progress.is_body_optional,
+            discard_budget: MAX_DISCARDED_BODY,
+            extension_budget: MAX_CHUNK_EXTENSIONS,
+        };
+        let mut body = pin!(receive_body(reader, body_length, &progress).fuse());
+        let handler = pin!(request_fn(request));
+        let mut early_hints = pin!(early_hints.map(FutureExt::fuse));
+        let mut response = run_handler(handler, body.as_mut(), early_hints.as_mut(), &progress)
+            .await
+            .into_response(&progress)?;
+
+        let is_upgrade = upgraded.load(std::sync::atomic::Ordering::Relaxed);
+        finish_body(body.as_mut(), is_upgrade, &progress).await;
+        // If the body is not complete by now, nobody knows whether it ever will be.
+        keep_alive &= progress.is_body_complete();
+        finish_interim_responses(
+            body.as_mut(),
+            early_hints.as_mut(),
+            SharedIo(&io),
+            write_timeout,
+            is_100_continue,
+            response.status(),
+            &progress,
+        )
+        .await
+        .map_err(Unanswered::broken)?;
+
+        let is_shutting_down = is_cancelled(self.cancel_token.as_ref())
+            || is_cancelled(self.last_response_token.as_ref());
+        let framing = set_framing(&mut response, version, is_head, is_upgrade)
+            .map_err(Unanswered::WithoutLength)?;
+        self.is_ended_by_close = framing == Framing::UntilClose;
+        keep_alive &= !is_shutting_down
+            && !self.is_ended_by_close
+            && !has_connection_option(response.headers(), "close");
+        set_connection(&mut response, version, is_upgrade, keep_alive);
+        if self.options.send_date_header {
+            self.date.insert(response.headers_mut());
+        }
+
+        let writer = ResponseWriter {
+            io: SharedIo(&io),
+            write_buf: &mut self.write_buf,
+            options: &self.options,
+            version,
+            framing,
+            write_trailers,
+            has_zerocopy,
+        };
+        let written = write_response(
+            writer,
+            response,
+            body.as_mut(),
+            self.options.close_timeout,
+            &progress,
+        )
+        .await
+        .map_err(Unanswered::broken)?;
+        Ok(Answered {
+            written,
+            upgrade_tx: is_upgrade.then_some(upgrade_tx),
+            body_state: progress.body_state.replace(BodyState::Reading),
+            keep_alive,
+        })
+    }
+}
+
+/// Whether the client wants to reuse the connection (RFC 9112 section 9.3).
+fn wants_keep_alive<B>(request: &Request<B>) -> bool {
+    let headers = request.headers();
+    !has_connection_option(headers, "close")
+        && (request.version() == Version::HTTP_11 || has_connection_option(headers, "keep-alive"))
+}
+
+fn is_cancelled(token: Option<&CancellationToken>) -> bool {
+    token.is_some_and(CancellationToken::is_cancelled)
+}
+
+/// Whether the client takes trailers (RFC 9110 section 6.5.1).
+fn accepts_trailers(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::TE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case("trailers"))
+        })
+}
+
+/// Tells the client what becomes of the connection. It must not reuse one that ends after this
+/// response.
+fn set_connection<B>(
+    response: &mut Response<B>,
+    version: Version,
+    is_upgrade: bool,
+    keep_alive: bool,
+) {
+    let connection = if is_upgrade {
+        "upgrade"
+    } else if !keep_alive {
+        "close"
+    } else if version == Version::HTTP_10 || response.headers().contains_key(header::CONNECTION) {
+        "keep-alive"
+    } else {
+        return;
+    };
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static(connection));
 }
 
 #[expect(
