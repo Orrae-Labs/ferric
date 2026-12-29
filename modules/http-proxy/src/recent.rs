@@ -39,7 +39,7 @@ impl<K, V> Default for RecentCache<K, V> {
     }
 }
 
-impl<K: Eq + Hash + Clone, V> RecentCache<K, V> {
+impl<K: Eq + Hash, V> RecentCache<K, V> {
     pub(crate) fn get(&self, key: &K) -> Option<Arc<V>> {
         let recent = self.entries.get(key)?;
         recent.last_use.store(self.next_use(), Ordering::Relaxed);
@@ -51,13 +51,15 @@ impl<K: Eq + Hash + Clone, V> RecentCache<K, V> {
     pub(crate) fn remember(&mut self, key: K, value: Arc<V>) {
         if self.entries.len() >= MAX_RECENT
             && !self.entries.contains_key(&key)
-            && let Some(unused) = self
+            && let Some(oldest_use) = self
                 .entries
-                .iter()
-                .min_by_key(|(_, recent)| recent.last_use.load(Ordering::Relaxed))
-                .map(|(key, _)| key.clone())
+                .values_mut()
+                .map(|recent| *recent.last_use.get_mut())
+                .min()
         {
-            self.entries.remove(&unused);
+            // No two entries have the same last use.
+            self.entries
+                .retain(|_, recent| *recent.last_use.get_mut() != oldest_use);
         }
         let last_use = AtomicU64::new(self.next_use());
         self.entries.insert(key, Recent { value, last_use });
@@ -70,5 +72,35 @@ impl<K: Eq + Hash + Clone, V> RecentCache<K, V> {
 
     fn next_use(&self) -> u64 {
         self.uses.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a full cache forgets one value for another, the least
+    // recently used one, and none for a key that it has.
+    #[test]
+    fn only_the_least_recently_used_value_makes_room() {
+        let mut cache = RecentCache::default();
+        for key in 0..MAX_RECENT {
+            cache.remember(key, Arc::new(key));
+        }
+        assert_eq!(cache.get(&0).as_deref(), Some(&0));
+
+        cache.remember(2, Arc::new(20));
+        assert_eq!(cache.len(), MAX_RECENT);
+        assert_eq!(cache.get(&1).as_deref(), Some(&1));
+
+        for key in [MAX_RECENT, MAX_RECENT + 1] {
+            cache.remember(key, Arc::new(key));
+            assert_eq!(cache.len(), MAX_RECENT);
+        }
+        let forgotten: Vec<_> = (0..MAX_RECENT + 2)
+            .filter(|key| cache.get(key).is_none())
+            .collect();
+        assert_eq!(forgotten, [3, 4]);
+        assert_eq!(cache.get(&2).as_deref(), Some(&20));
     }
 }

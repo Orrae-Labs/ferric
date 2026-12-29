@@ -130,7 +130,7 @@ impl<K, V> Default for FileCache<K, V> {
     }
 }
 
-impl<K: Eq + Hash + Clone, V> FileCache<K, V> {
+impl<K: Eq + Hash, V> FileCache<K, V> {
     fn get(&self, key: &K) -> Option<Arc<V>> {
         self.fixed
             .get(key)

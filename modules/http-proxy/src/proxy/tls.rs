@@ -15,7 +15,7 @@ use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, Upst
 ///
 /// The files count by their content, so the paths that a request can spell in
 /// many ways do not add clients.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 struct TlsClientKey {
     protocol: UpstreamProtocol,
     verification: ServerVerification,
