@@ -23,14 +23,22 @@ pub trait Runtime {
     ///
     /// # Errors
     ///
-    /// Returns an error when the program cannot be started.
+    /// Returns an error when the program cannot be started with pipes for all three streams.
     fn start_child(
         &self,
         cmd: &OsStr,
         args: &[&OsStr],
         env: CgiEnvironment,
         cwd: Option<PathBuf>,
-    ) -> Result<Self::Child, std::io::Error>;
+    ) -> Result<StartedProgram<Self::Child>, std::io::Error>;
+}
+
+/// A program that runs, and the server's ends of its pipes.
+pub struct StartedProgram<C: Child> {
+    pub child: C,
+    pub stdin: C::Stdin,
+    pub stdout: C::Stdout,
+    pub stderr: C::Stderr,
 }
 
 /// Runtime trait for CGI child process.
@@ -38,15 +46,6 @@ pub trait Child {
     type Stdin: Stdin;
     type Stdout: AsyncRead + Unpin + 'static;
     type Stderr: AsyncRead + Unpin + 'static;
-
-    /// Obtains the standard input stream.
-    fn stdin(&mut self) -> Option<Self::Stdin>;
-
-    /// Obtains the standard output stream.
-    fn stdout(&mut self) -> Option<Self::Stdout>;
-
-    /// Obtains the standard error stream.
-    fn stderr(&mut self) -> Option<Self::Stderr>;
 
     /// Returns the exit status if the process has exited.
     ///
@@ -95,18 +94,13 @@ where
     R: Runtime,
 {
     let (cgi_environment, cgi_data) = env.build(request);
-    let mut child = runtime.start_child(cmd, args, cgi_environment, cwd)?;
-
-    let stdin = child
-        .stdin()
-        .ok_or_else(|| std::io::Error::other("Failed to take stdin"))?;
-    let stdout = child
-        .stdout()
-        .ok_or_else(|| std::io::Error::other("Failed to take stdout"))?;
-    if let Some(stderr) = child.stderr() {
-        read_stderr(stderr);
-    }
-
+    let StartedProgram {
+        mut child,
+        stdin,
+        stdout,
+        stderr,
+    } = runtime.start_child(cmd, args, cgi_environment, cwd)?;
+    read_stderr(stderr);
     runtime.spawn(upload(cgi_data, stdin));
 
     let response = convert_to_http_response(stdout).await;

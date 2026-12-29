@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use cegla_cgi::client::StartedProgram;
 use tokio::io::AsyncWrite;
 use tokio::sync::oneshot;
 use zincio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -177,7 +178,7 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
         args: &[&OsStr],
         env: cegla_cgi::CgiEnvironment,
         cwd: Option<PathBuf>,
-    ) -> Result<Self::Child, std::io::Error> {
+    ) -> Result<StartedProgram<Self::Child>, std::io::Error> {
         let inherited = INHERITED_VARIABLES
             .iter()
             .filter_map(|name| Some((name, std::env::var_os(name)?)));
@@ -212,8 +213,34 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
                 }
             });
         }
-        Ok(CgiChild { program })
+        // An error drops the guard of the request, which stops the program.
+        let (stdin, stdout, stderr) = take_pipes(&mut program.process.borrow_mut())?;
+        Ok(StartedProgram {
+            stdin: CgiStdin {
+                pipe: AsyncWrap::new(stdin),
+                #[cfg(unix)]
+                _upload: Upload::new(program.group),
+                program: Rc::clone(&program),
+            },
+            stdout: AsyncWrap::new(stdout),
+            stderr: AsyncWrap::new(stderr),
+            child: CgiChild { program },
+        })
     }
+}
+
+/// # Errors
+///
+/// Returns an error when a stream of the process is not a pipe.
+fn take_pipes(
+    process: &mut zincio::process::Child,
+) -> std::io::Result<(ChildStdin, ChildStdout, ChildStderr)> {
+    let missing = |stream| std::io::Error::other(format!("Failed to take {stream}"));
+    Ok((
+        process.stdin.take().ok_or_else(|| missing("stdin"))?,
+        process.stdout.take().ok_or_else(|| missing("stdout"))?,
+        process.stderr.take().ok_or_else(|| missing("stderr"))?,
+    ))
 }
 
 /// The processes of a CGI program, which can be stopped from more than one place. On Windows,
@@ -368,34 +395,6 @@ impl cegla_cgi::client::Child for CgiChild {
     type Stdin = CgiStdin;
     type Stdout = AsyncWrap<ChildStdout>;
     type Stderr = AsyncWrap<ChildStderr>;
-
-    fn stdin(&mut self) -> Option<Self::Stdin> {
-        let stdin = self.program.process.borrow_mut().stdin.take()?;
-        Some(CgiStdin {
-            pipe: AsyncWrap::new(stdin),
-            #[cfg(unix)]
-            _upload: Upload::new(self.program.group),
-            program: Rc::clone(&self.program),
-        })
-    }
-
-    fn stdout(&mut self) -> Option<Self::Stdout> {
-        self.program
-            .process
-            .borrow_mut()
-            .stdout
-            .take()
-            .map(AsyncWrap::new)
-    }
-
-    fn stderr(&mut self) -> Option<Self::Stderr> {
-        self.program
-            .process
-            .borrow_mut()
-            .stderr
-            .take()
-            .map(AsyncWrap::new)
-    }
 
     fn try_status(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.program.status()
