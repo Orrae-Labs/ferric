@@ -57,7 +57,7 @@ pub(crate) use self::types::{
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use self::validators::{HeadMatch, Validators};
+pub(crate) use self::validators::{HeadMatch, NotModifiedMatch, Validators};
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
 /// arbitrary `Vary` combinations cannot grow it without limit.

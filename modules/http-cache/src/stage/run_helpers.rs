@@ -25,7 +25,8 @@ use crate::policy::{
 };
 use crate::store::{
     CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
-    PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
+    NotModifiedMatch, PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule,
+    merge_revalidation_headers,
 };
 
 use super::helpers::{propagation_secret_verified, purge_allowed, resolve_zone_id};
@@ -965,10 +966,10 @@ fn serve_revalidated(
 /// Updates the entry with the fields of the 304 that revalidated it, and
 /// returns the header fields to answer with.
 ///
-/// A 304 about another response must not update the entry (RFC 9111 section
-/// 4.3.4). The upstream has then replaced the page, so the entry is removed and
-/// the next request fetches it again. This request can't be sent a second time,
-/// so it gets the entry as it was.
+/// A 304 that does not select the entry must not update it (RFC 9111 section
+/// 4.3.4), so this request gets the entry as it was: it can't be sent a second
+/// time. When the 304 is about another version, the entry is also removed, and the
+/// next request fetches the new one.
 fn refreshed_headers(
     state: &RequestState,
     cached_entry: &LookupEntry,
@@ -979,9 +980,13 @@ fn refreshed_headers(
         etag: cached_entry.etag.as_ref(),
         last_modified: cached_entry.last_modified.as_ref(),
     };
-    if !validators.selected_by(not_modified) {
-        state.store.remove_with_validators(cache_key, validators);
-        return Arc::clone(&cached_entry.headers);
+    match validators.compare_not_modified(not_modified) {
+        NotModifiedMatch::Selected => {}
+        NotModifiedMatch::NotSelected => return Arc::clone(&cached_entry.headers),
+        NotModifiedMatch::Replaced => {
+            state.store.remove_with_validators(cache_key, validators);
+            return Arc::clone(&cached_entry.headers);
+        }
     }
 
     let updated = UpdateTerms::read(state, not_modified);

@@ -2483,6 +2483,56 @@ fn a_304_about_another_version_does_not_update_the_entry() {
     }
 }
 
+// Requirement: RFC 9111 section 4.3.4: a strong tag in a 304 updates only
+// responses with that strong tag. Section 4.3.3: a 304 confirms the stored
+// response, and `If-None-Match` finds it by the weak comparison (RFC 9110 section
+// 13.1.2), so the entry still answers. nginx sends `W/"v1"` with a compressed
+// 200, and `"v1"` with the 304.
+#[test]
+fn a_304_with_the_tag_in_another_strength_keeps_the_entry_unchanged() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [
+            ("cache-control", "public, max-age=300"),
+            ("etag", "W/\"v1\""),
+            ("age", "9"),
+        ];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        for (method, status) in [
+            (http::Method::GET, http::StatusCode::NOT_MODIFIED),
+            (http::Method::HEAD, http::StatusCode::OK),
+        ] {
+            let is_get = method == http::Method::GET;
+            let update = [
+                ("etag", "\"v1\""),
+                ("content-length", "9000"),
+                ("x-updated", "yes"),
+            ];
+            let reload = [("cache-control", "no-cache")];
+            let mut ctx = method_context(method, "/page", &reload);
+            let answer = upstream_response(status, &update, "");
+            let (asked_upstream, response) = exchange_response(&stage, &mut ctx, answer).await;
+            assert!(asked_upstream);
+            if is_get {
+                assert_eq!(response.body(), "page");
+                assert_eq!(response.headers()["etag"], "W/\"v1\"");
+                assert!(!response.headers().contains_key("x-updated"));
+            }
+
+            let next = upstream_response(http::StatusCode::OK, &[], "next");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, hit) = exchange_response(&stage, &mut ctx, next).await;
+            assert!(!asked_upstream);
+            assert_eq!(hit.body(), "page");
+            assert!(!hit.headers().contains_key("x-updated"));
+            // The 304 gave the entry no new lifetime.
+            assert_eq!(hit.headers()["age"], "9");
+        }
+    });
+}
+
 fn set_host(ctx: &mut HttpContext, host: &'static str) {
     ctx.req
         .as_mut()
