@@ -773,9 +773,8 @@ impl Decoder {
         self.known_received = self.known_received.max(ric);
     }
 
-    /// Queues a Section Acknowledgment for `stream_id`, unless the maximum
-    /// dynamic table capacity is zero (the encoder has no dynamic table
-    /// references to free).
+    /// Queues a Section Acknowledgment for `stream_id`. Only for a section whose
+    /// Required Insert Count is not zero (RFC 9204 Section 4.4.1).
     #[inline]
     fn emit_section_ack(&mut self, stream_id: u64) {
         integer::encode(&mut self.decoder_stream, stream_id, 7, SECTION_ACK);

@@ -24,9 +24,8 @@ pub enum QpackError {
     /// was malformed or violated table constraints.
     EncoderStream,
     /// `QPACK_DECODER_STREAM_ERROR` (0x0202): a decoder stream instruction
-    /// was malformed. Kept so [`QpackError::code`] mirrors the full error
-    /// family; this implementation only *emits* decoder stream instructions,
-    /// it never parses them, so the variant is never constructed.
+    /// was malformed, or does not fit what the encoder sent (RFC 9204 Sections
+    /// 4.4.1 and 4.4.3).
     DecoderStream,
 }
 

@@ -584,6 +584,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 streams without a request are reset**: when a client ended or reset a stream before its request was complete, Ferric ended its side as if it had sent a whole but empty response. It now resets it with `H3_REQUEST_INCOMPLETE`, so the client can tell that there is no response.
 - **A reset control stream closes an HTTP/3 connection with the right code**: when a client reset its control stream or one of its compression streams, Ferric closed the connection with `H3_GENERAL_PROTOCOL_ERROR`. When a client refused such a stream of Ferric, Ferric often did not notice. Both now close the connection with `H3_CLOSED_CRITICAL_STREAM` (RFC 9114 section 6.2.1).
 - **Compressed HTTP/3 response headers respect the limit of the client**: a client says how many responses may wait for entries of the compression table. When a response had two sets of headers, such as `103 Early Hints` or trailers, Ferric could go over that number, and the client could close the connection. Ferric also counted responses that no longer had to wait, and then compressed less than it could.
+- **HTTP/3 clients cannot acknowledge headers that they did not get**: with a compression table, a client confirms the response headers that it has read. Ferric ignored a confirmation too many, although the table is out of step then. It now closes the connection with `QPACK_DECODER_STREAM_ERROR` (RFC 9204 section 4.4.1).
 
 #### HTTP basic authentication
 

@@ -651,18 +651,16 @@ impl Encoder {
     /// Cancellations (4.4.2) free every reference of a cancelled stream,
     /// and Insert Count Increments (4.4.3) raise the Known Received Count.
     ///
-    /// Only an Insert Count Increment (4.4.3) is a connection error: a zero
-    /// increment, or one that advances past the number of inserts sent
-    /// (RFC 9204 Section 2.1.4). A Section Acknowledgment or Stream
-    /// Cancellation that matches no outstanding field section is benign:
-    /// RFC 9204 Section 4.4 defines no error for it and a peer may send one
-    /// for a section already acknowledged or cancelled, so it is ignored
-    /// rather than closing the connection.
+    /// A Stream Cancellation for a stream without outstanding field sections
+    /// has no effect: the decoder sends one for every stream that it stops
+    /// reading, as it does not know whether the encoder waits for it (RFC 9204
+    /// Section 2.2.2.2).
     ///
     /// # Errors
     ///
-    /// Fails with [`QpackError::DecoderStream`] for a malformed instruction and
-    /// for an invalid increment.
+    /// Fails with [`QpackError::DecoderStream`] for a malformed instruction, for
+    /// a Section Acknowledgment without an outstanding field section, and for
+    /// an increment of zero or past the number of inserts sent.
     #[inline]
     pub fn feed_decoder_stream(&mut self, buf: &[u8]) -> Result<(), QpackError> {
         self.decoder_stream_pending.extend_from_slice(buf);
@@ -685,7 +683,7 @@ impl Encoder {
                 .map_err(|_| QpackError::DecoderStream)?;
             consumed += len;
             if header & 0x80 != 0 {
-                self.acknowledge_section(value);
+                self.acknowledge_section(value)?;
             } else if header & 0x40 != 0 {
                 self.cancel_stream(value);
             } else {
@@ -704,23 +702,21 @@ impl Encoder {
     }
 
     /// Section Acknowledgment (4.4.1): frees the oldest outstanding field
-    /// section of the stream. A stray acknowledgment (already freed, or never
-    /// outstanding) is ignored.
+    /// section of the stream, which must have one.
     #[inline]
-    fn acknowledge_section(&mut self, stream_id: u64) {
-        let Some((_, min_ref, ric)) = self
+    fn acknowledge_section(&mut self, stream_id: u64) -> Result<(), QpackError> {
+        let (_, min_ref, ric) = self
             .pending_refs
             .iter()
             .position(|(id, _, _)| *id == stream_id)
             .and_then(|position| self.pending_refs.remove(position))
-        else {
-            return;
-        };
+            .ok_or(QpackError::DecoderStream)?;
         // The decoder has all entries of the section (RFC 9204 Section 2.1.4).
         self.raise_known_received(ric);
         if min_ref == self.cached_min_pending {
             self.recompute_min_pending();
         }
+        Ok(())
     }
 
     /// Stream Cancellation (4.4.2): drops every outstanding reference of the

@@ -45,25 +45,36 @@ fn decoder_stream_section_ack_classifies_high_stream_id() {
     assert!(enc.feed_decoder_stream(&[0x01]).is_err());
 }
 
+// Requirement: a Section Acknowledgment for a stream whose sections with dynamic
+// references are all acknowledged is an error (RFC 9204 Section 4.4.1). This
+// test expected the opposite before, as if the RFC defined no error for it.
 #[test]
-fn stray_decoder_stream_instructions_are_benign() {
-    // A conformant peer may send a Section Acknowledgment or Stream
-    // Cancellation for a field section the encoder has already freed
-    // (or never outstanding). RFC 9204 Section 4.4 defines no error for
-    // these; treating them as QPACK_DECODER_STREAM_ERROR closed the
-    // connection and dropped in-flight requests (the bug this guards).
-    let mut enc = Encoder::new(256, false);
+fn a_section_acknowledgment_needs_an_outstanding_section() {
+    let stray = Err(QpackError::DecoderStream);
+    let referring = [hdr("a", "b")];
+    // No section, or one without dynamic references.
+    let mut encoder = Encoder::new(256, false);
+    assert_eq!(encoder.feed_decoder_stream(&[0x84]), stray);
+    let mut encoder = Encoder::new(256, false);
+    encoder.encode_section(4, &[hdr(":method", "GET")]);
+    assert_eq!(encoder.feed_decoder_stream(&[0x84]), stray);
+    // One for each of two sections, and not for those of another stream.
+    let mut encoder = Encoder::new(256, false);
+    encoder.encode_section(4, &referring);
+    encoder.encode_section(4, &referring);
+    encoder.encode_section(8, &referring);
+    assert_eq!(encoder.feed_decoder_stream(&[0x84, 0x84]), Ok(()));
+    assert_eq!(encoder.feed_decoder_stream(&[0x84]), stray);
+}
 
-    // Section Acknowledgment for a stream with no pending reference.
-    assert!(enc.feed_decoder_stream(&[0xC0]).is_ok());
-    // Stream Cancellation for a stream with no pending reference.
-    assert!(enc.feed_decoder_stream(&[0x44]).is_ok());
-
-    // A duplicate Section Acknowledgment after the only pending
-    // reference was already freed is likewise benign.
-    enc.encode_section(4, &[hdr("a", "b")]);
-    assert!(enc.feed_decoder_stream(&[0x44]).is_ok());
-    assert!(enc.feed_decoder_stream(&[0x44]).is_ok());
+// Requirement: a decoder sends a Stream Cancellation for each stream that it
+// stops reading, whatever the encoder waits for (RFC 9204 Section 2.2.2.2).
+#[test]
+fn a_stream_cancellation_needs_no_outstanding_section() {
+    let mut encoder = Encoder::new(256, false);
+    assert_eq!(encoder.feed_decoder_stream(&[0x44]), Ok(()));
+    encoder.encode_section(4, &[hdr("a", "b")]);
+    assert_eq!(encoder.feed_decoder_stream(&[0x84, 0x44, 0x44]), Ok(()));
 }
 
 #[test]
@@ -472,6 +483,7 @@ fn decoder_stream_batch_larger_than_one_instruction_is_accepted() {
     let mut enc = Encoder::new(256, false);
     let mut batch = Vec::new();
     for stream_id in (0..=316u64).step_by(4) {
+        enc.encode_section(stream_id, &[hdr("a", "b")]);
         integer::encode(&mut batch, stream_id, 7, 0x80);
     }
     assert!(batch.len() > 64, "batch is {} bytes", batch.len());
