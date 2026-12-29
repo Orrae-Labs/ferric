@@ -107,16 +107,35 @@ impl Application {
     }
 
     fn send_for(&mut self, request_id: [u8; 2], kind: u8, content: &[u8]) {
-        let [high, low] = u16::try_from(content.len()).unwrap().to_be_bytes();
-        let [id_1, id_0] = request_id;
-        let record = [&[1, kind, id_1, id_0, high, low, 0, 0], content].concat();
+        let record = record(request_id, kind, content);
         self.socket.write_all(&record).unwrap();
     }
 
     fn end_request(&mut self) {
-        self.send(STDOUT, &[]);
-        self.send(END_REQUEST, &[0; 8]);
+        self.socket.write_all(&self.end_of_request()).unwrap();
     }
+
+    /// Sends the whole response in one write, which works even if the server closes the connection
+    /// when it has seen the start.
+    fn respond(&mut self, output: &[u8]) {
+        let mut records = record(self.request_id, STDOUT, output);
+        records.extend(self.end_of_request());
+        self.socket.write_all(&records).unwrap();
+    }
+
+    /// The records after the output. They are sent in one write, because a server that has only
+    /// got the first can take the connection for busy.
+    fn end_of_request(&self) -> Vec<u8> {
+        let mut records = record(self.request_id, STDOUT, &[]);
+        records.extend(record(self.request_id, END_REQUEST, &[0; 8]));
+        records
+    }
+}
+
+fn record(request_id: [u8; 2], kind: u8, content: &[u8]) -> Vec<u8> {
+    let [high, low] = u16::try_from(content.len()).unwrap().to_be_bytes();
+    let [id_1, id_0] = request_id;
+    [&[1, kind, id_1, id_0, high, low, 0, 0], content].concat()
 }
 
 fn block(
@@ -165,11 +184,22 @@ impl Server {
         ctx.configuration.add_layer(Arc::clone(&self.configuration));
         self.stage.run(&mut ctx).await?;
         assert!(!ctx.waits_for_backend);
-        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
-            panic!("the application did not answer");
-        };
-        Ok(response)
+        Ok(application_response(&mut ctx))
     }
+}
+
+fn application_response(ctx: &mut HttpContext) -> http::Response<ProxyBody> {
+    let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+        panic!("the application did not answer");
+    };
+    response
+}
+
+/// Reads the response to its end. Before that, the application can still be sending, and fails if
+/// the server closes the connection.
+async fn finish_response(ctx: &mut HttpContext) {
+    let body = application_response(ctx).into_body();
+    body.collect().await.unwrap();
 }
 
 // Requirement: the timeout of a request can tell that Ferric waits for the application.
@@ -353,6 +383,16 @@ struct Log {
     messages: parking_lot::Mutex<Vec<String>>,
 }
 
+impl Log {
+    fn count(&self, text: &str) -> usize {
+        let messages = self.messages.lock();
+        messages
+            .iter()
+            .map(|message| message.matches(text).count())
+            .sum()
+    }
+}
+
 impl EventSink for Log {
     fn emit(&self, event: Event) {
         if let Event::Log(log) = event {
@@ -388,20 +428,21 @@ fn error_output_does_not_wait_for_an_answer() {
         ctx.req = Some(upload(Vec::new()));
         ctx.configuration
             .add_layer(Arc::clone(&server.configuration));
+        let output_log = Arc::clone(&log);
         let is_answered = run(async move {
             let result = server.stage.run(&mut ctx).await;
             // The log gets the output in the background.
-            zincio::time::sleep(Duration::from_millis(200)).await;
+            while output_log.count("warning") < RECORDS {
+                zincio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if result.is_ok() {
+                finish_response(&mut ctx).await;
+            }
             result.is_ok()
         });
         application.join().unwrap();
         assert_eq!(is_answered, output.is_some());
-        let messages = std::mem::take(&mut *log.messages.lock());
-        let warnings: usize = messages
-            .iter()
-            .map(|message| message.matches("warning").count())
-            .sum();
-        assert_eq!(warnings, RECORDS, "{output:?}");
+        assert_eq!(log.count("warning"), RECORDS, "{output:?}");
     }
 }
 
@@ -727,8 +768,8 @@ fn an_abandoned_request_closes_its_connection() {
     }
 }
 
-// Requirement: RFC 3875 section 4.1.2. The application always gets the length of a body. A body
-// that is too long to find that out, or that breaks off, never reaches it.
+// Requirement: RFC 3875 section 4.1.2. The application gets the length of a body, and no length if
+// there is no body. A body that is too long to find that out, or that breaks off, never reaches it.
 #[test]
 fn a_body_without_a_length_is_measured() {
     let too_long = || vec![Ok(&b"12345"[..]), Ok(&b"6789"[..])];
@@ -781,13 +822,20 @@ fn a_body_without_a_length_is_measured() {
             let body = application.read_body();
             application.send(STDOUT, b"Status: 200\n\n");
             application.end_request();
-            (String::from_utf8_lossy(&params).into_owned(), body)
+            (decode_variables(&params), body)
         });
-        run(async move { server.stage.run(&mut ctx).await.map(|_outcome| ()) }).unwrap();
-        let (params, body) = application.join().unwrap();
+        run(async move {
+            server.stage.run(&mut ctx).await.unwrap();
+            finish_response(&mut ctx).await;
+        });
+        let (variables, body) = application.join().unwrap();
         assert_eq!(body, content.as_bytes());
-        assert_eq!(params.contains("CONTENT_LENGTH8"), !content.is_empty());
-        assert!(!params.contains("TRANSFER_ENCODING"), "{params}");
+        let length = variables.get("CONTENT_LENGTH").map(String::as_str);
+        assert_eq!(length, (!content.is_empty()).then_some("8"));
+        let has_encoding = variables
+            .keys()
+            .any(|name| name.contains("TRANSFER_ENCODING"));
+        assert!(!has_encoding, "{variables:?}");
     }
 }
 
@@ -800,6 +848,20 @@ fn take_length(params: &mut &[u8]) -> usize {
     };
     *params = rest;
     usize::try_from(length).unwrap()
+}
+
+fn decode_variables(mut params: &[u8]) -> HashMap<String, String> {
+    let mut variables = HashMap::new();
+    while !params.is_empty() {
+        let lengths = [take_length(&mut params), take_length(&mut params)];
+        let [name, value] = lengths.map(|length| {
+            let (text, rest) = params.split_at(length);
+            params = rest;
+            String::from_utf8(text.to_vec()).unwrap()
+        });
+        assert_eq!(variables.insert(name, value), None);
+    }
+    variables
 }
 
 /// How the application gets a request.
@@ -859,33 +921,23 @@ fn variables_sent(
     let client = Arc::new(FcgiClient::new(None));
     run(async move {
         match sent {
-            Sent::Pass(_) => FcgiPassStage::new(client).run(&mut http).await,
+            Sent::Pass(_) => {
+                FcgiPassStage::new(client).run(&mut http).await.unwrap();
+                finish_response(&mut http).await;
+            }
             Sent::Script(path_info) => {
                 let mut ctx = HttpFileContext::default();
                 ctx.http = http;
                 ctx.file_root = "/srv/app".into();
                 ctx.file_path = "/srv/app/index.php".into();
                 ctx.path_info = path_info.map(str::to_owned);
-                FcgiFileStage::new(client).run(&mut ctx).await
+                FcgiFileStage::new(client).run(&mut ctx).await.unwrap();
+                finish_response(&mut ctx.http).await;
             }
         }
-        .map(|_outcome| ())
-    })
-    .unwrap();
+    });
 
-    let params = application.join().unwrap();
-    let mut params = params.as_slice();
-    let mut variables = HashMap::new();
-    while !params.is_empty() {
-        let lengths = [take_length(&mut params), take_length(&mut params)];
-        let [name, value] = lengths.map(|length| {
-            let (text, rest) = params.split_at(length);
-            params = rest;
-            String::from_utf8(text.to_vec()).unwrap()
-        });
-        assert_eq!(variables.insert(name, value), None);
-    }
-    variables
+    decode_variables(&application.join().unwrap())
 }
 
 // Requirement: RFC 3875 section 4.1.18, the application does not get the password that Ferric
@@ -995,8 +1047,7 @@ fn an_invalid_response_is_a_bad_gateway() {
             let mut application = Application::accept(&listener);
             application.read_params().unwrap();
             application.read_body();
-            application.send(STDOUT, output.as_bytes());
-            application.end_request();
+            application.respond(output.as_bytes());
         });
         let status = run(async move {
             let mut ctx = HttpContext::default();
