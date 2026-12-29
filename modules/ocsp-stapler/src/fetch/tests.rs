@@ -371,7 +371,7 @@ async fn sha1_is_the_fallback_for_an_unknown_sha256_cert_id() {
 }
 
 // Requirement: SHA-1 is only for responders that do not know the SHA-256
-// CertID, and never used in FIPS builds. The first error is reported.
+// CertID, and never used in FIPS builds.
 #[tokio::test]
 async fn other_failures_do_not_lead_to_sha1() {
     for status in [
@@ -385,6 +385,26 @@ async fn other_failures_do_not_lead_to_sha1() {
         );
         assert_eq!(hashes(&requests), [CertIdHash::Sha256]);
     }
+}
+
+// Requirement: when both CertID hashes fail, the SHA-256 error is reported.
+#[cfg(not(feature = "fips"))]
+#[tokio::test]
+async fn the_sha256_error_is_reported_when_sha1_also_fails() {
+    let (outcome, requests) = fetch(Box::new(|_, request| {
+        let status = if request.hash() == CertIdHash::Sha1 {
+            OcspResponseStatus::TryLater
+        } else {
+            OcspResponseStatus::Unauthorized
+        };
+        (200, unsuccessful(status))
+    }))
+    .await;
+    assert_eq!(
+        outcome.unwrap_err(),
+        FetchError::ResponderStatus(OcspResponseStatus::Unauthorized).to_string()
+    );
+    assert_eq!(hashes(&requests), [CertIdHash::Sha256, CertIdHash::Sha1]);
 }
 
 /// Fetches a response from a responder that sends `start` after a request, then
