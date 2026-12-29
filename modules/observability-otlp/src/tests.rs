@@ -460,7 +460,7 @@ fn start_span_includes_links_and_drops_all_zero_ones() {
             SpanLink {
                 trace_id: TRACE_ID_HEX.parse().unwrap(),
                 span_id: SPAN_ID_HEX.parse().unwrap(),
-                sampled: Some(true),
+                sampled: Some(false),
                 attributes: vec![(
                     "link.key".into(),
                     TraceAttributeValue::String("link-value".to_string()),
@@ -481,6 +481,7 @@ fn start_span_includes_links_and_drops_all_zero_ones() {
     assert_eq!(span.links.len(), 1);
     assert_eq!(span.links[0].trace_id, hex::decode(TRACE_ID_HEX).unwrap());
     assert_eq!(span.links[0].span_id, hex::decode(SPAN_ID_HEX).unwrap());
+    assert_eq!(span.links[0].flags, 0, "the linked span was not sampled");
     assert_eq!(
         str_value(find_attr(&span.links[0].attributes, "link.key").unwrap()).unwrap(),
         "link-value"
@@ -800,6 +801,122 @@ fn build_log_record_sets_trace_context() {
     assert_eq!(record.flags, 1);
 }
 
+// Requirement: all signals of a request tell the same sampling decision.
+#[test]
+fn records_have_the_flags_of_the_span() {
+    for (sampled, flags) in [(None, 1), (Some(true), 1), (Some(false), 0)] {
+        let context = EventTraceContext {
+            trace_id: TRACE_ID_HEX.parse().unwrap(),
+            span_id: SPAN_ID_HEX.parse().unwrap(),
+            baggage: None,
+            sampled,
+            tracestate: None,
+        };
+        let access: Arc<dyn AccessEvent> = Arc::new(TracedAccess(context.clone()));
+        let access = build_access_log_record(&access, &[], None, now());
+        assert_eq!(access.flags, flags, "access log, {sampled:?}");
+        assert_eq!(access.trace_id, hex::decode(TRACE_ID_HEX).unwrap());
+
+        let event = LogEvent {
+            level: LogLevel::Info,
+            message: "m".to_string(),
+            summary: "s".into(),
+            target: "t",
+            attributes: vec![],
+            trace_context: Some(context),
+        };
+        let log = build_log_record(&event, &[], now());
+        assert_eq!(log.flags, flags, "log, {sampled:?}");
+    }
+}
+
+// Requirement: OTLP `KeyValue`, attribute keys are unique, and a client cannot replace the
+// attributes that Ferric sets.
+#[test]
+fn promoted_baggage_does_not_repeat_an_attribute() {
+    let promotion = |key: &str, attribute: &str| BaggageKeyPromotion {
+        baggage_key: key.to_string(),
+        attribute_name: Some(attribute.to_string()),
+        signals: SignalSet::ALL,
+        max_distinct: None,
+    };
+    let promotions = [
+        promotion("status", "http.response.status_code"),
+        promotion("tenant", "tenant.id"),
+        promotion("org", "tenant.id"),
+        promotion("target", "log.target"),
+        promotion("path", "url.path"),
+    ];
+    let context = EventTraceContext {
+        trace_id: TRACE_ID_HEX.parse().unwrap(),
+        span_id: SPAN_ID_HEX.parse().unwrap(),
+        baggage: Some("status=x,tenant=acme,org=other,target=x,path=x".to_string()),
+        sampled: Some(true),
+        tracestate: None,
+    };
+    let check = |attributes: &[KeyValue], own: &str| {
+        let count = |key| attributes.iter().filter(|kv| kv.key == key).count();
+        for key in ["tenant.id", own] {
+            assert_eq!(count(key), 1, "{key}");
+        }
+        let tenant = str_value(find_attr(attributes, "tenant.id").unwrap());
+        assert_eq!(tenant, Some("acme"));
+        assert_ne!(str_value(find_attr(attributes, own).unwrap()), Some("x"));
+    };
+
+    let access: Arc<dyn AccessEvent> = Arc::new(TracedAccess(context.clone()));
+    let access = build_access_log_record(&access, &promotions, None, now());
+    check(&access.attributes, "url.path");
+
+    let event = LogEvent {
+        level: LogLevel::Info,
+        message: "m".to_string(),
+        summary: "s".into(),
+        target: "t",
+        attributes: vec![],
+        trace_context: Some(context.clone()),
+    };
+    let log = build_log_record(&event, &promotions, now());
+    check(&log.attributes, "log.target");
+
+    let mut correlation = CorrelationContext::new();
+    let start = TraceEvent::StartSpan {
+        key: Cow::Borrowed("test.span"),
+        name: Cow::Borrowed("test.span"),
+        parent: None,
+        trace_context: Some(context),
+        builder_attributes: vec![],
+        attributes: vec![],
+        links: vec![],
+        control_plane_metadata: None,
+    };
+    convert_trace_event(&start, &mut correlation, &promotions, None, now());
+    let end = TraceEvent::EndSpan {
+        key: Cow::Borrowed("test.span"),
+        name: Cow::Borrowed("test.span"),
+        error: None,
+        attributes: vec![("http.response.status_code", TraceAttributeValue::I64(200))],
+        control_plane_metadata: None,
+    };
+    let span = convert_trace_event(&end, &mut correlation, &promotions, None, later()).unwrap();
+    check(&span.attributes, "http.response.status_code");
+}
+
+/// An access event with a path and this trace context.
+struct TracedAccess(EventTraceContext);
+
+impl AccessEvent for TracedAccess {
+    fn protocol(&self) -> &'static str {
+        "http"
+    }
+    fn visit(&self, visitor: &mut dyn AccessVisitor) {
+        visitor.field_string("path", "/");
+    }
+    fn trace_context(&self) -> Option<&EventTraceContext> {
+        Some(&self.0)
+    }
+}
+
 #[test]
 fn build_log_record_skips_all_zero_trace_context() {
     let event = LogEvent {
@@ -1100,9 +1217,17 @@ fn build_resource_includes_service_and_process_identity() {
     );
     let pid = int_value(find_attr(&resource.attributes, "process.pid").unwrap()).unwrap();
     assert_eq!(pid, i64::from(std::process::id()));
-    let start_time =
-        int_value(find_attr(&resource.attributes, "process.start_time").unwrap()).unwrap();
-    assert!(start_time > 0);
+
+    // Requirement: semantic conventions, `process.creation.time`: ISO 8601. It is one time for the
+    // process, not for each exporter.
+    let creation_time = |resource: &crate::proto::opentelemetry::proto::resource::v1::Resource| {
+        let value = find_attr(&resource.attributes, "process.creation.time").unwrap();
+        str_value(value).unwrap().to_owned()
+    };
+    let first = creation_time(&resource);
+    assert!(chrono::DateTime::parse_from_rfc3339(&first).unwrap() <= chrono::Utc::now());
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(creation_time(&build_resource("other".to_string())), first);
 }
 
 type ConfigChange = fn(&mut crate::config::OtlpBackendConfig);

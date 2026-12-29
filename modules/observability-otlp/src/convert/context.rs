@@ -1,5 +1,44 @@
 use ferric_observability::{EventTraceContext, HexId, SpanId, TraceId};
 
+/// The sampled flag of W3C Trace Context, in the flags of spans, links and log records.
+const FLAG_SAMPLED: u32 = 1;
+
+/// The W3C trace flags for a sampling decision.
+///
+/// A context without a recorded decision counts as sampled, because
+/// `TraceSampler` decides before an event reaches this converter.
+#[inline]
+pub(super) fn trace_flags(sampled: Option<bool>) -> u32 {
+    if sampled == Some(false) {
+        0
+    } else {
+        FLAG_SAMPLED
+    }
+}
+
+/// The trace fields of a log record.
+#[derive(Default)]
+pub(super) struct RecordContext {
+    pub(super) trace_id: Vec<u8>,
+    pub(super) span_id: Vec<u8>,
+    pub(super) flags: u32,
+}
+
+impl RecordContext {
+    /// The fields for this trace context, empty unless both IDs are valid.
+    pub(super) fn of(trace_context: Option<&EventTraceContext>) -> Self {
+        trace_context
+            .and_then(|context| {
+                Some(Self {
+                    trace_id: decode_trace_id(&context.trace_id)?.to_vec(),
+                    span_id: decode_span_id(&context.span_id)?.to_vec(),
+                    flags: trace_flags(context.sampled),
+                })
+            })
+            .unwrap_or_default()
+    }
+}
+
 use crate::proto::opentelemetry::proto::trace::v1::Span;
 
 #[inline]

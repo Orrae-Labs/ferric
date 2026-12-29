@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 use ferric_observability::{AccessEvent, AccessVisitor};
 
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue};
 use crate::proto::opentelemetry::proto::logs::v1::LogRecord;
 
-use super::context::{decode_span_id, decode_trace_id};
-use super::{any_bool, any_double, any_int, any_string, kv, nanos};
+use super::context::RecordContext;
+use super::{any_bool, any_double, any_int, any_string, kv, nanos, push_promoted};
 
 /// Build an OTLP log record from an access event.
 ///
@@ -35,25 +35,12 @@ pub(crate) fn build_access_log_record(
         .map(|(key, value)| kv(key, value))
         .collect();
 
-    let (mut trace_id, mut span_id, mut flags) = (Vec::new(), Vec::new(), 0u32);
-    if let Some(trace_context) = event.trace_context()
-        && let (Some(t), Some(s)) = (
-            decode_trace_id(&trace_context.trace_id),
-            decode_span_id(&trace_context.span_id),
-        )
-    {
-        trace_id = t.to_vec();
-        span_id = s.to_vec();
-        flags = u32::from(trace_context.sampled.unwrap_or(false));
-    }
-
-    // Promote configured baggage keys into access log attributes.
-    if let Some(baggage_str) = event.trace_context().and_then(|c| c.baggage.as_deref()) {
-        let extracted = baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::LOGS);
-        for attr in extracted {
-            attrs.push(kv(attr.attribute_name, any_string(attr.value)));
-        }
-    }
+    let trace_context = event.trace_context();
+    let RecordContext {
+        trace_id,
+        span_id,
+        flags,
+    } = RecordContext::of(trace_context);
 
     // Inject control plane metadata as access log attributes.
     // Prefer event-level metadata over provider-level metadata.
@@ -68,6 +55,8 @@ pub(crate) fn build_access_log_record(
             ));
         }
     }
+
+    push_promoted(&mut attrs, trace_context, promotions, SignalSet::LOGS);
 
     let observed = nanos(now);
     let time_unix_nano = event.event_time().map_or(observed, nanos);

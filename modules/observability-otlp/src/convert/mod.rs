@@ -7,6 +7,9 @@ mod traces;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ferric_observability::EventTraceContext;
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet, extract_promoted_keys};
+
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
 
 #[cfg(test)]
@@ -91,6 +94,33 @@ pub(crate) fn kv(key: impl Into<String>, value: AnyValue) -> KeyValue {
 pub(crate) fn any_string(value: impl Into<String>) -> AnyValue {
     AnyValue {
         value: Some(any_value::Value::StringValue(value.into())),
+    }
+}
+
+/// Whether the attributes have this key, which OTLP allows only once.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn has_key(attributes: &[KeyValue], key: &str) -> bool {
+    attributes.iter().any(|attribute| attribute.key == key)
+}
+
+/// Adds the promoted baggage of the request. A client chooses these values, so
+/// they do not replace an attribute that Ferric has set.
+fn push_promoted(
+    attributes: &mut Vec<KeyValue>,
+    trace_context: Option<&EventTraceContext>,
+    promotions: &[BaggageKeyPromotion],
+    signal: SignalSet,
+) {
+    let Some(baggage) = trace_context.and_then(|context| context.baggage.as_deref()) else {
+        return;
+    };
+    for promoted in extract_promoted_keys(baggage, promotions, signal) {
+        if !has_key(attributes, &promoted.attribute_name) {
+            attributes.push(kv(promoted.attribute_name, any_string(promoted.value)));
+        }
     }
 }
 

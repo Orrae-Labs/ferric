@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 use ferric_observability::{EventTraceContext, Parent, SpanLink, TraceAttributeValue, TraceEvent};
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
@@ -11,27 +11,9 @@ use crate::proto::opentelemetry::proto::trace::v1::{Span, Status, span, status};
 
 use super::context::{
     CorrelationContext, decode_span_id, decode_trace_id, generate_span_id, generate_trace_id,
-    parse_requested_ids,
+    parse_requested_ids, trace_flags,
 };
-use super::{any_bool, any_double, any_int, any_string, kv, nanos};
-
-/// The span flags field carries the W3C trace flags in its low 8 bits. Ferric
-/// decides sampling in [`TraceSampler`] before a span reaches this converter, so
-/// a span that arrives here was sampled; the per-event value below still
-/// reflects the decision that was actually made.
-const SPAN_FLAGS_SAMPLED: u32 = 1;
-
-/// Resolve the W3C trace flags for a span from its trace context.
-///
-/// A trace context without a recorded decision is treated as sampled, which
-/// keeps spans exported while `trace_sampling` keeps them.
-#[inline]
-fn span_flags(trace_context: Option<&EventTraceContext>) -> u32 {
-    match trace_context.and_then(|tc| tc.sampled) {
-        Some(false) => 0,
-        _ => SPAN_FLAGS_SAMPLED,
-    }
-}
+use super::{any_bool, any_double, any_int, any_string, kv, nanos, push_promoted};
 
 /// Apply one trace event to the correlation context.
 ///
@@ -152,12 +134,7 @@ fn start_span(
     for (key, value) in attributes {
         attrs.push(trace_kv(Cow::Borrowed(*key), value));
     }
-    // Promote configured baggage keys into span attributes.
-    if let Some(baggage_str) = trace_context.and_then(|c| c.baggage.as_deref()) {
-        for attr in baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::TRACES) {
-            attrs.push(kv(attr.attribute_name, any_string(attr.value)));
-        }
-    }
+    push_promoted(&mut attrs, trace_context, promotions, SignalSet::TRACES);
 
     // FIXME: the span kind is inferred from a name that http-server hard-codes
     // at its emit sites; renaming that span silently turns server spans into
@@ -192,7 +169,7 @@ fn start_span(
         links: span_links,
         dropped_links_count: 0,
         status: None,
-        flags: span_flags(trace_context),
+        flags: trace_flags(trace_context.and_then(|context| context.sampled)),
     };
 
     correlation
@@ -220,6 +197,8 @@ fn end_span(
     now: SystemTime,
 ) -> Option<Span> {
     let mut span = correlation.remove_span(key)?;
+    span.attributes
+        .retain(|known| attributes.iter().all(|(key, _)| known.key != *key));
     for (key, value) in attributes {
         span.attributes.push(trace_kv(Cow::Borrowed(*key), value));
     }
@@ -308,6 +287,6 @@ fn build_link(link: &SpanLink) -> Option<span::Link> {
         trace_state: String::new(),
         attributes,
         dropped_attributes_count: 0,
-        flags: SPAN_FLAGS_SAMPLED,
+        flags: trace_flags(link.sampled),
     })
 }

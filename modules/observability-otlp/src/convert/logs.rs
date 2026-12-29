@@ -1,13 +1,13 @@
 use std::time::SystemTime;
 
-use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 use crate::proto::opentelemetry::proto::logs::v1::{LogRecord, SeverityNumber};
 
-use super::context::{decode_span_id, decode_trace_id};
-use super::{any_bool, any_double, any_int, any_string, kv, nanos};
+use super::context::RecordContext;
+use super::{any_bool, any_double, any_int, any_string, kv, nanos, push_promoted};
 
 /// Build an OTLP log record from a domain log event.
 ///
@@ -38,30 +38,13 @@ pub(crate) fn build_log_record(
         LogLevel::Debug => (i32::from(SeverityNumber::Debug), "DEBUG"),
     };
 
-    // A log record only carries a trace context when both IDs decode.
-    let (mut trace_id, mut span_id, mut flags) = (Vec::new(), Vec::new(), 0u32);
-    if let Some(trace_context) = &event.trace_context
-        && let (Some(t), Some(s)) = (
-            decode_trace_id(&trace_context.trace_id),
-            decode_span_id(&trace_context.span_id),
-        )
-    {
-        trace_id = t.to_vec();
-        span_id = s.to_vec();
-        flags = u32::from(trace_context.sampled.unwrap_or(false));
-    }
-
-    // Promote configured baggage keys into log record attributes.
-    if let Some(baggage_str) = event
-        .trace_context
-        .as_ref()
-        .and_then(|c| c.baggage.as_deref())
-    {
-        let extracted = baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::LOGS);
-        for attr in extracted {
-            attrs.push(kv(attr.attribute_name, any_string(attr.value)));
-        }
-    }
+    let trace_context = event.trace_context.as_ref();
+    let RecordContext {
+        trace_id,
+        span_id,
+        flags,
+    } = RecordContext::of(trace_context);
+    push_promoted(&mut attrs, trace_context, promotions, SignalSet::LOGS);
 
     let timestamp = nanos(now);
     LogRecord {

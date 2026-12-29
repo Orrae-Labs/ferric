@@ -45,7 +45,7 @@ use ferric_observability::{Measurement, MetricEvent, MetricValue, SignedOrFloat,
 use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
 use crate::convert::{
-    any_string, build_resource, build_scope, decode_span_id, decode_trace_id, kv,
+    any_string, build_resource, build_scope, decode_span_id, decode_trace_id, has_key, kv,
     metric_key_values, nanos,
 };
 use crate::proto::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -650,8 +650,8 @@ fn warn_failed_export() {
     });
 }
 
-/// Build the attribute set for a metric event: typed event attributes plus
-/// promoted baggage keys, deduplicated by the series key this feeds into.
+/// Build the attribute set for a metric event: typed event attributes plus the
+/// promoted baggage keys that do not repeat one of them.
 #[inline]
 fn attributes_for(
     event: &MetricEvent,
@@ -666,6 +666,9 @@ fn attributes_for(
     {
         let extracted = extract_promoted_keys(baggage_str, promotions, SignalSet::METRICS);
         for attribute in extracted {
+            if has_key(&attributes, &attribute.attribute_name) {
+                continue;
+            }
             let Some(value) = tracker.canonicalize(
                 &attribute.attribute_name,
                 &attribute.value,

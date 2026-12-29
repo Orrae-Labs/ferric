@@ -644,6 +644,41 @@ async fn zero_trace_ids_do_not_produce_exemplars() {
     assert_eq!(point.exemplars, []);
 }
 
+// Requirement: OTLP `NumberDataPoint.attributes`, keys are unique, and a client cannot replace the
+// attributes that Ferric sets.
+#[test]
+fn promoted_baggage_does_not_repeat_a_label() {
+    let promotion = |key: &str, attribute: &str| BaggageKeyPromotion {
+        baggage_key: key.to_string(),
+        attribute_name: Some(attribute.to_string()),
+        signals: SignalSet::ALL,
+        max_distinct: None,
+    };
+    let mut event = event("requests", Measurement::Counter(UnsignedOrFloat::U64(1)));
+    event.attributes = vec![(
+        "http.route",
+        ferric_observability::MetricAttributeValue::StaticStr("/api"),
+    )];
+    event.trace_context = Some(ferric_observability::EventTraceContext {
+        trace_id: "c".repeat(32).parse().unwrap(),
+        span_id: "d".repeat(16).parse().unwrap(),
+        baggage: Some("route=/x,tenant=acme,org=other".to_string()),
+        sampled: Some(true),
+        tracestate: None,
+    });
+    let promotions = [
+        promotion("route", "http.route"),
+        promotion("tenant", "tenant.id"),
+        promotion("org", "tenant.id"),
+    ];
+    let attributes = attributes_for(&event, &promotions, &mut DistinctValueTracker::new());
+    let expected = [
+        kv("http.route", any_string("/api")),
+        kv("tenant.id", any_string("acme")),
+    ];
+    assert_eq!(attributes, expected);
+}
+
 #[tokio::test]
 async fn no_request_when_no_series_and_no_empty_flush() {
     let mock = mock_exporter();

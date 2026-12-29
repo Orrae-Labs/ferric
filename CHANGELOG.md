@@ -85,6 +85,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Observability
 
 - **Breaking: `log_style` is gone**: the logs that an `otlp` block sends always have a short summary as their body and typed attributes, which was the default (`log_style modern`). Remove `log_style` from your configuration. Remove `format` from `otlp` blocks as well: it had an effect only with `log_style legacy`.
+- **OTLP resources have `process.creation.time`**: it replaces `process.start_time`, which is not in the OpenTelemetry semantic conventions, and is an ISO 8601 text. It is now the start of the process. Before, it was the time of the first event for the endpoint, so the logs, metrics and traces of one process could have different values.
 
 #### Module API
 
@@ -685,6 +686,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Each backend warns about dropped events**: `Observability event dropped` was logged once in the life of the process, so a second backend that lost events, or one that lost them after a reload, was not in the log. Each backend now logs its first lost event after every start and reload.
 - **OTLP settings that cannot work are configuration errors**: a misspelled `protocol`, an endpoint that is not an `http` or `https` URL, an `authorization` with control characters, and an `export_interval` or `read_interval` of zero passed validation, and the signal was then not exported.
 - **Repeated `baggage` and `signals` directives of `provider otlp` are errors**: all but the last one were ignored.
+- **OTLP attributes are no longer sent twice**: a promoted baggage key with the name of an attribute that Ferric sets, such as `http.route`, was added next to it. Ferric now keeps its own value.
+- **OTLP trace flags follow the sampling decision**: a span link to a span that was not sampled was exported as sampled, and log records without a recorded decision were not marked as sampled although their span was.
 
 #### CGI, FastCGI and SCGI
 

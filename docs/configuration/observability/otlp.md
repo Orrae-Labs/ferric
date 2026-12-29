@@ -100,7 +100,7 @@ example.com {
 After a configuration reload, an `otlp` block with the same settings as before keeps its connection and counters. If a block was changed or removed, Ferric sends the telemetry collected so far to the old endpoint, with the old credentials, and then stops using them. Requests that belong to the old block and end after that point are not reported.
 
 > [!tip]
-> OTLP resources include `process.pid` and `process.start_time` attributes. Backends use them to separate process lifetimes, so counters from different lifetimes do not mix.
+> OTLP resources include the `process.pid` and `process.creation.time` attributes of the semantic conventions. Backends use them to separate process lifetimes, so counters from different lifetimes do not mix.
 
 ### Baggage promotion
 
@@ -132,6 +132,9 @@ An `otlp` block can have one `baggage` block. Each `key` entry configures one ba
 | `attribute`    | `<string>`          | OpenTelemetry attribute name.                                                                   | same as the baggage key |
 | `signals`      | `<string>...`       | Signals that receive the attribute: `traces`, `logs`, `metrics`.                                | all signals             |
 | `max_distinct` | `<number> \| false` | Maximum distinct values for metrics before dropping. Prevents high-cardinality label explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
+
+> [!tip]
+> A promoted key does not replace an attribute that Ferric sets itself, such as `http.route`. If two keys have the same `attribute`, the first one in the `baggage` header is used.
 
 > [!tip]
 > Ferric parses the `baggage` header and attaches it to spans. Use `baggage` to promote specific keys into telemetry attributes.
