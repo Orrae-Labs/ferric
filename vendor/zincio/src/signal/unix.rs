@@ -325,25 +325,22 @@ fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
 
 #[expect(
     clippy::significant_drop_tightening,
-    reason = "the entry borrows the map until it is removed"
+    reason = "a new listener has to wait until the action of before is back, which its own handler replaces"
 )]
 fn unregister_signal(kind: SignalKind) {
     let Ok(registry) = registry() else {
         return;
     };
 
-    let prev_action = {
-        let mut signals = registry.signals.lock();
-        let Entry::Occupied(mut entry) = signals.entry(kind.0) else {
-            return;
-        };
-
-        if entry.get().refs > 1 {
-            entry.get_mut().refs -= 1;
-            return;
-        }
-        entry.remove().prev_action
+    let mut signals = registry.signals.lock();
+    let Entry::Occupied(mut entry) = signals.entry(kind.0) else {
+        return;
     };
+    if entry.get().refs > 1 {
+        entry.get_mut().refs -= 1;
+        return;
+    }
+    let prev_action = entry.remove().prev_action;
 
     // SAFETY: `install_handler` got the action from the system for this signal.
     #[expect(
@@ -561,6 +558,46 @@ mod tests {
         errno::set_errno(errno::Errno(libc::ENOENT));
         send_signal(unwritable.as_raw_fd(), libc::SIGWINCH);
         assert_eq!(errno::errno().0, libc::ENOENT);
+    }
+
+    /// Whether the handler of this module is installed for the signal.
+    fn is_handled(signum: libc::c_int) -> bool {
+        // SAFETY: as in `install_handler`; the call only reads the current action.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
+        let current = unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            assert_eq!(
+                libc::sigaction(signum, std::ptr::null(), &raw mut current),
+                0
+            );
+            current
+        };
+        current.sa_sigaction == signal_handler as extern "C" fn(libc::c_int) as usize
+    }
+
+    // Requirement: a listener gets its signal, also if it is created while the last one before
+    // it is dropped. The default action comes back after the last one.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_listener_keeps_its_handler_while_another_is_dropped() {
+        const KIND: SignalKind = SignalKind::new(libc::SIGWINCH);
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..20_000 {
+                        let _listener = Signal::new(KIND).unwrap();
+                        assert!(is_handled(KIND.as_raw()));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(!is_handled(KIND.as_raw()));
     }
 
     #[cfg_attr(miri, ignore)]
