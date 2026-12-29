@@ -50,7 +50,6 @@ enum LastOrder {
     Failed(OrderDelay),
 }
 
-/// The delay after an order.
 #[derive(Clone, Copy)]
 struct OrderDelay {
     length: Duration,
@@ -62,7 +61,6 @@ impl OrderDelay {
         Self::new(FIRST_ORDER_DELAY, now)
     }
 
-    /// A longer delay than `self`, up to [`MAX_ORDER_DELAY`].
     fn increased(self, now: Instant) -> Self {
         let length = self.length.saturating_mul(ORDER_DELAY_FACTOR);
         Self::new(length.min(MAX_ORDER_DELAY), now)
