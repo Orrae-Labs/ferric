@@ -14,7 +14,6 @@ use tokio_util::io::ReaderStream;
 
 pub mod client;
 
-/// A CGI-like incoming body
 #[derive(Debug)]
 pub struct CgiIncoming<R> {
     inner: Pin<Box<ReaderStream<R>>>,
@@ -49,14 +48,12 @@ where
     }
 }
 
-/// A map of CGI environment variables.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CgiEnvironment {
     pub(crate) inner: hashlink::LinkedHashMap<String, String>,
 }
 
 impl CgiEnvironment {
-    /// Obtains an iterator over the environment variables.
     #[must_use]
     pub fn iter(&self) -> hashlink::linked_hash_map::Iter<'_, String, String> {
         self.inner.iter()

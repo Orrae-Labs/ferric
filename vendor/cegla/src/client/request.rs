@@ -6,13 +6,11 @@ use http_body::Body;
 
 use crate::CgiEnvironment;
 
-/// A builder for CGI-like requests
 pub struct CgiBuilder {
     inner: hashlink::LinkedHashMap<String, String>,
 }
 
 impl CgiBuilder {
-    /// Creates a new `CgiBuilder` instance
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -20,14 +18,12 @@ impl CgiBuilder {
         }
     }
 
-    /// Inserts an environment variable
     #[must_use]
     pub fn var(mut self, key: &str, value: String) -> Self {
         self.inner.insert(key.to_uppercase(), value);
         self
     }
 
-    /// Inserts an environment variable if it doesn't already exist
     #[must_use]
     pub fn var_noreplace(mut self, key: &str, value: String) -> Self {
         if let hashlink::linked_hash_map::Entry::Vacant(entry) =
@@ -38,7 +34,6 @@ impl CgiBuilder {
         self
     }
 
-    /// Inserts HTTP authentication-related data
     #[must_use]
     pub fn auth(mut self, auth_type: Option<String>, username: String) -> Self {
         if let Some(auth_type) = auth_type {
@@ -48,7 +43,6 @@ impl CgiBuilder {
         self
     }
 
-    /// Inserts server software information
     #[must_use]
     pub fn server(mut self, server_software: String) -> Self {
         self.inner
@@ -56,14 +50,12 @@ impl CgiBuilder {
         self
     }
 
-    /// Inserts server administrator information
     #[must_use]
     pub fn server_admin(mut self, server_admin: String) -> Self {
         self.inner.insert("SERVER_ADMIN".to_string(), server_admin);
         self
     }
 
-    /// Inserts server address information
     #[must_use]
     pub fn server_address(mut self, server_address: SocketAddr) -> Self {
         self.inner.insert(
@@ -75,8 +67,6 @@ impl CgiBuilder {
         self
     }
 
-    /// Inserts client address information
-    ///
     /// `REMOTE_HOST` is the address as well, since no name is looked up (RFC 3875 section 4.1.9).
     #[must_use]
     pub fn client_address(mut self, client_address: SocketAddr) -> Self {
@@ -89,14 +79,12 @@ impl CgiBuilder {
         self
     }
 
-    /// Inserts server hostname information
     #[must_use]
     pub fn hostname(mut self, server_name: String) -> Self {
         self.inner.insert("SERVER_NAME".to_string(), server_name);
         self
     }
 
-    /// Inserts script path information
     #[must_use]
     pub fn script_path(
         mut self,
@@ -146,14 +134,12 @@ impl CgiBuilder {
         self
     }
 
-    /// Sets the HTTPS environment variable to "on"
     #[must_use]
     pub fn https(mut self) -> Self {
         self.inner.insert("HTTPS".to_string(), "on".to_string());
         self
     }
 
-    /// Sets the `REQUEST_URI` environment variable
     #[must_use]
     pub fn request_uri(mut self, uri: &http::Uri) -> Self {
         self.inner
@@ -161,7 +147,6 @@ impl CgiBuilder {
         self
     }
 
-    /// Builds the CGI request
     #[must_use]
     pub fn build<B>(mut self, request: http::Request<B>) -> (CgiEnvironment, CgiRequest<B>)
     where
@@ -244,7 +229,6 @@ impl Default for CgiBuilder {
     }
 }
 
-/// A CGI-like client request
 pub struct CgiRequest<B> {
     body: Pin<Box<B>>,
 }

@@ -82,8 +82,6 @@ impl From<InvalidResponse> for Error {
     }
 }
 
-/// Converts the output of a program into an HTTP response
-///
 /// # Errors
 ///
 /// Returns an error when reading fails, and when the output does not start with a complete and
