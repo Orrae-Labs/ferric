@@ -474,7 +474,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, P
             )],
             measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(limit))),
             unit: Some("{connection}"),
-            description: Some("Current per-upstream local connection limit for this worker."),
+            description: Some("Current connection limit of an upstream."),
             trace_context: None,
         }));
     }

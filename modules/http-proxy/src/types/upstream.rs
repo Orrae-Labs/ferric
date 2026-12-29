@@ -40,7 +40,7 @@ pub struct UpstreamInner {
     /// `None` waits without a limit of its own.
     pub connection_timeout: Option<std::time::Duration>,
     pub idle_timeout: std::time::Duration,
-    /// The most connections to a backend at once, for each worker thread.
+    /// The most connections to a backend that requests use at once.
     pub limit: Option<usize>,
     pub settings: Arc<BackendSettings>,
 }

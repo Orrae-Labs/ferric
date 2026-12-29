@@ -16,10 +16,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use zincio_hyper::ZincioIo;
 
-use crate::connections::{PoolKey, PooledConnection, Readiness};
+use crate::connections::{LimitPermit, PoolKey, PooledConnection, Readiness};
 use crate::first_settings::FirstSettings;
 use crate::types::error::ProxyError;
-use crate::types::upstream::ResolvedUpstream;
 
 /// How far a request body has gone to the backend.
 #[derive(Clone, Copy, Debug)]
@@ -686,8 +685,8 @@ where
 pub(crate) struct PoolReturnInfo {
     key: Option<PoolKey>,
     wrapper: Option<SendRequestWrapper>,
-    /// Local limit key, if one was applied.
-    local_limit_key: Option<Arc<ResolvedUpstream>>,
+    /// Dropped last, after the connection went back to the pool.
+    _limit_permit: Option<LimitPermit>,
 }
 
 impl PoolReturnInfo {
@@ -700,12 +699,12 @@ impl PoolReturnInfo {
     pub(crate) fn from_item(mut item: PooledConnection, wrapper: SendRequestWrapper) -> Self {
         // Disarm accounting; `item` still drops normally (freeing its `Rc`),
         // but no longer touches `outstanding` counts (handled on return).
-        let (key, local_limit_key) = item.disarm();
+        let (key, limit_permit) = item.disarm();
 
         Self {
             key,
             wrapper: Some(wrapper),
-            local_limit_key,
+            _limit_permit: limit_permit,
         }
     }
 
@@ -719,7 +718,7 @@ impl PoolReturnInfo {
     pub(crate) fn discard(mut self) {
         let _ = self.wrapper.take();
         if let Some(key) = self.key.take() {
-            crate::connections::discard_connection_to_pool(&key, self.local_limit_key.as_ref());
+            crate::connections::discard_connection_to_pool(&key);
         }
     }
 }
@@ -731,16 +730,15 @@ impl Drop for PoolReturnInfo {
         let (Some(wrapper), Some(key)) = (self.wrapper.take(), self.key.take()) else {
             return;
         };
-        let limit_key = self.local_limit_key.as_ref();
         match wrapper.check_ready(None) {
             Readiness::Ready | Readiness::Full => {
-                crate::connections::return_connection_to_pool(&key, wrapper, limit_key);
+                crate::connections::return_connection_to_pool(&key, wrapper);
             }
             // After a complete response, `Busy` means that the connection is
             // about to close, or that the request is still being sent.
             Readiness::Busy | Readiness::Dead => {
                 drop(wrapper);
-                crate::connections::discard_connection_to_pool(&key, limit_key);
+                crate::connections::discard_connection_to_pool(&key);
             }
         }
     }
@@ -1084,6 +1082,7 @@ impl Drop for TruncatedTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::upstream::ResolvedUpstream;
     use bytes::Bytes;
     use hyper::body::Frame;
 
@@ -1319,7 +1318,8 @@ mod tests {
     /// connection if there is one. Returns whether there was, and the body.
     #[expect(
         clippy::future_not_send,
-        reason = "the pool belongs to one thread, and `block_on` stays on it"
+        clippy::significant_drop_tightening,
+        reason = "the pool belongs to one thread, and `block_on` stays on it; the slot moves into the body"
     )]
     async fn request(
         manager: &crate::connections::ConnectionManager,

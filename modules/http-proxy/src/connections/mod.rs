@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::ThreadId;
 
+mod limit;
 mod pool;
 mod stats;
 
@@ -30,6 +31,12 @@ pub(crate) use stats::*;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::pool::Readiness;
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::limit::LimitPermit;
 
 /// What a pooled connection was opened for. A connection is only used again for
 /// an equal key.
@@ -51,10 +58,10 @@ pub(crate) struct PoolKey {
 }
 
 /// The pool of one thread.
-type Pool = SingleThreadPool<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
+type Pool = SingleThreadPool<PoolKey, SendRequestWrapper>;
 
 /// What the pool of a thread hands out.
-type Item = PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>;
+type Item = PoolItem<PoolKey, SendRequestWrapper>;
 
 /// Thread-local pool storage.
 ///
@@ -173,6 +180,11 @@ pub(crate) fn retire_pooled_connections() {
 )]
 pub(crate) struct PooledConnection {
     inner: Item,
+    /// What the connection counts toward if its upstream has a `limit`.
+    ///
+    /// It is dropped after the connection went back to the pool, so that the
+    /// next request can use that.
+    limit_permit: Option<LimitPermit>,
 }
 
 impl PooledConnection {
@@ -193,6 +205,16 @@ impl PooledConnection {
         if key.generation == current_generation() && self.inner.share(connection) {
             POOL_STATS.record_share(get_tls_thread_id(), &key.upstream);
         }
+    }
+
+    /// Counts this connection toward the `limit` instead of `other`.
+    pub(crate) const fn take_over_limit(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.limit_permit, &mut other.limit_permit);
+    }
+
+    /// Leaves it to the caller to give the slot back.
+    pub(crate) const fn disarm(&mut self) -> (Option<PoolKey>, Option<LimitPermit>) {
+        (self.inner.disarm(), self.limit_permit.take())
     }
 }
 
@@ -283,25 +305,19 @@ impl ConnectionManager {
 
     /// Pulls a slot from the pool, with an idle connection if there is one.
     ///
-    /// Waits while other requests use every connection that the global limit or
-    /// the limit of the upstream allows. Each thread applies the limit of the
-    /// upstream on its own.
+    /// Waits while other requests use every connection that the limit of the
+    /// upstream or the share of this thread in the global limit allows.
     #[expect(
         clippy::future_not_send,
         reason = "the pools belong to one thread, and so do the requests that use them"
     )]
     pub(crate) async fn pull(&self, key: PoolKey) -> PooledConnection {
         let upstream = Arc::clone(&key.upstream);
-        let local_limit = upstream
-            .inner
-            .limit
-            .map(|limit| (Arc::clone(&upstream), limit));
-        let (item, evicted) = self
-            .pool(&upstream)
-            .wait_and_pull(key, local_limit, check_ready)
-            .await;
+        // First, so that no slot is kept from requests to other upstreams.
+        let limit_permit = limit::acquire(&upstream).await;
+        let (item, evicted) = self.pool(&upstream).wait_and_pull(key, check_ready).await;
         record_evictions(get_tls_thread_id(), evicted);
-        Self::record_pull(&upstream, item)
+        Self::record_pull(&upstream, item, limit_permit)
     }
 
     /// Waits until another request returns a connection with the given key.
@@ -318,15 +334,22 @@ impl ConnectionManager {
             let (item, evicted) = pool.pull_returned(key, check_ready);
             record_evictions(get_tls_thread_id(), evicted);
             if let Some(item) = item {
-                return Self::record_pull(&key.upstream, item);
+                return Self::record_pull(&key.upstream, item, None);
             }
             pool.returned(key).await;
         }
     }
 
-    fn record_pull(upstream: &Arc<ResolvedUpstream>, item: Item) -> PooledConnection {
+    fn record_pull(
+        upstream: &Arc<ResolvedUpstream>,
+        item: Item,
+        limit_permit: Option<LimitPermit>,
+    ) -> PooledConnection {
         POOL_STATS.record_pull(get_tls_thread_id(), upstream, item.inner().is_some());
-        PooledConnection { inner: item }
+        PooledConnection {
+            inner: item,
+            limit_permit,
+        }
     }
 }
 
@@ -339,16 +362,12 @@ impl ConnectionManager {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn return_connection_to_pool(
-    key: &PoolKey,
-    wrapper: SendRequestWrapper,
-    local_limit_key: Option<&Arc<ResolvedUpstream>>,
-) {
+pub(crate) fn return_connection_to_pool(key: &PoolKey, wrapper: SendRequestWrapper) {
     if key.generation != current_generation() {
         drop(wrapper);
-        return discard_connection_to_pool(key, local_limit_key);
+        return discard_connection_to_pool(key);
     }
-    let stored = release_slot(&key.upstream, local_limit_key, Some((key.clone(), wrapper)));
+    let stored = release_slot(&key.upstream, Some((key.clone(), wrapper)));
     POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, stored);
 }
 
@@ -363,11 +382,8 @@ pub(crate) fn return_connection_to_pool(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn discard_connection_to_pool(
-    key: &PoolKey,
-    local_limit_key: Option<&Arc<ResolvedUpstream>>,
-) {
-    release_slot(&key.upstream, local_limit_key, None);
+pub(crate) fn discard_connection_to_pool(key: &PoolKey) {
+    release_slot(&key.upstream, None);
     POOL_STATS.record_return(get_tls_thread_id(), &key.upstream, false);
 }
 
@@ -375,11 +391,10 @@ pub(crate) fn discard_connection_to_pool(
 /// can be used again. Returns whether the connection was stored.
 fn release_slot(
     upstream: &ResolvedUpstream,
-    local_limit_key: Option<&Arc<ResolvedUpstream>>,
     connection: Option<(PoolKey, SendRequestWrapper)>,
 ) -> bool {
     let pool = TLS_POOLS.with(|tls| tls.get().map(|pools| Rc::clone(pools.pool_for(upstream))));
-    pool.is_some_and(|pool| pool.release(local_limit_key, connection))
+    pool.is_some_and(|pool| pool.release(connection))
 }
 
 /// Get the cached thread ID from thread-local pool storage.
@@ -419,9 +434,9 @@ mod tests {
         }
     }
 
-    fn upstream_with_limit(limit: Option<usize>) -> Arc<ResolvedUpstream> {
+    pub(super) fn upstream(url: &str, limit: Option<usize>) -> Arc<ResolvedUpstream> {
         Arc::new(ResolvedUpstream {
-            proxy_to: "http://backend".to_string(),
+            proxy_to: url.to_string(),
             connect_to: None,
             proxy_unix: None,
             inner: crate::types::upstream::UpstreamInner {
@@ -440,21 +455,27 @@ mod tests {
     #[test]
     fn a_request_waits_at_the_limit_of_its_upstream() {
         let cm = ConnectionManager::with_global_limit(usize::MAX);
-        let limited = upstream_with_limit(Some(1));
-        let held = pull_now(&cm, key(&limited));
+        let limited = upstream("http://limited", Some(1));
+        let mut held = pull_now(&cm, key(&limited));
 
         let mut waiting = Box::pin(cm.pull(key(&limited)));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         // Another upstream is not held back.
-        drop(pull_now(&cm, key(&upstream_with_limit(None))));
+        drop(pull_now(&cm, key(&upstream("http://backend", None))));
 
+        // The request still counts once it uses a returned connection.
+        let mut returned = pull_now(&cm, key(&upstream("http://backend", None)));
+        returned.take_over_limit(&mut held);
         drop(held);
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        drop(returned);
         assert!(waiting.as_mut().poll(&mut cx).is_ready());
     }
 
     fn obtain_test_connection() -> (PooledConnection, ConnectionManager, Arc<ResolvedUpstream>) {
-        let upstream = upstream_with_limit(None);
+        let upstream = upstream("http://backend", None);
         let item = crate::send_request::SendRequestWrapper::empty();
 
         let cm = ConnectionManager::with_global_limit(2);
@@ -565,8 +586,7 @@ mod tests {
         );
 
         let wrapper = conn.inner_mut().take().expect("invalid connection state");
-        let ret_info = crate::send_request::PoolReturnInfo::from_item(conn, wrapper);
-        ret_info.discard();
+        crate::send_request::PoolReturnInfo::from_item(conn, wrapper).discard();
 
         // There should be zero idle connections (the connection is discarded earlier)
         assert_eq!(

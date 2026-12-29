@@ -664,6 +664,10 @@ struct InUse {
 /// Builds the client response for an ordinary (not upgraded) backend
 /// response: hands the connection back to the pool when the body ends,
 /// tracks truncation, and applies `intercept_errors`.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the slot goes back to the pool at once, or moves into the body; the lint does not see the move"
+)]
 fn build_tracked_response(
     ctx: &HttpContext,
     target: &PoolTarget<'_>,

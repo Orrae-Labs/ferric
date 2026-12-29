@@ -35,7 +35,8 @@ use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use rcgen::{
@@ -800,6 +801,61 @@ fn a_request_waits_only_briefly_for_a_connection() {
     finish.send(()).unwrap();
     assert_ok(&first.join().unwrap(), "host: busy.example");
     assert_ok(&get(port, "busy.example", &[]), "host: busy.example");
+}
+
+/// Starts a backend that takes 20 ms for each request. Returns its port and the
+/// most requests that it has had at once.
+fn counting_backend() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let most = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&most);
+    std::thread::spawn(move || {
+        let current = Arc::new(AtomicUsize::new(0));
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let (current, most) = (Arc::clone(&current), Arc::clone(&counted));
+            std::thread::spawn(move || {
+                while stream.read(&mut [0; 4096]).is_ok_and(|read| read > 0) {
+                    let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    current.fetch_sub(1, Ordering::SeqCst);
+                    let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                    if stream.write_all(answer).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, most)
+}
+
+// Requirement: a backend never gets more requests at once than its `limit`
+// allows, however many worker threads Ferric has, and no request is lost.
+#[test]
+fn worker_threads_share_the_limit_of_an_upstream() {
+    const LIMIT: usize = 2;
+    let lab = Lab::new();
+    let port = free_port();
+    let (backend, most) = counting_backend();
+    let upstream = format!(
+        "upstream \"http://127.0.0.1:{backend}\" {{\nlimit {LIMIT}\nconnection_timeout \"30s\"\n}}"
+    );
+    let config =
+        hosts_config(port, "first", &[("app.example", upstream)]).replacen("cpu_affinity 0", "", 1);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| {
+                for _ in 0..5 {
+                    assert_eq!(get(port, "app.example", &[]).status, 200);
+                }
+            });
+        }
+    });
+    assert_eq!(most.load(Ordering::SeqCst), LIMIT);
 }
 
 #[test]

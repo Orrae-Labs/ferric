@@ -29,10 +29,10 @@ const REMOVED_PER_PULL: usize = 2;
 pub(super) type Evicted<K, I> = Vec<(K, I)>;
 
 /// A slot from the pool, and the connections that made way for it.
-pub(super) type Pulled<K, L, I> = (PoolItem<K, L, I>, Evicted<K, I>);
+pub(super) type Pulled<K, I> = (PoolItem<K, I>, Evicted<K, I>);
 
 /// An idle connection, if there is one, and the unusable ones found on the way.
-pub(super) type PulledIdle<K, L, I> = (Option<PoolItem<K, L, I>>, Evicted<K, I>);
+pub(super) type PulledIdle<K, I> = (Option<PoolItem<K, I>>, Evicted<K, I>);
 
 /// What a pooled connection can be used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,33 +242,20 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
     }
 }
 
-/// A request that waits for a slot.
-struct SlotWaiter {
-    /// The order of arrival.
-    arrival: u64,
-    /// The local limit of the request, if it has one.
-    local_limit: usize,
-    signal: Rc<Signal>,
-}
-
-struct SingleThreadPoolInner<K, L, I> {
+struct SingleThreadPoolInner<K, I> {
     /// Number of slots in use.
     outstanding: usize,
     capacity: Capacity,
-    /// Slots in use per limit key.
-    local_outstanding: FxHashMap<L, usize>,
     idle: IdleConnections<K, I>,
-    /// Requests that wait for a slot, by their limit key.
-    slot_waiters: FxHashMap<Option<L>, VecDeque<SlotWaiter>>,
-    next_arrival: u64,
+    /// Requests that wait for a slot, in the order of arrival.
+    slot_waiters: VecDeque<Rc<Signal>>,
     /// Requests that wait for an idle connection with a certain key.
     idle_waiters: FxHashMap<K, VecDeque<Rc<Signal>>>,
 }
 
-impl<K, L, I> SingleThreadPoolInner<K, L, I>
+impl<K, I> SingleThreadPoolInner<K, I>
 where
     K: Eq + Hash + Clone,
-    L: Eq + Hash + Clone,
 {
     /// The connections that count toward the capacity.
     fn total_count(&self) -> usize {
@@ -279,83 +266,28 @@ where
         self.capacity.is_exceeded_by(self.total_count())
     }
 
-    const fn is_at_global_limit(&self) -> bool {
+    const fn is_at_capacity(&self) -> bool {
         !self.capacity.has_room_beside(self.outstanding)
     }
 
-    /// Whether a local limit is reached for a given limit key.
-    fn is_at_local_limit(&self, limit_key: &L, local_limit: usize) -> bool {
-        self.local_outstanding.get(limit_key).copied().unwrap_or(0) >= local_limit
-    }
-
-    /// Takes a slot without checking the limits.
-    fn take_slot(&mut self, limit_key: Option<&L>) {
-        self.outstanding += 1;
-        let Some(limit_key) = limit_key else {
-            return;
-        };
-        if let Some(count) = self.local_outstanding.get_mut(limit_key) {
-            *count += 1;
-        } else {
-            self.local_outstanding.insert(limit_key.clone(), 1);
-        }
-    }
-
-    /// Takes a slot if the limits allow it.
-    fn try_take_slot(&mut self, local_limit: Option<&(L, usize)>) -> bool {
-        if self.is_at_global_limit()
-            || local_limit.is_some_and(|(key, limit)| self.is_at_local_limit(key, *limit))
-        {
+    /// Takes a slot if the capacity allows it.
+    const fn try_take_slot(&mut self) -> bool {
+        if self.is_at_capacity() {
             return false;
         }
-        self.take_slot(local_limit.map(|(key, _)| key));
+        self.outstanding += 1;
         true
     }
 
-    /// Gives a slot back.
-    fn release_slot(&mut self, limit_key: Option<&L>) {
-        self.outstanding = self.outstanding.saturating_sub(1);
-        if let Some(limit_key) = limit_key
-            && let Some(count) = self.local_outstanding.get_mut(limit_key)
-        {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.local_outstanding.remove(limit_key);
-            }
-        }
-    }
-
     /// Gives free slots to the requests that wait for them, in the order of
-    /// arrival. A request that only its local limit holds back does not hold up
-    /// the others. The caller wakes the tasks after the borrow has ended.
+    /// arrival. The caller wakes the tasks after the borrow has ended.
     fn grant_slots(&mut self) -> Vec<Waker> {
         let mut wakers = Vec::new();
-        while !self.slot_waiters.is_empty() && !self.is_at_global_limit() {
-            let next = self
-                .slot_waiters
-                .iter()
-                .filter_map(|(limit_key, waiters)| Some((limit_key, waiters.front()?)))
-                .filter(|(limit_key, waiter)| {
-                    limit_key
-                        .as_ref()
-                        .is_none_or(|key| !self.is_at_local_limit(key, waiter.local_limit))
-                })
-                .min_by_key(|(_, waiter)| waiter.arrival)
-                .map(|(limit_key, _)| limit_key.clone());
-            let Some(limit_key) = next else {
-                break;
-            };
-            let Some(waiters) = self.slot_waiters.get_mut(&limit_key) else {
-                break;
-            };
-            let waiter = waiters.pop_front();
-            if waiters.is_empty() {
-                self.slot_waiters.remove(&limit_key);
-            }
-            if let Some(waiter) = waiter {
-                self.take_slot(limit_key.as_ref());
-                wakers.extend(waiter.signal.fire());
-            }
+        while !self.is_at_capacity()
+            && let Some(signal) = self.slot_waiters.pop_front()
+        {
+            self.outstanding += 1;
+            wakers.extend(signal.fire());
         }
         wakers
     }
@@ -396,15 +328,14 @@ where
 /// `PhantomData<*mut ()>` marker also makes it `!Send`, keeping each pool on
 /// the thread that created it. No method holds the borrow across a call that
 /// can reach the pool again.
-pub(super) struct SingleThreadPool<K, L, I> {
-    inner: RefCell<SingleThreadPoolInner<K, L, I>>,
+pub(super) struct SingleThreadPool<K, I> {
+    inner: RefCell<SingleThreadPoolInner<K, I>>,
     _marker: std::marker::PhantomData<*mut ()>,
 }
 
-impl<K, L, I> SingleThreadPool<K, L, I>
+impl<K, I> SingleThreadPool<K, I>
 where
     K: Eq + Hash + Clone,
-    L: Eq + Hash + Clone,
 {
     #[inline]
     #[must_use]
@@ -424,10 +355,8 @@ where
             inner: RefCell::new(SingleThreadPoolInner {
                 outstanding: 0,
                 capacity,
-                local_outstanding: FxHashMap::default(),
                 idle: IdleConnections::default(),
-                slot_waiters: FxHashMap::default(),
-                next_arrival: 0,
+                slot_waiters: VecDeque::new(),
                 idle_waiters: FxHashMap::default(),
             }),
             _marker: std::marker::PhantomData,
@@ -483,9 +412,9 @@ where
     ///
     /// Returns `true` if the connection was stored in the pool, or `false` if
     /// there is none or no room for it.
-    pub(super) fn release(&self, limit_key: Option<&L>, connection: Option<(K, I)>) -> bool {
+    pub(super) fn release(&self, connection: Option<(K, I)>) -> bool {
         let mut state = self.inner.borrow_mut();
-        state.release_slot(limit_key);
+        state.outstanding = state.outstanding.saturating_sub(1);
         let mut wakers = Vec::new();
         let mut rejected = None;
         let mut stored = false;
@@ -518,34 +447,22 @@ where
         }
     }
 
+    /// Pulls an item from the pool, or returns `None` if the capacity is
+    /// reached.
+    ///
+    /// `readiness_fn` runs while the pool state is borrowed, so it must not
+    /// call back into this pool.
     #[cfg(test)]
     fn pull(
         self: &Rc<Self>,
         key: K,
         readiness_fn: impl Fn(&K, &I) -> Readiness,
-    ) -> Option<Pulled<K, L, I>> {
-        self.pull_with_local_limit(key, None, readiness_fn)
+    ) -> Option<Pulled<K, I>> {
+        let has_slot = self.inner.borrow_mut().try_take_slot();
+        has_slot.then(|| self.fill_slot(key, readiness_fn))
     }
 
-    /// Pulls an item from the pool with a local limit applied.
-    ///
-    /// Returns `None` if either the global limit or local limit is reached,
-    /// or `Some` with the pull item and the evicted connections otherwise.
-    ///
-    /// `readiness_fn` runs while the pool state is borrowed, so it must not
-    /// call back into this pool.
-    #[cfg(test)]
-    fn pull_with_local_limit(
-        self: &Rc<Self>,
-        key: K,
-        local_limit: Option<&(L, usize)>,
-        readiness_fn: impl Fn(&K, &I) -> Readiness,
-    ) -> Option<Pulled<K, L, I>> {
-        let has_slot = self.inner.borrow_mut().try_take_slot(local_limit);
-        has_slot.then(|| self.fill_slot(key, local_limit.map(|(key, _)| key.clone()), readiness_fn))
-    }
-
-    /// Pulls an item from the pool, and waits while the limits are reached.
+    /// Pulls an item from the pool, and waits while the capacity is reached.
     #[expect(
         clippy::future_not_send,
         reason = "each pool stays on the thread that created it, and so do the requests that use it"
@@ -553,13 +470,12 @@ where
     pub(super) async fn wait_and_pull(
         self: &Rc<Self>,
         key: K,
-        local_limit: Option<(L, usize)>,
         readiness_fn: impl Fn(&K, &I) -> Readiness,
-    ) -> Pulled<K, L, I> {
-        if !self.inner.borrow_mut().try_take_slot(local_limit.as_ref()) {
-            SlotRequest::new(self, local_limit.clone()).granted().await;
+    ) -> Pulled<K, I> {
+        if !self.inner.borrow_mut().try_take_slot() {
+            SlotRequest::new(self).granted().await;
         }
-        self.fill_slot(key, local_limit.map(|(key, _)| key), readiness_fn)
+        self.fill_slot(key, readiness_fn)
     }
 
     /// Makes an item from a slot that was taken, with an idle connection if
@@ -567,9 +483,8 @@ where
     fn fill_slot(
         self: &Rc<Self>,
         key: K,
-        local_limit_key: Option<L>,
         readiness_fn: impl Fn(&K, &I) -> Readiness,
-    ) -> Pulled<K, L, I> {
+    ) -> Pulled<K, I> {
         let mut state = self.inner.borrow_mut();
         let mut evicted = Vec::new();
         // Waiting for a busy connection is better than closing another one.
@@ -596,7 +511,6 @@ where
             pool: Rc::clone(self),
             key: Some(key),
             inner,
-            local_limit_key,
         };
         (item, evicted)
     }
@@ -604,24 +518,23 @@ where
     /// Takes an idle connection with the given key, if there is one.
     ///
     /// The connection may still be busy with the end of its last response. It
-    /// brings its own slot from the capacity, and counts toward no local limit.
+    /// brings its own slot from the capacity.
     pub(super) fn pull_returned(
         self: &Rc<Self>,
         key: &K,
         readiness_fn: impl Fn(&K, &I) -> Readiness,
-    ) -> PulledIdle<K, L, I> {
+    ) -> PulledIdle<K, I> {
         let mut state = self.inner.borrow_mut();
         let mut evicted = Vec::new();
         let connection = state.idle.take(key, true, &readiness_fn, &mut evicted);
         if connection.is_some() {
-            state.take_slot(None);
+            state.outstanding += 1;
         }
         drop(state);
         let item = connection.map(|connection| PoolItem {
             pool: Rc::clone(self),
             key: Some(key.clone()),
             inner: Some(connection),
-            local_limit_key: None,
         });
         (item, evicted)
     }
@@ -638,34 +551,22 @@ where
 
 /// A place in the queue for a slot. Dropping it gives up the place, or the slot
 /// if it was granted in the meantime.
-struct SlotRequest<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
-    pool: &'a SingleThreadPool<K, L, I>,
-    limit_key: Option<L>,
+struct SlotRequest<'a, K: Eq + Hash + Clone, I> {
+    pool: &'a SingleThreadPool<K, I>,
     signal: Rc<Signal>,
     /// Whether the caller has taken over the slot.
     is_taken: bool,
 }
 
-impl<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> SlotRequest<'a, K, L, I> {
-    fn new(pool: &'a SingleThreadPool<K, L, I>, local_limit: Option<(L, usize)>) -> Self {
-        let (limit_key, local_limit) = local_limit.unzip();
+impl<'a, K: Eq + Hash + Clone, I> SlotRequest<'a, K, I> {
+    fn new(pool: &'a SingleThreadPool<K, I>) -> Self {
         let signal = Rc::new(Signal::default());
-        let mut state = pool.inner.borrow_mut();
-        let arrival = state.next_arrival;
-        state.next_arrival += 1;
-        state
+        pool.inner
+            .borrow_mut()
             .slot_waiters
-            .entry(limit_key.clone())
-            .or_default()
-            .push_back(SlotWaiter {
-                arrival,
-                local_limit: local_limit.unwrap_or(usize::MAX),
-                signal: Rc::clone(&signal),
-            });
-        drop(state);
+            .push_back(Rc::clone(&signal));
         Self {
             pool,
-            limit_key,
             signal,
             is_taken: false,
         }
@@ -682,34 +583,31 @@ impl<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> SlotRequest<'a, K, L, I>
     }
 }
 
-impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for SlotRequest<'_, K, L, I> {
+impl<K: Eq + Hash + Clone, I> Drop for SlotRequest<'_, K, I> {
     fn drop(&mut self) {
         if self.is_taken {
             return;
         }
         if self.signal.fired.get() {
-            self.pool.release(self.limit_key.as_ref(), None);
+            self.pool.release(None);
             return;
         }
         let mut state = self.pool.inner.borrow_mut();
-        if let Some(waiters) = state.slot_waiters.get_mut(&self.limit_key) {
-            waiters.retain(|waiter| !Rc::ptr_eq(&waiter.signal, &self.signal));
-            if waiters.is_empty() {
-                state.slot_waiters.remove(&self.limit_key);
-            }
-        }
+        state
+            .slot_waiters
+            .retain(|signal| !Rc::ptr_eq(signal, &self.signal));
     }
 }
 
 /// A registration for the next idle connection with a certain key.
-struct IdleRequest<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
-    pool: &'a SingleThreadPool<K, L, I>,
+struct IdleRequest<'a, K: Eq + Hash + Clone, I> {
+    pool: &'a SingleThreadPool<K, I>,
     key: K,
     signal: Rc<Signal>,
 }
 
-impl<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> IdleRequest<'a, K, L, I> {
-    fn new(pool: &'a SingleThreadPool<K, L, I>, key: K) -> Self {
+impl<'a, K: Eq + Hash + Clone, I> IdleRequest<'a, K, I> {
+    fn new(pool: &'a SingleThreadPool<K, I>, key: K) -> Self {
         let signal = Rc::new(Signal::default());
         pool.inner
             .borrow_mut()
@@ -729,7 +627,7 @@ impl<'a, K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> IdleRequest<'a, K, L, I>
     }
 }
 
-impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for IdleRequest<'_, K, L, I> {
+impl<K: Eq + Hash + Clone, I> Drop for IdleRequest<'_, K, I> {
     fn drop(&mut self) {
         let mut state = self.pool.inner.borrow_mut();
         if let Some(waiters) = state.idle_waiters.get_mut(&self.key) {
@@ -749,18 +647,16 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for IdleRequest<'_, K, 
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
-    pool: Rc<SingleThreadPool<K, L, I>>,
+pub(crate) struct PoolItem<K: Eq + Hash + Clone, I> {
+    pool: Rc<SingleThreadPool<K, I>>,
     /// `None` once the slot was given back or disarmed.
     key: Option<K>,
     /// `None` if the pool had no idle connection for the key, or if the
     /// connection was taken out.
     inner: Option<I>,
-    /// The local limit that the slot counts toward.
-    local_limit_key: Option<L>,
 }
 
-impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
+impl<K: Eq + Hash + Clone, I> PoolItem<K, I> {
     #[inline]
     pub(crate) const fn inner(&self) -> Option<&I> {
         self.inner.as_ref()
@@ -776,28 +672,20 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
         self.key.as_ref()
     }
 
-    /// Counts this item toward the local limit that `other` counts toward,
-    /// instead of `other`.
-    #[inline]
-    pub(crate) const fn take_over_limit(&mut self, other: &mut Self) {
-        std::mem::swap(&mut self.local_limit_key, &mut other.local_limit_key);
-    }
-
-    /// Takes the pool key and local-limit key, disarming pool accounting.
+    /// Takes the pool key, disarming pool accounting.
     ///
     /// After this call the item's key is `None`, so dropping the item is a
-    /// no-op for `outstanding`/`local_outstanding` accounting (the caller
-    /// becomes responsible for returning the connection manually). Unlike
-    /// wrapping the item in `ManuallyDrop`, the item itself is still dropped
-    /// normally, so its `Rc` pool reference and any remaining fields are
-    /// freed instead of leaked.
+    /// no-op for the `outstanding` accounting (the caller becomes responsible
+    /// for returning the connection manually). Unlike wrapping the item in
+    /// `ManuallyDrop`, the item itself is still dropped normally, so its `Rc`
+    /// pool reference and any remaining fields are freed instead of leaked.
     #[inline]
-    pub(crate) const fn disarm(&mut self) -> (Option<K>, Option<L>) {
-        (self.key.take(), self.local_limit_key.take())
+    pub(super) const fn disarm(&mut self) -> Option<K> {
+        self.key.take()
     }
 }
 
-impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
+impl<K: Eq + Hash + Clone, I> PoolItem<K, I> {
     /// Lets other requests use `connection`, and keeps the slot.
     ///
     /// Returns `true` if the connection was stored in the pool.
@@ -813,13 +701,12 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
     pub(super) fn release(&mut self) -> bool {
         self.key.take().is_some_and(|key| {
             let connection = self.inner.take().map(|connection| (key, connection));
-            self.pool
-                .release(self.local_limit_key.take().as_ref(), connection)
+            self.pool.release(connection)
         })
     }
 }
 
-impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> Drop for PoolItem<K, L, I> {
+impl<K: Eq + Hash + Clone, I> Drop for PoolItem<K, I> {
     #[inline]
     fn drop(&mut self) {
         self.release();
@@ -832,7 +719,7 @@ mod tests {
 
     #[test]
     fn test_pull_and_return() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
         // Pull an item (will be None since no connections stored)
         let (item, _) = pool
@@ -848,10 +735,10 @@ mod tests {
 
     #[test]
     fn test_pull_with_inner_value() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
         // Manually return a connection
-        pool.release(None, Some(("key1".to_string(), 42)));
+        pool.release(Some(("key1".to_string(), 42)));
         assert_eq!(pool.idle_count(&"key1".to_string()), 1);
 
         // Pull it back
@@ -865,11 +752,11 @@ mod tests {
 
     #[test]
     fn taking_the_idle_connections_keeps_the_others() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(2));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(2));
         let (item, _) = pool
             .pull("key1".to_string(), |_, _| Readiness::Ready)
             .unwrap();
-        pool.release(None, Some(("key2".to_string(), 42)));
+        pool.release(Some(("key2".to_string(), 42)));
         let (other, _) = pool
             .pull("key1".to_string(), |_, _| Readiness::Ready)
             .unwrap();
@@ -884,7 +771,7 @@ mod tests {
 
     #[test]
     fn test_global_limit() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(2));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(2));
         assert_eq!(pool.max_size(), Some(2));
         assert_eq!(pool.outstanding_count(), 0);
 
@@ -909,39 +796,10 @@ mod tests {
     }
 
     #[test]
-    fn test_local_limit() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
-
-        let limit_key = "upstream-a".to_string();
-
-        // Pull two items with local limit
-        let first_item = pool
-            .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 2)), |_, _| {
-                Readiness::Ready
-            })
-            .unwrap();
-        let second_item = pool
-            .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 2)), |_, _| {
-                Readiness::Ready
-            })
-            .unwrap();
-
-        // Third should fail local limit
-        let third_item =
-            pool.pull_with_local_limit("key1".to_string(), Some(&(limit_key, 2)), |_, _| {
-                Readiness::Ready
-            });
-        assert!(third_item.is_none());
-
-        drop(first_item);
-        drop(second_item);
-    }
-
-    #[test]
     fn test_take_prevents_return() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
-        pool.release(None, Some(("key1".to_string(), 42)));
+        pool.release(Some(("key1".to_string(), 42)));
 
         let (mut item, _) = pool
             .pull("key1".to_string(), |_, _| Readiness::Ready)
@@ -955,7 +813,7 @@ mod tests {
 
     #[test]
     fn test_unbounded_pool() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new_unbounded());
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new_unbounded());
         assert_eq!(pool.max_size(), None);
 
         // Can pull many items without hitting limit
@@ -973,7 +831,7 @@ mod tests {
 
     #[test]
     fn test_update_capacity_increase() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(2));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(2));
         assert_eq!(pool.max_size(), Some(2));
 
         // Fill the pool
@@ -1003,12 +861,12 @@ mod tests {
 
     #[test]
     fn test_update_capacity_decrease_evicts_idle() {
-        let pool = SingleThreadPool::<String, String, u32>::new(10);
+        let pool = SingleThreadPool::<String, u32>::new(10);
 
         // Add idle connections
-        pool.release(None, Some(("key1".to_string(), 1)));
-        pool.release(None, Some(("key2".to_string(), 2)));
-        pool.release(None, Some(("key3".to_string(), 3)));
+        pool.release(Some(("key1".to_string(), 1)));
+        pool.release(Some(("key2".to_string(), 2)));
+        pool.release(Some(("key3".to_string(), 3)));
         assert_eq!(pool.total_idle_count(), 3);
 
         // Decrease capacity to 1
@@ -1021,7 +879,7 @@ mod tests {
 
     #[test]
     fn test_update_capacity_decrease_no_evict_when_outstanding() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
         // Pull 5 connections (all outstanding, no idle)
         let _items: Vec<_> = (0..5)
@@ -1042,32 +900,10 @@ mod tests {
     }
 
     #[test]
-    fn test_local_limit_shared_by_limit_key_not_pool_key() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
-
-        let limit_key = "upstream-a".to_string();
-        let first_item = pool
-            .pull_with_local_limit("key1".to_string(), Some(&(limit_key.clone(), 1)), |_, _| {
-                Readiness::Ready
-            })
-            .unwrap();
-
-        // Same limit key should be shared across different pool keys.
-        assert!(
-            pool.pull_with_local_limit("key2".to_string(), Some(&(limit_key, 1)), |_, _| {
-                Readiness::Ready
-            })
-            .is_none()
-        );
-
-        drop(first_item);
-    }
-
-    #[test]
     fn test_global_limit_allows_idle_reuse() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(1));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(1));
 
-        pool.release(None, Some(("key1".to_string(), 7)));
+        pool.release(Some(("key1".to_string(), 7)));
         assert_eq!(pool.total_idle_count(), 1);
 
         // Reusing the idle connection is allowed even though the pool is at capacity.
@@ -1089,9 +925,9 @@ mod tests {
 
     #[test]
     fn test_global_limit_evicts_idle_of_other_keys() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(3));
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(3));
         for (key, connection) in [("a", 1), ("b", 2), ("c", 3)] {
-            assert!(pool.release(None, Some((key, connection))));
+            assert!(pool.release(Some((key, connection))));
         }
 
         // The least recently used connection makes room.
@@ -1144,9 +980,9 @@ mod tests {
 
     #[test]
     fn test_pull_drops_closed_idle_of_other_keys() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(10));
         for (key, connection) in [("a", 1), ("b", 2), ("c", 3)] {
-            pool.release(None, Some((key, connection)));
+            pool.release(Some((key, connection)));
         }
         let (_item, evicted) = pool.pull("d", |_, _| Readiness::Dead).unwrap();
         assert_eq!(evicted, [("a", 1), ("b", 2)]);
@@ -1157,9 +993,9 @@ mod tests {
     // of its streams open, and the connection stays in the pool.
     #[test]
     fn a_full_connection_stays_in_the_pool() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(2));
-        assert!(!pool.release(None, None));
-        assert!(pool.release(None, Some(("a", 1))));
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(2));
+        assert!(!pool.release(None));
+        assert!(pool.release(Some(("a", 1))));
         let full = |_: &&str, _: &u32| Readiness::Full;
         let (item, evicted) = pool.pull("a", full).unwrap();
         assert_eq!((item.inner(), evicted.len()), (None, 0));
@@ -1175,8 +1011,8 @@ mod tests {
     // while the slot of the first one still counts.
     #[test]
     fn a_shared_connection_leaves_the_slot_in_use() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(3));
-        let pull = || pool.pull_with_local_limit("a", Some(&("a", 2)), |_, _| Readiness::Ready);
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(2));
+        let pull = || pool.pull("a", |_, _| Readiness::Ready);
         let (tunnel, _) = pull().unwrap();
         assert!(tunnel.share(1));
         assert_eq!((pool.outstanding_count(), pool.total_idle_count()), (1, 1));
@@ -1200,80 +1036,57 @@ mod tests {
 
     #[test]
     fn test_waiters_get_free_slots_in_order() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(2));
-        let (first, _) = pool
-            .pull_with_local_limit("a", Some(&("a", 1)), |_, _| Readiness::Ready)
-            .unwrap();
-        let (second, _) = pool.pull("b", |_, _| Readiness::Ready).unwrap();
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(1));
+        let (held, _) = pool.pull("a", |_, _| Readiness::Ready).unwrap();
+        let [mut canceled, mut first, mut second] =
+            ["b", "c", "c"].map(|key| Box::pin(pool.wait_and_pull(key, |_, _| Readiness::Ready)));
+        for waiting in [&mut canceled, &mut first, &mut second] {
+            assert!(poll(waiting.as_mut()).is_pending());
+        }
 
-        let mut local = Box::pin(pool.wait_and_pull("a", Some(("a", 1)), |_, _| Readiness::Ready));
-        let mut canceled = Box::pin(pool.wait_and_pull("c", None, |_, _| Readiness::Ready));
-        let mut global = Box::pin(pool.wait_and_pull("c", None, |_, _| Readiness::Ready));
-        assert!(poll(local.as_mut()).is_pending());
-        assert!(poll(canceled.as_mut()).is_pending());
-        assert!(poll(global.as_mut()).is_pending());
-
-        // The first waiter is at its own limit, and the second one goes away
-        // after it got the slot.
-        drop(second);
-        assert!(poll(local.as_mut()).is_pending());
-        assert!(poll(global.as_mut()).is_pending());
+        // The first request goes away after it got the slot.
+        drop(held);
+        assert!(poll(first.as_mut()).is_pending());
         drop(canceled);
-        let Poll::Ready((third, _)) = poll(global.as_mut()) else {
+        assert!(poll(second.as_mut()).is_pending());
+        let Poll::Ready((item, _)) = poll(first.as_mut()) else {
             panic!("the slot of the canceled request is lost");
         };
 
         // A slot that is dropped without a connection is free as well.
-        drop(first);
-        assert!(poll(local.as_mut()).is_ready());
-        drop(third);
-        drop(local);
+        drop(item);
+        assert!(poll(second.as_mut()).is_ready());
+        drop(second);
         assert_eq!(pool.outstanding_count(), 0);
         assert!(pool.inner.borrow().slot_waiters.is_empty());
     }
 
     #[test]
-    fn test_returned_connection_keeps_the_local_limit() {
-        let pool = Rc::new(SingleThreadPool::<&str, &str, u32>::new(5));
-        let limit = Some(("a", 2));
-        let (mut first, _) = pool
-            .pull_with_local_limit("a", limit.as_ref(), |_, _| Readiness::Ready)
-            .unwrap();
-        let (mut second, _) = pool
-            .pull_with_local_limit("a", limit.as_ref(), |_, _| Readiness::Ready)
-            .unwrap();
-        assert!(
-            pool.pull_returned(&"a", |_, _| Readiness::Ready)
-                .0
-                .is_none()
-        );
+    fn a_request_can_wait_for_a_returned_connection() {
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(5));
+        let (mut held, _) = pool.pull("a", |_, _| Readiness::Ready).unwrap();
+        let pull_returned = || pool.pull_returned(&"a", |_, _| Readiness::Ready).0;
+        assert!(pull_returned().is_none());
         let mut returned = Box::pin(pool.returned(&"a"));
         assert!(poll(returned.as_mut()).is_pending());
 
-        *first.inner_mut() = Some(1);
-        drop(first);
+        *held.inner_mut() = Some(1);
+        drop(held);
         assert!(poll(returned.as_mut()).is_ready());
-        let mut item = pool.pull_returned(&"a", |_, _| Readiness::Ready).0.unwrap();
+        let item = pull_returned().unwrap();
         assert_eq!(item.inner(), Some(&1));
-        item.take_over_limit(&mut second);
-        drop(second);
         assert_eq!(pool.outstanding_count(), 1);
-        assert_eq!(pool.inner.borrow().local_outstanding.get("a"), Some(&1));
         drop(returned);
         assert!(pool.inner.borrow().idle_waiters.is_empty());
     }
 
     #[test]
     fn test_discard_slot_releases_outstanding_without_growing_idle() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
-        // Two outstanding pulls, one sharing a local limit key.
+        // Two outstanding pulls.
         let _first = pool
-            .pull_with_local_limit(
-                "key1".to_string(),
-                Some(&("upstream-a".to_string(), 10)),
-                |_, _| Readiness::Ready,
-            )
+            .pull("key1".to_string(), |_, _| Readiness::Ready)
             .unwrap();
         let _second = pool
             .pull("key2".to_string(), |_, _| Readiness::Ready)
@@ -1282,8 +1095,8 @@ mod tests {
         assert_eq!(pool.total_idle_count(), 0);
 
         // Discarding a poisoned slot (truncated body) must release
-        // outstanding + local counts without parking anything as idle.
-        pool.release(Some(&"upstream-a".to_string()), None);
+        // its slot without parking anything as idle.
+        pool.release(None);
         assert_eq!(pool.outstanding_count(), 1);
         assert_eq!(pool.total_idle_count(), 0);
 
@@ -1295,39 +1108,30 @@ mod tests {
     }
 
     #[test]
-    fn test_disarm_moves_keys_without_leaking_or_accounting() {
+    fn test_disarm_moves_the_key_without_leaking_or_accounting() {
         use std::net::IpAddr;
         use std::sync::Arc;
 
         type Key = (Arc<String>, Option<IpAddr>);
-        let pool = Rc::new(SingleThreadPool::<Key, Arc<String>, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<Key, u32>::new(10));
         let inner = Arc::new("key1".to_string());
-        let limit_key = Arc::new("limit1".to_string());
 
         let pool_rc_before = Rc::strong_count(&pool);
 
         // Pull an empty slot (inner is None, outstanding becomes 1).
         let (mut item, _) = pool
-            .pull_with_local_limit(
-                (Arc::clone(&inner), None),
-                Some(&(Arc::clone(&limit_key), 10)),
-                |_, _| Readiness::Ready,
-            )
+            .pull((Arc::clone(&inner), None), |_, _| Readiness::Ready)
             .unwrap();
         assert!(item.inner().is_none());
         assert_eq!(pool.outstanding_count(), 1);
-        // Pool key holds one clone of `inner`; local-limit map + item hold
-        // two clones of `limit_key` (map key + item key).
+        // Pool key holds one clone of `inner`.
         assert_eq!(Arc::strong_count(&inner), 2);
-        assert_eq!(Arc::strong_count(&limit_key), 3);
 
-        // Disarm moves (not clones) the keys out; accounting is deferred.
-        let (taken_key, taken_limit) = item.disarm();
+        // Disarm moves (not clones) the key out; accounting is deferred.
+        let taken_key = item.disarm();
         assert!(taken_key.is_some());
-        assert!(taken_limit.is_some());
         // Disarm itself must not clone (counts unchanged from after pull).
         assert_eq!(Arc::strong_count(&inner), 2);
-        assert_eq!(Arc::strong_count(&limit_key), 3);
 
         // Dropping the disarmed item must NOT touch outstanding counts,
         // but must still drop its `Rc` pool reference (no leak).
@@ -1337,8 +1141,7 @@ mod tests {
 
         // Simulate manual return via PoolReturnInfo::drop.
         let key = taken_key.unwrap();
-        let limit = taken_limit.unwrap();
-        pool.release(Some(&limit), Some((key, 42)));
+        pool.release(Some((key, 42)));
         assert_eq!(pool.outstanding_count(), 0);
 
         // Pool `Rc` did not accumulate beyond the single live handle.
@@ -1347,7 +1150,7 @@ mod tests {
 
     #[test]
     fn a_returned_connection_is_reused_and_a_dead_one_is_evicted() {
-        let pool = Rc::new(SingleThreadPool::<String, String, u32>::new(10));
+        let pool = Rc::new(SingleThreadPool::<String, u32>::new(10));
 
         {
             let (mut item, evictions) = pool
@@ -1401,7 +1204,7 @@ mod tests {
         type Key = (Arc<String>, Option<IpAddr>);
         // Capacity 1000 so every return is stored; proves per-iteration
         // allocations are freed rather than leaked via ManuallyDrop.
-        let pool = Rc::new(SingleThreadPool::<Key, Arc<String>, u32>::new(1000));
+        let pool = Rc::new(SingleThreadPool::<Key, u32>::new(1000));
         let pool_rc_before = Rc::strong_count(&pool);
 
         let mut previous = std::sync::Weak::new();
@@ -1412,10 +1215,10 @@ mod tests {
                 .pull((Arc::clone(&inner), None), |_, _| Readiness::Ready)
                 .unwrap();
             // Per-request key clone is moved out, like PoolReturnInfo::from_item.
-            let (taken_key, _) = item.disarm();
+            let taken_key = item.disarm();
             drop(item);
             // Manual return consumes the moved key.
-            pool.release(None, Some((taken_key.unwrap(), 1)));
+            pool.release(Some((taken_key.unwrap(), 1)));
             drop(inner);
             // Only the pool holds the key, and only for the idle connection.
             assert!(weak.upgrade().is_some());
