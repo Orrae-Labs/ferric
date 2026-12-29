@@ -1,7 +1,7 @@
 #![cfg(all(target_os = "linux", feature = "process"))]
 //! Children in a process that can start no more threads.
 
-use zincio::process::Command;
+use zincio::process::{Command, Stdio};
 use zincio::RuntimeBuilder;
 
 /// Sets how many bytes of address space the process may use, and returns the previous limit.
@@ -52,6 +52,7 @@ fn children_are_reaped_without_a_free_thread() {
     for has_timer in [true, false] {
         a_wait_ends_without_a_free_thread(has_timer);
     }
+    other_tasks_run_while_many_children_do();
 }
 
 #[expect(
@@ -113,4 +114,74 @@ fn a_child_is_dropped_without_a_free_thread() {
         refused
     });
     assert!(is_thread_refused);
+}
+
+// Requirement: how long another task waits for its turn does not depend on the number of children.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and the caller is a test"
+)]
+fn other_tasks_run_while_many_children_do() {
+    const CHILDREN: usize = 50;
+    const TURNS: usize = 5;
+    // A turn needs 10 ms, and it would need 500 ms if each child added its own pause.
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(1);
+
+    let runtime = RuntimeBuilder::new().enable_timer(false).build().unwrap();
+    runtime.block_on(async {
+        // Starts what the runtime needs for children.
+        let mut first = Command::new("true").spawn().unwrap();
+        assert!(first.wait().await.unwrap().success());
+
+        let (children, inputs): (Vec<_>, Vec<_>) = (0..CHILDREN)
+            .map(|_| {
+                let mut command = Command::new("cat");
+                let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+                let input = child.stdin.take().unwrap();
+                (child, input)
+            })
+            .unzip();
+        let processes: Vec<_> = children
+            .iter()
+            .map(|child| std::path::PathBuf::from(format!("/proc/{}", child.id())))
+            .collect();
+        let address_space = used_address_space() + 512 * 1024;
+        let descriptors = use_all_descriptors();
+        let previous = limit_address_space(address_space);
+        let is_refused = std::thread::Builder::new().spawn(|| {}).is_err();
+        drop(children);
+        // The reaper and its tasks get the children.
+        yield_times(TURNS).await;
+        let start = std::time::Instant::now();
+        yield_times(TURNS).await;
+        let elapsed = start.elapsed();
+        limit_address_space(previous);
+        drop(descriptors);
+
+        assert!(is_refused);
+        assert!(processes.iter().all(|process| process.exists()));
+        assert!(elapsed < LONGEST, "{TURNS} turns took {elapsed:?}");
+        drop(inputs);
+        let start = std::time::Instant::now();
+        while processes.iter().any(|process| process.exists()) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "a zombie is left"
+            );
+            yield_times(1).await;
+        }
+    });
+}
+
+async fn yield_times(times: usize) {
+    let mut left = times;
+    std::future::poll_fn(|cx| {
+        if left == 0 {
+            return std::task::Poll::Ready(());
+        }
+        left -= 1;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
 }

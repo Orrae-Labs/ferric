@@ -3,6 +3,7 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -107,14 +108,26 @@ fn watch(child: UnreapedChild) -> bool {
     watched.start_thread()
 }
 
-/// Looks after a child on a thread, or in a task until the thread can start.
-fn watch_in_runtime(child: UnreapedChild) {
-    if !child.has_exited() && !watch(child) {
-        crate::spawn_detached(async {
+/// The task of a runtime that looks after children until the thread can start.
+#[derive(Clone, Default)]
+struct FallbackTask {
+    is_running: Arc<AtomicBool>,
+}
+
+impl FallbackTask {
+    /// Looks after a child on a thread, or in this task. All children share the task, as it can
+    /// hold up the others of the runtime.
+    fn watch(&self, child: UnreapedChild) {
+        if child.has_exited() || watch(child) || self.is_running.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let is_running = Arc::clone(&self.is_running);
+        crate::spawn_detached(async move {
             loop {
                 pause_task().await;
                 check_watched();
                 if WATCHED.lock().start_thread() {
+                    is_running.store(false, Ordering::Relaxed);
                     return;
                 }
             }
@@ -346,6 +359,7 @@ unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out
 #[inline]
 #[cfg(windows)]
 async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
+    let fallback = FallbackTask::default();
     while let Ok(child) = rx.recv().await {
         if child.has_exited() {
             continue;
@@ -353,14 +367,15 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
 
         let (exited, has_exited) = oneshot::async_channel();
         let Some(wait) = RegisteredWait::new(&child.child, exited) else {
-            watch_in_runtime(child);
+            fallback.watch(child);
             continue;
         };
+        let fallback = fallback.clone();
         // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
             let _the_callback_always_sends = has_exited.await;
             drop(wait);
-            watch_in_runtime(child);
+            fallback.watch(child);
         });
     }
 }
@@ -446,12 +461,14 @@ async fn wait_with_pidfd(child: &SharedChild) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 #[inline]
 async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<UnreapedChild>) {
+    let fallback = FallbackTask::default();
     while let Ok(child) = rx.recv().await {
+        let fallback = fallback.clone();
         // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
             let _the_child_is_watched_after_a_failure = wait_with_pidfd(&child.child).await;
             // There may be no descriptor left for the pidfd.
-            watch_in_runtime(child);
+            fallback.watch(child);
         });
     }
 }
@@ -463,6 +480,7 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<UnreapedChild>) {
 
     use crate::signal::{Signal, SignalKind};
 
+    let fallback = FallbackTask::default();
     if let Ok(mut signal) = Signal::new(SignalKind::child()) {
         let mut running = Vec::new();
         loop {
@@ -477,18 +495,21 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<UnreapedChild>) {
                 Either::Right((Err(_), _)) => break,
             }
         }
-        running.into_iter().for_each(watch_in_runtime);
+        for child in running {
+            fallback.watch(child);
+        }
     }
     // No signal tells about the end of a child.
     while let Ok(child) = rx.recv().await {
-        watch_in_runtime(child);
+        fallback.watch(child);
     }
 }
 
 #[inline]
 #[cfg(all(unix, not(feature = "signal")))]
 async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<UnreapedChild>) {
+    let fallback = FallbackTask::default();
     while let Ok(child) = rx.recv().await {
-        watch_in_runtime(child);
+        fallback.watch(child);
     }
 }
