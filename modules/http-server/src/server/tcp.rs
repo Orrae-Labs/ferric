@@ -202,6 +202,8 @@ async fn accept_loop(
                 }
                 socket
             }
+            // The client has already reset the connection.
+            Err(err) if err.kind() == io::ErrorKind::NotConnected => continue,
             Err(err) => {
                 report_listener_error(
                     &config.load(),
@@ -349,16 +351,22 @@ async fn connection_addresses(
     if let Some(ProxyAddresses { client, server }) = proxy_addresses {
         return Some((socket, client, server));
     }
-    let Ok(remote_addr) = socket.peer_addr() else {
-        emit_error(
-            &root_observability(server_config),
-            "Failed to get remote address",
-            vec![(
-                "error.type",
-                LogAttributeValue::String("tcp_remote_addr_error".into()),
-            )],
-        );
-        return None;
+    let remote_addr = match socket.peer_addr() {
+        Ok(remote_addr) => remote_addr,
+        // The client has already reset the connection. Clients could fill the
+        // error log with this.
+        Err(error) if error.kind() == io::ErrorKind::NotConnected => return None,
+        Err(_error) => {
+            emit_error(
+                &root_observability(server_config),
+                "Failed to get remote address",
+                vec![(
+                    "error.type",
+                    LogAttributeValue::String("tcp_remote_addr_error".into()),
+                )],
+            );
+            return None;
+        }
     };
     let Ok(local_addr) = socket.local_addr() else {
         emit_error(

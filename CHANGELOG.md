@@ -297,6 +297,7 @@
 #### HTTP server
 
 - **Connections that clients reset at once no longer use up the open files**: when a client reset its connection before Ferron accepted it, Ferron kept the file descriptor of that connection until it was restarted. Clients could use up all file descriptors this way, without a login, and Ferron then accepted no more connections. It now closes these connections.
+- **Clients can't fill the error log with reset connections**: each connection that the client reset before Ferron accepted it wrote a "Failed to get remote address" error. Ferron now closes these connections without a message.
 - **Many operations at once with io_uring**: with the io_uring driver on Linux before 5.19, more finished operations than the queue has room for could make new ones fail.
 - **Busy connections held up others with io_uring**: with the io_uring driver, a task that always had something to do could keep all other connections of its thread waiting. Their input is now noticed in between.
 - **Closed connections stayed open with io_uring**: with the io_uring driver, a connection that Ferron closed while it waited to both read and write could stay open for the client. It is closed at once now.

@@ -148,7 +148,7 @@ fn connections_that_clients_reset_before_the_accept_are_closed() {
         let port = free_port();
         let config = format!(
             "{{\nruntime {{\nio_uring {io_uring}\n}}\ntcp {{\nlisten \"127.0.0.1\"\n}}\n}}\n\
-             *:{port} {{\nstatus 200\n}}\n"
+             *:{port} {{\nconsole_log\nstatus 200\n}}\n"
         );
         let ferron = Ferron::start(lab.path(), "edge", port, &config);
         assert_eq!(get(port, "localhost", &[]).status, 200);
@@ -164,5 +164,7 @@ fn connections_that_clients_reset_before_the_accept_are_closed() {
         wait_until("no reset connection stays open", || {
             ferron.open_files() <= open_files + 5
         });
+        let log = ferron.log();
+        assert!(!log.contains("Failed to"), "{log}");
     }
 }
