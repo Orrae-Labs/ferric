@@ -174,7 +174,7 @@ The `command` provider runs an external program for every DNS record change. It 
 | Directive | Arguments  | Description                                                                             | Default         |
 | --------- | ---------- | --------------------------------------------------------------------------------------- | --------------- |
 | `command` | `<string>` | Absolute path to the program to run for each record change.                             | none (required) |
-| `min_ttl` | `<int>`    | Minimum TTL in seconds that Ferric accepts for records created by this provider.        | `60`            |
+| `min_ttl` | `<int>`    | Minimum TTL in seconds that Ferric accepts for records created by this provider, from 0 to 2147483647. | `60`            |
 
 | Variable                  | Set on     | Description                                                   |
 | ------------------------- | ---------- | ------------------------------------------------------------- |
@@ -186,7 +186,7 @@ The `command` provider runs an external program for every DNS record change. It 
 
 An `add` must keep the other records with the same name and type, because a certificate order can need several values for one name. Ferric calls the program once for each value. A `delete` removes all records with the name and type. Ferric calls it before the first `add` and after the order, also when the order fails.
 
-The program runs directly, without a shell, so arguments after the program path are not supported. Pass dynamic data through the environment variables. Exit status `0` means the change is applied. Any other status is an error.
+The program runs directly, without a shell, so arguments after the program path are not supported. Pass dynamic data through the environment variables. Exit status `0` means the change is applied. Any other status is an error. When Ferric gives up an order, for example during a shutdown, it stops the program.
 
 > [!note]
 > After the program creates the `_acme-challenge` TXT record, propagation time depends on your script and DNS server. Ferric cannot know the delay. Set a short TTL, or verify that the record resolves publicly before issuance retries.

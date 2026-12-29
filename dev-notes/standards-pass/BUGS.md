@@ -78,12 +78,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/config-json/src/lib.rs:45` (medium confidence): Any value other than 'true' or '1' ('yes', 'on', 'True', a typo) silently turns watching off instead of being refused.
 - `modules/config-json/src/lib.rs:41` (medium confidence): A failed metadata read is reported as mtime 1970-01-01. That value goes to the admin status and the ferron.admin.config_mtime metric (metrics-admin/src/collect.rs:179), which cannot tell 'unknown' from a real timestamp.
 
-### ferron-dns-command
-
-- `modules/dns-command/src/client.rs:54` (medium confidence): tokio::process::Command defaults to kill_on_drop(false) (tokio-1.54.1/src/process/mod.rs:640-664). If the update/delete future is cancelled (an ACME timeout or shutdown drops it), the external DNS program keeps running detached and may change DNS after Ferron has given up.
-- `modules/dns-command/src/lib.rs:60` (high confidence): A min_ttl that is a string, negative or larger than u32::MAX silently becomes 60. The validator marks min_ttl as used (line 86) but never checks its value, so the bad config passes validation.
-- `modules/dns-command/src/lib.rs:97` (medium confidence): The 'absolute path' best-practice check tests for a leading '/', so on Windows 'C:\\dns.exe' is wrongly flagged as relative. The command value is also computed twice (lines 80-83 and 94-96).
-
 ### ferron-dns-stalwartlite
 
 - `modules/dns-stalwartlite/src/client.rs:239` (high confidence): A malformed priority is decoded as a default. Priority 0 is AliasMode in RFC 9460, so a value like `abc example.net. alpn=h2` silently publishes an alias record instead of failing.

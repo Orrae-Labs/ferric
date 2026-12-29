@@ -47,7 +47,9 @@ impl CommandDnsClient {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            // An order that ended must not change records later.
+            .kill_on_drop(true);
 
         let action = change.action();
         command.env("FERRIC_DNS_ACTION", action);
@@ -227,5 +229,32 @@ mod tests {
             message.contains("exited with status 3"),
             "unexpected error message: {message}"
         );
+    }
+
+    // Requirement: a program that still runs when its order is given up is
+    // stopped, so it cannot change records afterwards.
+    #[tokio::test]
+    async fn a_cancelled_change_stops_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("alive");
+        // The program holds the only write end, so the read ends with it.
+        let (_script_dir, script) = write_script(&format!(
+            "exec 3> {}; echo started >&3; exec sleep 60",
+            fifo.display()
+        ));
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let reader = tokio::task::spawn_blocking(move || std::fs::read_to_string(fifo).unwrap());
+
+        let client = CommandDnsClient::new(script, 60);
+        let change = client.delete_record("_acme-challenge.example.com", DnsRecordType::TXT);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), change)
+                .await
+                .is_err()
+        );
+
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), reader).await;
+        assert_eq!(output.unwrap().unwrap(), "started\n");
     }
 }

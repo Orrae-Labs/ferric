@@ -874,6 +874,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Fewer requests for renewal information**: Ferric asked the ACME server for the renewal information (ARI) of every certificate every 10 to 12 seconds. It now asks as often as the server requests with `Retry-After` (RFC 9773), at most once a minute and at least once a day, and after 6 hours when a request fails.
 - **Renewals tell the ACME server which certificate they replace**: Ferric now sends the `replaces` field of RFC 9773 with the order for a renewal when the server supports renewal information. An ACME server can use it to exempt renewals from rate limits. When the server refuses the field, Ferric places the order without it.
 - **DNS-01 records of a failed order are removed**: when a DNS provider reported an error for a new `_acme-challenge` record, Ferric did not remove records that it may have created anyway. It now removes the records of every order. An order that needs several values for one record name, such as one for a hostname and its wildcard, now also creates them together, so that one does not replace the other before the ACME server has checked it.
+- **An invalid `min_ttl` of the `command` DNS provider is an error**: a negative or too large number, or a string, was accepted and replaced by 60. The configuration is now refused.
+- **A cancelled DNS command is stopped**: when an order was given up, for example during a shutdown, the program of the `command` DNS provider kept running and could still change records. Ferric now stops it.
+- **Absolute paths on Windows**: a `command` such as `C:\dns.exe` got the warning about a relative path.
 
 #### Configuration formatter
 
