@@ -130,9 +130,10 @@ pub(super) async fn execute(
 
     let request_start = Instant::now();
 
-    let Some(response) =
-        send_request(client, http, backend_url, &backend, request, env_builder).await?
-    else {
+    http.waits_for_backend = true;
+    let sent = send_request(client, http, backend_url, &backend, request, env_builder).await;
+    http.waits_for_backend = false;
+    let Some(response) = sent? else {
         // The backend is down; a 503 is already set.
         return Ok(StageOutcome::Stop);
     };

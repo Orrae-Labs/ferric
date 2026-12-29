@@ -138,7 +138,10 @@ impl Stage<HttpFileContext> for CgiStage {
             Some(execute_dir_pathbuf),
             log_stderr,
         ));
-        let Ok(result) = with_client_check(program, &activity).await else {
+        ctx.http.waits_for_backend = true;
+        let checked = with_client_check(program, &activity).await;
+        ctx.http.waits_for_backend = false;
+        let Ok(result) = checked else {
             respond_with_timeout(ctx);
             return Ok(StageOutcome::Stop);
         };
@@ -736,6 +739,7 @@ mod tests {
                     if answers {
                         let mut body = start(&mut ctx).await.into_body();
                         body.frame().await.unwrap().unwrap();
+                        assert!(!ctx.http.waits_for_backend);
                         assert!(wait_for(&root, "started").await);
                         assert!(!root.path().join("cgi-bin/stopped").exists());
                     } else {
@@ -746,6 +750,8 @@ mod tests {
                             is_started = started => assert!(is_started),
                         }
                     }
+                    // Until the program answers, the timeout of the request can tell what it waits for.
+                    assert_eq!(ctx.http.waits_for_backend, !answers);
                     assert!(wait_for(&root, "stopped").await, "{program}");
                 });
         }

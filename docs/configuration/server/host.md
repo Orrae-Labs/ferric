@@ -190,7 +190,7 @@ Default: `timeout "5m"`.
 When the time is over, the status of the response says what Ferric waited for:
 
 - `408 Request Timeout`: the rest of the request body from the client.
-- `504 Gateway Timeout`: a backend of the [reverse proxy](/docs/configuration/proxy/reverse-proxy). It may still handle the request.
+- `504 Gateway Timeout`: a backend: one of the [reverse proxy](/docs/configuration/proxy/reverse-proxy), a CGI, FastCGI or SCGI program, or the server that `auth_to` asks. It may still handle the request.
 - `503 Service Unavailable`: anything else.
 
 This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferric closes the connection. On a listener where a host has [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the limit is 60 seconds, so that a user can choose a certificate or enter a PIN. These limits can't be changed.

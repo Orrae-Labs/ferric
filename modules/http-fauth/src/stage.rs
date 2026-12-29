@@ -634,7 +634,10 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
                 ));
                 return Ok(StageOutcome::Stop);
             }
-            match self.send_auth_request(ctx, config, &mut copied).await? {
+            ctx.waits_for_backend = true;
+            let outcome = self.send_auth_request(ctx, config, &mut copied).await;
+            ctx.waits_for_backend = false;
+            match outcome? {
                 StageOutcome::Continue => {}
                 StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
@@ -914,7 +917,33 @@ mod tests {
         ));
         let stage = ForwardedAuthenticationStage::new(Arc::clone(client));
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+        assert!(!ctx.waits_for_backend);
         ctx.res.take().unwrap()
+    }
+
+    // Requirement: the timeout of a request can tell that Ferric waits for the auth backend.
+    #[test]
+    fn a_silent_backend_is_waited_for() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let mut ctx = context(&[]);
+                ctx.configuration.add_layer(auth_to_layer(
+                    ferric_core::config::ServerConfigurationValue::String(url, None),
+                    "X-Auth-User",
+                ));
+                let client = Arc::new(ForwardedAuthClient::new(None));
+                let stage = ForwardedAuthenticationStage::new(client);
+                let time = std::time::Duration::from_millis(200);
+                let result = zincio::time::timeout(time, stage.run(&mut ctx)).await;
+                assert!(result.is_err());
+                assert!(ctx.waits_for_backend);
+            });
+        drop(listener);
     }
 
     // Requirement: a client that does not read a refusal delays nobody else as

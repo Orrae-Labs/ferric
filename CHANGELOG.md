@@ -64,7 +64,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### HTTP server
 
-- **Timeouts have a status that fits**: when `timeout` was over, the response was always `408 Request Timeout`, after which clients may repeat the request. It is now `504 Gateway Timeout` if Ferric waited for a backend of the reverse proxy, `408` if the client did not send the whole request body, and `503 Service Unavailable` otherwise. Check retry rules and alerts that name `408`.
+- **Timeouts have a status that fits**: when `timeout` was over, the response was always `408 Request Timeout`, after which clients may repeat the request. It is now `504 Gateway Timeout` if Ferric waited for a backend (of the reverse proxy, `auth_to`, CGI, FastCGI or SCGI), `408` if the client did not send the whole request body, and `503 Service Unavailable` otherwise. Check retry rules and alerts that name `408`.
 
 #### Reverse proxy
 

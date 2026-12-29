@@ -110,10 +110,12 @@ impl Stage<HttpContext> for ScgiStage {
                 };
 
                 let addr = format!("{host}:{port}");
+                ctx.waits_for_backend = true;
                 (ConnectedSocket::connect_tcp(&addr).await, addr)
             }
             Some("unix") => {
                 let path = scgi_to_url.path();
+                ctx.waits_for_backend = true;
                 (ConnectedSocket::connect_unix(path).await, path.to_string())
             }
             _ => {
@@ -122,6 +124,7 @@ impl Stage<HttpContext> for ScgiStage {
                 ));
             }
         };
+        ctx.waits_for_backend = false;
         let connected_socket = match connect_result {
             Ok(socket) => socket,
             Err(err) if is_service_unavailable(&err) => {
@@ -133,13 +136,15 @@ impl Stage<HttpContext> for ScgiStage {
         };
 
         // The SCGI client future is large, so it lives on the heap instead of in this stage's future.
-        let response = Box::pin(cegla_scgi::client::client_handle_scgi(
+        ctx.waits_for_backend = true;
+        let answer = Box::pin(cegla_scgi::client::client_handle_scgi(
             request,
             connected_socket,
             env_builder,
         ))
-        .await
-        .map_err(|e| PipelineError::custom(e.to_string()))?;
+        .await;
+        ctx.waits_for_backend = false;
+        let response = answer.map_err(|e| PipelineError::custom(e.to_string()))?;
 
         let (parts, body) = response.into_parts();
         let response = Response::from_parts(parts, SendWrapBody::new(body).boxed_unsync());

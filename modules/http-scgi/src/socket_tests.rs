@@ -45,15 +45,8 @@ fn read_variables(socket: &mut TcpStream) -> Vec<u8> {
     variables
 }
 
-/// Sends `request` to the application at the address of `listener`.
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
-)]
-async fn answer(
-    address: std::net::SocketAddr,
-    request: http::Request<ProxyBody>,
-) -> Result<http::Response<ProxyBody>, PipelineError> {
+/// The context of `request` for the application at `address`.
+fn context(address: std::net::SocketAddr, request: http::Request<ProxyBody>) -> HttpContext {
     let backend = ServerConfigurationValue::String(format!("tcp://{address}"), None);
     let entry = ServerConfigurationDirectiveEntry {
         args: vec![backend],
@@ -67,11 +60,48 @@ async fn answer(
             directives: Arc::new(std::iter::once(("scgi".to_string(), vec![entry])).collect()),
             ..Default::default()
         }));
+    ctx
+}
+
+/// Sends `request` to the application at `address`.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
+)]
+async fn answer(
+    address: std::net::SocketAddr,
+    request: http::Request<ProxyBody>,
+) -> Result<http::Response<ProxyBody>, PipelineError> {
+    let mut ctx = context(address, request);
     ScgiStage.run(&mut ctx).await?;
+    assert!(!ctx.waits_for_backend);
     let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
         panic!("the application did not answer");
     };
     Ok(response)
+}
+
+// Requirement: the timeout of a request can tell that Ferric waits for the application.
+#[test]
+fn a_silent_application_is_waited_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    run(async move {
+        let request = http::Request::new(
+            http_body_util::Empty::new()
+                .map_err(|e| match e {})
+                .boxed_unsync(),
+        );
+        let mut ctx = context(address, request);
+        let time = Duration::from_millis(200);
+        assert!(
+            zincio::time::timeout(time, ScgiStage.run(&mut ctx))
+                .await
+                .is_err()
+        );
+        assert!(ctx.waits_for_backend);
+    });
+    drop(listener);
 }
 
 fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {

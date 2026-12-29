@@ -164,11 +164,30 @@ impl Server {
         ctx.req = Some(request);
         ctx.configuration.add_layer(Arc::clone(&self.configuration));
         self.stage.run(&mut ctx).await?;
+        assert!(!ctx.waits_for_backend);
         let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
             panic!("the application did not answer");
         };
         Ok(response)
     }
+}
+
+// Requirement: the timeout of a request can tell that Ferric waits for the application.
+#[test]
+fn a_silent_application_is_waited_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server::new(&listener);
+    run(async move {
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(upload(Vec::new()));
+        ctx.configuration
+            .add_layer(Arc::clone(&server.configuration));
+        let time = Duration::from_millis(200);
+        let result = zincio::time::timeout(time, server.stage.run(&mut ctx)).await;
+        assert!(result.is_err());
+        assert!(ctx.waits_for_backend);
+    });
+    drop(listener);
 }
 
 fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
