@@ -60,7 +60,7 @@ example.com {
 
 ETags are weak (`W/"..."`) and derive from an xxHash3 hash of the file path, size, and modification time. A request with `If-None-Match` that matches the current ETag gets `304 Not Modified`.
 
-With compression active, Ferric appends a suffix such as `-br` for Brotli. Pre-compressed sidecar files get their own ETag from the sidecar metadata.
+With compression active, Ferric appends a suffix such as `-br` for Brotli, or `-precompress-br` for a pre-compressed sidecar file. `If-None-Match` has to name the ETag of the coding that the request would get now. See [ETag handling](/docs/v3/configuration/content/compression#etag-handling).
 
 `file_cache_control` passes the value through unchanged. A value that cannot be sent as a header is a configuration error, and `ferric validate` reports it.
 

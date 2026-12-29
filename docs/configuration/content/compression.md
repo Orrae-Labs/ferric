@@ -154,13 +154,13 @@ Each dictionary-compressed response loads the dictionary into a new encoder, whi
 Ferric changes the ETag so each encoding has a distinct validator.
 
 - Static files get a suffix, for example `W/"abc123-zstd"`.
-- Pre-compressed sidecar files get their own ETag, derived from the sidecar metadata.
+- Pre-compressed sidecar files get the file's ETag with a `-precompress-` suffix, for example `W/"abc123-precompress-zstd"`.
 - Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`. The ETag is always weak, even when the backend sent a strong one: a strong ETag promises identical bytes, and compression on the fly can produce different bytes after an upgrade or a settings change.
 - When a client revalidates a dynamic response, Ferric maps each compressed ETag in `If-None-Match` back to the backend's ETag before it forwards the request, so `W/"abc123-dynamic-zstd"` and `W/"abc123-dynamic-dcz-<hash in hex>"` reach the backend as `W/"abc123"`. If the backend answers `304 Not Modified`, Ferric puts the compressed ETag and the `Vary` header of a `200` response on it. When the client sent several of these ETags, the 304 names the one for the coding the request would get now. Other `If-None-Match` values reach the backend as sent.
 - A dynamic response whose ETag is not a valid entity tag, such as `abc123` without quotes or `"release 1"` with a space, loses the ETag when it is compressed. Bytes from 0x80 up are valid in an ETag and are kept.
 - Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"` for a static file and `W/"abc123-dynamic-dcz-<hash in hex>"` for a dynamic response.
 
-With `If-None-Match`, Ferric checks both the base ETag and the compressed variant before it returns `304 Not Modified`. A dictionary delta has its own ETag, which names its coding and dictionary. When a request selects a delta, `If-None-Match` is compared with that ETag only: the delta's own ETag or `*` gives `304 Not Modified` (`412 Precondition Failed` for methods other than `GET` and `HEAD`), and the plain file's ETag or a tag for another dictionary or coding gets the full delta.
+For a static file, Ferric compares `If-None-Match` with one ETag only: the one that a `200` response to the same request would have, with its coding and dictionary. That ETag or `*` gives `304 Not Modified` with the same ETag (`412 Precondition Failed` for methods other than `GET` and `HEAD`). The ETag of the uncompressed file, or of another coding or dictionary, gets the full response, because the client may not be able to decode the content that it names. A `Range` request gets a part of the uncompressed file, so there the ETag without a suffix counts.
 
 ## Vary header
 

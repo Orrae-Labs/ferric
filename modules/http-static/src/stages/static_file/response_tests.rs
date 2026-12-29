@@ -267,3 +267,63 @@ fn a_file_time_outside_1970_to_now_is_served() {
     site.set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(3600));
     assert_eq!(sent_date(), SystemTime::UNIX_EPOCH);
 }
+
+// Requirement: `If-None-Match` is compared with the tag of the 200 that the
+// same request would get, and the 304 repeats that tag (RFC 9110 sections
+// 13.1.2 and 15.4.5). A tag of another coding does not match, because the
+// client may not be able to decode what it names.
+#[test]
+fn a_304_has_the_tag_of_the_200_it_replaces() {
+    let compressed = Site::new(&[]);
+    let precompressed = Site::new(&[("precompressed", true)]);
+    std::fs::write(precompressed.dir.path().join("page.html.br"), b"br").unwrap();
+    std::fs::write(precompressed.dir.path().join("page.html.gz"), b"gz").unwrap();
+    for (site, codings) in [
+        (
+            &compressed,
+            [
+                ("identity", "W/\"abc\""),
+                ("gzip", "W/\"abc-gzip\""),
+                ("br", "W/\"abc-br\""),
+                ("deflate", "W/\"abc-deflate\""),
+                ("zstd", "W/\"abc-zstd\""),
+            ],
+        ),
+        (
+            &precompressed,
+            [
+                ("identity", "W/\"abc\""),
+                ("gzip", "W/\"abc-precompress-gzip\""),
+                ("br", "W/\"abc-precompress-br\""),
+                // No such file, so these are compressed on the fly.
+                ("deflate", "W/\"abc-deflate\""),
+                ("zstd", "W/\"abc-zstd\""),
+            ],
+        ),
+    ] {
+        for (coding, tag) in codings {
+            let accept = ("accept-encoding", coding);
+            let full = site.request("GET", &[accept]);
+            assert_eq!((full.status, full.header(header::ETAG)), (200, Some(tag)));
+            for sent in codings.map(|(_, sent)| sent).into_iter().chain(["*"]) {
+                let served = site.request("GET", &[accept, ("if-none-match", sent)]);
+                let status = if sent == tag || sent == "*" { 304 } else { 200 };
+                assert_eq!(served.status, status, "{coding} {sent}");
+                assert_eq!(served.header(header::ETAG), Some(tag), "{coding} {sent}");
+            }
+        }
+    }
+}
+
+// Requirement: a range is part of the file itself, whatever codings the
+// client accepts, so that file's tag decides (RFC 9110 section 13.1).
+#[test]
+fn a_range_request_selects_the_file_itself() {
+    let site = Site::new(&[]);
+    let request = [("range", "bytes=0-9"), ("accept-encoding", "gzip")];
+    for (sent, status) in [("W/\"abc\"", 304), ("W/\"abc-gzip\"", 206)] {
+        let served = site.request("GET", &[request[0], request[1], ("if-none-match", sent)]);
+        assert_eq!(served.status, status, "{sent}");
+        assert!(!served.headers.contains_key(header::CONTENT_ENCODING));
+    }
+}

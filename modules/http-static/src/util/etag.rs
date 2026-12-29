@@ -3,7 +3,6 @@
 use ferric_http::entity_tag::{EntityTagCondition, InvalidEntityTagList};
 use http::header::{self, HeaderValue};
 
-use crate::util::compression::ContentCoding;
 use crate::util::last_modified::LastModified;
 
 #[expect(
@@ -17,7 +16,7 @@ pub(crate) fn build_etag_header_map(
     cache_control: Option<&str>,
 ) -> http::HeaderMap {
     let mut header_map = http::HeaderMap::new();
-    if let Some(etag) = etag.and_then(|e| HeaderValue::from_str(&weak_etag(e, None)).ok()) {
+    if let Some(etag) = etag.and_then(|e| HeaderValue::from_str(&weak_etag(e)).ok()) {
         header_map.insert(header::ETAG, etag);
     }
     if let Some(v) = vary {
@@ -95,65 +94,12 @@ pub(crate) fn split_etag_request(etag: &str) -> Vec<String> {
     result
 }
 
-/// Splits an entity tag into the file's opaque tag and the compression suffix.
-fn extract_etag_inner(input: &str) -> Option<(&str, Option<ContentCoding>)> {
-    let trimmed_raw = input.strip_prefix("W/").unwrap_or(input);
-    let trimmed = trimmed_raw.trim_matches('"').trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    // Detect compression suffix at the end (e.g. "abc-precompress-br" -> base="abc", suffix="br")
-    for &coding in ContentCoding::ALL {
-        if let Some(base) = trimmed
-            .strip_suffix(coding.token())
-            .and_then(|base| base.strip_suffix('-'))
-        {
-            let base = base.strip_suffix("-precompress").unwrap_or(base);
-            let base = base.strip_suffix('-').unwrap_or(base);
-            return Some((base, Some(coding)));
-        }
-    }
-
-    Some((trimmed, None))
-}
-
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn weak_etag(opaque: &str, suffix: Option<ContentCoding>) -> String {
-    suffix.map_or_else(
-        || format!("W/\"{opaque}\""),
-        |coding| format!("W/\"{opaque}-{}\"", coding.token()),
-    )
-}
-
-/// Check if an `If-None-Match` header value matches an `ETag`.
-///
-/// Returns the weak `ETag` a 304 response carries, with the compression
-/// suffix of the matched tag if it had one, or `None` if nothing matches.
-#[inline]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
-    if header == "*" {
-        return Some(weak_etag(etag, None));
-    }
-
-    for tag in split_etag_request(header) {
-        if let Some((extracted, suffix)) = extract_etag_inner(&tag)
-            && extracted == etag
-        {
-            // FIXME: a 304 has to carry the tag of the matching 200, but this
-            // drops the `-precompress` marker of a precompressed variant.
-            return Some(weak_etag(etag, suffix));
-        }
-    }
-
-    None
+pub(crate) fn weak_etag(opaque: &str) -> String {
+    format!("W/\"{opaque}\"")
 }
 
 /// Whether the `If-None-Match` field lines name the representation whose
@@ -235,31 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn not_modified_etag_keeps_the_matched_compression_suffix() {
-        assert_eq!(
-            not_modified_etag("W/\"abc-precompress-br\"", "abc").as_deref(),
-            Some("W/\"abc-br\"")
-        );
-        assert_eq!(
-            not_modified_etag("\"x\", W/\"abc\"", "abc").as_deref(),
-            Some("W/\"abc\"")
-        );
-        assert_eq!(not_modified_etag("*", "abc").as_deref(), Some("W/\"abc\""));
-        assert_eq!(not_modified_etag("W/\"abd\"", "abc"), None);
-    }
-
-    // Requirement: a tag from a response compressed on the fly matches the
-    // file's tag, whichever coding it had, and the 304 repeats that tag.
-    #[test]
-    fn not_modified_etag_knows_every_coding() {
-        for coding in ["gzip", "br", "deflate", "zstd"] {
-            let tag = format!("W/\"abc-{coding}\"");
-            assert_eq!(not_modified_etag(&tag, "abc"), Some(tag));
-        }
-        assert_eq!(not_modified_etag("W/\"abc-snappy\"", "abc"), None);
-    }
-
-    #[test]
     fn split_etag_multiple() {
         let tags = split_etag_request("\"abc\", \"def\", \"ghi\"");
         assert_eq!(tags, vec!["abc", "def", "ghi"]);
@@ -288,47 +209,6 @@ mod tests {
     fn split_etag_trailing_comma() {
         let tags = split_etag_request("\"abc\",");
         assert_eq!(tags, vec!["abc"]);
-    }
-
-    #[test]
-    fn extract_etag_strong() {
-        let result = extract_etag_inner("\"abc123\"");
-        assert_eq!(result, Some(("abc123", None)));
-    }
-
-    #[test]
-    fn extract_etag_weak() {
-        let result = extract_etag_inner("W/\"abc123\"");
-        assert_eq!(result, Some(("abc123", None)));
-    }
-
-    #[test]
-    fn extract_etag_with_compression_suffix() {
-        let result = extract_etag_inner("\"abc123-br\"");
-        assert_eq!(result, Some(("abc123", Some(ContentCoding::Brotli))));
-    }
-
-    #[test]
-    fn extract_etag_with_precompress_and_suffix() {
-        let result = extract_etag_inner("\"abc-precompress-br\"");
-        assert_eq!(result, Some(("abc", Some(ContentCoding::Brotli))));
-    }
-
-    #[test]
-    fn extract_etag_no_weak_prefix() {
-        let result = extract_etag_inner("\"abc\"");
-        assert_eq!(result, Some(("abc", None)));
-    }
-
-    #[test]
-    fn roundtrip_split_etag() {
-        let original = "W/\"abc123-deflate\"";
-        if let Some((etag, suffix)) = extract_etag_inner(original) {
-            let reconstructed = weak_etag(etag, suffix);
-            assert_eq!(reconstructed, original);
-        } else {
-            panic!("extract_etag_inner returned None");
-        }
     }
 
     #[test]

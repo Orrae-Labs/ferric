@@ -32,8 +32,8 @@ use ferric_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
 use super::reply::{Outcome, Reply, ResponseBody, empty_body, head_body, method_reply, respond};
 use crate::util::etag::{
-    build_etag_header_map, build_last_modified_header_map, if_none_match_lists, not_modified_etag,
-    split_etag_request, weak_etag,
+    build_etag_header_map, build_last_modified_header_map, if_none_match_lists, split_etag_request,
+    weak_etag,
 };
 use crate::util::file_stream::FileStream;
 use crate::util::last_modified::LastModified;
@@ -234,53 +234,69 @@ async fn serve(
 
     let last_modified = modified.map(|modified| LastModified::new(modified, SystemTime::now()));
     let rep = Representation::read(ctx, length, last_modified);
-    let negotiated = negotiate_compression(request.headers(), &rep);
 
-    // Chosen before the preconditions, which are evaluated against the
-    // selected representation (RFC 9110 section 13.1). A range request is
-    // served from the file itself, so it never selects a delta.
-    let dictionaries = rep.compression.is_some_and(|options| options.dictionaries);
-    let delta =
-        if dictionaries && negotiated.allowed && !request.headers().contains_key(header::RANGE) {
-            select_delta(ctx, request.headers(), file.symlink_mode(), modified).await
-        } else {
-            None
-        };
+    // The preconditions are evaluated against the selected representation
+    // (RFC 9110 section 13.1), so it is chosen before them. A range counts
+    // bytes of the file itself, so a range request selects that.
+    let plan = plan_range(request, &rep);
+    let variant = if plan.is_some() {
+        Variant::Original(Compression::Identity)
+    } else {
+        select_variant(ctx, request.headers(), file.symlink_mode(), modified, &rep).await
+    };
+    let etag = rep.etag.as_deref().map(|etag| variant.opaque_etag(etag));
 
-    if let Some(reply) = precondition_reply(request, &rep, delta.as_ref()) {
+    if let Some(reply) = precondition_reply(request, &rep, etag.as_deref()) {
         return Ok(reply);
     }
 
-    if let Some(plan) = plan_range(request, &rep) {
+    if let Some(plan) = plan {
         return Ok(range_reply(plan, file, rep));
     }
-
-    let variant = if let Some(selected) = delta {
-        Variant::Delta(Box::new(selected))
-    } else if rep.compression.is_some_and(|options| options.precompressed) {
-        find_precompressed(
-            ctx,
-            file.symlink_mode(),
-            &negotiated.precompressed_candidates,
-        )
-        .await
-        .unwrap_or(Variant::Original(negotiated.compression))
-    } else {
-        Variant::Original(negotiated.compression)
-    };
 
     ctx.get_span_attributes().insert(
         "ferric.static.precompressed",
         TraceAttributeValue::Bool(variant.is_precompressed()),
     );
 
-    let builder = full_response_builder(ctx, request, &rep, &variant);
+    let builder = full_response_builder(ctx, request, &rep, &variant, etag.as_deref());
 
     if method == Method::HEAD {
         return Ok(Reply::custom(builder, head_body(), Outcome::Head));
     }
 
     full_body_reply(ctx, builder, file, variant, rep.length).await
+}
+
+/// Chooses the representation that a 200 response sends.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn select_variant(
+    ctx: &mut HttpFileContext,
+    headers: &HeaderMap,
+    symlink_mode: SymlinkMode,
+    modified: Option<SystemTime>,
+    rep: &Representation,
+) -> Variant {
+    let negotiated = negotiate_compression(headers, rep);
+    let Some(options) = rep.compression else {
+        return Variant::Original(negotiated.compression);
+    };
+    if options.dictionaries
+        && negotiated.allowed
+        && let Some(delta) = select_delta(ctx, headers, symlink_mode, modified).await
+    {
+        return Variant::Delta(Box::new(delta));
+    }
+    if options.precompressed
+        && let Some(variant) =
+            find_precompressed(ctx, symlink_mode, &negotiated.precompressed_candidates).await
+    {
+        return variant;
+    }
+    Variant::Original(negotiated.compression)
 }
 
 /// The result of `Accept-Encoding` negotiation.
@@ -419,29 +435,29 @@ async fn select_delta(
 /// Evaluates the conditional headers in RFC 9110 section 13.2.2 order:
 /// If-Match, If-Unmodified-Since, If-None-Match, If-Modified-Since.
 ///
-/// If-Match and If-None-Match count only when `ETags` are enabled; when one
-/// counts, the date condition after it is not evaluated.
+/// `etag` is the opaque tag of the selected representation. If-Match and
+/// If-None-Match count only when `ETags` are enabled; when one counts, the
+/// date condition after it is not evaluated.
 fn precondition_reply(
     request: &HttpRequest,
     rep: &Representation,
-    delta: Option<&SelectedDelta>,
+    etag: Option<&str>,
 ) -> Option<Reply> {
     let headers = request.headers();
     let is_get_or_head = matches!(request.method(), &Method::GET | &Method::HEAD);
 
-    if let (Some(etag), Some(if_match)) = (&rep.etag, headers.get(header::IF_MATCH)) {
-        if let Some(reply) = if_match_reply(if_match, etag, headers, rep) {
+    if let (Some(etag), Some(if_match)) = (etag, headers.get(header::IF_MATCH)) {
+        if let Some(reply) = if_match_reply(if_match, etag, rep) {
             return Some(reply);
         }
     } else if let Some(reply) = if_unmodified_since_reply(headers, rep) {
         return Some(reply);
     }
 
-    match (&rep.etag, headers.get(header::IF_NONE_MATCH)) {
-        (Some(etag), Some(if_none_match)) => delta.map_or_else(
-            || if_none_match_reply(if_none_match, etag, is_get_or_head, rep),
-            |delta| delta_if_none_match_reply(headers, etag, delta, is_get_or_head, rep),
-        ),
+    match etag {
+        Some(etag) if headers.contains_key(header::IF_NONE_MATCH) => {
+            if_none_match_reply(headers, etag, is_get_or_head, rep)
+        }
         _ if is_get_or_head => if_modified_since_reply(headers, rep),
         _ => None,
     }
@@ -449,15 +465,10 @@ fn precondition_reply(
 
 /// Evaluates If-Match. Ferric only emits weak `ETags`, and If-Match uses
 /// strong comparison, so only `*` passes (RFC 9110 section 13.1.1).
-fn if_match_reply(
-    if_match: &HeaderValue,
-    etag: &str,
-    headers: &HeaderMap,
-    rep: &Representation,
-) -> Option<Reply> {
+fn if_match_reply(if_match: &HeaderValue, etag: &str, rep: &Representation) -> Option<Reply> {
     let header_map = || {
         build_etag_header_map(
-            (!headers.contains_key(header::RANGE)).then_some(etag),
+            Some(etag),
             Some(rep.vary.clone()),
             None,
             rep.cache_control.as_deref(),
@@ -504,54 +515,18 @@ fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Optio
     ))
 }
 
-/// Evaluates If-None-Match against a selected delta's own `ETag` only: the
-/// plain file's `ETag` or another coding's names a different representation.
-fn delta_if_none_match_reply(
+/// Evaluates If-None-Match against the opaque tag of the selected
+/// representation only: a tag of another coding or dictionary names content
+/// that the client may not be able to use for this request.
+fn if_none_match_reply(
     headers: &HeaderMap,
     etag: &str,
-    delta: &SelectedDelta,
     is_get_or_head: bool,
     rep: &Representation,
 ) -> Option<Reply> {
-    let opaque = delta_etag_opaque(etag, delta);
-    if !if_none_match_lists(headers.get_all(header::IF_NONE_MATCH), &opaque) {
+    if !if_none_match_lists(headers.get_all(header::IF_NONE_MATCH), etag) {
         return None;
     }
-    if !is_get_or_head {
-        let header_map = build_etag_header_map(
-            Some(&opaque),
-            Some(rep.vary.clone()),
-            None,
-            rep.cache_control.as_deref(),
-        );
-        return Some(Reply::builtin(
-            412,
-            Some(header_map),
-            Outcome::PreconditionFailed,
-        ));
-    }
-    let mut builder = Response::builder()
-        .status(StatusCode::NOT_MODIFIED)
-        .header(header::ETAG, weak_etag(&opaque, None))
-        .header(header::VARY, rep.vary.clone());
-    if let Some(cache_control_value) = rep
-        .cache_control
-        .as_deref()
-        .and_then(|text| HeaderValue::from_str(text).ok())
-    {
-        builder = builder.header(header::CACHE_CONTROL, cache_control_value);
-    }
-    Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
-}
-
-/// Evaluates If-None-Match against the file's `ETag`.
-fn if_none_match_reply(
-    if_none_match: &HeaderValue,
-    etag: &str,
-    is_get_or_head: bool,
-    rep: &Representation,
-) -> Option<Reply> {
-    let full_etag = not_modified_etag(if_none_match.to_str().ok()?, etag)?;
     if !is_get_or_head {
         let header_map = build_etag_header_map(
             Some(etag),
@@ -567,7 +542,7 @@ fn if_none_match_reply(
     }
     let builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .header(header::ETAG, &full_etag)
+        .header(header::ETAG, weak_etag(etag))
         .header(header::VARY, rep.vary.clone());
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
@@ -740,6 +715,26 @@ impl Variant {
             Self::Precompressed { .. } | Self::Delta(_) => true,
         }
     }
+
+    /// The opaque tag of this variant of the file with the tag `file_etag`.
+    /// It is distinct per coding and dictionary, so a client holding another
+    /// representation does not get a 304 for this one.
+    fn opaque_etag(&self, file_etag: &str) -> String {
+        match self {
+            Self::Original(compression) => compression.coding().map_or_else(
+                || file_etag.to_owned(),
+                |coding| format!("{file_etag}-{}", coding.token()),
+            ),
+            Self::Precompressed { coding, .. } => {
+                format!("{file_etag}-precompress-{}", coding.token())
+            }
+            Self::Delta(delta) => format!(
+                "{file_etag}-precompress-{}-{}",
+                delta.coding.token(),
+                delta.hash
+            ),
+        }
+    }
 }
 
 /// Looks for a precompressed variant for the client's acceptable codings,
@@ -796,29 +791,22 @@ async fn find_precompressed(
     None
 }
 
-/// Builds the head of a 200 response for `variant`.
+/// Builds the head of a 200 response for `variant`, whose opaque tag is
+/// `etag`.
 fn full_response_builder(
     ctx: &HttpFileContext,
     request: &HttpRequest,
     rep: &Representation,
     variant: &Variant,
+    etag: Option<&str>,
 ) -> Builder {
     let builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     let mut builder = with_last_modified(builder, rep.modified);
 
-    if let Some(etag) = &rep.etag {
-        let full_etag = match variant {
-            // Distinct per coding and dictionary, so a client holding another
-            // representation does not get a 304 for this body.
-            Variant::Delta(delta) => weak_etag(&delta_etag_opaque(etag, delta), None),
-            Variant::Original(compression) => weak_etag(etag, compression.coding()),
-            Variant::Precompressed { coding, .. } => {
-                weak_etag(&format!("{etag}-precompress"), Some(*coding))
-            }
-        };
-        builder = builder.header(header::ETAG, full_etag);
+    if let Some(etag) = etag {
+        builder = builder.header(header::ETAG, weak_etag(etag));
     }
 
     builder = builder.header(header::VARY, rep.vary.clone());
@@ -928,13 +916,6 @@ async fn full_body_reply(
 /// A streaming body over the first `length` bytes of `file`.
 fn file_body(file: ReusedFile, length: u64) -> ResponseBody {
     StreamBody::new(FileStream::new(file, 0, Some(length)).map_ok(Frame::data)).boxed_unsync()
-}
-
-/// The opaque tag of a dictionary delta's entity tag: the asset's tag plus
-/// the coding and the dictionary hash, so each dictionary gets its own
-/// validator.
-fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
-    format!("{etag}-precompress-{}-{}", delta.coding.token(), delta.hash)
 }
 
 /// The `Vary` value for a static file response.
