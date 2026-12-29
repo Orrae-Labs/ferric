@@ -485,11 +485,20 @@ fn padded_headers_with_priority_decode() {
     );
 }
 
+// Requirement: the priority of a stream is read and has no effect (RFC 9113
+// Section 5.3.2). These two tests expected the error for a stream that depends
+// on itself, which was a rule of RFC 7540 only.
 #[test]
-fn headers_self_dependency_is_protocol_error() {
-    // stream 3, HEADERS with PRIORITY depending on stream 3.
-    let err = decode_one(&hex_to_bytes("000006012000000003000000030010")).unwrap_err();
-    assert_eq!(err.reason, Reason::ProtocolError);
+fn headers_that_depend_on_their_own_stream_are_valid() {
+    let frame = decode_one(&hex_to_bytes("000006012000000003000000030010")).unwrap();
+    assert!(
+        matches!(
+            &frame,
+            Frame::Headers { stream_id: 3, priority: Some(priority), block, .. }
+                if priority.dependency == 3 && block[..] == [0x10]
+        ),
+        "{frame:?}"
+    );
 }
 
 #[test]
@@ -501,9 +510,15 @@ fn priority_frame_wrong_length_is_frame_size_error() {
 }
 
 #[test]
-fn priority_frame_self_dependency_is_protocol_error() {
-    let err = decode_one(&hex_to_bytes("0000050200000000050000000510")).unwrap_err();
-    assert_eq!(err.reason, Reason::ProtocolError);
+fn a_priority_frame_that_names_its_own_stream_is_valid() {
+    let frame = decode_one(&hex_to_bytes("0000050200000000050000000510")).unwrap();
+    assert!(
+        matches!(
+            &frame,
+            Frame::Priority { stream_id: 5, priority } if priority.dependency == 5
+        ),
+        "{frame:?}"
+    );
 }
 
 #[test]

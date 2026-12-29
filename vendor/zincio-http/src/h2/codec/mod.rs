@@ -343,7 +343,7 @@ fn parse_headers(flags: u8, stream_id: u32, payload: &Bytes) -> Result<Frame, H2
     let end_headers = flags & FLAG_END_HEADERS != 0;
     let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
     let priority = if flags & FLAG_PRIORITY != 0 {
-        Some(read_priority(&mut body, stream_id)?)
+        Some(read_priority(&mut body)?)
     } else {
         None
     };
@@ -365,7 +365,7 @@ fn parse_priority(stream_id: u32, mut body: &[u8]) -> Result<Frame, H2Error> {
             "PRIORITY frame payload must be exactly 5 octets",
         ));
     }
-    let priority = read_priority(&mut body, stream_id)?;
+    let priority = read_priority(&mut body)?;
     Ok(Frame::Priority {
         stream_id,
         priority,
@@ -535,7 +535,7 @@ fn take_padding(body: &mut &[u8], padded: bool) -> Result<usize, H2Error> {
 /// Reads the 5-octet priority fields (Exclusive + Stream Dependency +
 /// Weight).
 #[inline]
-const fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2Error> {
+const fn read_priority(body: &mut &[u8]) -> Result<Priority, H2Error> {
     let Some((&[id0, id1, id2, id3, weight], rest)) = body.split_first_chunk() else {
         return Err(H2Error::frame_size(
             "frame payload too short for priority fields",
@@ -543,11 +543,6 @@ const fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2E
     };
     let exclusive = id0 & 0x80 != 0;
     let dependency = u32::from_be_bytes([id0, id1, id2, id3]) & 0x7fff_ffff;
-    if dependency == stream_id {
-        return Err(H2Error::protocol(
-            "stream priority depends on its own stream identifier",
-        ));
-    }
     *body = rest;
     Ok(Priority {
         exclusive,
