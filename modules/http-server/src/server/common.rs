@@ -22,6 +22,7 @@ use crate::handler::{
     ConnectionSecurity, RequestHandlerInput, Upload, is_last_of_connection, request_handler,
 };
 pub(super) use crate::server::HttpServerConfig;
+use crate::server::quic::Http3Port;
 use crate::server::tls_resolve::HostMap;
 
 const LOG_TARGET: &str = "ferric-http-server";
@@ -57,7 +58,7 @@ pub(super) struct RequestHandlerState {
     pub hinted_hostname: Option<String>,
     pub security: ConnectionSecurity,
     pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
-    pub http3_alt_svc: bool,
+    pub http3: Option<Arc<Http3Port>>,
     pub https_redirects: Arc<super::HttpsRedirects>,
     pub listener_port: Option<u16>,
     pub timeout_duration: Option<std::time::Duration>,
@@ -499,7 +500,7 @@ pub(super) async fn handle_request(
             hostname,
             security: &state.security,
             before_tls_pipeline: &state.before_tls_pipeline,
-            http3_alt_svc: state.http3_alt_svc,
+            http3_alt_svc: state.http3.as_ref().is_some_and(|http3| http3.is_serving()),
             https_port,
             listener_port: state.listener_port,
             events: request_observability,

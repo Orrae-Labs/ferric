@@ -257,6 +257,18 @@ impl Ferric {
             .count()
     }
 
+    /// Limits how many files and sockets the process can have open.
+    #[cfg(target_os = "linux")]
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    pub fn limit_open_files(&self, count: usize) {
+        let limited = Command::new("prlimit")
+            .arg(format!("--pid={}", self.child.id()))
+            .arg(format!("--nofile={count}:"))
+            .status()
+            .unwrap();
+        assert!(limited.success());
+    }
+
     /// Tells the process to load its configuration again.
     pub fn reload(&self) {
         self.signal("-HUP");

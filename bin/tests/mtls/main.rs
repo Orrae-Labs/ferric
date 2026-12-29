@@ -13,6 +13,7 @@ mod downloads;
 mod framing;
 mod http1;
 mod http2;
+mod http3_reload;
 mod intercept;
 mod migration;
 mod multiplex;

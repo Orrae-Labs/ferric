@@ -280,6 +280,8 @@ fn answers(
             server_name.as_deref().and_then(normalize_host_for_lookup)
         }
     };
+    let http3 = Arc::new(quic::Http3Port::default());
+    http3.serve(quic::QuicListenerHandle::default());
     let (state, _driver) = HttpConnection {
         conn_addr: address,
         server_config: Arc::clone(config),
@@ -288,7 +290,7 @@ fn answers(
         connection_options: HttpConnectionOptions::default(),
         connection_observability: CompositeEventSink::new(Vec::new()),
         shutdown_token: CancellationToken::new(),
-        http3_alt_svc: true,
+        http3: Some(http3),
     }
     .into_parts();
     let runtime = tokio::runtime::Builder::new_current_thread()

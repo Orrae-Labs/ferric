@@ -7,7 +7,7 @@
 //!
 //! * `BasicHttpModule`: TCP (and QUIC) per-port. One instance per `ServerConfigurationPort`
 //!   (e.g. `:80` and `:443`). Each instance owns its `HttpServerConfig` built from that
-//!   port's hosts, its `TcpListenerHandle`/`QuicListenerHandle`, and its `port`/`https_port`.
+//!   port's hosts, its `TcpListenerHandle`/`Http3Port`, and its `port`/`https_port`.
 //!   Port-scoped state makes reload/merge logic simple (`loader.rs` expands `*:80`/`*:443`).
 //!
 //! * `UnixHttpModule` (`#[cfg(unix)]` only): global Unix domain sockets. Exactly one
@@ -52,7 +52,7 @@ use crate::client_auth::{
 use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
-use crate::server::quic::{QuicCertResolvers, QuicTlsResolver};
+use crate::server::quic::{BoundQuicListeners, Http3Port, QuicCertResolvers, QuicTlsResolver};
 use crate::server::tls_resolve::{HostMap, HostTlsSettings, TlsHostMap};
 
 mod client_auth_conflicts;
@@ -1379,31 +1379,32 @@ pub(crate) struct BasicHttpModule {
     /// The sockets for `start`, if the port was free.
     bound: Mutex<Option<BoundPort>>,
     listeners: Mutex<Vec<tcp::TcpListenerHandle>>,
-    quic_listeners: Mutex<Vec<quic::QuicListenerHandle>>,
-    port: u16,
+    http3: Arc<Http3Port>,
 }
 
 /// The sockets of one port, which do not serve connections yet.
 struct BoundPort {
     tcp: tcp::BoundTcpListeners,
     /// Set if a host of the port serves HTTP/3.
-    quic: Option<quic::BoundQuicListeners>,
+    quic: Option<BoundQuicListeners>,
     held_port: HeldPort,
 }
 
 impl BoundPort {
     fn bind(options: &tcp::TcpListenerOptions, port: u16, has_http3: bool) -> io::Result<Self> {
         let tcp = tcp::BoundTcpListeners::bind(options)?;
-        let quic = has_http3
-            .then(|| quic::BoundQuicListeners::bind(&options.address))
-            .transpose()
-            .map_err(|e| io::Error::new(e.kind(), format!("cannot serve HTTP/3: {e}")))?;
+        let quic = has_http3.then(|| bind_http3(options)).transpose()?;
         Ok(Self {
             tcp,
             quic,
             held_port: HeldPort::new(port),
         })
     }
+}
+
+fn bind_http3(options: &tcp::TcpListenerOptions) -> io::Result<BoundQuicListeners> {
+    BoundQuicListeners::bind(&options.address)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot serve HTTP/3: {e}")))
 }
 
 impl BasicHttpModule {
@@ -1659,8 +1660,7 @@ impl BasicHttpModule {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
             bound: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
-            quic_listeners: Mutex::new(Vec::new()),
-            port: port.number(),
+            http3: Arc::default(),
         })
     }
 
@@ -1673,18 +1673,12 @@ impl BasicHttpModule {
     /// Returns an error that names the port when a socket cannot be bound, or
     /// when the `tcp` directive is invalid.
     pub(crate) fn bind(&self) -> anyhow::Result<()> {
-        let (options, port, has_http3) = self.listener_options()?;
+        let config = self.config.load();
+        let (options, port) = listener_options(&config)?;
+        let has_http3 = config.quic_tls_resolver.is_some();
         *self.bound.lock() = try_bind(port, || BoundPort::bind(&options, port, has_http3))
             .map_err(|e| start_error(port, &e))?;
         Ok(())
-    }
-
-    /// The options and the number of the port, and whether it serves HTTP/3.
-    fn listener_options(&self) -> anyhow::Result<(tcp::TcpListenerOptions, u16, bool)> {
-        let port = if self.port != 0 { self.port } else { 80 };
-        let config = self.config.load();
-        let options = resolve_tcp_listener_options(&config.global_config, port)?;
-        Ok((options, port, config.quic_tls_resolver.is_some()))
     }
 
     /// Whether `start` succeeded for the TCP port.
@@ -1721,6 +1715,10 @@ impl BasicHttpModule {
         Ok(PendingReload {
             running: Arc::clone(&self.config),
             config: Arc::new(new_config),
+            http3: Some(Http3Reload {
+                port: Arc::clone(&self.http3),
+                bound: None,
+            }),
         })
     }
 }
@@ -1735,15 +1733,54 @@ impl BasicHttpModule {
 pub(crate) struct PendingReload {
     running: ConfigArcSwap,
     config: Arc<HttpServerConfig>,
+    /// `None` for Unix sockets.
+    http3: Option<Http3Reload>,
+}
+
+struct Http3Reload {
+    port: Arc<Http3Port>,
+    /// The sockets for a listener that the new configuration needs.
+    bound: Option<BoundQuicListeners>,
 }
 
 impl PendingReload {
+    /// Binds the UDP sockets if HTTP/3 has to start on the running port, so that
+    /// a UDP port that cannot be used refuses the configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the port when a socket cannot be bound, or
+    /// when the `tcp` directive is invalid.
+    pub(crate) fn bind_http3(&mut self) -> anyhow::Result<()> {
+        if let Some(http3) = &mut self.http3
+            && self.config.quic_tls_resolver.is_some()
+            && http3.port.is_stopped()
+        {
+            let (options, port) = listener_options(&self.config)?;
+            http3.bound = Some(bind_http3(&options).map_err(|e| start_error(port, &e))?);
+        }
+        Ok(())
+    }
+
     /// Replaces the running configuration and gracefully shuts down the
     /// connections that use it.
     pub(crate) fn apply(self) {
+        if let Some(http3) = self.http3 {
+            http3
+                .port
+                .set_enabled(self.config.quic_tls_resolver.is_some());
+            *http3.port.bound.lock() = http3.bound;
+        }
         let replaced_config = self.running.swap(self.config);
         replaced_config.reload.send();
     }
+}
+
+/// The options and the number of the TCP port that `config` is for.
+fn listener_options(config: &HttpServerConfig) -> anyhow::Result<(tcp::TcpListenerOptions, u16)> {
+    let port = config.port.filter(|port| *port != 0).unwrap_or(80);
+    let options = resolve_tcp_listener_options(&config.global_config, port)?;
+    Ok((options, port))
 }
 
 fn start_error(port: u16, error: &io::Error) -> anyhow::Error {
@@ -1759,8 +1796,14 @@ impl Module for BasicHttpModule {
         true
     }
 
+    /// Starts the port, or for a port that runs only what a reload has changed.
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        let (options, port, has_http3) = self.listener_options()?;
+        let config = self.config.load_full();
+        let (options, port) = listener_options(&config)?;
+        let has_http3 = config.quic_tls_resolver.is_some();
+        if self.is_started() {
+            return Ok(self.start_http3(&options, port, has_http3, runtime)?);
+        }
         let bound = self.bound.lock().take();
         let BoundPort {
             tcp,
@@ -1775,24 +1818,57 @@ impl Module for BasicHttpModule {
                 })
                 .map_err(|e| start_error(port, &e))?,
         };
+        *self.http3.bound.lock() = quic;
+        // First, so that the first response over TCP can advertise HTTP/3. An
+        // error does not keep the port from serving TCP.
+        let http3_started = self.start_http3(&options, port, has_http3, runtime);
         let listener = tcp::TcpListenerHandle::start(
             tcp,
             held_port,
             &options,
-            has_http3,
+            &self.http3,
             &self.config,
             runtime,
         );
         self.listeners.lock().push(listener);
+        Ok(http3_started?)
+    }
+}
 
-        if let Some(quic) = quic {
-            let quic_listener = quic::QuicListenerHandle::start(quic, &self.config, runtime)
-                .map_err(|e| {
-                    anyhow::anyhow!("Failed to start HTTP/3 server on port {port}: {e}")
-                })?;
-            self.quic_listeners.lock().push(quic_listener);
+impl BasicHttpModule {
+    /// Starts HTTP/3 if it is on and does not run, or lets it stop if it is off.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the port when HTTP/3 cannot be set up.
+    fn start_http3(
+        &self,
+        options: &tcp::TcpListenerOptions,
+        port: u16,
+        has_http3: bool,
+        runtime: &Runtime,
+    ) -> anyhow::Result<()> {
+        let bound = self.http3.bound.lock().take();
+        if !has_http3 {
+            runtime.spawn_secondary_task(Arc::clone(&self.http3).stop_when_drained());
+            return Ok(());
         }
-
+        if !self.http3.is_stopped() {
+            return Ok(());
+        }
+        let bound = match bound {
+            Some(bound) => bound,
+            // The previous listener of the port has stopped just now.
+            None => runtime
+                .block_on({
+                    let options = options.clone();
+                    bind_when_released(port, move || bind_http3(&options))
+                })
+                .map_err(|e| start_error(port, &e))?,
+        };
+        let listener = quic::QuicListenerHandle::start(bound, &self.config, runtime)
+            .map_err(|e| anyhow::anyhow!("Failed to start HTTP/3 server on port {port}: {e}"))?;
+        self.http3.serve(listener);
         Ok(())
     }
 }
@@ -1802,9 +1878,7 @@ impl Drop for BasicHttpModule {
         for listener in &*self.listeners.lock() {
             listener.cancel();
         }
-        for quic_listener in &*self.quic_listeners.lock() {
-            quic_listener.cancel();
-        }
+        self.http3.cancel();
     }
 }
 
@@ -1930,6 +2004,7 @@ impl UnixHttpModule {
         Ok(PendingReload {
             running: Arc::clone(&self.config),
             config: Arc::new(new_cfg),
+            http3: None,
         })
     }
 }
@@ -1959,7 +2034,7 @@ impl Module for UnixHttpModule {
         let mut listeners = self.listeners.lock();
         let started = bound.into_iter().try_for_each(|bound| {
             let path = bound.path().to_path_buf();
-            let listener = unix::UnixListenerHandle::start(bound, false, &self.config, runtime)
+            let listener = unix::UnixListenerHandle::start(bound, &self.config, runtime)
                 .map_err(|e| start_unix_error(&path, &e))?;
             listeners.retain(|previous| previous.path() != path);
             listeners.push(listener);
@@ -2853,7 +2928,7 @@ no-tls-block.wild.example:443 {
                         config,
                         token.clone(),
                         common::ConnectionSetup::start(token, timeout),
-                        false,
+                        Arc::default(),
                     )
                     .await;
                 });
@@ -2876,7 +2951,6 @@ no-tls-block.wild.example:443 {
                 unix_path: "/run/test.sock".into(),
                 shutdown_token: token.clone(),
                 setup: common::ConnectionSetup::start(token, std::time::Duration::from_millis(50)),
-                http3_alt_svc: false,
             };
             unix::serve_unix_connection(socket.into_poll().unwrap(), accepted).await;
         });

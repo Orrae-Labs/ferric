@@ -29,6 +29,7 @@ use super::native_sockets::{
     handle_http1_connection_zerocopy, handle_http2_connection, record_handshake_success,
     report_handshake_failure,
 };
+use super::quic::Http3Port;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TcpListenerOptions {
@@ -85,7 +86,7 @@ impl TcpListenerHandle {
         bound: BoundTcpListeners,
         held_port: HeldPort,
         options: &TcpListenerOptions,
-        http3_alt_svc: bool,
+        http3: &Arc<Http3Port>,
         config: &ConfigArcSwap,
         runtime: &mut Runtime,
     ) -> Self {
@@ -102,6 +103,7 @@ impl TcpListenerHandle {
                 log_info!("HTTP server listening on {}", address);
             }
 
+            let http3 = Arc::clone(http3);
             let config = config.clone();
             let cancel_token = cancel_token.clone();
             let held_port = held_port.clone();
@@ -112,7 +114,7 @@ impl TcpListenerHandle {
                     cancel_token.clone(),
                     config.clone(),
                     buffer_sizes,
-                    http3_alt_svc,
+                    Arc::clone(&http3),
                 ))
             });
         }
@@ -164,7 +166,7 @@ async fn accept_loop(
     cancel_token: Arc<CancellationToken>,
     config: ConfigArcSwap,
     buffer_sizes: SocketBufferSizes,
-    http3_alt_svc: bool,
+    http3: Arc<Http3Port>,
 ) {
     let Ok(new_listener) = listener else {
         log_error!("Failed to clone listener");
@@ -253,6 +255,7 @@ async fn accept_loop(
 
         let server_config = config.load_full();
         let connection_cancel_token = cancel_token.clone();
+        let http3 = Arc::clone(&http3);
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
             let shutdown_token = (*connection_cancel_token).clone();
@@ -262,7 +265,7 @@ async fn accept_loop(
                 server_config,
                 shutdown_token.clone(),
                 ConnectionSetup::start(shutdown_token, setup_timeout),
-                http3_alt_svc,
+                http3,
             )
             .await;
         });
@@ -389,7 +392,7 @@ pub(super) async fn serve_tcp_connection(
     server_config: Arc<HttpServerConfig>,
     shutdown_token: CancellationToken,
     setup: ConnectionSetup,
-    http3_alt_svc: bool,
+    http3: Arc<Http3Port>,
 ) {
     let Some((socket, remote_addr, local_addr)) =
         connection_addresses(socket, &server_config, &setup).await
@@ -412,7 +415,7 @@ pub(super) async fn serve_tcp_connection(
         ip_observability,
         shutdown_token,
         setup,
-        http3_alt_svc,
+        http3,
     };
     if accepted.server_config.tls_resolver.is_some() {
         serve_tls(socket, accepted).await;
@@ -430,7 +433,7 @@ struct AcceptedTcp {
     ip_observability: CompositeEventSink,
     shutdown_token: CancellationToken,
     setup: ConnectionSetup,
-    http3_alt_svc: bool,
+    http3: Arc<Http3Port>,
 }
 
 impl AcceptedTcp {
@@ -475,7 +478,7 @@ impl AcceptedTcp {
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
-            http3_alt_svc: self.http3_alt_svc,
+            http3: Some(self.http3),
         }
     }
 }

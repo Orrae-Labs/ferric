@@ -253,7 +253,9 @@ Ferric closes an HTTP/2 or HTTP/3 connection on which a client sends many frames
 
 `h2_max_frame_size` limits the frames that a client may send. Ferric closes a connection that sends a larger one.
 
-Enabling HTTP/3 also starts a QUIC listener on the same port. Ferric adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
+Enabling HTTP/3 also starts a QUIC listener on the same port. While it runs, Ferric adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
+
+A [reload](/docs/configuration/fundamentals/syntax#hot-reload) can turn HTTP/3 on or off for a port that is in use, for example when you change `protocols` or add `tls`. After HTTP/3 is turned off, Ferric refuses new HTTP/3 connections at once. It frees the UDP port when the requests in progress over HTTP/3 have ended.
 
 Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferric reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. Ferric doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
 

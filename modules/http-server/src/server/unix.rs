@@ -155,7 +155,6 @@ impl UnixListenerHandle {
     /// previous listener.
     pub(super) fn start(
         mut bound: BoundUnixListener,
-        http3_alt_svc: bool,
         config: &ConfigArcSwap,
         runtime: &mut Runtime,
     ) -> Result<Self, io::Error> {
@@ -183,7 +182,6 @@ impl UnixListenerHandle {
                 task_cancel_token.clone(),
                 config.clone(),
                 path.clone(),
-                http3_alt_svc,
             ))
         });
 
@@ -242,7 +240,6 @@ async fn accept_loop(
     cancel_token: Arc<CancellationToken>,
     config: ConfigArcSwap,
     unix_path: PathBuf,
-    http3_alt_svc: bool,
 ) {
     let Ok(new_listener) = listener else {
         log_error!("Failed to clone Unix listener");
@@ -315,7 +312,6 @@ async fn accept_loop(
             server_config,
             unix_path: unix_path.clone(),
             shutdown_token: (*cancel_token).clone(),
-            http3_alt_svc,
         };
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
@@ -330,7 +326,6 @@ pub(super) struct AcceptedUnix {
     pub(super) unix_path: PathBuf,
     pub(super) shutdown_token: CancellationToken,
     pub(super) setup: ConnectionSetup,
-    pub(super) http3_alt_svc: bool,
 }
 
 impl AcceptedUnix {
@@ -358,7 +353,7 @@ impl AcceptedUnix {
             connection_options,
             connection_observability,
             shutdown_token: self.shutdown_token,
-            http3_alt_svc: self.http3_alt_svc,
+            http3: None,
         }
     }
 }

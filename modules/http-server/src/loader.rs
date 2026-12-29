@@ -602,9 +602,12 @@ impl ModuleLoader for BasicHttpModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let new = self.build_listeners(&registry, &config)?;
+        let mut new = self.build_listeners(&registry, &config)?;
         for module in &new.added {
             module.bind()?;
+        }
+        for reload in &mut new.reloads {
+            reload.bind_http3()?;
         }
         #[cfg(unix)]
         if let Some(module) = &new.unix {
@@ -615,7 +618,8 @@ impl ModuleLoader for BasicHttpModuleLoader {
         for reload in new.reloads {
             reload.apply();
         }
-        for module in new.added {
+        // The ports that run too, since HTTP/3 may have to start or stop.
+        for module in new.running.into_iter().chain(new.added) {
             modules.push(module);
         }
         self.cache = new.tcp;
@@ -639,6 +643,8 @@ impl ModuleLoader for BasicHttpModuleLoader {
 pub(crate) struct NewListeners {
     /// All TCP ports, including the ones that already run.
     pub(crate) tcp: HashMap<u16, Arc<BasicHttpModule>>,
+    /// The TCP ports that already run.
+    running: Vec<Arc<BasicHttpModule>>,
     /// The TCP ports to start.
     added: Vec<Arc<BasicHttpModule>>,
     #[cfg(unix)]
@@ -708,6 +714,7 @@ impl BasicHttpModuleLoader {
                         &explicit_hosts,
                         &https_policies,
                     )?);
+                    new.running.push(cached.clone());
                     new.tcp.insert(port, cached.clone());
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(

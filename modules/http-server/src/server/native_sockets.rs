@@ -20,6 +20,7 @@ use super::common::{
     resolve_host_control_plane_span_links,
 };
 use super::fair_io::{FairIo, Socket};
+use super::quic::Http3Port;
 use crate::client_auth::ClientAuthPolicy;
 
 // Backlog size of -1 is supported on macOS, *BSD and Windows (Winsock)
@@ -309,7 +310,8 @@ pub(super) struct HttpConnection {
     pub connection_observability: CompositeEventSink,
     /// Cancelled when the listener shuts down.
     pub shutdown_token: CancellationToken,
-    pub http3_alt_svc: bool,
+    /// Whose HTTP/3 the responses advertise, if any.
+    pub http3: Option<Arc<Http3Port>>,
 }
 
 #[derive(Clone, Copy)]
@@ -421,7 +423,7 @@ impl HttpConnection {
             connection_options,
             connection_observability,
             shutdown_token,
-            http3_alt_svc,
+            http3,
         } = self;
         let (local_address, remote_address, unix_socket_path) = match &conn_addr {
             ConnectionAddr::Tcp {
@@ -466,7 +468,7 @@ impl HttpConnection {
             before_tls_pipeline: Arc::clone(&server_config.before_tls_pipeline),
             https_redirects: Arc::clone(&server_config.https_redirects),
             listener_port: server_config.port,
-            http3_alt_svc,
+            http3,
             timeout_duration: connection_options.timeout,
             host_control_plane_metadata,
             host_control_plane_span_links,

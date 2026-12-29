@@ -3,13 +3,16 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, mpsc};
 
+use arc_swap::ArcSwap;
 use ferric_core::runtime::Runtime;
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
+use parking_lot::Mutex;
 use quinn::Incoming;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use zincio_http::{Http3, Http3Options, HttpProtocol};
 
 use crate::handler::ConnectionSecurity;
@@ -153,8 +156,12 @@ impl BoundQuicListeners {
     }
 }
 
+#[derive(Clone, Default)]
 pub(super) struct QuicListenerHandle {
     cancel_token: CancellationToken,
+    /// The open connections. It is closed, so that waiting for it ends when
+    /// there are none.
+    connections: TaskTracker,
 }
 
 impl QuicListenerHandle {
@@ -173,18 +180,93 @@ impl QuicListenerHandle {
         // An endpoint that is missing on one thread would lose the connections
         // that are routed to it, so an error stops the others too.
         let stop_on_error = CancellationToken::new().drop_guard();
+        let listener = Self {
+            cancel_token: stop_on_error.token().clone(),
+            connections: TaskTracker::new(),
+        };
+        listener.connections.close();
         for (address, udp_socket) in bound.0 {
-            start_endpoints(&udp_socket, address, config, stop_on_error.token(), runtime)?;
+            start_endpoints(&udp_socket, address, config, &listener, runtime)?;
             ferric_core::log_info!("HTTP/3 server listening on {address}");
         }
-        Ok(Self {
-            cancel_token: stop_on_error.disarm(),
-        })
+        stop_on_error.disarm();
+        Ok(listener)
     }
 
     #[inline]
-    pub(super) fn cancel(&self) {
+    fn cancel(&self) {
         self.cancel_token.cancel();
+    }
+}
+
+#[derive(Default)]
+enum Http3Phase {
+    #[default]
+    Stopped,
+    Serving(QuicListenerHandle),
+    /// HTTP/3 is off, but connections are open. They need the UDP sockets, and a
+    /// second listener on the port would get their datagrams.
+    Draining(QuicListenerHandle),
+}
+
+/// HTTP/3 on one port, which reloads turn on and off while the port serves TCP.
+#[derive(Default)]
+pub(super) struct Http3Port {
+    phase: ArcSwap<Http3Phase>,
+    /// The sockets for the next start, if the port was free.
+    pub(super) bound: Mutex<Option<BoundQuicListeners>>,
+}
+
+impl Http3Port {
+    pub(super) fn is_serving(&self) -> bool {
+        matches!(**self.phase.load(), Http3Phase::Serving(_))
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        matches!(**self.phase.load(), Http3Phase::Stopped)
+    }
+
+    pub(super) fn serve(&self, listener: QuicListenerHandle) {
+        self.phase.store(Arc::new(Http3Phase::Serving(listener)));
+    }
+
+    /// Turns a listener that has not stopped on or off.
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        self.phase.rcu(|phase| match &**phase {
+            Http3Phase::Serving(listener) if !enabled => {
+                Arc::new(Http3Phase::Draining(listener.clone()))
+            }
+            Http3Phase::Draining(listener) if enabled => {
+                Arc::new(Http3Phase::Serving(listener.clone()))
+            }
+            Http3Phase::Stopped | Http3Phase::Serving(_) | Http3Phase::Draining(_) => {
+                Arc::clone(phase)
+            }
+        });
+    }
+
+    /// Stops a listener that is off once its connections have ended, unless it
+    /// is turned on before.
+    pub(super) async fn stop_when_drained(self: Arc<Self>) {
+        let phase = self.phase.load_full();
+        let Http3Phase::Draining(listener) = &*phase else {
+            return;
+        };
+        listener.connections.wait().await;
+        let previous = self
+            .phase
+            .compare_and_swap(&phase, Arc::new(Http3Phase::Stopped));
+        if Arc::ptr_eq(&previous, &phase) {
+            listener.cancel();
+        }
+    }
+
+    /// Stops accepting connections and shuts down the open ones gracefully.
+    pub(super) fn cancel(&self) {
+        match &**self.phase.load() {
+            Http3Phase::Stopped => {}
+            Http3Phase::Serving(listener) | Http3Phase::Draining(listener) => listener.cancel(),
+        }
     }
 }
 
@@ -199,7 +281,7 @@ fn start_endpoints(
     udp_socket: &std::net::UdpSocket,
     address: SocketAddr,
     config: &ConfigArcSwap,
-    cancel_token: &CancellationToken,
+    listener: &QuicListenerHandle,
     runtime: &Runtime,
 ) -> io::Result<()> {
     // One endpoint is pinned to each primary thread, so the number of endpoints
@@ -216,12 +298,12 @@ fn start_endpoints(
         })?;
         let quinn_runtime = Arc::new(QuinnMTRuntime::new(zincio_quinn::ZincioRuntime, endpoint));
         let config = config.clone();
-        let cancel_token = cancel_token.clone();
+        let listener = listener.clone();
         let outcome_tx = outcome_tx.clone();
 
         primary_thread.spawn(move || {
             let config = config.clone();
-            let cancel_token = cancel_token.clone();
+            let listener = listener.clone();
             let outcome_tx = outcome_tx.clone();
             let udp_socket = udp_socket.try_clone();
             let quinn_runtime = quinn_runtime.clone();
@@ -237,7 +319,7 @@ fn start_endpoints(
                         let _start_has_failed = outcome_tx.send(Ok(()));
                         // `start` would wait for a thread that has ended as long as this lives.
                         drop(outcome_tx);
-                        run_endpoint(endpoint, config, cancel_token, address).await;
+                        run_endpoint(endpoint, config, listener, address).await;
                     }
                     Err(error) => {
                         let _start_has_failed = outcome_tx.send(Err(error));
@@ -298,18 +380,31 @@ fn build_endpoint(
 async fn run_endpoint(
     endpoint: quinn::Endpoint,
     config: ConfigArcSwap,
-    cancel_token: CancellationToken,
+    listener: QuicListenerHandle,
     address: SocketAddr,
 ) {
     while let Some(incoming) = tokio::select! {
         incoming = endpoint.accept() => incoming,
-        () = cancel_token.cancelled() => None,
+        () = listener.cancel_token.cancelled() => None,
     } {
+        let open_connection = listener.connections.token();
         let server_config = config.load_full();
-        let shutdown_token = cancel_token.clone();
+        let Some(quic_resolver) = server_config.quic_tls_resolver.clone() else {
+            incoming.refuse();
+            continue;
+        };
+        let shutdown_token = listener.cancel_token.clone();
         zincio::spawn_detached(async move {
+            let _open_connection = open_connection;
             let _conn_guard = ConnectionCountGuard::new();
-            serve_quic_connection(incoming, server_config, shutdown_token, address).await;
+            serve_quic_connection(
+                incoming,
+                server_config,
+                &quic_resolver,
+                shutdown_token,
+                address,
+            )
+            .await;
         });
     }
 
@@ -325,13 +420,13 @@ async fn run_endpoint(
 async fn serve_quic_connection(
     incoming: Incoming,
     server_config: Arc<super::common::HttpServerConfig>,
+    quic_resolver: &QuicTlsResolver,
     shutdown_token: CancellationToken,
     address: SocketAddr,
 ) {
     let local_ip = incoming.local_ip().unwrap_or_else(|| address.ip());
     let local_addr = SocketAddr::new(local_ip, address.port());
 
-    let quic_resolver = server_config.quic_tls_resolver.clone().unwrap_or_default();
     let tls_config = quic_resolver.resolve(local_ip);
     let ip_observability = resolve_observability_sink(
         &server_config.observability_resolver,
@@ -404,7 +499,7 @@ async fn serve_quic_connection(
         connection_options,
         connection_observability: tls_observability,
         shutdown_token,
-        http3_alt_svc: false,
+        http3: None,
     };
     handle_http3_connection(connection, http_connection).await;
 }
@@ -496,7 +591,6 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use parking_lot::Mutex;
 
     /// Records that it was asked for a certificate, and has none.
     #[derive(Debug)]

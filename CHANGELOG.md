@@ -622,6 +622,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/1.0 requests are no upgrades**: an HTTP/1.0 request with `Upgrade: websocket` could get a `101` and a tunnel to the backend, although HTTP/1.0 has neither. Ferric now ignores `Upgrade` in such a request and handles it like any other.
 - **`Upgrade` in a response is always named in `Connection`**: a response such as `426 Upgrade Required` had an `Upgrade` header without `Connection: upgrade`, which HTTP/1.1 requires.
 - **HTTP/3 that cannot start is an error**: when Ferric had the port but could not set up HTTP/3 on it, it said that it listens and usually logged no error, and all or some of the HTTP/3 connections failed. This now ends the process when Ferric starts. After a reload, Ferric logs the error and serves the port without HTTP/3.
+- **A reload turns HTTP/3 on and off**: HTTP/3 only started together with its port. When a reload turned it on for a port that was in use, for example by adding `tls` or changing `protocols`, HTTP/3 did not start until a restart. When a reload turned it off, Ferric kept the UDP port, let new HTTP/3 connections fail in the handshake, and still advertised HTTP/3 (`Alt-Svc`). A reload now starts and stops HTTP/3 without closing the port, and tries again if HTTP/3 could not be set up before. Requests in progress over HTTP/3 run to their end. Responses advertise HTTP/3 only while it runs. If another program has the UDP port, Ferric refuses the reload, as for a new port.
 
 #### HTTP basic authentication
 
