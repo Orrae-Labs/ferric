@@ -330,10 +330,16 @@ impl Access {
         inner.logins.extend(own_logins.iter().cloned());
 
         if !own_logins.is_empty() || (has_own_users && !inner.logins.is_empty()) {
-            let logins = inner.logins.clone();
-            let users = inner.users.clone();
-            write_logins(&logins, &users, &self.admitted, statements, diagnostics);
-            inner.admitted.extend(accepted_users(&logins, &users));
+            write_logins(
+                &inner.logins,
+                &inner.users,
+                &self.admitted,
+                statements,
+                diagnostics,
+            );
+            inner
+                .admitted
+                .extend(accepted_users(&inner.logins, &inner.users));
         } else if has_own_users && !has_login(nodes) {
             // Ferron 2 did not use these users. Whoever wrote them expects a login.
             diagnostics.report(
