@@ -101,7 +101,7 @@ pub struct TlsAcmeResolver {
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
 }
 
-type OcspHandle = Option<ferric_ocsp::OcspServiceHandle>;
+pub type OcspHandle = Option<ferric_ocsp::OcspServiceHandle>;
 
 /// Per-listener settings applied to every served `ServerConfig`.
 pub struct TlsServingOptions {

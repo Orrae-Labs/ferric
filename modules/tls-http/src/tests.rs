@@ -205,3 +205,21 @@ fn a_reload_replaces_changed_endpoints() {
         assert!(!Fixture::handshake(&*changed, sni).unwrap());
     }
 }
+
+// Requirement: the OCSP response of a fetched certificate is fetched at once,
+// not after the next handshake.
+#[test]
+fn a_fetched_certificate_is_queued_for_ocsp() {
+    let fixture = Fixture::new().unwrap();
+    let resolver = fixture.load("*.example.com", 443, "ocsp").unwrap();
+    assert!(!Fixture::handshake(&*resolver, "ocsp.example.com").unwrap());
+    assert_eq!(fixture.next_requests(2), ["/ocsp/ask", "/ocsp/cert"]);
+
+    let ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
+    assert!(
+        ocsp.host_map
+            .read()
+            .values()
+            .any(|host| host == "ocsp.example.com")
+    );
+}

@@ -6,6 +6,7 @@ use ferric_observability::{
     LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     MetricValue, UnsignedOrFloat,
 };
+use ferric_ocsp::OcspServiceHandle;
 use ferric_tls::observability;
 use ferric_tls::on_demand::{ASK_TIMEOUT, MAX_CONCURRENT_REQUESTS, RequestLog};
 use http_body_util::{BodyExt, Empty};
@@ -399,6 +400,15 @@ impl OnDemandHost {
     pub(crate) const fn config(&self) -> &TlsHttpOnDemandConfigData {
         &self.config
     }
+
+    /// Prepares OCSP stapling for the new certificate of `sni`.
+    fn prepare_ocsp(&self, sni: &str, certified_key: &rustls::sign::CertifiedKey) {
+        let ocsp_handle = self
+            .config
+            .is_ocsp_enabled
+            .then(ferric_ocsp::get_service_handle);
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), sni, &certified_key.cert);
+    }
 }
 
 // Leaves out the settings, which hold the credential for the approval endpoint.
@@ -565,6 +575,8 @@ async fn handle_on_demand_request(
         );
     }
 
+    host.prepare_ocsp(sni_hostname, &certified_key);
+
     host.certificates
         .write()
         .await
@@ -673,6 +685,7 @@ async fn refresh_on_demand_cert_loop(
                         first_cert,
                     );
                 }
+                host.prepare_ocsp(&sni, &new_cert);
                 sni_cert_lock.write().await.insert(sni.clone(), new_cert);
                 emit_log(
                     &event_sink,
@@ -756,6 +769,7 @@ pub(crate) async fn fetch_tls_cert_loop(
     certified_key: CertifiedKeyLock,
     error_message: ErrorMessageLock,
     host: String,
+    ocsp_handle: Option<OcspServiceHandle>,
     event_sink: Arc<ferric_observability::CompositeEventSink>,
 ) {
     let url_string = config.url.to_string();
@@ -791,6 +805,7 @@ pub(crate) async fn fetch_tls_cert_loop(
             &certified_key,
             &error_message,
             &host,
+            ocsp_handle.as_ref(),
             &event_sink,
         )
         .await;
@@ -807,6 +822,7 @@ async fn poll_cert_once(
     certified_key: &CertifiedKeyLock,
     error_message: &ErrorMessageLock,
     host: &str,
+    ocsp_handle: Option<&OcspServiceHandle>,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     let Ok(certified_key_to_write) = request_certified_key(
@@ -834,6 +850,8 @@ async fn poll_cert_once(
                 first_cert,
             );
         }
+
+        ferric_ocsp::on_certificate_installed(ocsp_handle, host, &certified_key_to_write.cert);
 
         *certified_key.write() = Some(certified_key_to_write);
         emit_log_and_record_error(
@@ -1016,6 +1034,7 @@ mod tests {
             }),
             filters: ferric_core::config::ServerConfigurationHostFilters::default(),
             port: 443,
+            is_ocsp_enabled: false,
         };
         let host = Arc::new(OnDemandHost::new(config));
         let certificates = &host.certificates;

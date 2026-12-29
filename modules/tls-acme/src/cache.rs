@@ -313,6 +313,7 @@ pub(crate) mod tests {
             save_paths: None,
             post_obtain_command: None,
             error_message: Arc::new(parking_lot::RwLock::default()),
+            ocsp_handle: None,
         }
     }
 

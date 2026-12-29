@@ -118,6 +118,7 @@ pub(crate) struct TlsHttpOnDemandConfigData {
     /// The host block that the settings belong to.
     pub filters: ServerConfigurationHostFilters,
     pub port: u16,
+    pub is_ocsp_enabled: bool,
 }
 
 fn first_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {

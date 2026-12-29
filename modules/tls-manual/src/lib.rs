@@ -111,17 +111,15 @@ impl Provider<TlsContext> for TlsManualProvider {
                 .clone_from(alpn_protocols);
         }
 
-        if tls_config.ocsp.enabled {
-            let ocsp_handle = ferric_ocsp::get_service_handle();
+        let ocsp_handle = tls_config
+            .ocsp
+            .enabled
+            .then(ferric_ocsp::get_service_handle);
+        if let Some(ocsp_handle) = &ocsp_handle {
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
-                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
 
-            // Preload the certificate for immediate OCSP fetching.
-            // Without preloading, the first TLS handshake for each server
-            // would not include a stapled OCSP response because the fetch
-            // hasn't completed yet. Preloading ensures the background task
-            // starts fetching as soon as the config is loaded.
             if let Some(leaf) = certified_key.cert.first() {
                 // The same leaf is being mounted into the OCSP service; emit
                 // the unified cert expiration gauge a second time so
@@ -135,8 +133,12 @@ impl Provider<TlsContext> for TlsManualProvider {
                     );
                 }
             }
-            ocsp_handle.preload_with_host(certified_key.cert.clone(), resolve_host(ctx));
         }
+        ferric_ocsp::on_certificate_installed(
+            ocsp_handle.as_ref(),
+            &resolve_host(ctx),
+            &certified_key.cert,
+        );
 
         let config = Arc::new(config_with_tickets);
 

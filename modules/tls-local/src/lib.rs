@@ -28,7 +28,7 @@ mod tests;
 mod validator;
 
 use crate::cache::LocalTlsCache;
-use crate::provision::provision_local_cert;
+use crate::provision::{host_name, provision_local_cert};
 
 /// Global event sink for the `tls-local` module, populated from
 /// [`LocalTlsModuleLoader::register_modules`] and read by
@@ -93,8 +93,8 @@ impl Provider<TlsContext> for TlsLocalProvider {
 
         let resumption = SessionResumption::from_config(&ctx.config, &ctx.registry)?;
 
-        let mut config_with_tickets =
-            config_builder.with_cert_resolver(Arc::new(LocalSingleCertResolver(certified_key)));
+        let mut config_with_tickets = config_builder
+            .with_cert_resolver(Arc::new(LocalSingleCertResolver(certified_key.clone())));
 
         resumption.apply_to(&mut config_with_tickets);
 
@@ -104,12 +104,20 @@ impl Provider<TlsContext> for TlsLocalProvider {
                 .clone_from(alpn_protocols);
         }
 
-        if tls_config.ocsp.enabled {
-            let ocsp_handle = ferric_ocsp::get_service_handle();
+        let ocsp_handle = tls_config
+            .ocsp
+            .enabled
+            .then(ferric_ocsp::get_service_handle);
+        if let Some(ocsp_handle) = &ocsp_handle {
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
-                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
         }
+        ferric_ocsp::on_certificate_installed(
+            ocsp_handle.as_ref(),
+            &host_name(&ctx.domain),
+            &certified_key.cert,
+        );
 
         ctx.resolver = Some(Arc::new(TlsLocalResolver {
             config: Arc::new(config_with_tickets),

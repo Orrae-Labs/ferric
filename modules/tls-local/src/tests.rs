@@ -1,6 +1,8 @@
 use crate::cache::LocalTlsCache;
 use crate::provision::{compute_san_hash, normalize_san_set, provision_local_cert};
-use ferric_core::config::ServerConfigurationHostFilters;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
+use ferric_core::providers::Provider;
+use ferric_tls::TlsContext;
 use tempfile::tempdir;
 
 #[test]
@@ -50,6 +52,31 @@ fn test_local_tls_cache_reuse() {
     let second_result = provision_local_cert(&cache, &filters, None).unwrap();
 
     assert_eq!(first_result.cert, second_result.cert);
+}
+
+// Requirement: the OCSP response is fetched at startup, not after the first
+// handshake.
+#[test]
+fn a_loaded_certificate_is_queued_for_ocsp() {
+    let temp_dir = tempdir().unwrap();
+    let mut ctx = TlsContext {
+        config: ServerConfigurationBlock::default(),
+        alpn: None,
+        domain: localhost_filters(),
+        port: 443,
+        resolver: None,
+        registry: ferric_core::registry::RegistryBuilder::new().build(),
+    };
+    crate::TlsLocalProvider::new(temp_dir.path().to_path_buf())
+        .execute(&mut ctx)
+        .unwrap();
+
+    let mut ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
+    let chain = ocsp.receiver.try_recv().unwrap();
+    assert_eq!(
+        ocsp.host_map.read().get(chain.first().unwrap().as_ref()),
+        Some(&"localhost".to_string())
+    );
 }
 
 fn localhost_filters() -> ServerConfigurationHostFilters {

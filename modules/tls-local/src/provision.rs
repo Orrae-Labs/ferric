@@ -71,6 +71,15 @@ fn emit_cert_metric(
     }
 }
 
+/// The host name or IP address of a host block, for logs and metrics.
+pub(crate) fn host_name(filters: &ServerConfigurationHostFilters) -> String {
+    filters
+        .host
+        .clone()
+        .or_else(|| filters.ip.map(|i| i.to_canonical().to_string()))
+        .unwrap_or_default()
+}
+
 /// Returns the cached leaf certificate for the host filters, or issues a new
 /// one from the local CA (created on first use).
 ///
@@ -82,11 +91,7 @@ pub fn provision_local_cert(
     filters: &ServerConfigurationHostFilters,
     event_sink: Option<&Arc<CompositeEventSink>>,
 ) -> Result<Arc<CertifiedKey>, ProvisionError> {
-    let host = filters
-        .host
-        .clone()
-        .or_else(|| filters.ip.map(|i| i.to_canonical().to_string()))
-        .unwrap_or_default();
+    let host = host_name(filters);
 
     let san_set = normalize_san_set(filters);
     let san_hash = compute_san_hash(&san_set);

@@ -4,7 +4,7 @@ version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-#ferric-core = { path = "../../core" }
+ferric-core = { path = "../../core" }
 ferric-observability = { path = "../observability" }
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
 
@@ -13,7 +13,15 @@ rustls = { version = "0.23", default-features = false, features = [
     "aws_lc_rs",
 ] }
 parking_lot = "0.12"
+rasn = "0.30"
+rasn-pkix = "0.30"
 tokio-util = "0.7"
+
+[dev-dependencies]
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+] }
 
 [lints]
 workspace = true

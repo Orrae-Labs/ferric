@@ -27,6 +27,12 @@ pub(crate) async fn install_certified_key(
         .key_provider
         .load_private_key(private_key)?;
 
+    ferric_ocsp::on_certificate_installed(
+        config.ocsp_handle.as_ref(),
+        config.domains.first().map_or("", String::as_str),
+        &certs,
+    );
+
     *config.certified_key_lock.write().await =
         Some(Arc::new(CertifiedKey::new(certs, signing_key)));
 
@@ -244,6 +250,40 @@ mod tests {
             assert_eq!(mode & 0o777, after);
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         }
+    }
+
+    // Requirement: the OCSP response of an installed certificate is fetched at
+    // once, not after the next handshake.
+    #[tokio::test]
+    async fn an_installed_certificate_is_queued_for_ocsp() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let mut config = crate::cache::tests::test_config(
+            &["ocsp.example.com"],
+            crate::config::CertKeySpec::Default,
+        );
+        config.ocsp_handle = Some(ferric_ocsp::get_service_handle());
+
+        install_certified_key(
+            &config,
+            vec![certificate.der().clone()],
+            PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            &CertificateCacheData {
+                certificate_chain_pem: certificate.pem(),
+                private_key_pem: key.serialize_pem(),
+            },
+            &Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
+        )
+        .await
+        .unwrap();
+
+        let ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
+        assert_eq!(
+            ocsp.host_map.read().get(certificate.der().as_ref()),
+            Some(&"ocsp.example.com".to_string())
+        );
     }
 
     // Requirement: a key that could not be written is an error, and the

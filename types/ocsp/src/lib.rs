@@ -35,6 +35,7 @@ use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
 use parking_lot::RwLock;
+use rasn::types::Oid;
 use rustls::pki_types::CertificateDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -192,6 +193,45 @@ impl OcspServiceHandle {
         }
         self.preload(cert);
     }
+}
+
+/// Prepares stapling for a certificate that a TLS provider installed for `host`.
+///
+/// With a `handle`, this starts to fetch the OCSP response, so that it does not
+/// wait for the first handshake. Without one, stapling is off, and a certificate
+/// that needs it is reported.
+pub fn on_certificate_installed(
+    handle: Option<&OcspServiceHandle>,
+    host: &str,
+    chain: &[CertificateDer<'static>],
+) {
+    if let Some(handle) = handle {
+        handle.preload_with_host(chain.to_vec(), host.to_string());
+    } else if chain.first().is_some_and(requires_stapling) {
+        ferric_core::log_warn!(
+            "The certificate for \"{host}\" has the OCSP Must-Staple extension, but OCSP stapling \
+             is off, so clients can refuse it. Remove `ocsp false` from its TLS configuration."
+        );
+    }
+}
+
+/// Whether the certificate promises a stapled OCSP response with the TLS
+/// feature `status_request` (RFC 7633).
+fn requires_stapling(certificate: &CertificateDer<'_>) -> bool {
+    const TLS_FEATURE: &Oid = rasn::oid!("1.3.6.1.5.5.7.1.24");
+    const STATUS_REQUEST: u16 = 5;
+
+    let Ok(certificate) = rasn::der::decode::<rasn_pkix::Certificate>(certificate) else {
+        return false;
+    };
+    certificate
+        .tbs_certificate
+        .extensions
+        .iter()
+        .flat_map(|extensions| extensions.iter())
+        .filter(|extension| extension.extn_id == *TLS_FEATURE)
+        .filter_map(|extension| rasn::der::decode::<Vec<u16>>(&extension.extn_value).ok())
+        .any(|features| features.contains(&STATUS_REQUEST))
 }
 
 /// Wraps an inner `ResolvesServerCert` and attaches OCSP responses from the
@@ -352,6 +392,49 @@ mod tests {
         }
         // The background task already refreshes this certificate.
         assert!(receiver.try_recv().is_err());
+    }
+
+    // Requirement: the response of an installed certificate is fetched before a
+    // handshake asks for it.
+    #[test]
+    fn an_installed_certificate_is_queued() {
+        let (handle, mut receiver) = handle(HashMap::new());
+        let chain = [b"leaf", b"root"].map(|der| CertificateDer::from(der.to_vec()));
+
+        on_certificate_installed(Some(&handle), "example.com", &chain);
+        assert_eq!(receiver.try_recv().unwrap(), chain);
+        assert_eq!(
+            handle.host_map.read().get(b"leaf".as_slice()).unwrap(),
+            "example.com"
+        );
+    }
+
+    // Requirement (RFC 7633 section 4.2.3): a server certificate with the
+    // feature status_request (5) has to be used with a stapled response. The
+    // extension content is a DER SEQUENCE OF INTEGER.
+    #[test]
+    fn the_must_staple_extension_is_found() {
+        for (features, required) in [
+            (Some(vec![0x30, 3, 2, 1, 5]), true),
+            (Some(vec![0x30, 6, 2, 1, 17, 2, 1, 5]), true),
+            (Some(vec![0x30, 3, 2, 1, 17]), false),
+            (Some(vec![0x30, 0]), false),
+            (None, false),
+        ] {
+            let mut params = rcgen::CertificateParams::default();
+            params
+                .custom_extensions
+                .extend(features.clone().map(|content| {
+                    rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 5, 5, 7, 1, 24], content)
+                }));
+            let key = rcgen::KeyPair::generate().unwrap();
+            let certificate = params.self_signed(&key).unwrap();
+            assert_eq!(
+                requires_stapling(certificate.der()),
+                required,
+                "{features:?}"
+            );
+        }
     }
 
     #[test]

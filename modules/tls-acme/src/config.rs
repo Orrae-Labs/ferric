@@ -21,6 +21,7 @@ use tokio::sync::RwLock;
 use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
 use crate::on_demand::OnDemandBlock;
+use crate::resolver::{OcspHandle, get_ocsp_handle_if_enabled};
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -153,6 +154,8 @@ pub struct AcmeConfig {
     pub post_obtain_command: Option<String>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
+    /// Set when OCSP stapling is enabled.
+    pub ocsp_handle: OcspHandle,
 }
 
 /// On-demand ACME configuration for lazy certificate issuance.
@@ -182,6 +185,8 @@ pub struct AcmeOnDemandConfig {
     /// The profile for this provider.
     pub profile: Option<String>,
     pub cert_key: CertKeySpec,
+    /// Set when OCSP stapling is enabled.
+    pub ocsp_handle: OcspHandle,
 }
 
 /// A cloneable subset of on-demand config data used by the background task.
@@ -215,6 +220,8 @@ pub struct AcmeOnDemandConfigData {
     pub on_demand_ask: Option<AskEndpoint>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
+    /// Set when OCSP stapling is enabled.
+    pub ocsp_handle: OcspHandle,
 }
 
 /// The approval endpoint asked before an on-demand certificate is issued.
@@ -306,6 +313,7 @@ impl AcmeOnDemandConfig {
             directory,
             eab_key,
             cert_key: self.cert_key,
+            ocsp_handle: self.ocsp_handle.clone(),
         }
     }
 
@@ -330,6 +338,7 @@ impl AcmeOnDemandConfig {
             error_message: data.error_message,
             profile: data.profile,
             cert_key: data.cert_key,
+            ocsp_handle: data.ocsp_handle,
         }
     }
 }
@@ -626,6 +635,8 @@ pub fn parse_acme_config(
 
     let client_config = build_rustls_client_config(no_verification)?;
     let cert_key = parse_cert_key_spec(config)?;
+    let ocsp_handle =
+        get_ocsp_handle_if_enabled(&ferric_tls::config::OcspConfig::from_config(config));
 
     if on_demand {
         let cache_path = resolve_cache_path(config);
@@ -653,6 +664,7 @@ pub fn parse_acme_config(
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             profile: None,
             cert_key,
+            ocsp_handle,
         }))
     } else {
         let certified_key_lock = Arc::new(RwLock::new(None));
@@ -708,6 +720,7 @@ pub fn parse_acme_config(
             post_obtain_command,
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             cert_key,
+            ocsp_handle,
         }))
     }
 }

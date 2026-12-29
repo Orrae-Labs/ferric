@@ -188,6 +188,7 @@ pub async fn convert_on_demand_config(
         post_obtain_command: None,
         error_message: data.error_message.clone(),
         cert_key: data.cert_key,
+        ocsp_handle: data.ocsp_handle.clone(),
     }
 }
 

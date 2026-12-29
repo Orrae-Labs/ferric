@@ -1477,6 +1477,7 @@ mod tests {
             }),
             error_message: template.error_message,
             cert_key: template.cert_key,
+            ocsp_handle: None,
         }
     }
 

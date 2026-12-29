@@ -2014,8 +2014,12 @@ dependencies = [
 name = "ferric-ocsp"
 version = "3.0.0-rc.11"
 dependencies = [
+ "ferric-core",
  "ferric-observability",
  "parking_lot",
+ "rasn",
+ "rasn-pkix",
+ "rcgen",
  "rustls",
  "tokio",
  "tokio-util",

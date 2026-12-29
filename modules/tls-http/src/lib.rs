@@ -8,6 +8,7 @@ use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_observability::{CompositeEventSink, build_composite_sink};
+use ferric_ocsp::OcspServiceHandle;
 use ferric_tls::builder::{SessionResumption, build_server_config_builder};
 use ferric_tls::config::TlsServerConfig;
 use ferric_tls::{TlsContext, TlsResolver};
@@ -33,6 +34,7 @@ struct PollJob {
     certified_key: CertifiedKeyLock,
     error_message: ErrorMessageLock,
     host: String,
+    ocsp_handle: Option<OcspServiceHandle>,
     cancel: Arc<CancellationToken>,
 }
 
@@ -103,7 +105,7 @@ impl TlsHttpResolver {
         cert_resolver: Arc<dyn ResolvesServerCert>,
         resumption: &SessionResumption,
         alpn: Option<&Vec<Vec<u8>>>,
-        ocsp_enabled: bool,
+        ocsp_handle: Option<&OcspServiceHandle>,
         error_message: ErrorMessageLock,
     ) -> Self {
         let mut config = config_builder.with_cert_resolver(cert_resolver);
@@ -114,11 +116,10 @@ impl TlsHttpResolver {
             config.alpn_protocols.clone_from(alpn_protocols);
         }
 
-        if ocsp_enabled {
-            let ocsp_handle = ferric_ocsp::get_service_handle();
+        if let Some(ocsp_handle) = ocsp_handle {
             let inner_resolver = config.cert_resolver.clone();
             config.cert_resolver =
-                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
         }
 
         Self {
@@ -149,6 +150,11 @@ impl Provider<TlsContext> for TlsHttpProvider {
         let resumption = SessionResumption::from_config(&ctx.config, &ctx.registry)?;
         let error_message = Arc::new(parking_lot::RwLock::new(None));
 
+        let ocsp_handle = tls_config
+            .ocsp
+            .enabled
+            .then(ferric_ocsp::get_service_handle);
+
         match http_config.mode {
             Mode::OnDemand { ask } => {
                 let task_state = &self.on_demand;
@@ -158,6 +164,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     ask,
                     filters: ctx.domain.clone(),
                     port: ctx.port,
+                    is_ocsp_enabled: tls_config.ocsp.enabled,
                 });
 
                 let on_demand_resolver =
@@ -168,7 +175,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     Arc::new(on_demand_resolver),
                     &resumption,
                     ctx.alpn.as_ref(),
-                    tls_config.ocsp.enabled,
+                    ocsp_handle.as_ref(),
                     error_message,
                 )));
             }
@@ -187,7 +194,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     Arc::new(resolver),
                     &resumption,
                     ctx.alpn.as_ref(),
-                    tls_config.ocsp.enabled,
+                    ocsp_handle.as_ref(),
                     error_message.clone(),
                 )));
 
@@ -198,6 +205,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     certified_key,
                     error_message,
                     host,
+                    ocsp_handle,
                     cancel: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
                 });
             }
@@ -232,6 +240,7 @@ impl ferric_core::Module for TlsHttpModule {
                         job.certified_key,
                         job.error_message,
                         job.host,
+                        job.ocsp_handle,
                         sink.clone(),
                     ),
                 ));
