@@ -26,24 +26,27 @@ fn bearer_auth_middleware(
         return None;
     }
 
-    let auth_header = request
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-
-    let token_matches = auth_header
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| token.as_bytes().ct_eq(required_token.as_bytes()).into());
-    if token_matches {
-        return None;
-    }
-
+    let challenge = bearer_challenge(request.headers(), required_token)?;
     let mut response = plain_response(http::StatusCode::UNAUTHORIZED, b"Unauthorized");
-    response.headers_mut().insert(
-        http::header::WWW_AUTHENTICATE,
-        http::HeaderValue::from_static("Bearer"),
-    );
+    response
+        .headers_mut()
+        .insert(http::header::WWW_AUTHENTICATE, challenge);
     Some(response)
+}
+
+/// The challenge for a request without the required token, or `None` when the request has it. It
+/// has a parameter, and an error only when the request had a token (RFC 6750 section 3).
+fn bearer_challenge(headers: &http::HeaderMap, required_token: &str) -> Option<http::HeaderValue> {
+    let token = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let challenge = match token {
+        Some(token) if token.as_bytes().ct_eq(required_token.as_bytes()).into() => return None,
+        Some(_wrong) => r#"Bearer realm="admin", error="invalid_token""#,
+        None => r#"Bearer realm="admin""#,
+    };
+    Some(http::HeaderValue::from_static(challenge))
 }
 
 pub(super) async fn request_fn(
@@ -107,4 +110,35 @@ pub(super) async fn request_fn(
         })
         .await,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: RFC 6750 section 3, the challenge has a parameter after `Bearer`, and
+    // `invalid_token` only if the request had a token.
+    #[test]
+    fn a_refusal_says_what_is_wrong_with_the_token() {
+        const NO_TOKEN: Option<&str> = Some(r#"Bearer realm="admin""#);
+        const WRONG_TOKEN: Option<&str> = Some(r#"Bearer realm="admin", error="invalid_token""#);
+        for (authorization, challenge) in [
+            (None, NO_TOKEN),
+            (Some("Basic dXNlcjpwYXNz"), NO_TOKEN),
+            (Some("Bearer wrong"), WRONG_TOKEN),
+            (Some("Bearer "), WRONG_TOKEN),
+            (Some("Bearer secret"), None),
+        ] {
+            let headers = authorization
+                .map(|value| {
+                    let value = http::HeaderValue::from_static(value);
+                    (http::header::AUTHORIZATION, value)
+                })
+                .into_iter()
+                .collect();
+            let received = bearer_challenge(&headers, "secret");
+            let received = received.as_ref().map(|value| value.to_str().unwrap());
+            assert_eq!(received, challenge, "{authorization:?}");
+        }
+    }
 }

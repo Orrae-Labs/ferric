@@ -214,7 +214,7 @@ The `admin` block configures the built-in administration endpoints. Use only one
 | Directive     | Arguments            | Default            | Description                                                             |
 | ------------- | -------------------- | ------------------ | ----------------------------------------------------------------------- |
 | `listen`      | `<address: string>`  | `127.0.0.1:8081`   | Socket address for the admin HTTP listener. Only one is allowed.        |
-| `auth_token`  | `<token: string>`    | none               | Bearer token. Clients send `Authorization: Bearer <token>`.             |
+| `auth_token`  | `<token: string>`    | none               | Bearer token. Clients send `Authorization: Bearer <token>`. Without it, they get a 401. |
 | `health`      | `[bool]`             | `true`             | Enables `GET /health`.                                                  |
 | `status`      | `[bool]`             | `true`             | Enables `GET /status`.                                                  |
 | `config`      | `[bool]`             | `true`             | Enables `GET /config`.                                                  |
