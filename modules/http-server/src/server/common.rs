@@ -227,10 +227,14 @@ fn initialize_sinks_from_providers(
             sink: None,
             control_plane_metadata: control_plane_metadata.clone(),
         };
-        if matches!(provider.execute(&mut ctx), Ok(()))
-            && let Some(sink) = ctx.sink
-        {
-            sinks.push(sink);
+        match provider.execute(&mut ctx) {
+            Ok(()) => sinks.extend(ctx.sink),
+            Err(error) => {
+                ferric_core::log_error!(
+                    "The observability provider '{}' does not work: {error}",
+                    provider.name()
+                );
+            }
         }
     }
     sinks

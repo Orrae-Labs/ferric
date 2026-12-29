@@ -1201,124 +1201,68 @@ fn tls_children_with_shorthand(
     children
 }
 
-/// Builds the provider entry of an observability block, or `None` when the
-/// block names no provider or the provider is not registered.
-fn global_observability_entry(
+/// Builds the provider entry of an observability block. `control_plane` is the
+/// block of the entry's scope.
+///
+/// # Errors
+///
+/// Returns an error when the block names no provider or one that does not exist,
+/// or when the provider cannot be used.
+fn observability_entry(
     registry: &ferric_core::registry::Registry,
-    global_config: &ServerConfigurationBlock,
-    observability_block: ServerConfigurationBlock,
-) -> Option<ObservabilityProviderEntry> {
-    // Error will be handled by host-level extraction if provider is missing there
-    let observability_provider_name = observability_block
+    control_plane: Option<&ferric_observability::control_plane::ControlPlaneConfig>,
+    block: ServerConfigurationBlock,
+) -> anyhow::Result<ObservabilityProviderEntry> {
+    let location = format_location(None, block.span.as_ref());
+    let name = block
         .get_value("provider")
-        .and_then(|v| v.as_str())?
-        .to_string();
+        .ok_or_else(|| anyhow::anyhow!("Observability provider not specified ({location})"))?
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Observability provider must be a string ({location})"))?;
     let provider = registry
-        .get_provider_registry::<ObservabilityContext>()?
-        .get(&observability_provider_name)?;
-    let cp_config =
-        ferric_observability::control_plane::ControlPlaneConfig::from_block(global_config);
-    let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
-    let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
-    Some((
+        .get_provider_registry::<ObservabilityContext>()
+        .and_then(|providers| providers.get(name))
+        .ok_or_else(|| anyhow::anyhow!("Observability provider '{name}' not found ({location})"))?;
+
+    let mut context = ObservabilityContext {
+        sink: None,
+        control_plane_metadata: control_plane.map(|config| config.metadata.clone()),
+        log_config: Arc::new(block),
+    };
+    // Starts the shared event channel of the provider. The sink is not used, as
+    // connections build their own from the entry.
+    provider.execute(&mut context).map_err(|error| {
+        anyhow::anyhow!("Cannot use this observability provider: {error} ({location})")
+    })?;
+    Ok((
         provider,
-        Arc::new(observability_block),
-        cp_metadata,
-        cp_span_links,
+        context.log_config,
+        context.control_plane_metadata,
+        control_plane.map(|config| config.span_links.clone()),
     ))
 }
 
-/// The observability providers of the global configuration.
-fn global_observability_entries(
+/// The observability providers of `block`, which is the global one or that of a
+/// host (explicit blocks and aliases). A host without `control_plane` has the
+/// global one.
+///
+/// # Errors
+///
+/// Returns the error of the first provider that cannot be used.
+fn observability_entries(
     registry: &ferric_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
-) -> Vec<ObservabilityProviderEntry> {
-    ObservabilityConfigExtractor::new(global_config)
+    block: &ServerConfigurationBlock,
+) -> anyhow::Result<Vec<ObservabilityProviderEntry>> {
+    use ferric_observability::control_plane::ControlPlaneConfig;
+
+    let control_plane = ControlPlaneConfig::from_block(block)
+        .or_else(|| ControlPlaneConfig::from_block(global_config));
+    ObservabilityConfigExtractor::new(block)
         .extract_observability_blocks()
         .into_iter()
-        .filter_map(|observability_block| {
-            global_observability_entry(registry, global_config, observability_block)
-        })
+        .map(|block| observability_entry(registry, control_plane.as_ref(), block))
         .collect()
-}
-
-/// Registers the observability providers of a host block (explicit blocks
-/// and aliases) for its host filters.
-fn register_host_observability(
-    registry: &ferric_core::registry::Registry,
-    (filters, host_block): (&ServerConfigurationHostFilters, &ServerConfigurationBlock),
-    global_config: &ServerConfigurationBlock,
-    observability_resolver: &mut HostMap<Vec<ObservabilityProviderEntry>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let observability_extractor = ObservabilityConfigExtractor::new(host_block);
-    let mut entries: Vec<ObservabilityProviderEntry> = Vec::new();
-    for observability_block in observability_extractor.extract_observability_blocks() {
-        let observability_provider_name = observability_block
-            .get_value("provider")
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Observability provider not specified ({})",
-                    format_location(None, observability_block.span.as_ref())
-                )
-            })?
-            .as_str()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Observability provider must be a string ({})",
-                    format_location(None, observability_block.span.as_ref())
-                )
-            })?;
-
-        let Some(observability_registry) = registry.get_provider_registry::<ObservabilityContext>()
-        else {
-            continue;
-        };
-        let observability_provider = observability_registry
-            .get(observability_provider_name)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Observability provider '{observability_provider_name}' not found ({})",
-                    format_location(None, observability_block.span.as_ref())
-                )
-            })?;
-
-        let observability_block_arc = Arc::new(observability_block);
-
-        // Extract control_plane metadata and span links from the host block,
-        // falling back to the global block when the host defines none.
-        // This mirrors `ControlPlaneConfig::from_layered` whole-block
-        // precedence used for post-resolution events.
-        let cp_config =
-            ferric_observability::control_plane::ControlPlaneConfig::from_block(host_block)
-                .or_else(|| {
-                    ferric_observability::control_plane::ControlPlaneConfig::from_block(
-                        global_config,
-                    )
-                });
-        let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
-        let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
-
-        let entry: ObservabilityProviderEntry = (
-            observability_provider,
-            observability_block_arc.clone(),
-            cp_metadata,
-            cp_span_links,
-        );
-        let mut context = ObservabilityContext {
-            sink: None,
-            control_plane_metadata: entry.2.clone(),
-            log_config: observability_block_arc,
-        };
-        // Runs the provider once at load time so it starts its shared event
-        // channel; the sink it builds here is not used. An error is ignored
-        // because connections build their own sinks from the entry.
-        let _warm_up_result = entry.0.execute(&mut context);
-        entries.push(entry);
-    }
-    if !entries.is_empty() {
-        insert_by_host(observability_resolver, filters, entries);
-    }
-    Ok(())
 }
 
 /// Builds the request, file and error pipelines from the stages that any of
@@ -1468,9 +1412,9 @@ impl BasicHttpModule {
         let mut proxy_protocol_enabled =
             http_config(global_config).is_some_and(|config| config.get_flag("protocol_proxy"));
 
-        let global_observability_entries = global_observability_entries(registry, global_config);
-        if !global_observability_entries.is_empty() {
-            observability_resolver.insert(None, None, global_observability_entries);
+        let global_entries = observability_entries(registry, global_config, global_config)?;
+        if !global_entries.is_empty() {
+            observability_resolver.insert(None, None, global_entries);
         }
 
         for (filters, host_block) in hosts {
@@ -1500,12 +1444,10 @@ impl BasicHttpModule {
             ));
             insert_by_host(&mut trace_settings_resolver, filters, trace_settings);
 
-            register_host_observability(
-                registry,
-                (filters, host_block),
-                global_config,
-                &mut observability_resolver,
-            )?;
+            let entries = observability_entries(registry, global_config, host_block)?;
+            if !entries.is_empty() {
+                insert_by_host(&mut observability_resolver, filters, entries);
+            }
         }
 
         let mut policy_reader = PolicyReader::default();
@@ -2970,6 +2912,58 @@ no-tls-block.wild.example:443 {
     }
 
     /// A server configuration with TLS, and with the PROXY protocol for TCP.
+    /// Refuses a block with `broken`.
+    struct TestObservabilityProvider;
+
+    impl ferric_core::providers::Provider<ObservabilityContext> for TestObservabilityProvider {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn execute(
+            &self,
+            ctx: &mut ObservabilityContext,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            if ctx.log_config.has_directive("broken") {
+                return Err("it is broken".into());
+            }
+            Ok(())
+        }
+    }
+
+    // Requirement: an `observability` block that cannot work is an error, for the
+    // whole server as for a host.
+    #[test]
+    fn an_observability_provider_that_cannot_be_used_is_an_error() {
+        let registry = ferric_core::registry::RegistryBuilder::new()
+            .with_provider::<ObservabilityContext, _>(|| Arc::new(TestObservabilityProvider))
+            .build();
+        for (block, expected) in [
+            ("provider test", None),
+            ("provider test\nbroken", Some("it is broken")),
+            ("provider missing", Some("provider 'missing' not found")),
+            ("broken", Some("provider not specified")),
+            ("provider 1", Some("provider must be a string")),
+        ] {
+            let configuration =
+                crate::config::testing::parse(&format!("{{\nobservability {{\n{block}\n}}\n}}\n"));
+            let global = &configuration.global_config;
+            let no_block = ServerConfigurationBlock::default();
+            for (global, host) in [(global.as_ref(), global.as_ref()), (&no_block, global)] {
+                let error = observability_entries(&registry, global, host)
+                    .err()
+                    .map(|error| error.to_string());
+                assert_eq!(error.is_some(), expected.is_some(), "{block}: {error:?}");
+                assert!(
+                    error
+                        .unwrap_or_default()
+                        .contains(expected.unwrap_or_default()),
+                    "{block}"
+                );
+            }
+        }
+    }
+
     fn tls_server_config() -> Arc<HttpServerConfig> {
         let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
