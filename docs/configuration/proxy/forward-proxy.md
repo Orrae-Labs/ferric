@@ -122,6 +122,8 @@ An `OPTIONS` or `TRACE` request can say in `Max-Forwards` how many servers may f
 
 Before the final response, Ferric passes interim responses of the target on to the client, such as `103 Early Hints`. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others.
 
+Ferric closes the connection of an HTTP/1.0 client after the response, also if the client asked for `Connection: keep-alive` (RFC 9112 section 9.3).
+
 Ferric supports only the `http` scheme. It rejects `https` requests with 400.
 
 ### Authentication

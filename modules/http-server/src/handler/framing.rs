@@ -78,22 +78,48 @@ pub(super) fn check_framing(version: Version, headers: &HeaderMap) -> Result<(),
     Ok(())
 }
 
-/// Whether an HTTP/1 connection has to end after this request, because it is
-/// not certain where the next one starts.
+/// Whether an HTTP/1 connection has to end after this request, because
+///
+/// - it is not certain where the next one starts, or
+/// - it is a request of an HTTP/1.0 client to a proxy, whose connection must not
+///   persist (RFC 9112 section 9.3). The scheme tells it from a `CONNECT`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn is_last_of_connection(request: &HttpRequest) -> bool {
     request.version() <= Version::HTTP_11
-        && check_framing(request.version(), request.headers()).is_err()
+        && (check_framing(request.version(), request.headers()).is_err()
+            || (request.version() < Version::HTTP_11 && request.uri().scheme().is_some()))
 }
 
 #[cfg(test)]
 mod tests {
     use http::header::{HeaderName, HeaderValue};
+    use http_body_util::BodyExt as _;
 
     use super::*;
+
+    // Requirement: a proxy does not keep a connection of an HTTP/1.0 client (RFC 9112 section 9.3).
+    #[test]
+    fn a_proxy_ends_the_connections_of_http_1_0_clients() {
+        for (method, target, version, is_last) in [
+            ("GET", "http://a.test/", Version::HTTP_10, true),
+            ("GET", "http://a.test/", Version::HTTP_11, false),
+            ("GET", "/", Version::HTTP_10, false),
+            ("CONNECT", "a.test:443", Version::HTTP_10, false),
+        ] {
+            let body = http_body_util::Empty::new().map_err(|never| match never {});
+            let request = http::Request::builder()
+                .method(method)
+                .uri(target)
+                .version(version)
+                .body(body.boxed_unsync())
+                .unwrap();
+            let result = is_last_of_connection(&request);
+            assert_eq!(result, is_last, "{method} {target} {version:?}");
+        }
+    }
 
     // Requirement: a request goes on only if its header fields give its body
     // one length, whoever reads them.
