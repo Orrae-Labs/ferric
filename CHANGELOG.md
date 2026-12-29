@@ -253,6 +253,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ferric doctor` warns about `persist_private` in a `zone` block too**: it did so only for the `cache` block.
 - **`ferric directives` lists `persist`, `persist_interval` and `persist_private`**: it also no longer says that `purge_propagation` takes a boolean.
 - **`X-LiteSpeed-Purge: *~s` marks everything as stale**: it was read as a tag with the name `*`, so nothing was purged. An empty tag or URL, as in `tag=`, is now ignored.
+- **`Cache-Control: no-cache, no-store` on a request asks the backend**: `no-store` hid the `no-cache` next to it, and a `Pragma: no-cache`, so a forced reload of a browser that sends both could get the stored page. The page is now revalidated, and the answer isn't stored.
 
 #### HTTP server core
 

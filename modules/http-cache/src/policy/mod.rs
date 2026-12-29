@@ -30,7 +30,6 @@ impl CacheScope {
 )]
 pub(crate) enum RequestReason {
     Eligible,
-    Revalidation,
     NoStore,
     /// The request runs again in a `handle_error` block.
     ErrorHandling,
@@ -42,17 +41,9 @@ impl RequestReason {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Eligible => "eligible",
-            Self::Revalidation => "request-revalidation",
             Self::NoStore => "request-no-store",
             Self::ErrorHandling => "error-handling",
             Self::AmbiguousHost => "ambiguous-host",
-        }
-    }
-
-    pub(crate) const fn requires_revalidation(self) -> bool {
-        match self {
-            Self::Revalidation => true,
-            Self::Eligible | Self::NoStore | Self::ErrorHandling | Self::AmbiguousHost => false,
         }
     }
 
@@ -61,7 +52,7 @@ impl RequestReason {
     pub(crate) const fn excludes_cache(self) -> bool {
         match self {
             Self::ErrorHandling | Self::AmbiguousHost => true,
-            Self::Eligible | Self::Revalidation | Self::NoStore => false,
+            Self::Eligible | Self::NoStore => false,
         }
     }
 }
@@ -73,6 +64,9 @@ impl RequestReason {
 )]
 pub(crate) struct RequestCachePolicy {
     pub allow_store: bool,
+    /// Whether the upstream has to confirm a stored response first. This is
+    /// independent of `allow_store`.
+    pub requires_revalidation: bool,
     /// `max-age` request directive: the stored response must be at most this
     /// old to be served without revalidation.
     pub max_age: Option<Duration>,
@@ -351,47 +345,28 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     let pragma = cache_control::CacheControl::parse_lines(headers.get_all(header::PRAGMA));
     let pragma_no_cache = has_directive(pragma.directives(), "no-cache");
 
-    if cache_control.has_unread_rest() {
-        // An unclosed quoted string hid the rest of a line, which may have
-        // held `no-store` or `no-cache`: revalidate, and store nothing.
-        return RequestCachePolicy {
-            allow_store: false,
-            max_age,
-            min_fresh,
-            only_if_cached,
-            reason: RequestReason::Revalidation,
-        };
-    }
+    // An unclosed quoted string hides the rest of a line, which may have held
+    // `no-store` or `no-cache`: revalidate, and store nothing.
+    let has_unread_rest = cache_control.has_unread_rest();
 
-    if has_directive(directives, "no-store") {
-        // RFC 9111 section 5.2.1.5: request `no-store` forbids storing the
-        // request and its response, but does not forbid serving a stored
-        // response.
-        return RequestCachePolicy {
-            allow_store: false,
-            max_age,
-            min_fresh,
-            only_if_cached,
-            reason: RequestReason::NoStore,
-        };
-    }
-
-    if has_directive(directives, "no-cache") || max_age == Some(Duration::ZERO) || pragma_no_cache {
-        return RequestCachePolicy {
-            allow_store: true,
-            max_age,
-            min_fresh,
-            only_if_cached,
-            reason: RequestReason::Revalidation,
-        };
-    }
-
+    // RFC 9111 section 5.2.1.5: request `no-store` forbids storing the request and
+    // its response, but does not forbid serving a stored response. `no-cache` does,
+    // also next to it.
+    let allow_store = !has_unread_rest && !has_directive(directives, "no-store");
     RequestCachePolicy {
-        allow_store: true,
+        allow_store,
+        requires_revalidation: has_unread_rest
+            || has_directive(directives, "no-cache")
+            || max_age == Some(Duration::ZERO)
+            || pragma_no_cache,
         max_age,
         min_fresh,
         only_if_cached,
-        reason: RequestReason::Eligible,
+        reason: if allow_store {
+            RequestReason::Eligible
+        } else {
+            RequestReason::NoStore
+        },
     }
 }
 

@@ -95,6 +95,7 @@ impl ForwardRequest {
             // neither get the entry of the page nor replace it.
             RequestCachePolicy {
                 allow_store: false,
+                requires_revalidation: false,
                 max_age: None,
                 min_fresh: None,
                 only_if_cached: false,
@@ -103,6 +104,7 @@ impl ForwardRequest {
         } else if config.ignore_request_cache_control {
             RequestCachePolicy {
                 allow_store: true,
+                requires_revalidation: false,
                 max_age: None,
                 min_fresh: None,
                 only_if_cached: false,
@@ -240,7 +242,7 @@ impl<'a> Forward<'a> {
         variables: &FxHashMap<String, String>,
     ) -> Option<LookupEntry> {
         let policy = &self.request.request_policy;
-        if policy.reason.requires_revalidation() {
+        if policy.requires_revalidation {
             return None;
         }
         self.candidates(variables)
@@ -534,7 +536,7 @@ fn found_entry(
     items: usize,
 ) -> LookupResult {
     let policy = &fwd.request.request_policy;
-    if policy.reason.requires_revalidation()
+    if policy.requires_revalidation
         || !satisfies_freshness_constraints(policy, entry.age, entry.ttl)
     {
         return LookupResult::Revalidate {

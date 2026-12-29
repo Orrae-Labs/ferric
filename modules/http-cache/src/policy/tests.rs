@@ -24,10 +24,6 @@ fn reason_codes_are_stable() {
             "ambiguous-host",
         ),
         (
-            RejectReason::Request(RequestReason::Revalidation),
-            "request-revalidation",
-        ),
-        (
             RejectReason::Request(RequestReason::NoStore),
             "request-no-store",
         ),
@@ -55,13 +51,35 @@ fn request_no_store_forbids_storing() {
     assert_eq!(policy.reason, RequestReason::NoStore);
 }
 
+// Requirement: RFC 9111 section 5.2.1.4: with `no-cache` the client "prefers stored
+// response not be used to satisfy the request without successful validation".
+// `no-store` next to it only forbids storing the answer.
+#[test]
+fn request_no_store_does_not_hide_no_cache() {
+    for (cache_control, requires_revalidation) in [
+        ("no-store", false),
+        ("no-store, max-age=60", false),
+        ("no-cache, no-store", true),
+        ("no-store, max-age=0", true),
+    ] {
+        let policy = request_with(&[cache_control], None);
+        assert!(!policy.allow_store, "{cache_control}");
+        assert_eq!(
+            policy.requires_revalidation, requires_revalidation,
+            "{cache_control}"
+        );
+    }
+    let policy = request_with(&["no-store"], Some("no-cache"));
+    assert!(!policy.allow_store && policy.requires_revalidation);
+}
+
 #[test]
 fn request_no_cache_enables_revalidation() {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     let policy = parse_request_policy(&headers);
     assert!(policy.allow_store);
-    assert_eq!(policy.reason, RequestReason::Revalidation);
+    assert!(policy.requires_revalidation);
 }
 
 #[test]
@@ -165,7 +183,7 @@ fn max_age_zero_equals_no_cache() {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=0"));
     let policy = parse_request_policy(&headers);
     assert!(policy.allow_store);
-    assert_eq!(policy.reason, RequestReason::Revalidation);
+    assert!(policy.requires_revalidation);
 }
 
 #[test]
@@ -343,7 +361,7 @@ fn pragma_no_cache_triggers_revalidation() {
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     let policy = parse_request_policy(&headers);
     assert!(policy.allow_store);
-    assert_eq!(policy.reason, RequestReason::Revalidation);
+    assert!(policy.requires_revalidation);
 }
 
 #[test]
@@ -942,7 +960,7 @@ fn max_age_zero_triggers_revalidation_reason() {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=0"));
     let policy = parse_request_policy(&headers);
-    assert_eq!(policy.reason, RequestReason::Revalidation);
+    assert!(policy.requires_revalidation);
 }
 
 #[test]
@@ -1199,9 +1217,8 @@ fn every_request_line_is_read() {
 #[test]
 fn request_max_age_zero_in_any_form_revalidates() {
     for value in ["max-age=0", "max-age=00", r#"max-age="0""#, "MAX-AGE=0"] {
-        assert_eq!(
-            request_with(&[value], None).reason,
-            RequestReason::Revalidation,
+        assert!(
+            request_with(&[value], None).requires_revalidation,
             "{value}"
         );
     }
@@ -1209,24 +1226,15 @@ fn request_max_age_zero_in_any_form_revalidates() {
 
 #[test]
 fn request_no_cache_inside_a_quoted_string_is_not_a_directive() {
-    assert_eq!(
-        request_with(&[r#"ext="x, no-cache""#], None).reason,
-        RequestReason::Eligible
-    );
+    assert!(!request_with(&[r#"ext="x, no-cache""#], None).requires_revalidation);
 }
 
 #[test]
 fn pragma_no_cache_is_read_as_a_list_and_honored_next_to_cache_control() {
     // RFC 9111 section 5.4 deprecates Pragma and sets no rule that
     // Cache-Control overrides it; revalidating is always allowed.
-    assert_eq!(
-        request_with(&["max-age=60"], Some("no-cache")).reason,
-        RequestReason::Revalidation
-    );
-    assert_eq!(
-        request_with(&[], Some("x-ext=\"a, b\", no-cache")).reason,
-        RequestReason::Revalidation
-    );
+    assert!(request_with(&["max-age=60"], Some("no-cache")).requires_revalidation);
+    assert!(request_with(&[], Some("x-ext=\"a, b\", no-cache")).requires_revalidation);
 }
 
 #[test]
@@ -1353,7 +1361,7 @@ fn an_unclosed_quote_in_a_request_revalidates_and_stores_nothing() {
     );
     let policy = parse_request_policy(&headers);
     assert!(!policy.allow_store);
-    assert_eq!(policy.reason, RequestReason::Revalidation);
+    assert!(policy.requires_revalidation);
 }
 
 #[test]
