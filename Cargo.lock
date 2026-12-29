@@ -528,6 +528,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "tokio",
  "tokio-util",
 ]

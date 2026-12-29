@@ -237,7 +237,7 @@ async fn send_with_retry(
         .map_err(NoResponse::Connect)?;
     let (mut item, request) = match taken {
         TakenConnection::New(item) => (item, request),
-        TakenConnection::Reused(mut item) => match send_once(&item, events, request).await {
+        TakenConnection::Reused(mut item) => match send_once(&mut item, events, request).await {
             Ok(response) => return Ok((item, response)),
             Err(SendError::Failed(error)) => return Err(NoResponse::Send(error.to_string())),
             Err(SendError::Unanswered(request)) => {
@@ -248,7 +248,7 @@ async fn send_with_retry(
             }
         },
     };
-    match send_once(&item, events, request).await {
+    match send_once(&mut item, events, request).await {
         Ok(response) => Ok((item, response)),
         Err(SendError::Failed(error)) => Err(NoResponse::Send(error.to_string())),
         Err(SendError::Unanswered(_request)) => {
@@ -266,11 +266,11 @@ async fn send_with_retry(
 ///
 /// Returns an error when the application sends no valid response.
 async fn send_once(
-    item: &ConnpoolItem,
+    item: &mut ConnpoolItem,
     events: &CompositeEventSink,
     request: PreparedRequest<ProxyBody>,
 ) -> Result<FcgiResponse, SendError<ProxyBody>> {
-    let Some(connection) = item.inner() else {
+    let Some(connection) = item.inner_mut() else {
         return Err(SendError::Unanswered(request));
     };
     connection

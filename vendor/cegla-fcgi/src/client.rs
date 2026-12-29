@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, ready},
 };
@@ -219,7 +219,7 @@ pub struct FcgiResponse {
 /// Sends requests to a [`Connection`], one after the other.
 pub struct SendRequest<B> {
     requests: mpsc::Sender<SentRequest<B>>,
-    is_idle: Arc<AtomicBool>,
+    open_requests: Arc<AtomicUsize>,
 }
 
 impl<B> SendRequest<B>
@@ -239,7 +239,7 @@ where
     /// Returns an error when the connection is closed, and when the application sends no valid
     /// response.
     pub async fn send_request(
-        &self,
+        &mut self,
         request: PreparedRequest<B>,
         read_stderr: impl FnOnce(FcgiOutput),
     ) -> Result<FcgiResponse, SendError<B>> {
@@ -257,10 +257,11 @@ where
             stderr,
             finished,
         };
-        self.is_idle.store(false, Ordering::Release);
-        if let Err(mpsc::error::SendError(unsent)) = self.requests.send(request).await {
-            return Err(SendError::Unanswered(unsent.request));
-        }
+        let Ok(place) = self.requests.reserve().await else {
+            return Err(SendError::Unanswered(request.request));
+        };
+        self.open_requests.fetch_add(1, Ordering::Release);
+        place.send(request);
         read_stderr(errors);
         match convert_to_http_response(output).await {
             Ok(response) => Ok(FcgiResponse { response, guard }),
@@ -270,10 +271,10 @@ where
         }
     }
 
-    /// Whether the connection is open and the application is done with the last request.
+    /// Whether the connection is open and the application is done with all requests.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.is_idle.load(Ordering::Acquire) && !self.requests.is_closed()
+        self.open_requests.load(Ordering::Acquire) == 0 && !self.requests.is_closed()
     }
 }
 
@@ -291,7 +292,9 @@ pub struct Connection<Io, B> {
     io: Io,
     after_request: AfterRequest,
     requests: mpsc::Receiver<SentRequest<B>>,
-    is_idle: Arc<AtomicBool>,
+    /// The requests that are sent and not ended. One that fails stays in it, because it closes
+    /// the connection.
+    open_requests: Arc<AtomicUsize>,
 }
 
 /// Prepares a connection to an application.
@@ -300,17 +303,17 @@ pub fn handshake<Io, B>(
     after_request: AfterRequest,
 ) -> (SendRequest<B>, Connection<Io, B>) {
     let (sender, requests) = mpsc::channel(1);
-    let is_idle = Arc::new(AtomicBool::new(true));
+    let open_requests = Arc::new(AtomicUsize::new(0));
     (
         SendRequest {
             requests: sender,
-            is_idle: Arc::clone(&is_idle),
+            open_requests: Arc::clone(&open_requests),
         },
         Connection {
             io,
             after_request,
             requests,
-            is_idle,
+            open_requests,
         },
     )
 }
@@ -326,7 +329,13 @@ where
     /// send requests any more. Dropping the future closes the connection.
     pub async fn run(self) {
         let mut requests = self.requests;
-        serve(self.io, self.after_request, &mut requests, &self.is_idle).await;
+        serve(
+            self.io,
+            self.after_request,
+            &mut requests,
+            &self.open_requests,
+        )
+        .await;
         // A request can arrive just when the connection ends.
         requests.close();
         while let Some(request) = requests.recv().await {
@@ -340,7 +349,7 @@ async fn serve<Io, B>(
     io: Io,
     after_request: AfterRequest,
     requests: &mut mpsc::Receiver<SentRequest<B>>,
-    is_idle: &AtomicBool,
+    open_requests: &AtomicUsize,
 ) where
     Io: AsyncRead + AsyncWrite,
     B: Body,
@@ -385,7 +394,7 @@ async fn serve<Io, B>(
         }
         let decoder = records.decoder_mut();
         decoder.request_id = decoder.request_id.next();
-        is_idle.store(true, Ordering::Release);
+        open_requests.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -616,5 +625,70 @@ async fn pass_on(stream: &mut Option<&mpsc::Sender<Output>>, data: Bytes) {
     };
     if sender.send(output).await.is_err() || is_end {
         *stream = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::{BodyExt, Empty};
+
+    use super::*;
+
+    fn request() -> PreparedRequest<impl Body<Data = Bytes, Error = Error> + Send + 'static> {
+        let request = http::Request::new(Empty::<Bytes>::new().map_err(Error::other));
+        PreparedRequest::new(request, CgiBuilder::new()).unwrap()
+    }
+
+    /// Reads a request to the end of its upload.
+    async fn read_request(application: &mut (impl AsyncRead + Unpin), id: u8) {
+        let end = [1, 5, 0, id, 0, 0, 0, 0];
+        let mut received = BytesMut::new();
+        while !received.ends_with(&end) {
+            assert_ne!(application.read_buf(&mut received).await.unwrap(), 0);
+        }
+    }
+
+    /// The start of a response, which has an empty head.
+    const fn start_of_response(id: u8) -> [u8; 16] {
+        [1, 6, 0, id, 0, 2, 6, 0, b'\n', b'\n', 0, 0, 0, 0, 0, 0]
+    }
+
+    const fn end_of_request(id: u8) -> [u8; 16] {
+        [1, 3, 0, id, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+
+    // Requirement: a connection is idle only when the application is done with all requests, so
+    // the end of one request does not hide the next one, which is sent already.
+    #[tokio::test]
+    async fn a_connection_is_idle_after_its_last_request() {
+        let (io, mut application) = tokio::io::duplex(4096);
+        let (mut sender, connection) = handshake(io, AfterRequest::KeepOpen);
+        tokio::spawn(connection.run());
+        assert!(sender.is_idle());
+
+        let (first, ()) = tokio::join!(sender.send_request(request(), drop), async {
+            read_request(&mut application, 1).await;
+            let start = start_of_response(1);
+            application.write_all(&start).await.unwrap();
+        });
+        let _first = first.ok().unwrap();
+        assert!(!sender.is_idle());
+
+        // The second request waits until the application ends the first one.
+        let (second, ()) = tokio::join!(sender.send_request(request(), drop), async {
+            application.write_all(&end_of_request(1)).await.unwrap();
+            read_request(&mut application, 2).await;
+            let start = start_of_response(2);
+            application.write_all(&start).await.unwrap();
+        });
+        let second = second.ok().unwrap();
+        assert!(!sender.is_idle());
+
+        application.write_all(&end_of_request(2)).await.unwrap();
+        second.response.into_body().collect().await.unwrap();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(sender.is_idle());
     }
 }
