@@ -1199,7 +1199,9 @@ where
         }
         while !self.control_dead {
             match self.controls.poll_read(&mut self.conn, cx) {
-                // The client opens no more requests.
+                // It limits pushes, and this server has none (RFC 9114 Section
+                // 5.2). The client is about to leave, so this end shuts down
+                // too, and rejects later requests so that it can retry them.
                 Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => self.shut_down(Ok(())),
                 Poll::Ready(Ok(
                     Some(ControlEvent::Settings(_) | ControlEvent::MaxPushId { .. }) | None,

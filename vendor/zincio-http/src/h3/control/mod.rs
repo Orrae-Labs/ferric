@@ -191,8 +191,9 @@ const MAX_QUEUED_INSTRUCTIONS: usize = 1024;
 pub(super) enum ControlEvent {
     /// The peer's SETTINGS, the first frame of its control stream.
     Settings(PeerSettings),
-    /// The peer's GOAWAY. In the server-to-client direction `id` is a
-    /// stream ID; in the client-to-server direction a push ID.
+    /// The peer's GOAWAY. From a client, `id` is the first push that it
+    /// rejects, and says nothing about its requests; from a server, it is the
+    /// first request stream that is not processed (RFC 9114 Section 5.2).
     Goaway { id: u64 },
     /// The peer's `MAX_PUSH_ID` (client to server; a server never sends it).
     MaxPushId { id: u64 },
