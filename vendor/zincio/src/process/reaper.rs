@@ -1,13 +1,11 @@
+use std::future::poll_fn;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::{
-    future::poll_fn,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-};
 
 use futures_util::FutureExt;
 #[cfg(target_os = "linux")]
@@ -67,13 +65,67 @@ static WATCHED: Mutex<Watched> = Mutex::new(Watched {
     has_thread: false,
 });
 
+impl Watched {
+    /// Starts the thread if it is needed, and returns whether one runs or none is needed.
+    fn start_thread(&mut self) -> bool {
+        if !self.has_thread && !self.children.is_empty() {
+            self.has_thread = std::thread::Builder::new().spawn(watch_children).is_ok();
+        }
+        self.has_thread || self.children.is_empty()
+    }
+}
+
 /// Looks after a child on a thread, which needs no descriptor. All children share it.
-fn watch(message: ZombieReaperMessage) {
+///
+/// Returns `false` if the thread cannot start. The child is then kept for the next call.
+fn watch(message: ZombieReaperMessage) -> bool {
     let mut watched = WATCHED.lock();
     watched.children.push(message);
-    if !watched.has_thread {
-        watched.has_thread = std::thread::Builder::new().spawn(watch_children).is_ok();
+    watched.start_thread()
+}
+
+/// Looks after a child on a thread, or in a task until the thread can start.
+fn watch_in_runtime(message: ZombieReaperMessage) {
+    if !watch(message) {
+        crate::spawn_detached(async {
+            loop {
+                pause_task().await;
+                check_watched();
+                if WATCHED.lock().start_thread() {
+                    return;
+                }
+            }
+        });
     }
+}
+
+/// Lets other tasks run for a while.
+///
+/// A runtime without a timer sleeps for a moment itself, so that the task does not keep it busy.
+#[cfg_attr(
+    feature = "time",
+    expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )
+)]
+async fn pause_task() {
+    const PAUSE: Duration = Duration::from_millis(10);
+    #[cfg(feature = "time")]
+    if crate::executor::current_timer().is_some() {
+        return crate::time::sleep(PAUSE).await;
+    }
+    let mut has_slept = false;
+    poll_fn(|cx| {
+        if has_slept {
+            return Poll::Ready(());
+        }
+        std::thread::sleep(PAUSE);
+        has_slept = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// Reaps the children that have exited.
@@ -152,10 +204,10 @@ pub(super) fn zombie_reap_on_drop(child: SharedChild) {
         Box::pin(current_zombie_reaper()).poll_unpin(&mut Context::from_waker(Waker::noop()))
     {
         if let Err(refused) = reaper_send.try_send(message) {
-            watch(refused.into_inner());
+            let _it_is_kept_without_a_thread = watch(refused.into_inner());
         }
     } else {
-        watch(message);
+        let _it_is_kept_without_a_thread = watch(message);
     }
 }
 
@@ -268,7 +320,7 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
 
         let (exited, has_exited) = oneshot::async_channel();
         let Some(wait) = RegisteredWait::new(&message.0, exited) else {
-            watch(message);
+            watch_in_runtime(message);
             continue;
         };
         // A task per child lets the reaper go on with the next one.
@@ -276,7 +328,7 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
             let _the_callback_always_sends = has_exited.await;
             drop(wait);
             if let Some(message) = report_if_exited(message) {
-                watch(message);
+                watch_in_runtime(message);
             }
         });
     }
@@ -369,7 +421,7 @@ async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMe
             let _the_child_is_watched_after_a_failure = wait_with_pidfd(&message.0).await;
             // There may be no descriptor left for the pidfd.
             if let Some(message) = report_if_exited(message) {
-                watch(message);
+                watch_in_runtime(message);
             }
         });
     }
@@ -394,11 +446,11 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
                 Either::Right((Err(_), _)) => break,
             }
         }
-        running.into_iter().for_each(watch);
+        running.into_iter().for_each(watch_in_runtime);
     }
     // No signal tells about the end of a child.
     while let Ok(message) = rx.recv().await {
-        watch(message);
+        watch_in_runtime(message);
     }
 }
 
@@ -407,7 +459,7 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
 async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
     while let Ok(message) = rx.recv().await {
         if let Some(message) = report_if_exited(message) {
-            watch(message);
+            watch_in_runtime(message);
         }
     }
 }
