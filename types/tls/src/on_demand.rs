@@ -7,7 +7,7 @@ use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferric_core::config::{
     SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,8 +39,39 @@ pub struct RequestLog<K> {
 
 struct State<K> {
     claimed_or_accepted: HashSet<K>,
-    /// Refused requests, with the time of the refusal.
-    refused: HashMap<K, Instant>,
+    refused: Refusals<K>,
+}
+
+/// The refused requests. Both collections hold the same ones, so that neither a
+/// lookup nor the removal of expired refusals scans all of them.
+struct Refusals<K> {
+    requests: HashSet<K>,
+    oldest_first: VecDeque<(Instant, K)>,
+}
+
+impl<K: Eq + Hash + Clone> Refusals<K> {
+    fn new() -> Self {
+        Self {
+            requests: HashSet::new(),
+            oldest_first: VecDeque::new(),
+        }
+    }
+
+    fn forget_expired(&mut self, now: Instant) {
+        while let Some((_, request)) = self
+            .oldest_first
+            .pop_front_if(|(refused_at, _)| !is_recent(now, *refused_at))
+        {
+            self.requests.remove(&request);
+        }
+    }
+
+    /// Records the refusal unless [`MAX_REFUSALS`] are held.
+    fn insert(&mut self, request: K, now: Instant) {
+        if self.requests.len() < MAX_REFUSALS && self.requests.insert(request.clone()) {
+            self.oldest_first.push_back((now, request));
+        }
+    }
 }
 
 impl<K: Eq + Hash + Clone> RequestLog<K> {
@@ -49,7 +80,7 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
         Self {
             state: Arc::new(Mutex::new(State {
                 claimed_or_accepted: accepted.into_iter().collect(),
-                refused: HashMap::new(),
+                refused: Refusals::new(),
             })),
         }
     }
@@ -62,14 +93,10 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
 
     fn begin_at(&self, request: &K, now: Instant) -> Option<Claim<K>> {
         let mut state = self.state.lock();
-        if state
-            .refused
-            .get(request)
-            .is_some_and(|&refused_at| is_recent(now, refused_at))
-        {
+        state.refused.forget_expired(now);
+        if state.refused.requests.contains(request) {
             return None;
         }
-        state.refused.remove(request);
         state
             .claimed_or_accepted
             .insert(request.clone())
@@ -84,20 +111,20 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
 /// [`Self::accept`], also by a panic or a cancelled task, counts as a refusal:
 /// the request can be tried again after a minute.
 #[must_use = "dropping the claim refuses the request"]
-pub struct Claim<K: Eq + Hash> {
+pub struct Claim<K: Eq + Hash + Clone> {
     state: Arc<Mutex<State<K>>>,
     /// `None` once the request is accepted.
     request: Option<K>,
 }
 
-impl<K: Eq + Hash> Claim<K> {
+impl<K: Eq + Hash + Clone> Claim<K> {
     /// Records that the request needs no new attempt.
     pub fn accept(mut self) {
         self.request = None;
     }
 }
 
-impl<K: Eq + Hash> Drop for Claim<K> {
+impl<K: Eq + Hash + Clone> Drop for Claim<K> {
     fn drop(&mut self) {
         if let Some(request) = self.request.take() {
             self.state.lock().refuse_at(request, Instant::now());
@@ -105,16 +132,11 @@ impl<K: Eq + Hash> Drop for Claim<K> {
     }
 }
 
-impl<K: Eq + Hash> State<K> {
+impl<K: Eq + Hash + Clone> State<K> {
     fn refuse_at(&mut self, request: K, now: Instant) {
         self.claimed_or_accepted.remove(&request);
-        if self.refused.len() >= MAX_REFUSALS {
-            self.refused
-                .retain(|_, refused_at| is_recent(now, *refused_at));
-        }
-        if self.refused.len() < MAX_REFUSALS {
-            self.refused.insert(request, now);
-        }
+        self.refused.forget_expired(now);
+        self.refused.insert(request, now);
     }
 }
 
@@ -219,11 +241,31 @@ mod tests {
             drop(log.begin(&name).unwrap());
         }
         let mut state = log.state.lock();
-        assert_eq!(state.refused.len(), MAX_REFUSALS);
+        assert_eq!(state.refused.requests.len(), MAX_REFUSALS);
+        assert_eq!(state.refused.oldest_first.len(), MAX_REFUSALS);
         assert_eq!(state.claimed_or_accepted.len(), 0);
 
         state.refuse_at(0, Instant::now() + REFUSAL_LIFETIME);
-        assert_eq!(state.refused.len(), 1);
+        assert_eq!(state.refused.requests.len(), 1);
+        assert_eq!(state.refused.oldest_first.len(), 1);
+    }
+
+    // Requirement: a refusal ends after its own lifetime, not with the others.
+    #[test]
+    fn refusals_expire_one_by_one() {
+        let log = RequestLog::new([]);
+        let first = Instant::now();
+        let second = first + REFUSAL_LIFETIME / 2;
+        {
+            let mut state = log.state.lock();
+            state.refuse_at("first", first);
+            state.refuse_at("second", second);
+        }
+        let first_expired = first + REFUSAL_LIFETIME;
+        assert!(log.begin_at(&"second", first_expired).is_none());
+        log.begin_at(&"first", first_expired).unwrap().accept();
+        let second_expired = second + REFUSAL_LIFETIME;
+        assert!(log.begin_at(&"second", second_expired).is_some());
     }
 
     // Requirement: a directive whose value is missing is an error, as the
