@@ -34,13 +34,9 @@ pub(crate) struct ProcessGroup(Pid);
 
 impl ProcessGroup {
     /// The group of a program that was started as the leader of one.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process ID is not valid.
-    pub(crate) fn of(program: &zincio::process::Child) -> std::io::Result<Self> {
-        let id = i32::try_from(program.id()).map_err(std::io::Error::other)?;
-        Ok(Self(Pid::from_raw(id)))
+    pub(crate) const fn of(program: &zincio::process::Child) -> Self {
+        // `id` is the `pid_t` of the system, cast to `u32`.
+        Self(Pid::from_raw(program.id().cast_signed()))
     }
 
     /// Whether a process of the group is left. A process that was not reaped counts.

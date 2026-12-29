@@ -197,7 +197,7 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
         let process = command.spawn()?;
         let program = Rc::new(Program {
             #[cfg(unix)]
-            group: ProcessGroup::of(&process)?,
+            group: ProcessGroup::of(&process),
             process: RefCell::new(process),
             phase: Cell::new(Phase::Running),
         });
