@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use ferric_core::config::ServerConfigurationBlock;
 
 use super::types::{CircuitBreakerConfig, RetryBudgetConfig};
@@ -8,43 +6,33 @@ use crate::types::health::{
     ExpectedStatusCodes, HealthCheckMethod, StatusRange, UpstreamHealthCheckConfig,
 };
 
-#[inline]
-pub(super) fn parse_expected_status(
-    s: &str,
-) -> Result<ExpectedStatusCodes, Box<dyn Error + Send + Sync>> {
-    let s = s.trim();
-
-    if s == "2xx" {
-        return Ok(ExpectedStatusCodes::Successful);
-    }
-    if s == "2xx,3xx" || s == "3xx,2xx" {
-        return Ok(ExpectedStatusCodes::SuccessfulOrRedirect);
-    }
-
-    if let Some((start_str, end_str)) = s.split_once('-')
-        && let (Ok(start), Ok(end)) = (
-            start_str.trim().parse::<u16>(),
-            end_str.trim().parse::<u16>(),
-        )
-        && let Some(range) = StatusRange::new(start, end)
-    {
-        return Ok(ExpectedStatusCodes::Range(range));
-    }
-
-    if s.contains(',') {
-        let mut codes = Vec::new();
-        for part in s.split(',') {
-            let code: u16 = part.trim().parse()?;
-            codes.push(code);
-        }
-        if let [code] = codes.as_slice() {
-            return Ok(ExpectedStatusCodes::Specific(*code));
-        }
-        return Ok(ExpectedStatusCodes::Any(codes));
-    }
-
-    let code: u16 = s.parse()?;
-    Ok(ExpectedStatusCodes::Specific(code))
+/// Parses a list of classes such as `2xx`, codes and ranges of codes, with commas between them.
+///
+/// # Errors
+///
+/// Names the first item that is none of these, or has a code outside 100 to 599.
+fn parse_expected_status(expected: &str) -> Result<ExpectedStatusCodes, String> {
+    let code = |code: &str| code.trim().parse::<u16>().ok();
+    expected
+        .split(',')
+        .map(|item| {
+            let item = item.trim();
+            let range = item.strip_suffix("xx").map_or_else(
+                || {
+                    let (first, last) = item.split_once('-').unwrap_or((item, item));
+                    code(first)
+                        .zip(code(last))
+                        .and_then(|(first, last)| StatusRange::new(first, last))
+                },
+                |class| code(class).and_then(StatusRange::class),
+            );
+            range.ok_or_else(|| {
+                format!(
+                    "Invalid `expect_status`: `{item}` is not a status code from 100 to 599, a range such as `200-299` or a class such as `2xx`"
+                )
+            })
+        })
+        .collect()
 }
 
 /// Parses an `active_check` sub-block. Unknown directives are ignored.
@@ -52,10 +40,14 @@ pub(super) fn parse_expected_status(
 /// # Errors
 ///
 /// Returns an error for an unknown `method` or an invalid `expect_status`.
-pub(super) fn parse_active_health_check(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_active_health_check(
     block: &ServerConfigurationBlock,
     health_check_config: &mut UpstreamHealthCheckConfig,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+) -> Result<(), String> {
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
             "uri" => {
@@ -65,15 +57,14 @@ pub(super) fn parse_active_health_check(
             }
             "method" => {
                 if let Some(method) = last_str(entries) {
-                    health_check_config.method = match method.to_uppercase().as_str() {
-                        "GET" => HealthCheckMethod::Get,
-                        "HEAD" => HealthCheckMethod::Head,
-                        _ => {
-                            return Err(format!(
-                                "Invalid health_check_method: {method}, must be GET or HEAD"
-                            )
-                            .into());
-                        }
+                    health_check_config.method = if method.eq_ignore_ascii_case("GET") {
+                        HealthCheckMethod::Get
+                    } else if method.eq_ignore_ascii_case("HEAD") {
+                        HealthCheckMethod::Head
+                    } else {
+                        return Err(format!(
+                            "Invalid `active_check.method`: `{method}` is neither `GET` nor `HEAD`"
+                        ));
                     };
                 }
             }
@@ -226,6 +217,41 @@ mod tests {
     use super::*;
     use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use std::sync::Arc;
+
+    // Requirement: `expect_status` is a list of classes, codes and ranges, with or without spaces.
+    #[test]
+    fn expected_statuses_are_classes_codes_and_ranges() {
+        for (expected, matching, other, shown) in [
+            ("2xx", &[200, 299][..], &[199, 300][..], "2xx"),
+            ("3xx", &[300, 399], &[299, 400], "3xx"),
+            ("2xx, 3xx", &[200, 399], &[199, 400], "2xx, 3xx"),
+            ("3xx,2xx", &[200, 399], &[199, 400], "3xx, 2xx"),
+            ("204", &[204], &[203, 205], "204"),
+            (
+                " 200 , 401-403 ,5xx",
+                &[200, 402, 503],
+                &[201, 404],
+                "200, 401-403, 5xx",
+            ),
+        ] {
+            let parsed = parse_expected_status(expected).unwrap();
+            assert!(
+                matching.iter().all(|status| parsed.matches(*status)),
+                "{expected}"
+            );
+            assert!(
+                !other.iter().any(|status| parsed.matches(*status)),
+                "{expected}"
+            );
+            assert_eq!(parsed.to_string(), shown);
+        }
+        for expected in [
+            "", "2xx,", "ok", "999", "99", "6xx", "0xx", "xx", "204-200", "200-600",
+        ] {
+            let error = parse_expected_status(expected).unwrap_err();
+            assert!(error.contains("`expect_status`"), "{expected}: {error}");
+        }
+    }
 
     // Requirement: `flapping_transitions 0` turns flapping detection off.
     #[test]

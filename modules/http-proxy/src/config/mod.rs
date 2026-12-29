@@ -43,6 +43,11 @@ pub(crate) use crate::types::affinity::{AffinityConfig, AffinityType};
 )]
 pub(crate) use self::directives::parse_affinity_entry;
 use self::directives::parse_request_header_entry;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::resilience::parse_active_health_check;
 use self::resilience::{parse_circuit_breaker, parse_retry_budget};
 #[expect(
     clippy::redundant_pub_crate,
@@ -197,76 +202,67 @@ pub(crate) fn parse_proxy_config(
     Ok(Some(cfg))
 }
 
-/// Parses the `p2c_ewma` algorithm's sub-block. Out-of-range values are ignored.
-fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
+/// Parses the `p2c_ewma` algorithm's sub-block.
+///
+/// # Errors
+///
+/// Returns an error for a value that is out of its range.
+fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> Result<P2cEwmaParams, String> {
     let mut ewma_params = P2cEwmaParams::default();
+    let number = |entries: &[ServerConfigurationDirectiveEntry]| {
+        last_number(entries)
+            .map(ferric_core::cast::i64_to_f64)
+            .or_else(|| last_float(entries))
+    };
+    let seconds = |entries: &[ServerConfigurationDirectiveEntry]| {
+        last_duration(entries).map(|duration| duration.as_secs_f64())
+    };
     for (name, entries) in children.directives.iter() {
         match name.as_str() {
             "alpha" => {
-                if let Some(alpha) = last_number(entries) {
-                    if (0..=1).contains(&alpha) {
-                        ewma_params.alpha = ferric_core::cast::i64_to_f64(alpha);
-                    }
-                } else if let Some(alpha) = last_float(entries)
-                    && (0.0..=1.0).contains(&alpha)
-                {
-                    ewma_params.alpha = alpha;
-                }
+                ewma_params.alpha = number(entries)
+                    .filter(|alpha| *alpha > 0.0 && *alpha <= 1.0)
+                    .ok_or("Invalid `alpha`: expected a number greater than 0 and at most 1")?;
             }
             "decay_half_life" => {
-                if let Some(half_life) = last_duration(entries).map(|d| d.as_secs_f64())
-                    && half_life > 0.0
-                {
-                    ewma_params.decay_half_life_secs = half_life;
-                }
+                ewma_params.decay_half_life_secs = seconds(entries)
+                    .filter(|half_life| *half_life > 0.0)
+                    .ok_or("Invalid `decay_half_life`: expected a duration longer than zero")?;
             }
             "connection_penalty" => {
-                if let Some(penalty) = last_number(entries) {
-                    if penalty >= 0 {
-                        ewma_params.connection_penalty = ferric_core::cast::i64_to_f64(penalty);
-                    }
-                } else if let Some(penalty) = last_float(entries)
-                    && penalty >= 0.0
-                {
-                    ewma_params.connection_penalty = penalty;
-                }
+                ewma_params.connection_penalty = number(entries)
+                    .filter(|penalty| *penalty >= 0.0)
+                    .ok_or("Invalid `connection_penalty`: expected a number of at least 0")?;
             }
+            // Zero is a latency that a clock can give.
             "default_ewma" => {
-                if let Some(default_ewma) = last_duration(entries).map(|d| d.as_secs_f64()) {
-                    // For decayed EWMA, the minimum value is 0
-                    // (for infinite elapsed time and for zero
-                    // elapsed time => zero EWMA)
-                    //
-                    // Infinite time is not really possible
-                    // (integer overflow, or dying universe,
-                    // which at this point cannot run web
-                    // servers), but zero time is (at least below
-                    // time measurement accuracy, Linux uses
-                    // nominal 1ns, with ~20-50ns actual), so
-                    // the value would be at least 0, inclusive.
-                    if default_ewma >= 0.0 {
-                        ewma_params.default_ewma = default_ewma;
-                    }
-                }
+                ewma_params.default_ewma =
+                    seconds(entries).ok_or("Invalid `default_ewma`: expected a duration")?;
             }
             _ => {}
         }
     }
-    ewma_params
+    Ok(ewma_params)
 }
 
-/// Parses the `algorithm` directive. Returns `None` when it has no string argument.
-fn parse_algorithm(
+/// Parses the `algorithm` directive.
+///
+/// # Errors
+///
+/// Returns an error for an unknown algorithm or an invalid setting of it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_algorithm(
     entry: &ServerConfigurationDirectiveEntry,
-) -> Result<Option<LoadBalancerAlgorithm>, Box<dyn Error + Send + Sync>> {
-    let Some(algorithm) = entry
+) -> Result<LoadBalancerAlgorithm, String> {
+    let algorithm = entry
         .args
         .first()
         .and_then(ServerConfigurationValue::as_str)
-    else {
-        return Ok(None);
-    };
-    Ok(Some(match algorithm {
+        .ok_or("Invalid `algorithm`: expected a name")?;
+    Ok(match algorithm {
         "random" => LoadBalancerAlgorithm::Random,
         "round_robin" => LoadBalancerAlgorithm::RoundRobin,
         "least_conn" => LoadBalancerAlgorithm::LeastConnections,
@@ -275,10 +271,33 @@ fn parse_algorithm(
             entry
                 .children
                 .as_ref()
-                .map_or_else(P2cEwmaParams::default, parse_p2c_ewma),
+                .map_or_else(|| Ok(P2cEwmaParams::default()), parse_p2c_ewma)?,
         ),
-        _ => return Err(format!("Unsupported load balancing algorithm: {algorithm}").into()),
-    }))
+        _ => {
+            return Err(format!(
+                "Invalid `algorithm`: `{algorithm}` is not one of `random`, `round_robin`, `least_conn`, `two_random` and `p2c_ewma`"
+            ));
+        }
+    })
+}
+
+/// Parses the version of `proxy_header`.
+///
+/// # Errors
+///
+/// Returns an error for an unknown version.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_proxy_header(version: &str) -> Result<ProxyHeader, String> {
+    match version {
+        "v1" => Ok(ProxyHeader::V1),
+        "v2" => Ok(ProxyHeader::V2),
+        _ => Err(format!(
+            "Invalid `proxy_header`: `{version}` is neither `v1` nor `v2`"
+        )),
+    }
 }
 
 /// Parses the flag-valued directives of a `proxy` block. Returns `false` if
@@ -325,9 +344,8 @@ fn parse_proxy_block(
                 }
             }
             "algorithm" => {
-                if let Some(algorithm) = entries.last().map(parse_algorithm).transpose()?.flatten()
-                {
-                    cfg.algorithm = algorithm;
+                if let Some(entry) = entries.last() {
+                    cfg.algorithm = parse_algorithm(entry)?;
                 }
             }
             "circuit_breaker" => {
@@ -372,11 +390,7 @@ fn parse_proxy_block(
             "ca" => cfg.ca_bundle = tls_files::ca_bundle(block, ctx)?,
             "proxy_header" => {
                 if let Some(version) = last_str(entries) {
-                    cfg.proxy_header = match version {
-                        "v1" => Some(ProxyHeader::V1),
-                        "v2" => Some(ProxyHeader::V2),
-                        _ => return Err(format!("Invalid PROXY header version: {version}").into()),
-                    };
+                    cfg.proxy_header = Some(parse_proxy_header(version)?);
                 }
             }
             "request_header" => {
@@ -435,7 +449,8 @@ mod tests {
         let params = parse_p2c_ewma(&ewma_block(&[
             ("decay_half_life", "20s"),
             ("default_ewma", "0.25s"),
-        ]));
+        ]))
+        .unwrap();
         assert!(
             (params.default_ewma - 0.25).abs() < 1e-9,
             "{}",

@@ -21,32 +21,37 @@ impl HealthCheckMethod {
     }
 }
 
+/// The status codes that a probe may get. An empty list matches none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) enum ExpectedStatusCodes {
-    /// 2xx.
-    Successful,
-    /// 2xx and 3xx.
-    SuccessfulOrRedirect,
-    Specific(u16),
-    Any(Vec<u16>),
-    Range(StatusRange),
-}
+pub(crate) struct ExpectedStatusCodes(Vec<StatusRange>);
 
 impl ExpectedStatusCodes {
     #[inline]
     #[must_use]
     pub(crate) fn matches(&self, status: u16) -> bool {
-        match self {
-            Self::Successful => (200..300).contains(&status),
-            Self::SuccessfulOrRedirect => (200..400).contains(&status),
-            Self::Specific(code) => status == *code,
-            Self::Any(codes) => codes.contains(&status),
-            Self::Range(range) => range.contains(status),
+        self.0.iter().any(|range| range.contains(status))
+    }
+}
+
+impl FromIterator<StatusRange> for ExpectedStatusCodes {
+    fn from_iter<I: IntoIterator<Item = StatusRange>>(ranges: I) -> Self {
+        Self(ranges.into_iter().collect())
+    }
+}
+
+impl std::fmt::Display for ExpectedStatusCodes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, range) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{range}")?;
         }
+        Ok(())
     }
 }
 
@@ -73,10 +78,33 @@ impl StatusRange {
         }
     }
 
+    /// All codes with the first digit `digit`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn class(digit: u16) -> Option<Self> {
+        match digit.checked_mul(100) {
+            Some(first) if digit > 0 && digit < 6 => Self::new(first, first + 99),
+            _ => None,
+        }
+    }
+
     #[inline]
     #[must_use]
     const fn contains(self, status: u16) -> bool {
         self.first <= status && status <= self.last
+    }
+}
+
+impl std::fmt::Display for StatusRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { first, last } = *self;
+        if first == last {
+            write!(f, "{first}")
+        } else if first % 100 == 0 && last == first + 99 {
+            write!(f, "{}xx", first / 100)
+        } else {
+            write!(f, "{first}-{last}")
+        }
     }
 }
 
@@ -127,7 +155,7 @@ impl Default for UpstreamHealthCheckConfig {
             uri: "/health".to_string(),
             interval: Duration::from_secs(10),
             timeout: Duration::from_secs(5),
-            expect_status: ExpectedStatusCodes::SuccessfulOrRedirect,
+            expect_status: [2, 3].into_iter().filter_map(StatusRange::class).collect(),
             response_time_threshold: None,
             body_match: None,
             consecutive_fails: 2,
@@ -310,12 +338,12 @@ mod tests {
     // ordered status codes from 100 to 599.
     #[test]
     fn a_status_range_is_ordered_and_includes_its_ends() {
-        let range = ExpectedStatusCodes::Range(StatusRange::new(200, 204).unwrap());
+        let range = StatusRange::new(200, 204).unwrap();
         for status in [200, 202, 204] {
-            assert!(range.matches(status), "{status}");
+            assert!(range.contains(status), "{status}");
         }
         for status in [199, 205] {
-            assert!(!range.matches(status), "{status}");
+            assert!(!range.contains(status), "{status}");
         }
 
         assert!(StatusRange::new(100, 599).is_some());

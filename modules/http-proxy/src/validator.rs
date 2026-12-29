@@ -12,10 +12,14 @@ use ferric_core::config::{
 };
 use http::header::HeaderName;
 
-use crate::config::parse_affinity_entry;
 use crate::config::tls_files::{
     CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
 };
+use crate::config::{
+    parse_active_health_check, parse_affinity_entry, parse_algorithm, parse_proxy_header,
+};
+use crate::types::flapping::MAX_FLAPPING_TRANSITIONS;
+use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::srv::srv_scheme;
 use crate::types::upstream::uses_tls;
 
@@ -110,6 +114,12 @@ fn validate_lb_algorithm(
             ctx.scope.clone()
         );
     }
+    // With the parser of the requests, which would fail each of them.
+    if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.last()) {
+        parse_algorithm(algorithm).map_err(|error| {
+            ConfigurationValidationError::from(error).with_span(entry_span(algorithm))
+        })?;
+    }
 
     Ok(())
 }
@@ -155,6 +165,7 @@ fn validate_proxy_block(
     ferric_core::validate_nested!(block, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), http2, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), http2_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), metrics_resolved_ip, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), intercept_errors, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     if block_flag(block, "no_verification") == Some(true) {
@@ -166,6 +177,13 @@ fn validate_proxy_block(
     ferric_core::validate_nested!(block, used(sub), ca, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     validate_ca_bundle(block, ctx)?;
     ferric_core::validate_nested!(block, used(sub), proxy_header, optional args(1) => [ServerConfigurationValue::String(_, _)]);
+    if let Some(entry) = block.directives.get("proxy_header").and_then(|h| h.last())
+        && let Some(version) = entry.args.first().and_then(|v| v.as_str())
+    {
+        parse_proxy_header(version).map_err(|error| {
+            ConfigurationValidationError::from(error).with_span(entry_span(entry))
+        })?;
+    }
     if block.directives.contains_key("request_header") {
         sub.insert("request_header".to_string());
     }
@@ -247,19 +265,19 @@ fn validate_duration(
 ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get(name) {
         for entry in entries {
-            if let Some(duration) = entry.args.first().and_then(|v| v.as_str()) {
-                parse_duration(duration).map_err(|parse_err| {
-                    ConfigurationValidationError::from(format!(
-                        "Invalid `{name}` duration: {parse_err}"
-                    ))
-                    .with_span(entry_span(entry))
-                })?;
-            } else {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `{name}` — expected a duration string"
-                ))
-                .with_span(entry_span(entry)));
-            }
+            let argument = entry.args.first();
+            let checked = match argument.and_then(|v| v.as_str()) {
+                Some(duration) => parse_duration(duration)
+                    .map(|_| ())
+                    .map_err(|error| format!("Invalid `{name}` duration: {error}")),
+                None if argument.is_some_and(|v| v.as_duration().is_some()) => Ok(()),
+                None => Err(format!(
+                    "Invalid `{name}`: expected a duration such as `5s`, or a number of seconds"
+                )),
+            };
+            checked.map_err(|error| {
+                ConfigurationValidationError::from(error).with_span(entry_span(entry))
+            })?;
         }
     }
     Ok(())
@@ -407,12 +425,14 @@ fn validate_upstream_block(
 
     validate_active_check_directives(block, ctx, &mut sub)?;
     ferric_core::validate_nested!(block, used(sub), limit, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    validate_number(block, "limit", 1)?;
     if block.directives.contains_key("idle_timeout") {
         sub.insert("idle_timeout".to_string());
     }
     validate_duration(block, "idle_timeout")?;
     ferric_core::validate_nested!(block, used(sub), unix, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferric_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    validate_number(block, "weight", 1)?;
     ferric_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
     validate_priority(block)?;
     ferric_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
@@ -539,7 +559,11 @@ fn validate_srv_directives(
     if let Some(entries) = block.directives.get("srv") {
         parent_used.insert("srv".to_string());
         for e in entries {
-            if e.args.first().and_then(|v| v.as_str()).is_none() {
+            if e.args
+                .first()
+                .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
+                .is_none()
+            {
                 return Err(ConfigurationValidationError::from(
                     "The `srv` directive requires an SRV record name argument",
                 )
@@ -561,6 +585,7 @@ fn validate_srv_block(
 ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
+    validate_active_check_directives(block, ctx, &mut sub)?;
     if block.directives.contains_key("limit") {
         sub.insert("limit".to_string());
     }
@@ -573,6 +598,7 @@ fn validate_srv_block(
     ferric_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     validate_dns_servers(block)?;
     ferric_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    validate_number(block, "weight", 1)?;
     ferric_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
     validate_priority(block)?;
     ferric_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
@@ -626,6 +652,12 @@ fn validate_active_check_directives(
                 first_entry_span(active_block, "no_verification"),
             );
             }
+
+            // With the parser of the requests, which would fail each of them.
+            parse_active_health_check(active_block, &mut UpstreamHealthCheckConfig::default())
+                .map_err(|error| {
+                    ConfigurationValidationError::from(error).with_span(entry_span(ac_entry))
+                })?;
 
             ferric_core::check_unused_subdirectives!(
                 active_block,
@@ -682,6 +714,7 @@ fn validate_circuit_breaker_directives(
                 sub.insert("flapping_transitions".to_string());
             }
             validate_number(cb_block, "flapping_transitions", 0)?;
+            validate_flapping_transitions(cb_block)?;
             if cb_block.directives.contains_key("flapping_window") {
                 sub.insert("flapping_window".to_string());
             }
@@ -704,6 +737,32 @@ fn validate_circuit_breaker_directives(
         }
     }
 
+    Ok(())
+}
+
+/// Rejects a `flapping_transitions` that needs a history longer than Ferric keeps.
+fn validate_flapping_transitions(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block
+        .directives
+        .get("flapping_transitions")
+        .into_iter()
+        .flatten()
+    {
+        let is_kept = entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_number)
+            .and_then(|count| usize::try_from(count).ok())
+            .is_some_and(|count| count <= MAX_FLAPPING_TRANSITIONS);
+        if !is_kept {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `flapping_transitions`: must be between 0 and {MAX_FLAPPING_TRANSITIONS}"
+            ))
+            .with_span(entry_span(entry)));
+        }
+    }
     Ok(())
 }
 
@@ -1210,6 +1269,115 @@ mod tests {
                 .validate_block(&block, &mut ctx)
                 .unwrap();
             assert_eq!(ctx.diagnostics.len(), reports, "{:?}", ctx.diagnostics);
+        }
+    }
+
+    /// A block with the directive `name`.
+    fn with(
+        name: &str,
+        args: Vec<ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationBlock {
+        let entry = ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    // Requirement: a value that Ferric would ignore, replace or fail each request for does not pass
+    // validation, and one that it applies passes and is known.
+    #[test]
+    fn values_are_valid_if_requests_can_use_them() {
+        type Wrap = fn(ServerConfigurationBlock) -> ServerConfigurationBlock;
+        let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
+        let number = |number| ServerConfigurationValue::Number(number, None);
+        let float = |number| ServerConfigurationValue::Float(number, None);
+        let flag = |flag| ServerConfigurationValue::Boolean(flag, None);
+        let in_upstream: Wrap = |block| {
+            let url = ServerConfigurationValue::String("http://backend".to_owned(), None);
+            with("upstream", vec![url], Some(block))
+        };
+        let in_srv: Wrap = |block| {
+            let name = ServerConfigurationValue::String("_http._tcp.backend".to_owned(), None);
+            with("srv", vec![name], Some(block))
+        };
+        let in_proxy: Wrap = |block| block;
+        let in_check: Wrap = |block| {
+            let name = ServerConfigurationValue::String("_http._tcp.backend".to_owned(), None);
+            let check = with("active_check", Vec::new(), Some(block));
+            with("srv", vec![name], Some(check))
+        };
+        let in_ewma: Wrap = |block| {
+            let name = ServerConfigurationValue::String("p2c_ewma".to_owned(), None);
+            with("algorithm", vec![name], Some(block))
+        };
+        let in_breaker: Wrap = |block| with("circuit_breaker", Vec::new(), Some(block));
+        let name = vec![
+            ServerConfigurationInterpolatedStringPart::String("_http._tcp.".to_owned()),
+            ServerConfigurationInterpolatedStringPart::Variable("request.host".to_owned()),
+        ];
+        for (wrap, directive, value, is_valid) in [
+            (in_proxy, "metrics_resolved_ip", flag(true), true),
+            (in_proxy, "metrics_resolved_ip", text("yes"), false),
+            (
+                in_proxy,
+                "srv",
+                ServerConfigurationValue::InterpolatedString(name, None),
+                true,
+            ),
+            (in_proxy, "algorithm", text("round_robin"), true),
+            (in_proxy, "algorithm", text("roundrobin"), false),
+            (in_proxy, "proxy_header", text("v2"), true),
+            (in_proxy, "proxy_header", text("v3"), false),
+            (in_proxy, "retry_interval", number(1), true),
+            (in_proxy, "retry_interval", float(0.5), true),
+            (in_proxy, "retry_interval", number(-1), false),
+            (in_proxy, "tunnel_timeout", number(60), true),
+            (in_proxy, "tunnel_timeout", number(0), false),
+            (in_upstream, "limit", number(1), true),
+            (in_upstream, "limit", number(0), false),
+            (in_upstream, "weight", number(1), true),
+            (in_upstream, "weight", number(0), false),
+            (in_srv, "limit", number(0), false),
+            (in_srv, "weight", number(-1), false),
+            (in_check, "method", text("head"), true),
+            (in_check, "method", text("POST"), false),
+            (in_check, "expect_status", text("2xx, 3xx"), true),
+            (in_check, "expect_status", text("999"), false),
+            (in_ewma, "alpha", number(1), true),
+            (in_ewma, "alpha", float(0.5), true),
+            (in_ewma, "alpha", number(0), false),
+            (in_ewma, "alpha", float(1.5), false),
+            (in_ewma, "decay_half_life", number(0), false),
+            (in_ewma, "connection_penalty", number(0), true),
+            (in_ewma, "connection_penalty", float(-0.5), false),
+            (in_breaker, "flapping_transitions", number(1000), true),
+            (in_breaker, "flapping_transitions", number(1001), false),
+            (in_breaker, "flapping_transitions", number(i64::MAX), false),
+        ] {
+            let case = format!("{directive} {value:?}");
+            let mut ctx = context();
+            let block = wrap(with(directive, vec![value], None));
+            let result = validate_proxy_block(&block, &mut ctx);
+            assert_eq!(result.is_ok(), is_valid, "{case}: {result:?}");
+            if let Err(error) = result {
+                assert!(
+                    error.to_string().contains(&format!("`{directive}`"))
+                        || error.to_string().contains(directive),
+                    "{error}"
+                );
+            }
+            let unused: Vec<_> = ctx
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.message.contains(directive))
+                .collect();
+            assert!(!is_valid || unused.is_empty(), "{case}: {unused:?}");
         }
     }
 

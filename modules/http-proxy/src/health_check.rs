@@ -14,8 +14,7 @@ use ferric_core::config::ServerConfigurationBlock;
 use crate::types::dns_cache::DnsCaches;
 use crate::types::error::with_causes;
 use crate::types::health::{
-    ExpectedStatusCodes, HealthCheckStateMap, HealthTransition, ProbeVerdict,
-    UpstreamHealthCheckConfig,
+    HealthCheckStateMap, HealthTransition, ProbeVerdict, UpstreamHealthCheckConfig,
 };
 use crate::types::upstream::{
     ConnectTarget, ConnectionSetup, MtlsCredentials, ProxyHeader, ResolvedUpstream,
@@ -448,16 +447,6 @@ fn probe_verdict(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> Pr
     }
 }
 
-const fn expected_status_label(expected: &ExpectedStatusCodes) -> &'static str {
-    match expected {
-        ExpectedStatusCodes::Successful => "2xx",
-        ExpectedStatusCodes::SuccessfulOrRedirect => "2xx/3xx",
-        ExpectedStatusCodes::Specific(_)
-        | ExpectedStatusCodes::Any(_)
-        | ExpectedStatusCodes::Range(..) => "custom",
-    }
-}
-
 fn log_recovery(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
@@ -489,8 +478,7 @@ fn log_marked_unhealthy(
     let error_msg = match &result.outcome {
         Ok(response) => format!(
             "Status {} (expected {})",
-            response.status,
-            expected_status_label(&config.expect_status)
+            response.status, config.expect_status
         ),
         Err(e) => e.to_string(),
     };

@@ -7,6 +7,13 @@ use std::time::Instant;
 use crossbeam_queue::ArrayQueue;
 use ferric_core::cast::usize_to_u64;
 
+/// The highest `flapping_transitions`. Each backend keeps a history of that length.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MAX_FLAPPING_TRANSITIONS: usize = 1000;
+
 #[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
