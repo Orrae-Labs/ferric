@@ -39,35 +39,34 @@ fn h2_client_talks_to_native_server() {
                 stream.into_poll().expect("into_poll"),
                 Http2Options::default(),
             );
-            let _ended = conn
-                .handle(|request| async move {
-                    // Echo the request method + path + body length so the
-                    // client can confirm the native server received the
-                    // request intact.
-                    let (parts, body) = request.into_parts();
-                    let mut body = std::pin::Pin::from(Box::new(body));
-                    let mut bytes = Vec::new();
-                    while let Some(chunk) =
-                        std::future::poll_fn(|cx| <Incoming as Body>::poll_frame(body.as_mut(), cx))
-                            .await
-                    {
-                        match chunk {
-                            Ok(frame) => {
-                                if let Some(data) = frame.data_ref() {
-                                    bytes.extend_from_slice(data.as_ref());
-                                }
+            let connection = conn.handle(|request| async move {
+                // Echo the request method + path + body length so the
+                // client can confirm the native server received the
+                // request intact.
+                let (parts, body) = request.into_parts();
+                let mut body = std::pin::Pin::from(Box::new(body));
+                let mut bytes = Vec::new();
+                while let Some(chunk) =
+                    std::future::poll_fn(|cx| <Incoming as Body>::poll_frame(body.as_mut(), cx))
+                        .await
+                {
+                    match chunk {
+                        Ok(frame) => {
+                            if let Some(data) = frame.data_ref() {
+                                bytes.extend_from_slice(data.as_ref());
                             }
-                            Err(_) => break,
                         }
+                        Err(_) => break,
                     }
-                    let payload = format!("{} {} {}", parts.method, parts.uri.path(), bytes.len());
-                    let response = Response::builder()
-                        .status(StatusCode::OK)
-                        .body(Full::new(Bytes::from(payload)))
-                        .expect("valid response");
-                    Ok::<_, std::convert::Infallible>(response)
-                })
-                .await;
+                }
+                let payload = format!("{} {} {}", parts.method, parts.uri.path(), bytes.len());
+                let response = Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Full::new(Bytes::from(payload)))
+                    .expect("valid response");
+                Ok::<_, std::convert::Infallible>(response)
+            });
+            let _ended = Box::pin(connection).await;
         });
     });
 
