@@ -35,14 +35,14 @@ impl InFlight {
 ///
 /// [in flight]: Self::in_flight
 /// [abandon]: InFlight::abandon
-pub(crate) trait SubmitOp: Op {
+pub(super) trait SubmitOp: Op {
     fn in_flight(&mut self) -> &mut Option<InFlight>;
 }
 
 /// Submits the operation at the first call, and returns its result once it is there. A negative
 /// result is an error code.
 #[inline]
-pub(crate) fn poll_submitted<O: SubmitOp>(
+pub(super) fn poll_submitted<O: SubmitOp>(
     op: &mut O,
     cx: &Context<'_>,
     driver: &Rc<AnyDriver>,

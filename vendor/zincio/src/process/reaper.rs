@@ -42,7 +42,7 @@ fn wait_on_thread((mut child, sender): ZombieReaperMessage) {
 
 /// Waits on a child process asynchronously using a zombie reaper.
 #[inline]
-pub(crate) async fn zombie_wait(mut child: std::process::Child) -> io::Result<ExitStatus> {
+pub(super) async fn zombie_wait(mut child: std::process::Child) -> io::Result<ExitStatus> {
     if let Some(reaper_send) = current_zombie_reaper().await {
         let (sender, receiver) = oneshot::async_channel();
         let _the_receiver_sees_a_dropped_sender = reaper_send.send((child, Some(sender))).await;
@@ -56,7 +56,7 @@ pub(crate) async fn zombie_wait(mut child: std::process::Child) -> io::Result<Ex
 
 /// Reaps a child process on drop, waiting asynchronously if possible.
 #[inline]
-pub(crate) fn zombie_reap_on_drop(mut child: std::process::Child) {
+pub(super) fn zombie_reap_on_drop(mut child: std::process::Child) {
     if let Ok(Some(_)) = child.try_wait() {
         return;
     }

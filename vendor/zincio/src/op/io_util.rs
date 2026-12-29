@@ -52,7 +52,7 @@ impl<B: crate::io::IoBuf> CompletionBuffer<B> {
 }
 
 #[inline]
-pub(crate) fn poll_result_or_wait(
+pub(super) fn poll_result_or_wait(
     result: io::Result<usize>,
     handle: &InnerRawHandle,
     cx: &Context<'_>,
@@ -75,7 +75,7 @@ pub(crate) fn poll_result_or_wait(
 /// The buffers in the form that the system takes them.
 #[cfg(unix)]
 #[inline]
-pub(crate) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
+pub(super) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
     bufs.iter()
         .map(|buf| libc::iovec {
             iov_base: buf.ptr.cast(),
@@ -90,7 +90,7 @@ pub(crate) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
     unsafe_code,
     reason = "this C type has no safe way to make a zero value"
 )]
-pub(crate) const fn empty_message() -> libc::msghdr {
+pub(super) const fn empty_message() -> libc::msghdr {
     // SAFETY: `msghdr` consists of integers and raw pointers, and zero is valid for them.
     unsafe { std::mem::zeroed() }
 }
@@ -98,7 +98,7 @@ pub(crate) const fn empty_message() -> libc::msghdr {
 /// The number of buffers in the type that `readv` and `writev` take it in.
 #[cfg(unix)]
 #[inline]
-pub(crate) fn iovec_count(iovecs: &[libc::iovec]) -> io::Result<libc::c_int> {
+pub(super) fn iovec_count(iovecs: &[libc::iovec]) -> io::Result<libc::c_int> {
     libc::c_int::try_from(iovecs.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many buffers"))
 }
@@ -106,7 +106,7 @@ pub(crate) fn iovec_count(iovecs: &[libc::iovec]) -> io::Result<libc::c_int> {
 /// The buffers in the form that Winsock takes them.
 #[cfg(windows)]
 #[inline]
-pub(crate) fn socket_buffers(bufs: &[IoVec]) -> io::Result<Box<[WSABUF]>> {
+pub(super) fn socket_buffers(bufs: &[IoVec]) -> io::Result<Box<[WSABUF]>> {
     bufs.iter()
         .map(|buf| {
             socket_buffer(
@@ -121,7 +121,7 @@ pub(crate) fn socket_buffers(bufs: &[IoVec]) -> io::Result<Box<[WSABUF]>> {
 /// The sum of the lengths, for a file call that takes one buffer. `error` is the message if it is
 /// too large.
 #[cfg(windows)]
-pub(crate) fn total_len(bufs: &[IoVec], error: &'static str) -> io::Result<u32> {
+pub(super) fn total_len(bufs: &[IoVec], error: &'static str) -> io::Result<u32> {
     let total = bufs
         .iter()
         .try_fold(0usize, |total, buf| total.checked_add(buf.len))

@@ -36,7 +36,7 @@ impl LateAccepts {
 }
 
 /// Waits for late connections as long as an accept lives.
-pub(crate) struct LateAcceptWaiter<'a> {
+pub(super) struct LateAcceptWaiter<'a> {
     accepts: &'a Rc<LateAccepts>,
     key: Option<usize>,
 }
