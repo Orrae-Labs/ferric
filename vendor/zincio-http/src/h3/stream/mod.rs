@@ -1,4 +1,4 @@
-//! HTTP/3 request stream handling (RFC 9114 Sections 4.1, 4.2 and 6.1).
+//! HTTP/3 request stream handling (RFC 9114 Sections 4 and 6.1).
 //!
 //! A request stream is a bidirectional QUIC stream that carries a single
 //! HTTP message exchange: the client's request HEADERS, body DATA and
@@ -10,7 +10,7 @@
 //!
 //! - the first frame must be HEADERS (anything else is
 //!   `H3_FRAME_UNEXPECTED`); the field section must form a valid request
-//!   with exactly the RFC 9114 Section 4.1 pseudo-headers, appearing
+//!   with exactly the RFC 9114 Section 4.3.1 pseudo-headers, appearing
 //!   before any regular field
 //!   (`H3_MESSAGE_ERROR` otherwise);
 //! - DATA frames follow; then at most one trailing HEADERS frame, after
@@ -74,7 +74,7 @@ pub(super) enum StreamError {
     /// Section 10.5.1). QPACK stays in order, as the stream is cancelled there.
     FieldsTooLarge,
     /// An invalid message: malformed, duplicated or missing pseudo-headers,
-    /// a field section that violates RFC 9114 Section 4.1, or trailers
+    /// a field section that violates RFC 9114 Sections 4.2 or 4.3, or trailers
     /// with pseudo-headers (`H3_MESSAGE_ERROR`).
     Message,
     /// A frame that is not permitted on a request stream
@@ -1024,7 +1024,7 @@ fn take_unblocked_for(
 }
 
 /// Builds an `http::Request` from a decoded field section, enforcing the
-/// RFC 9114 Section 4.1 pseudo-header rules:
+/// RFC 9114 Section 4.3 pseudo-header rules:
 ///
 /// - pseudo-headers must precede all regular fields;
 /// - duplicate pseudo-headers and unknown ones are `H3_MESSAGE_ERROR`;
@@ -1055,7 +1055,7 @@ fn build_request(
         }
         if name.first() == Some(&b':') {
             if pseudo_done {
-                // RFC 9114 Section 4.1: pseudo-headers must precede
+                // RFC 9114 Section 4.3: pseudo-headers must precede
                 // regular fields.
                 return Err(StreamError::Message);
             }
@@ -1159,7 +1159,7 @@ fn parse_content_length(value: &[u8]) -> Result<u64, StreamError> {
 #[inline]
 fn take_pseudo(slot: &mut Option<Bytes>, value: Bytes) -> Result<(), StreamError> {
     if slot.is_some() {
-        // RFC 9114 Section 4.1: duplicate pseudo-headers are invalid.
+        // RFC 9114 Section 4.3.1: exactly one value for each.
         return Err(StreamError::Message);
     }
     *slot = Some(value);
@@ -1220,8 +1220,6 @@ fn connection_specific(name: &[u8], value: &[u8]) -> bool {
         || (name.eq_ignore_ascii_case(b"te") && !value.eq_ignore_ascii_case(b"trailers"))
 }
 
-/// Converts a decoded header list into a `HeaderMap`; pseudo-headers are
-/// invalid in a trailer section (RFC 9114 Section 4.1).
 /// A field name, which in HTTP/3 must be lowercase: `HeaderName` accepts
 /// `X-Upper` and lowercases it (RFC 9114 Section 4.2).
 #[inline]
@@ -1232,6 +1230,8 @@ fn field_name(name: &[u8]) -> Result<HeaderName, StreamError> {
     HeaderName::from_bytes(name).map_err(|_| StreamError::Message)
 }
 
+/// Converts the decoded fields of a trailer section, which holds no
+/// pseudo-headers (RFC 9114 Section 4.3).
 #[inline]
 fn header_map(headers: Vec<Header>) -> Result<HeaderMap, StreamError> {
     // `try_with_capacity` reports the map's capacity instead of panicking
