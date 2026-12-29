@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -13,16 +12,13 @@ use ferric_core::providers::Provider;
 use ferric_core::registry::Registry;
 use ferric_core::{Module, config_validator_scoped_key, log_debug, log_error, log_info, log_warn};
 use ferric_observability::module::{
-    ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
-    try_send_event,
+    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, format_metadata_prefix,
 };
 use ferric_observability::{
     AccessEvent, Event, EventSink, LogFormatterContext, ObservabilityContext,
 };
 struct ConsoleEventSink {
-    inner: async_channel::Sender<ConfiguredEvent>,
-    log_config: Arc<ServerConfigurationBlock>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    events: EventSender,
 }
 
 #[inline]
@@ -37,26 +33,14 @@ impl EventSink for ConsoleEventSink {
     #[inline]
     fn emit(&self, event: Event) {
         if is_console_event(&event) {
-            try_send_event(
-                &self.inner,
-                Arc::new(event),
-                &self.log_config,
-                &self.control_plane_metadata,
-                "console",
-            );
+            self.events.send(Arc::new(event));
         }
     }
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
         if is_console_event(&event) {
-            try_send_event(
-                &self.inner,
-                event,
-                &self.log_config,
-                &self.control_plane_metadata,
-                "console",
-            );
+            self.events.send(event);
         }
     }
 
@@ -199,9 +183,7 @@ impl Provider<ObservabilityContext> for ConsoleObservabilityProvider {
 
     fn execute(&self, ctx: &mut ObservabilityContext) -> Result<(), Box<dyn std::error::Error>> {
         ctx.sink = Some(Arc::new(ConsoleEventSink {
-            inner: self.shared.get_or_init().0.clone(),
-            log_config: ctx.log_config.clone(),
-            control_plane_metadata: ctx.control_plane_metadata.clone(),
+            events: self.shared.sender(ctx, "console"),
         }));
         Ok(())
     }
@@ -250,7 +232,7 @@ impl ModuleLoader for ConsoleObservabilityModuleLoader {
         }
         if self.cache.is_none() {
             let module = Arc::new(ConsoleObservabilityModule {
-                inner: self.shared.get_or_init().1.clone(),
+                inner: self.shared.receiver(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 registry,
             });

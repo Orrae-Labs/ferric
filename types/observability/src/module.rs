@@ -7,9 +7,10 @@ use std::sync::{Arc, Once};
 
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
+use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::Event;
+use crate::{Event, ObservabilityContext};
 
 /// An event bundled with its configuration for channel transport.
 ///
@@ -44,6 +45,9 @@ pub struct SharedEventChannel {
         async_channel::Sender<ConfiguredEvent>,
         async_channel::Receiver<ConfiguredEvent>,
     )>,
+    /// The configuration that took a sender last, with its warning about lost
+    /// events.
+    drop_warning: Mutex<Option<(Arc<CancellationToken>, Arc<Once>)>>,
 }
 
 impl SharedEventChannel {
@@ -51,10 +55,11 @@ impl SharedEventChannel {
     pub const fn new() -> Self {
         Self {
             cell: std::sync::OnceLock::new(),
+            drop_warning: Mutex::new(None),
         }
     }
 
-    pub fn get_or_init(
+    fn get_or_init(
         &self,
     ) -> &(
         async_channel::Sender<ConfiguredEvent>,
@@ -63,11 +68,80 @@ impl SharedEventChannel {
         self.cell
             .get_or_init(|| async_channel::bounded(EVENT_CHANNEL_CAPACITY))
     }
+
+    /// The sender for an event sink of `backend` in the configuration that is
+    /// being loaded, with the block and the metadata of `ctx`.
+    pub fn sender(&self, ctx: &ObservabilityContext, backend: &'static str) -> EventSender {
+        EventSender {
+            channel: self.get_or_init().0.clone(),
+            log_config: Arc::clone(&ctx.log_config),
+            control_plane_metadata: ctx.control_plane_metadata.clone(),
+            backend,
+            drop_warning: self.drop_warning(),
+        }
+    }
+
+    pub fn receiver(&self) -> async_channel::Receiver<ConfiguredEvent> {
+        self.get_or_init().1.clone()
+    }
+
+    /// The warning of the configuration that is being loaded.
+    fn drop_warning(&self) -> Arc<Once> {
+        let loading = CONFIGURATION_TOKEN.load_full();
+        let mut current = self.drop_warning.lock();
+        if let Some((configuration, warning)) = &*current
+            && Arc::ptr_eq(configuration, &loading)
+        {
+            return Arc::clone(warning);
+        }
+        let warning = Arc::new(Once::new());
+        *current = Some((loading, Arc::clone(&warning)));
+        warning
+    }
 }
 
 impl Default for SharedEventChannel {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Sends the events of one observability block to its backend.
+pub struct EventSender {
+    channel: async_channel::Sender<ConfiguredEvent>,
+    log_config: Arc<ServerConfigurationBlock>,
+    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    backend: &'static str,
+    /// Shared by the senders of one backend in one configuration, so that the
+    /// first event that each of them loses is in the log.
+    drop_warning: Arc<Once>,
+}
+
+impl EventSender {
+    /// Queues the event, or drops it if the backend is too far behind.
+    pub fn send(&self, event: Arc<Event>) {
+        let event = ConfiguredEvent {
+            event,
+            log_config: Arc::clone(&self.log_config),
+            control_plane_metadata: self.control_plane_metadata.clone(),
+        };
+        if matches!(self.channel.try_send(event), Ok(())) {
+            ferric_core::admin::ADMIN_METRICS
+                .observability_event_queue_len
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            ferric_core::admin::ADMIN_METRICS
+                .observability_events_dropped
+                .fetch_add(1, Ordering::Relaxed);
+
+            self.drop_warning.call_once(|| {
+                ferric_core::log_warn!(
+                    "Observability event dropped (`{}` observability backend). \
+                     This may be caused by high server load.",
+                    self.backend
+                );
+            });
+        }
     }
 }
 
@@ -275,47 +349,6 @@ pub fn config_uses_provider(
     !provider_blocks(config, provider_name).is_empty()
 }
 
-/// Once guard shared by all observability backends for warn-once dropped-event
-/// logging. The warning text includes the backend name, so the single guard is
-/// sufficient.
-static DROPPED_EVENT: Once = Once::new();
-
-/// Send an event through the channel, updating queue and drop metrics.
-///
-/// If the channel is full, the event is dropped and a warn-once log is emitted.
-pub fn try_send_event(
-    sender: &async_channel::Sender<ConfiguredEvent>,
-    event: Arc<Event>,
-    log_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
-    backend_name: &str,
-) {
-    if matches!(
-        sender.try_send(ConfiguredEvent {
-            event,
-            log_config: log_config.clone(),
-            control_plane_metadata: control_plane_metadata.clone(),
-        }),
-        Ok(())
-    ) {
-        ferric_core::admin::ADMIN_METRICS
-            .observability_event_queue_len
-            .fetch_add(1, Ordering::Relaxed);
-    } else {
-        ferric_core::admin::ADMIN_METRICS
-            .observability_events_dropped
-            .fetch_add(1, Ordering::Relaxed);
-
-        DROPPED_EVENT.call_once(|| {
-            ferric_core::log_warn!(
-                "Observability event dropped (`{}` observability backend). \
-                 This may be caused by high server load.",
-                backend_name
-            );
-        });
-    }
-}
-
 /// Format control-plane metadata as a `[k=v ...] ` prefix for log lines.
 ///
 /// Returns an empty string when there is no metadata.
@@ -341,7 +374,7 @@ mod tests {
     use super::*;
     use crate::{Measurement, MetricEvent, UnsignedOrFloat};
 
-    fn send(sender: &async_channel::Sender<ConfiguredEvent>, target: &str, name: &'static str) {
+    fn send(channel: &SharedEventChannel, target: &str, name: &'static str) {
         let entry = ServerConfigurationDirectiveEntry {
             args: vec![ServerConfigurationValue::String(target.to_owned(), None)],
             ..ServerConfigurationDirectiveEntry::default()
@@ -358,7 +391,8 @@ mod tests {
             description: None,
             trace_context: None,
         });
-        try_send_event(sender, Arc::new(event), &Arc::new(block), &None, "test");
+        let context = ObservabilityContext::new(Arc::new(block));
+        channel.sender(&context, "test").send(Arc::new(event));
     }
 
     /// The next event or reload, or `None` if the backend would wait for one.
@@ -379,16 +413,35 @@ mod tests {
         }
     }
 
+    // Requirement: each backend warns about the first event that it loses in each configuration.
+    #[test]
+    fn a_backend_warns_about_lost_events_in_each_configuration() {
+        let _loads = crate::CONFIGURATION_LOADS.lock();
+        let [console, file] = [(); 2].map(|()| SharedEventChannel::new());
+        let context = ObservabilityContext::new(Arc::default());
+        let warning = |channel: &SharedEventChannel| channel.sender(&context, "test").drop_warning;
+
+        let first = ConfigurationLoad::begin();
+        let console_warning = warning(&console);
+        assert!(Arc::ptr_eq(&console_warning, &warning(&console)));
+        assert!(!Arc::ptr_eq(&console_warning, &warning(&file)));
+        first.accept();
+
+        let second = ConfigurationLoad::begin();
+        assert!(!Arc::ptr_eq(&console_warning, &warning(&console)));
+        second.accept();
+    }
+
     // Requirement: a reload loses no event that was reported before it was
     // done, and a target that is gone gets none that was reported after it. The
     // target of a refused configuration gets none at all.
     #[test]
     fn a_reload_changes_the_targets_after_the_queued_events() {
         let _loads = crate::CONFIGURATION_LOADS.lock();
-        let (sender, receiver) = async_channel::unbounded();
+        let sender = SharedEventChannel::new();
         let targets: Arc<PerConfiguration<Targets<String>>> = Arc::default();
         let set = |target: &str| targets.set(Arc::new([target.to_owned()].into()));
-        let mut events = TargetEvents::new(receiver, Arc::clone(&targets));
+        let mut events = TargetEvents::new(sender.receiver(), Arc::clone(&targets));
 
         let first = ConfigurationLoad::begin();
         set("old");

@@ -625,7 +625,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
-- `types/observability/src/module.rs:252` (high confidence): One process-wide Once is shared by all backends. After the first backend drops an event, drops in any other backend, or after a reload, are never warned about. The comment claims a single guard is sufficient because the text names the backend, but that is why it is not: only the first backend's name is ever printed.
 
 ### ferron-precompress
 

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use ferric_core::config_validator_scoped_key;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::fs::OpenOptions;
@@ -14,8 +14,7 @@ use ferric_core::providers::Provider;
 use ferric_core::registry::Registry;
 use ferric_core::{Module, log_error};
 use ferric_observability::module::{
-    ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
-    try_send_event,
+    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, format_metadata_prefix,
 };
 use ferric_observability::{
     AccessEvent, AccessVisitor, ApplicationLogFormatterContext, Event, EventSink,
@@ -36,35 +35,21 @@ const WRITE_BUFFER_CAPACITY: usize = 128 * 1024;
 const MAX_OPEN_FILES: usize = 128;
 
 struct LogFileEventSink {
-    inner: async_channel::Sender<ConfiguredEvent>,
-    log_config: Arc<ServerConfigurationBlock>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    events: EventSender,
 }
 
 impl EventSink for LogFileEventSink {
     #[inline]
     fn emit(&self, event: Event) {
         if is_file_loggable(&event) {
-            try_send_event(
-                &self.inner,
-                Arc::new(event),
-                &self.log_config,
-                &self.control_plane_metadata,
-                "file",
-            );
+            self.events.send(Arc::new(event));
         }
     }
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
         if is_file_loggable(&event) {
-            try_send_event(
-                &self.inner,
-                event,
-                &self.log_config,
-                &self.control_plane_metadata,
-                "file",
-            );
+            self.events.send(event);
         }
     }
 
@@ -489,9 +474,7 @@ impl Provider<ObservabilityContext> for LogFileObservabilityProvider {
 
     fn execute(&self, ctx: &mut ObservabilityContext) -> Result<(), Box<dyn std::error::Error>> {
         ctx.sink = Some(Arc::new(LogFileEventSink {
-            inner: self.shared.get_or_init().0.clone(),
-            log_config: ctx.log_config.clone(),
-            control_plane_metadata: ctx.control_plane_metadata.clone(),
+            events: self.shared.sender(ctx, "file"),
         }));
         Ok(())
     }
@@ -538,7 +521,7 @@ impl ModuleLoader for LogFileObservabilityModuleLoader {
         }
         if self.cache.is_none() {
             let module = Arc::new(LogFileObservabilityModule {
-                inner: self.shared.get_or_init().1.clone(),
+                inner: self.shared.receiver(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 registry,
             });

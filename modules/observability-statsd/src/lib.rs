@@ -18,8 +18,8 @@ use ferric_core::shutdown::PerConfiguration;
 use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferric_observability::module::{
-    ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
-    try_send_event,
+    ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
+    provider_blocks,
 };
 use ferric_observability::{
     Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
@@ -38,35 +38,21 @@ static FAILED_DATAGRAM_SEND: Once = Once::new();
 const MAX_DATAGRAM_LEN: usize = 1432;
 
 struct StatsdEventSink {
-    inner: async_channel::Sender<ConfiguredEvent>,
-    log_config: Arc<ServerConfigurationBlock>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    events: EventSender,
 }
 
 impl EventSink for StatsdEventSink {
     #[inline]
     fn emit(&self, event: Event) {
         if matches!(event, Event::Metric(_)) {
-            try_send_event(
-                &self.inner,
-                Arc::new(event),
-                &self.log_config,
-                &self.control_plane_metadata,
-                "statsd",
-            );
+            self.events.send(Arc::new(event));
         }
     }
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
         if matches!(&*event, Event::Metric(_)) {
-            try_send_event(
-                &self.inner,
-                event,
-                &self.log_config,
-                &self.control_plane_metadata,
-                "statsd",
-            );
+            self.events.send(event);
         }
     }
 }
@@ -411,9 +397,7 @@ impl Provider<ObservabilityContext> for StatsdObservabilityProvider {
 
     fn execute(&self, ctx: &mut ObservabilityContext) -> Result<(), Box<dyn Error>> {
         ctx.sink = Some(Arc::new(StatsdEventSink {
-            inner: self.shared.get_or_init().0.clone(),
-            log_config: ctx.log_config.clone(),
-            control_plane_metadata: ctx.control_plane_metadata.clone(),
+            events: self.shared.sender(ctx, "statsd"),
         }));
         Ok(())
     }
@@ -462,7 +446,7 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
             module.servers.set(servers);
         } else if !servers.is_empty() {
             let module = Arc::new(StatsdObservabilityModule {
-                inner: self.shared.get_or_init().1.clone(),
+                inner: self.shared.receiver(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 servers: Arc::default(),
             });
@@ -1017,15 +1001,15 @@ mod tests {
             socket
         });
         let port = |server: &std::net::UdpSocket| server.local_addr().unwrap().port();
-        let (tx, rx) = async_channel::bounded(16);
+        let events = SharedEventChannel::new();
+        let received = events.receiver();
         for port in [port(&old_server), port(&server)] {
+            let context = ObservabilityContext::new(Arc::new(block(vec![
+                ("host", entry(vec![string("127.0.0.1")], None)),
+                ("port", entry(vec![number(i64::from(port))], None)),
+            ])));
             let sink = StatsdEventSink {
-                inner: tx.clone(),
-                log_config: Arc::new(block(vec![
-                    ("host", entry(vec![string("127.0.0.1")], None)),
-                    ("port", entry(vec![number(i64::from(port))], None)),
-                ])),
-                control_plane_metadata: None,
+                events: events.sender(&context, "statsd"),
             };
             sink.emit(Event::Metric(metric(
                 "requests",
@@ -1034,9 +1018,9 @@ mod tests {
                 vec![],
             )));
         }
-        drop(tx);
+        drop(events);
 
-        run_statsd_consumer(TargetEvents::new(rx, servers(port(&server)))).await;
+        run_statsd_consumer(TargetEvents::new(received, servers(port(&server)))).await;
 
         let mut datagram = [0; 64];
         let length = server.recv(&mut datagram).unwrap();
@@ -1050,9 +1034,9 @@ mod tests {
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let target = receiver.local_addr().unwrap();
 
-        let (tx, rx) = async_channel::bounded(16);
+        let events = SharedEventChannel::new();
         let consumer = tokio::spawn(run_statsd_consumer(TargetEvents::new(
-            rx,
+            events.receiver(),
             servers(target.port()),
         )));
 
@@ -1107,11 +1091,11 @@ mod tests {
             matchers: FxHashMap::default(),
             span: None,
         };
+        let context = ObservabilityContext::new(Arc::new(block));
         let sink = StatsdEventSink {
-            inner: tx,
-            log_config: Arc::new(block),
-            control_plane_metadata: None,
+            events: events.sender(&context, "statsd"),
         };
+        drop(events);
 
         sink.emit(Event::Metric(metric(
             "ferric.http.server.request_count",

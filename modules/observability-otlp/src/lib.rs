@@ -45,7 +45,7 @@ pub mod fuzz {
     pub use crate::transport::json::{hexify_id_fields, request_to_json};
 }
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -59,8 +59,8 @@ use ferric_core::shutdown::PerConfiguration;
 use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
 use ferric_observability::module::{
-    ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
-    try_send_event,
+    ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
+    provider_blocks,
 };
 use ferric_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
@@ -82,12 +82,10 @@ use crate::transport::client::OtlpTransport;
 
 /// The OTLP event sink that emits events to an OTLP collector
 struct OtlpEventSink {
-    inner: async_channel::Sender<ConfiguredEvent>,
-    log_config: Arc<ServerConfigurationBlock>,
+    events: EventSender,
     has_logs: bool,
     has_metrics: bool,
     has_traces: bool,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
 
 impl OtlpEventSink {
@@ -106,26 +104,14 @@ impl EventSink for OtlpEventSink {
     #[inline]
     fn emit(&self, event: Event) {
         if self.accepts(&event) {
-            try_send_event(
-                &self.inner,
-                Arc::new(event),
-                &self.log_config,
-                &self.control_plane_metadata,
-                "otlp",
-            );
+            self.events.send(Arc::new(event));
         }
     }
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
         if self.accepts(&event) {
-            try_send_event(
-                &self.inner,
-                event,
-                &self.log_config,
-                &self.control_plane_metadata,
-                "otlp",
-            );
+            self.events.send(event);
         }
     }
 
@@ -560,12 +546,10 @@ impl Provider<ObservabilityContext> for OtlpObservabilityProvider {
         let has_traces = ctx.log_config.has_directive("traces");
 
         ctx.sink = Some(Arc::new(OtlpEventSink {
-            inner: self.shared.get_or_init().0.clone(),
-            log_config: ctx.log_config.clone(),
+            events: self.shared.sender(ctx, "otlp"),
             has_logs,
             has_metrics,
             has_traces,
-            control_plane_metadata: ctx.control_plane_metadata.clone(),
         }));
         Ok(())
     }
@@ -619,7 +603,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
             let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
             let module = Arc::new(OtlpObservabilityModule {
-                inner: self.shared.get_or_init().1.clone(),
+                inner: self.shared.receiver(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 event_sink,
                 pipeline_keys: Arc::default(),

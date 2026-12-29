@@ -23,7 +23,7 @@ use ferric_core::shutdown::CONFIGURATION_TOKEN;
 use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferric_observability::module::{
-    ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
+    ConfiguredEvent, EventSender, SharedEventChannel, provider_blocks,
 };
 use ferric_observability::{
     Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
@@ -73,35 +73,21 @@ struct PrometheusBackendConfig {
 }
 
 struct PrometheusEventSink {
-    inner: async_channel::Sender<ConfiguredEvent>,
-    log_config: Arc<ServerConfigurationBlock>,
-    control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
+    events: EventSender,
 }
 
 impl EventSink for PrometheusEventSink {
     #[inline]
     fn emit(&self, event: Event) {
         if matches!(event, Event::Metric(_)) {
-            try_send_event(
-                &self.inner,
-                Arc::new(event),
-                &self.log_config,
-                &self.control_plane_metadata,
-                "prometheus",
-            );
+            self.events.send(Arc::new(event));
         }
     }
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
         if matches!(&*event, Event::Metric(_)) {
-            try_send_event(
-                &self.inner,
-                event,
-                &self.log_config,
-                &self.control_plane_metadata,
-                "prometheus",
-            );
+            self.events.send(event);
         }
     }
 }
@@ -712,9 +698,7 @@ impl Provider<ObservabilityContext> for PrometheusObservabilityProvider {
 
     fn execute(&self, ctx: &mut ObservabilityContext) -> Result<(), Box<dyn Error>> {
         ctx.sink = Some(Arc::new(PrometheusEventSink {
-            inner: self.shared.get_or_init().0.clone(),
-            log_config: ctx.log_config.clone(),
-            control_plane_metadata: ctx.control_plane_metadata.clone(),
+            events: self.shared.sender(ctx, "prometheus"),
         }));
         Ok(())
     }
@@ -760,7 +744,7 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         }
 
         modules.push(Arc::new(PrometheusObservabilityModule {
-            inner: self.shared.get_or_init().1.clone(),
+            inner: self.shared.receiver(),
             configs,
             configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));

@@ -682,6 +682,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Sampling rules work for `server.port`, and unusable rules are errors**: `rule exact server.port "8443"` never matched, because the attribute is a number. A rule with an argument that is not a plain string, such as `rule exact url.path 5`, was ignored and now fails configuration validation.
 - **`log`, `error_log` and `console_log` refuse a `provider`**: `log a.log { provider console }` wrote to the console instead of the file, while `error_log` ignored a `provider` in its block. Both, and a second path in the block, are now configuration errors. Use an `observability` block to choose the provider.
 - **Baggage values that are not UTF-8 are kept**: a promoted W3C Baggage value with such bytes was left out. The bytes now become the replacement character (U+FFFD), as the specification asks.
+- **Each backend warns about dropped events**: `Observability event dropped` was logged once in the life of the process, so a second backend that lost events, or one that lost them after a reload, was not in the log. Each backend now logs its first lost event after every start and reload.
 
 #### CGI, FastCGI and SCGI
 
