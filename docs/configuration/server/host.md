@@ -100,8 +100,6 @@ The connecting peer is the address of the TCP connection, or the one in the PROX
 ### Exceptions
 
 > [!note]
-> Ferric never redirects `localhost` hostnames, because they have no HTTPS listener.
->
 > An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens, whatever port a PROXY header names. This applies to that host only: with `example.com` and `other.example:80`, Ferric still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
 >
 > A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), in its own `tls` directive or in the block that supplies its TLS, is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferric answers `421 Misdirected Request`.

@@ -4,6 +4,8 @@
 //! has TLS enabled (indicated by `ctx.https_port` being set) and the
 //! request arrived over an unencrypted connection.
 
+use std::net::IpAddr;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -11,10 +13,11 @@ use ferric_core::registry::StageConstraint;
 use ferric_http::client_ip::TrustedProxies;
 use ferric_http::field_list::elements_of_lines;
 use ferric_http::span::HttpContextSpanExt;
-use ferric_http::{HttpContext, HttpResponse};
+use ferric_http::{HttpContext, HttpRequest, HttpResponse};
 use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
+use http::uri::{Authority, PathAndQuery};
 use http::{HeaderValue, Response};
 use http_body_util::{BodyExt, Empty};
 
@@ -48,42 +51,54 @@ fn client_used_https(ctx: &HttpContext) -> bool {
         && TrustedProxies::resolve_from_context(ctx).contains_peer(ctx)
 }
 
-fn build_https_url(ctx: &HttpContext) -> Option<String> {
-    let req = ctx.req.as_ref()?;
-    let https_port = ctx.https_port?;
+/// `name` as the host of a URL: without a port, and an IPv6 address in brackets.
+/// `None` for a name that a URL cannot have.
+fn url_host(name: &str) -> Option<String> {
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return Some(match ip.to_canonical() {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        });
+    }
+    let authority = name.parse::<Authority>().ok()?;
+    let host = authority.host();
+    (!host.is_empty()).then(|| host.to_owned())
+}
 
-    let host_req = req
-        .headers()
+/// The host that the client asked for, or the address it connected to.
+fn requested_host(ctx: &HttpContext, req: &HttpRequest) -> Option<String> {
+    req.headers()
         .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(std::string::ToString::to_string)
-        .or_else(|| ctx.hostname.clone())
-        .or_else(|| ctx.local_address.map(|a| a.ip().to_string()))
-        .unwrap_or_default();
-    let host = if let Some((host_split, port)) = host_req.rsplit_once(':') {
-        if port.parse::<u16>().is_ok() {
-            host_split.to_string()
-        } else {
-            host_req
-        }
-    } else {
-        host_req
-    };
+        .and_then(|value| value.to_str().ok())
+        .and_then(url_host)
+        .or_else(|| ctx.hostname.as_deref().and_then(url_host))
+        .or_else(|| url_host(&ctx.local_address?.ip().to_string()))
+}
 
-    let path_and_query_orig = ctx
+/// The HTTPS URL of the request, or `None` when neither the request nor the
+/// connection names a host.
+fn build_https_url(ctx: &HttpContext, https_port: u16) -> Option<String> {
+    let req = ctx.req.as_ref()?;
+    let host = requested_host(ctx, req)?;
+    let path_and_query = ctx
         .original_uri
         .as_ref()
-        .map_or_else(|| req.uri().path_and_query(), |u| u.path_and_query());
-    let path_and_query =
-        path_and_query_orig.map_or_else(|| req.uri().path(), http::uri::PathAndQuery::as_str);
-
-    let authority = if https_port == 443 {
-        host
+        .unwrap_or_else(|| req.uri())
+        .path_and_query()
+        .map_or("/", PathAndQuery::as_str);
+    // `OPTIONS *` asks about the server, whose URL has no path (RFC 9110,
+    // section 7.1).
+    let path_and_query = if path_and_query == "*" {
+        ""
     } else {
-        format!("{host}:{https_port}")
+        path_and_query
     };
-
-    Some(format!("https://{authority}{path_and_query}"))
+    let port = if https_port == 443 {
+        String::new()
+    } else {
+        format!(":{https_port}")
+    };
+    Some(format!("https://{host}{port}{path_and_query}"))
 }
 
 #[async_trait(?Send)]
@@ -129,8 +144,10 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             return Ok(StageOutcome::Continue);
         }
 
-        let Some(https_url) = build_https_url(ctx) else {
-            return Ok(StageOutcome::Continue);
+        let Some(https_url) = build_https_url(ctx, https_port) else {
+            // Serving the request over HTTP would get around the redirect.
+            ctx.res = Some(HttpResponse::BuiltinError(400, None));
+            return Ok(StageOutcome::Stop);
         };
 
         let location = HeaderValue::from_str(&https_url)
@@ -175,7 +192,6 @@ mod tests {
     use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferric_http::HttpRequest;
     use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::Empty;
@@ -349,25 +365,111 @@ mod tests {
         assert!(ctx.res.is_none());
     }
 
+    // Requirement: `Location` is a URL that leads to the same host and path over
+    // HTTPS. An IPv6 address in it has brackets (RFC 3986, section 3.2.2).
     #[tokio::test]
-    async fn redirects_localhost_hostname_to_https() {
-        // Localhost can now have HTTPS with the local TLS provider, so it should be redirected
-        for hostname in &["localhost", "127.0.0.1", "::1"] {
+    async fn the_location_is_a_valid_url() {
+        const LOCAL: &str = "[2001:db8::5]:80";
+        for (host, hostname, local, https_port, expected) in [
+            (
+                Some("a.example"),
+                None,
+                LOCAL,
+                443,
+                "https://a.example/path?query=1",
+            ),
+            (
+                Some("a.example:80"),
+                None,
+                LOCAL,
+                443,
+                "https://a.example/path?query=1",
+            ),
+            (
+                Some("localhost"),
+                None,
+                LOCAL,
+                443,
+                "https://localhost/path?query=1",
+            ),
+            (
+                Some("127.0.0.1"),
+                None,
+                LOCAL,
+                443,
+                "https://127.0.0.1/path?query=1",
+            ),
+            (
+                Some("[::1]:80"),
+                None,
+                LOCAL,
+                443,
+                "https://[::1]/path?query=1",
+            ),
+            (
+                Some("[::1]"),
+                None,
+                LOCAL,
+                8443,
+                "https://[::1]:8443/path?query=1",
+            ),
+            (
+                None,
+                Some("2001:db8::7"),
+                LOCAL,
+                443,
+                "https://[2001:db8::7]/path?query=1",
+            ),
+            (None, None, LOCAL, 443, "https://[2001:db8::5]/path?query=1"),
+            (
+                Some(""),
+                None,
+                LOCAL,
+                8443,
+                "https://[2001:db8::5]:8443/path?query=1",
+            ),
+            (
+                None,
+                None,
+                "[::ffff:192.0.2.1]:80",
+                443,
+                "https://192.0.2.1/path?query=1",
+            ),
+        ] {
             let mut ctx =
-                make_test_context(Some(hostname), false, Some(443), Some(hostname.to_string()));
-            let stage = HttpsRedirectStage;
-            let result = stage.run(&mut ctx).await.unwrap();
-            assert_eq!(
-                result,
-                StageOutcome::Stop,
-                "should redirect localhost hostname to HTTPS: {hostname}"
-            );
-            if let Some(HttpResponse::Custom(resp)) = ctx.res {
-                assert_eq!(resp.status(), 308);
-            } else {
-                panic!("Expected redirect response for localhost");
-            }
+                make_test_context(host, false, Some(https_port), hostname.map(String::from));
+            ctx.local_address = Some(local.parse().unwrap());
+            let outcome = HttpsRedirectStage.run(&mut ctx).await.unwrap();
+            assert_eq!(outcome, StageOutcome::Stop, "{expected}");
+            let Some(HttpResponse::Custom(response)) = ctx.res else {
+                panic!("{expected}: no redirect");
+            };
+            assert_eq!(response.headers()[http::header::LOCATION], expected);
         }
+    }
+
+    #[tokio::test]
+    async fn options_star_is_redirected_to_the_server() {
+        let mut ctx = make_test_context(Some("a.example"), false, Some(443), None);
+        ctx.original_uri = Some("*".parse().unwrap());
+        assert_eq!(
+            build_https_url(&ctx, 443).as_deref(),
+            Some("https://a.example")
+        );
+    }
+
+    // Requirement: a request without any host is refused, because there is no
+    // URL to redirect to and its content is only for HTTPS.
+    #[tokio::test]
+    async fn a_request_without_any_host_is_refused() {
+        let mut ctx = make_test_context(None, false, Some(443), None);
+        ctx.local_address = None;
+        let outcome = HttpsRedirectStage.run(&mut ctx).await.unwrap();
+        assert_eq!(outcome, StageOutcome::Stop);
+        assert!(matches!(
+            ctx.res,
+            Some(HttpResponse::BuiltinError(400, None))
+        ));
     }
 
     #[tokio::test]
