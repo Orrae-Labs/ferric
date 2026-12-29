@@ -336,8 +336,11 @@ fn is_ipv4_mapped(net: &IpNet) -> bool {
 }
 
 /// The IPv4 address that a NAT64 gateway (`64:ff9b::/96`, RFC 6052), a 6to4 relay (`2002::/16`,
-/// RFC 3056) or a translator (`::ffff:0:0:0/96`, RFC 2765) sends the traffic for `ip` to, or that
-/// an IPv4-compatible address (`::/96`, RFC 4291 section 2.5.5.1) stands for.
+/// RFC 3056) or an old translator (`::ffff:0:0:0/96`) sends the traffic for `ip` to, or that an
+/// IPv4-compatible address (`::/96`, RFC 4291 section 2.5.5.1) stands for.
+///
+/// The prefix for translators is from RFC 2765. RFC 6145 and later RFC 7915 replaced it, without
+/// this prefix.
 fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let from_segments =
         |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));

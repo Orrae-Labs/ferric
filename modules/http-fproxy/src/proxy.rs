@@ -1169,7 +1169,8 @@ mod tests {
 
     #[test]
     fn backend_request_drops_hop_by_hop_headers() {
-        // Requirement: RFC 9110 section 7.6.1 hop-by-hop headers are not forwarded, and the backend connection is closed after one request.
+        // Requirement: hop-by-hop headers are not forwarded (RFC 9110 section 7.6.1), and the backend
+        // connection is closed after one request.
         let mut parts = absolute_form_parts(&[
             ("connection", "keep-alive"),
             ("keep-alive", "timeout=5"),
