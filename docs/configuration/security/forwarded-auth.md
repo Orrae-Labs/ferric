@@ -247,6 +247,8 @@ internal.example.com {
 > [!warning]
 > `no_verification` disables certificate checks. Use it only for internal test environments. For production, install a certificate the backend can validate. Ferron reads the CA certificates of the operating system when it loads the configuration, so reload it after you add one.
 
+Ferron resumes TLS sessions with the backend. For new connections, it checks the certificate again at least once an hour.
+
 ## Best practices
 
 `ferron doctor` reports the following best-practice checks for directives on this page.

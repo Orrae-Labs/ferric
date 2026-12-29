@@ -561,6 +561,8 @@ Without `ca`, Ferron reads the system certificates once per configuration load. 
 
 HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferron offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
 
+Ferron resumes TLS sessions, so that most new connections to a backend need a shorter handshake. A resumed session does not check the certificate of the backend again. For new connections, Ferron therefore makes a full handshake with each backend at least once an hour, and after each configuration reload. A connection that is already open stays in use, also after the certificate has expired.
+
 ### Client certificate authentication (mTLS)
 
 To authenticate to an HTTPS upstream, present a client certificate with `cert` and `key` on the upstream:

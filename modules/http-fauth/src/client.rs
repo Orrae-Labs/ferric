@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use ferron_http::backend::{BoundedReads, http2_builder};
+use ferron_tls::client::ResumingClient;
 use hyper::body::Incoming;
 use hyper::{Request, Response, Uri};
 use parking_lot::Mutex;
@@ -153,20 +154,20 @@ fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     ))
 }
 
-/// The TLS client config that trusts the CA certificates of the operating system.
+/// The TLS client that trusts the CA certificates of the operating system.
 ///
 /// # Errors
 ///
 /// Returns an error when none of the certificates can be used.
-fn verified_tls_config() -> Result<Arc<ClientConfig>, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(Arc::new(
+fn verified_tls_client() -> Result<Arc<ResumingClient>, Box<dyn std::error::Error + Send + Sync>> {
+    Ok(Arc::new(ResumingClient::new(
         ferron_tls::builder::client_config_builder()?
             .with_root_certificates(ferron_tls::config::default_server_roots()?)
             .with_no_client_auth(),
-    ))
+    )))
 }
 
-/// Why there is no TLS client config that verifies certificates.
+/// Why there is no TLS client that verifies certificates.
 #[derive(Clone, Debug)]
 enum NoVerifiedTls {
     /// No configuration with `auth_to` has been loaded.
@@ -185,7 +186,7 @@ impl std::fmt::Display for NoVerifiedTls {
 
 impl std::error::Error for NoVerifiedTls {}
 
-type VerifiedTls = Result<Arc<ClientConfig>, NoVerifiedTls>;
+type VerifiedTls = Result<Arc<ResumingClient>, NoVerifiedTls>;
 
 /// How an HTTP connection runs over an established stream.
 enum Transport {
@@ -197,17 +198,17 @@ enum Transport {
 }
 
 impl Transport {
-    /// TLS to `host` with `verified_config`, or without server certificate verification when
+    /// TLS to `host` with `verified_client`, or without server certificate verification when
     /// `no_verification` is set.
     fn tls(
         host: String,
         no_verification: bool,
-        verified_config: VerifiedTls,
+        verified_client: VerifiedTls,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let config = if no_verification {
             no_verification_tls_config()?
         } else {
-            verified_config?
+            verified_client?.config()
         };
         Ok(Self::Tls { host, config })
     }
@@ -245,7 +246,7 @@ where
 async fn establish_connection(
     url: &str,
     no_verification: bool,
-    tls_config: VerifiedTls,
+    tls_client: VerifiedTls,
 ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
     let uri: Uri = url.parse()?;
     let https = uri.scheme_str() == Some("https");
@@ -265,7 +266,7 @@ async fn establish_connection(
     ferron_core::tcp::enable_keepalive(&stream);
 
     let transport = if https {
-        Transport::tls(host.to_owned(), no_verification, tls_config)?
+        Transport::tls(host.to_owned(), no_verification, tls_client)?
     } else {
         Transport::Plain
     };
@@ -278,16 +279,16 @@ async fn establish_connection(
 struct AuthPool {
     /// Part of the pool, so that no connection that was made with the certificates of another
     /// configuration can be in it.
-    tls_config: VerifiedTls,
+    tls_client: VerifiedTls,
     connections: connpool::Pool<ConnpoolKey, ConnpoolItemInner>,
     local_limit_index_by_upstream: Mutex<HashMap<String, usize>>,
 }
 
 impl AuthPool {
     /// `None` means no limit for all backends together.
-    fn new(global_limit: Option<usize>, tls_config: VerifiedTls) -> Self {
+    fn new(global_limit: Option<usize>, tls_client: VerifiedTls) -> Self {
         Self {
-            tls_config,
+            tls_client,
             connections: global_limit.map_or_else(connpool::Pool::new_unbounded, |limit| {
                 connpool::Pool::new(limit.min(Semaphore::MAX_PERMITS))
             }),
@@ -341,13 +342,13 @@ impl ForwardedAuthClient {
     /// each configuration, so that a reload uses new ones and no request waits for them. If
     /// none can be used, requests that need them are refused.
     pub(crate) fn load(&self, global_limit: Option<usize>, uses_backends: bool) {
-        let tls_config = if uses_backends {
-            verified_tls_config().map_err(|error| NoVerifiedTls::Unusable(error.to_string().into()))
+        let tls_client = if uses_backends {
+            verified_tls_client().map_err(|error| NoVerifiedTls::Unusable(error.to_string().into()))
         } else {
             // For requests that began under the configuration before.
-            self.pool.lock().tls_config.clone()
+            self.pool.lock().tls_client.clone()
         };
-        *self.pool.lock() = Arc::new(AuthPool::new(global_limit, tls_config));
+        *self.pool.lock() = Arc::new(AuthPool::new(global_limit, tls_client));
     }
 
     /// Takes up to `max` connections for different backends, as many as are free.
@@ -371,7 +372,7 @@ impl ForwardedAuthClient {
     )]
     async fn establish_connection(
         key: &ConnpoolKey,
-        tls_config: VerifiedTls,
+        tls_client: VerifiedTls,
     ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
         let url = &key.url;
         let unix_socket = &key.unix_socket;
@@ -398,7 +399,7 @@ impl ForwardedAuthClient {
                             .ok_or_else(|| anyhow::anyhow!("missing host"))?
                             .to_owned(),
                         key.no_verification,
-                        tls_config,
+                        tls_client,
                     )?
                 } else {
                     Transport::Plain
@@ -409,7 +410,7 @@ impl ForwardedAuthClient {
                 })
             }
         } else {
-            establish_connection(url, key.no_verification, tls_config).await
+            establish_connection(url, key.no_verification, tls_client).await
         }
     }
 
@@ -440,7 +441,7 @@ impl ForwardedAuthClient {
         *item.inner_mut() = None;
         let established = zincio::time::timeout(
             CONNECTION_TIMEOUT,
-            Self::establish_connection(key, pool.tls_config.clone()),
+            Self::establish_connection(key, pool.tls_client.clone()),
         )
         .await
         .map_err(|_| ConnectionError::TimedOut)?

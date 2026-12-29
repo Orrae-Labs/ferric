@@ -26,6 +26,8 @@ use tokio_rustls::server::TlsStream;
 
 /// Reusable TLS builder utilities (crypto providers, ticketers, client verifiers).
 pub mod builder;
+/// TLS connections to other servers.
+pub mod client;
 /// Shared TLS configuration types and parsing.
 pub mod config;
 /// TLS directive registration for the configuration system.

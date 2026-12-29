@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use ferron_tls::client::ResumingClient;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
@@ -8,12 +9,12 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use crate::types::error::with_causes;
 use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, UpstreamProtocol};
 
-type TlsClientConfigMap = HashMap<(UpstreamProtocol, ServerVerification), Arc<ClientConfig>>;
+type TlsClientMap = HashMap<(UpstreamProtocol, ServerVerification), Arc<ResumingClient>>;
 
 /// What upstream connections share until the next configuration load.
 #[derive(Default)]
 struct TlsClientCache {
-    configs: parking_lot::RwLock<TlsClientConfigMap>,
+    clients: parking_lot::RwLock<TlsClientMap>,
     default_roots: OnceLock<Arc<RootCertStore>>,
 }
 
@@ -101,12 +102,12 @@ pub(crate) fn cached_tls_config(
     let cache_key =
         (mtls_credentials.is_none() && ca_bundle.is_none()).then_some((protocol, verification));
     if let Some(cache_key) = cache_key
-        && let Some(config) = cache.configs.read().get(&cache_key)
+        && let Some(client) = cache.clients.read().get(&cache_key)
     {
-        return Ok(Arc::clone(config));
+        return Ok(client.config());
     }
 
-    let config = Arc::new(build_tls_config(
+    let client = ResumingClient::new(build_tls_config(
         protocol,
         verification,
         mtls_credentials,
@@ -115,10 +116,13 @@ pub(crate) fn cached_tls_config(
     )?);
     Ok(match cache_key {
         Some(cache_key) => {
-            let mut configs = cache.configs.write();
-            Arc::clone(configs.entry(cache_key).or_insert(config))
+            let mut clients = cache.clients.write();
+            clients
+                .entry(cache_key)
+                .or_insert_with(|| Arc::new(client))
+                .config()
         }
-        None => config,
+        None => client.config(),
     })
 }
 

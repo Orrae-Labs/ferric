@@ -163,6 +163,8 @@
 
 #### Reverse proxy
 
+- **Expired backend certificates are noticed**: new TLS connections to a backend continued an earlier session, which does not check the certificate again, and each of them made the next one possible. A busy proxy could therefore use an expired certificate until the next reload. For new connections, Ferron now checks the certificate of each backend at least once an hour.
+- **The body of a `GET` reaches HTTP/1.1 backends**: a `GET` or `HEAD` request over HTTP/2 or HTTP/3 that had a body without a `Content-Length` arrived without it, and with no error.
 - **Cookie affinity fix**: the reverse proxy no longer sets an affinity cookie when using cookie-based affinity and it is already set.
 - **Reverse proxy stall fix**: after some closed idle connections get evicted from the connection pool, the idle connection count did not decrease. This would cause the reverse proxy pool selection to hang, because the pool was wrongfully marked as at capacity. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1028))
 - **EWMA correctness fix**: previously, the reverse proxy incorrectly calculated decayed EWMA based on time elapsed since last measurement alone, by calculating an exponent of Euler's number (_e_) instead of 2. This lead to possibly incorrect conclusions for `p2c_ewma` load balancing algorithm.
@@ -270,6 +272,7 @@
 
 #### Forwarded authentication
 
+- **Expired backend certificates are noticed**: new TLS connections of `auth_to` continued an earlier session, which does not check the certificate again. For new connections, Ferron now checks the certificate of each backend at least once an hour.
 - **Forwarded auth `Content-*` header fix**: when the original requests specifies a content header (for example, `Content-Length`), it got passed through to the authentication backend, interfering with the request. This has been fix to strip away `Content-*` headers by default. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))
 - **Forwarded authentication runs before the cache**: on a host with both `auth_to` and `cache`, the cache answered first, so a client without credentials got any stored public response that an authenticated client had requested before. `auth_to` now runs first, as documented, and headers set by `copy` take part in `Vary`. A cache hit now costs one request to the authentication backend, and a `PURGE` request must pass `auth_to` as well. A public response is still shared by all authenticated users: the forwarded authentication documentation says what to set for responses that depend on the user.
 - **A client can no longer set the headers that `copy` lists**: when the auth response left out a header listed in `copy`, the client's own value reached the upstream, so a client could send for example `Remote-Groups: admins` and be trusted. Ferron now always removes the client's value first. If you list a header such as `Authorization` in `copy` and the auth backend doesn't return it, the upstream no longer gets it. An invalid header name in `copy`, which was ignored, is now a configuration error.
