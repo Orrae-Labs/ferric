@@ -26,12 +26,10 @@
 //! a second SETTINGS or any `DATA/HEADERS/PUSH_PROMISE` on the control
 //! stream is `H3_FRAME_UNEXPECTED`; a `CANCEL_PUSH` for a push this endpoint
 //! never promised is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is `H3_ID_ERROR`;
-//! the peer closing any critical stream is `H3_CLOSED_CRITICAL_STREAM` (a
-//! control stream that ends before SETTINGS is `H3_MISSING_SETTINGS`).
+//! the peer closing any critical stream is `H3_CLOSED_CRITICAL_STREAM`.
 //!
-//! The peer's QPACK decoder stream is drained and discarded: the encoder
-//! emits instructions without tracking acknowledgements, so the stream is
-//! consumed only to keep flow control moving.
+//! The peer's QPACK decoder stream tells the encoder which entries of its table
+//! the peer has, and which it no longer refers to.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -69,11 +67,11 @@ pub(super) enum ControlError {
     /// A critical stream (control, QPACK encoder or decoder) was closed or
     /// reset by the peer (`H3_CLOSED_CRITICAL_STREAM`).
     ClosedCriticalStream,
-    /// The control stream's first frame was not SETTINGS, or the control
-    /// stream ended without any (`H3_MISSING_SETTINGS`).
+    /// The control stream's first frame was not SETTINGS
+    /// (`H3_MISSING_SETTINGS`).
     MissingSettings,
-    /// An unknown uni stream type, a duplicate control/QPACK stream, or a
-    /// push stream on the server (`H3_STREAM_CREATION_ERROR`).
+    /// A duplicate control/QPACK stream, or a push stream on the server
+    /// (`H3_STREAM_CREATION_ERROR`).
     StreamCreation,
     /// A second SETTINGS, or a frame that is not permitted on the control
     /// stream (`H3_FRAME_UNEXPECTED`).
@@ -149,6 +147,19 @@ const fn map_frame_error(err: FrameError) -> ControlError {
         FrameError::Unexpected(_) => ControlError::FrameUnexpected,
         FrameError::Settings => ControlError::Settings,
         FrameError::ExcessiveLoad => ControlError::ExcessiveLoad,
+    }
+}
+
+/// Reads a chunk from a stream that the peer must not close (RFC 9114 Section
+/// 6.2.1). `None` when nothing has arrived.
+fn read_critical_stream(
+    stream: &mut dyn UniStream,
+    cx: &mut Context<'_>,
+) -> Result<Option<Bytes>, ControlError> {
+    match stream.poll_recv(cx)? {
+        Poll::Ready(Some(chunk)) => Ok(Some(chunk)),
+        Poll::Ready(None) => Err(ControlError::ClosedCriticalStream),
+        Poll::Pending => Ok(None),
     }
 }
 
@@ -267,13 +278,13 @@ impl ControlStreams {
     /// request-stream handler.
     #[inline]
     #[cfg(test)]
-    pub(super) fn take_unblocked(&mut self) -> Vec<crate::h3::qpack::UnblockedSection> {
-        let mut map = self.shared.unblocked.lock();
-        let mut out = Vec::new();
-        for (_, mut deque) in map.drain() {
-            out.extend(deque.drain(..));
-        }
-        out
+    pub(super) fn take_unblocked(&self) -> Vec<crate::h3::qpack::UnblockedSection> {
+        self.shared
+            .unblocked
+            .lock()
+            .drain()
+            .flat_map(|(_, sections)| sections)
+            .collect()
     }
 
     /// Whether the peer's SETTINGS frame was received.
@@ -457,152 +468,149 @@ impl ControlStreams {
             if let Some(event) = self.events.pop_front() {
                 return Poll::Ready(Ok(Some(event)));
             }
-            let mut progressed = false;
-
-            // Accept one new peer uni stream; only when the previous one
-            // has been classified (the transport delivers in order).
-            if self.pending_uni.is_none() {
-                match conn.poll_accept_uni(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(stream)) => {
-                        self.pending_uni = Some(PendingUni {
-                            stream,
-                            buf: BytesMut::new(),
-                        });
-                        progressed = true;
-                    }
-                    Poll::Ready(None) | Poll::Pending => {}
-                }
-            }
-
-            // Advance classification of the pending stream's type varint.
-            if self.classify_uni(cx)? == Poll::Ready(()) {
-                progressed = true;
-            }
-
-            // Read the peer's control stream and validate its frames.
-            if let Some(control) = self.in_control.as_mut() {
-                match control.stream.poll_recv(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(chunk)) => {
-                        control.decoder.extend(chunk);
-                        progressed = true;
-                    }
-                    Poll::Ready(None) => {
-                        // Closing the control stream (a critical stream) is
-                        // always a connection error, regardless of whether
-                        // SETTINGS was seen first (RFC 9114 Section 6.2).
-                        return Poll::Ready(Err(ControlError::ClosedCriticalStream));
-                    }
-                    Poll::Pending => {}
-                }
-            }
-            loop {
-                // The peer may open and send on its QPACK streams before
-                // its control stream exists; only drain frames when it
-                // does.
-                let frame = {
-                    let control = match self.in_control.as_mut() {
-                        Some(control) => control,
-                        None => break,
-                    };
-                    // RFC 9114 Sections 7.2.1, 7.2.2 and 7.2.5: these are not
-                    // permitted here, so their payload is not awaited.
-                    if let Some(
-                        FrameType::Data
-                        | FrameType::Whole(WholeFrame::Headers | WholeFrame::PushPromise),
-                    ) = control.decoder.peek_frame_type()
-                    {
-                        return Poll::Ready(Err(if self.settings_received {
-                            ControlError::FrameUnexpected
-                        } else {
-                            ControlError::MissingSettings
-                        }));
-                    }
-                    let next = control.decoder.next_frame();
-                    if !self.shared.count_ignored(&mut control.decoder) {
-                        return Poll::Ready(Err(ControlError::ExcessiveLoad));
-                    }
-                    match next {
-                        Ok(Some(frame)) => Some(frame),
-                        Ok(None) => None,
-                        Err(err) => return Poll::Ready(Err(map_frame_error(err))),
-                    }
-                };
-                match frame {
-                    Some(frame) => {
-                        progressed = true;
-                        self.handle_control_frame(frame)?;
-                    }
-                    None => break,
-                }
-            }
-
-            // Feed the peer's QPACK encoder stream to the decoder.
-            if let Some(stream) = self.in_encoder.as_mut() {
-                match stream.poll_recv(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(chunk)) => {
-                        let (mut unblocked, acks) = {
-                            let mut decoder = self.shared.decoder.lock();
-                            let unblocked = match decoder.feed_encoder_stream(&chunk) {
-                                Ok(unblocked) => unblocked,
-                                Err(err) => return Poll::Ready(Err(ControlError::Qpack(err))),
-                            };
-                            let acks = decoder.take_decoder_stream();
-                            (unblocked, acks)
-                        };
-                        // Wake only the streams whose sections were unblocked.
-                        let ids: Vec<u64> = unblocked.iter().map(|s| s.stream_id).collect();
-                        let waiters = self.shared.take_waiters_for(&ids);
-                        if !unblocked.is_empty() {
-                            let mut map = self.shared.unblocked.lock();
-                            for sec in unblocked.drain(..) {
-                                map.entry(sec.stream_id).or_default().push_back(sec);
-                            }
-                        }
-                        for waker in waiters {
-                            waker.wake();
-                        }
-                        if !acks.is_empty() {
-                            self.decoder_pending.push_back(acks);
-                        }
-                        progressed = true;
-                    }
-                    Poll::Ready(None) => {
-                        return Poll::Ready(Err(ControlError::ClosedCriticalStream));
-                    }
-                    Poll::Pending => {}
-                }
-            }
-
-            // Feed the peer's QPACK decoder stream to the decoder. Its
-            // instructions (Section Acknowledgments, Stream Cancellations,
-            // Insert Count Increments) acknowledge our encoder's output; the
-            // decoder validates them and the encoder tracks what they free
-            // (RFC 9204 Sections 2.1.1 and 4.4).
-            if let Some(stream) = self.in_decoder.as_mut() {
-                match stream.poll_recv(cx).map_err(ControlError::from)? {
-                    Poll::Ready(Some(chunk)) => {
-                        if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&chunk) {
-                            return Poll::Ready(Err(ControlError::Qpack(err)));
-                        }
-                        {
-                            let mut decoder = self.shared.decoder.lock();
-                            if let Err(err) = decoder.feed_decoder_stream(&chunk) {
-                                return Poll::Ready(Err(ControlError::Qpack(err)));
-                            }
-                        }
-                        progressed = true;
-                    }
-                    Poll::Ready(None) => {
-                        return Poll::Ready(Err(ControlError::ClosedCriticalStream));
-                    }
-                    Poll::Pending => {}
-                }
-            }
-
+            let mut progressed = self.accept_uni(conn, cx)?;
+            progressed |= self.classify_uni(cx)?.is_ready();
+            progressed |= self.read_control_stream(cx)?;
+            progressed |= self.read_encoder_stream(cx)?;
+            progressed |= self.read_decoder_stream(cx)?;
             if !progressed {
                 return Poll::Pending;
             }
         }
+    }
+
+    /// Accepts one new stream of the peer, once the type of the previous one is
+    /// known (the transport delivers in order). Returns whether there was one.
+    fn accept_uni(
+        &mut self,
+        conn: &mut dyn Connection,
+        cx: &mut Context<'_>,
+    ) -> Result<bool, ControlError> {
+        if self.pending_uni.is_some() {
+            return Ok(false);
+        }
+        let Poll::Ready(Some(stream)) = conn.poll_accept_uni(cx)? else {
+            return Ok(false);
+        };
+        self.pending_uni = Some(PendingUni {
+            stream,
+            buf: BytesMut::new(),
+        });
+        Ok(true)
+    }
+
+    /// Reads the peer's control stream and handles its frames. Returns whether
+    /// there was anything to read.
+    fn read_control_stream(&mut self, cx: &mut Context<'_>) -> Result<bool, ControlError> {
+        let Some(control) = self.in_control.as_mut() else {
+            return Ok(false);
+        };
+        let chunk = read_critical_stream(control.stream.as_mut(), cx)?;
+        let mut progressed = chunk.is_some();
+        if let Some(chunk) = chunk {
+            control.decoder.extend(chunk);
+        }
+        while let Some(frame) = self.next_control_frame()? {
+            progressed = true;
+            self.handle_control_frame(frame)?;
+        }
+        Ok(progressed)
+    }
+
+    /// The next complete frame of the peer's control stream.
+    fn next_control_frame(&mut self) -> Result<Option<Frame>, ControlError> {
+        let Some(control) = self.in_control.as_mut() else {
+            return Ok(None);
+        };
+        // RFC 9114 Sections 7.2.1, 7.2.2 and 7.2.5: these are not permitted
+        // here, so their payload is not awaited.
+        if let Some(
+            FrameType::Data | FrameType::Whole(WholeFrame::Headers | WholeFrame::PushPromise),
+        ) = control.decoder.peek_frame_type()
+        {
+            return Err(if self.settings_received {
+                ControlError::FrameUnexpected
+            } else {
+                ControlError::MissingSettings
+            });
+        }
+        let next = control.decoder.next_frame();
+        if !self.shared.count_ignored(&mut control.decoder) {
+            return Err(ControlError::ExcessiveLoad);
+        }
+        next.map_err(map_frame_error)
+    }
+
+    /// Reads the peer's QPACK encoder stream. Returns whether there was
+    /// anything to read.
+    fn read_encoder_stream(&mut self, cx: &mut Context<'_>) -> Result<bool, ControlError> {
+        let Some(stream) = self.in_encoder.as_mut() else {
+            return Ok(false);
+        };
+        let Some(chunk) = read_critical_stream(stream.as_mut(), cx)? else {
+            return Ok(false);
+        };
+        self.feed_encoder_stream(&chunk)?;
+        Ok(true)
+    }
+
+    /// Reads the peer's QPACK decoder stream. Returns whether there was
+    /// anything to read.
+    fn read_decoder_stream(&mut self, cx: &mut Context<'_>) -> Result<bool, ControlError> {
+        let Some(stream) = self.in_decoder.as_mut() else {
+            return Ok(false);
+        };
+        let Some(chunk) = read_critical_stream(stream.as_mut(), cx)? else {
+            return Ok(false);
+        };
+        self.feed_decoder_stream(&chunk)?;
+        Ok(true)
+    }
+
+    /// Gives the decoder what the peer's encoder sent, and the field sections
+    /// that this unblocks to their request streams.
+    fn feed_encoder_stream(&mut self, chunk: &[u8]) -> Result<(), ControlError> {
+        let mut decoder = self.shared.decoder.lock();
+        let unblocked = decoder
+            .feed_encoder_stream(chunk)
+            .map_err(ControlError::Qpack)?;
+        let acknowledgments = decoder.take_decoder_stream();
+        drop(decoder);
+
+        let stream_ids: Vec<u64> = unblocked.iter().map(|section| section.stream_id).collect();
+        let waiters = self.shared.take_waiters_for(&stream_ids);
+        if !unblocked.is_empty() {
+            let mut sections = self.shared.unblocked.lock();
+            for section in unblocked {
+                sections
+                    .entry(section.stream_id)
+                    .or_default()
+                    .push_back(section);
+            }
+        }
+        for waker in waiters {
+            waker.wake();
+        }
+        if !acknowledgments.is_empty() {
+            self.decoder_pending.push_back(acknowledgments);
+        }
+        Ok(())
+    }
+
+    /// Gives both codecs what the peer's decoder sent: the encoder tracks what
+    /// the acknowledgments free (RFC 9204 Sections 2.1.1 and 4.4), and the
+    /// decoder validates them.
+    fn feed_decoder_stream(&self, chunk: &[u8]) -> Result<(), ControlError> {
+        self.shared
+            .encoder
+            .lock()
+            .feed_decoder_stream(chunk)
+            .map_err(ControlError::Qpack)?;
+        self.shared
+            .decoder
+            .lock()
+            .feed_decoder_stream(chunk)
+            .map_err(ControlError::Qpack)
     }
 
     /// Reads the type varint of the stream under classification and wires
@@ -648,29 +656,7 @@ impl ControlStreams {
                     return Poll::Ready(Err(ControlError::StreamCreation));
                 }
                 if !leftover.is_empty() {
-                    let (mut unblocked, acks) = {
-                        let mut decoder = self.shared.decoder.lock();
-                        let unblocked = match decoder.feed_encoder_stream(&leftover) {
-                            Ok(unblocked) => unblocked,
-                            Err(err) => return Poll::Ready(Err(ControlError::Qpack(err))),
-                        };
-                        let acks = decoder.take_decoder_stream();
-                        (unblocked, acks)
-                    };
-                    let ids: Vec<u64> = unblocked.iter().map(|s| s.stream_id).collect();
-                    let waiters = self.shared.take_waiters_for(&ids);
-                    if !unblocked.is_empty() {
-                        let mut map = self.shared.unblocked.lock();
-                        for sec in unblocked.drain(..) {
-                            map.entry(sec.stream_id).or_default().push_back(sec);
-                        }
-                    }
-                    for waker in waiters {
-                        waker.wake();
-                    }
-                    if !acks.is_empty() {
-                        self.decoder_pending.push_back(acks);
-                    }
+                    self.feed_encoder_stream(&leftover)?;
                 }
                 self.in_encoder = Some(stream);
             }
@@ -679,13 +665,7 @@ impl ControlStreams {
                     return Poll::Ready(Err(ControlError::StreamCreation));
                 }
                 if !leftover.is_empty() {
-                    if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&leftover) {
-                        return Poll::Ready(Err(ControlError::Qpack(err)));
-                    }
-                    let mut decoder = self.shared.decoder.lock();
-                    if let Err(err) = decoder.feed_decoder_stream(&leftover) {
-                        return Poll::Ready(Err(ControlError::Qpack(err)));
-                    }
+                    self.feed_decoder_stream(&leftover)?;
                 }
                 self.in_decoder = Some(stream);
             }
@@ -695,8 +675,7 @@ impl ControlStreams {
                 // behind it (RFC 9114 Section 6.2). This is never a
                 // connection error, so neither is a failure to stop it.
                 let mut stream = stream;
-                let _: Poll<Result<(), TransportError>> =
-                    stream.poll_stop_sending(cx, H3Error::StreamCreation.code());
+                let _stopped = stream.poll_stop_sending(cx, H3Error::StreamCreation.code());
             }
         }
         Poll::Ready(Ok(()))
