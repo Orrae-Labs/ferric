@@ -612,6 +612,8 @@ Ferric does not forward the headers that are only for one connection, such as `K
 
 Ferric forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferric would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
 
+A backend can only switch to a protocol that Ferric offered it in `Upgrade`. If it answers `101` to a request without an upgrade, or with an `Upgrade` that is missing or names another protocol, the client gets `502` and no tunnel is opened (RFC 9110 section 7.8).
+
 Upgrades, such as WebSocket, work between all versions that the client and the backend can use:
 
 | Client   | How the client asks                                                                                            | HTTP/1.1 backend                                                                | HTTP/2 backend              |

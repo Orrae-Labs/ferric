@@ -250,7 +250,9 @@ pub(super) fn construct_proxy_request(
         Some(_) | None if parts.extensions.get::<zincio_http::Protocol>().is_some() => {
             Handshake::to_http1_upgrade(&mut parts.headers)?
         }
-        Some(_) | None => Handshake::PassedOn,
+        Some(_) | None => Handshake::PassedOn {
+            offered: parts.headers.get(http::header::UPGRADE).cloned(),
+        },
     };
     if extended_connect {
         parts.headers.remove(http::header::UPGRADE);

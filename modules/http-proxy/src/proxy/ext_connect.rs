@@ -7,6 +7,7 @@
 
 use base64::Engine as _;
 use ferric_http::connection::has_connection_option;
+use ferric_http::field_list::elements_of_lines;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, StatusCode, Version};
 
@@ -52,6 +53,22 @@ pub(super) fn tunnel_protocol(
     HeaderValue::from_bytes(protocol).ok()
 }
 
+/// Whether the backend switched only to protocols that it was offered, which are
+/// `None` for a request without an upgrade (RFC 9110 section 7.8).
+fn is_offered_switch(offered: Option<&HeaderValue>, response: &HeaderMap) -> bool {
+    let Some(offered) = offered else {
+        return false;
+    };
+    let switched_to = elements_of_lines(response.get_all(http::header::UPGRADE));
+    !switched_to.is_empty()
+        && switched_to.iter().all(|protocol| {
+            offered
+                .as_bytes()
+                .split(|&byte| byte == b',')
+                .any(|offered| offered.trim_ascii().eq_ignore_ascii_case(protocol))
+        })
+}
+
 const fn is_websocket(protocol: &[u8]) -> bool {
     protocol.eq_ignore_ascii_case(b"websocket")
 }
@@ -85,7 +102,10 @@ fn websocket_key(headers: &HeaderMap) -> Result<&HeaderValue, ProxyError> {
 pub(super) enum Handshake {
     /// The request is no upgrade, or the backend answers an HTTP/1.1 client in
     /// its own way.
-    PassedOn,
+    PassedOn {
+        /// The protocols that the backend was offered.
+        offered: Option<HeaderValue>,
+    },
     /// The backend gets an extended CONNECT, and so did the server.
     ExtendedConnect,
     /// The backend gets an extended CONNECT for an HTTP/1.1 client.
@@ -148,12 +168,22 @@ impl Handshake {
     /// # Errors
     ///
     /// Returns [`ProxyError::UpgradeNotAccepted`] if the client could take the
-    /// response for an accepted upgrade, but the backend did not accept it.
+    /// response for an accepted upgrade, but the backend did not accept it, and
+    /// if the backend switched to a protocol that it was not offered.
     pub(super) fn finish(self, response: &mut http::response::Parts) -> Result<bool, ProxyError> {
         let status = response.status;
         let refused = Err(ProxyError::UpgradeNotAccepted(status));
         match self {
-            Self::PassedOn => return Ok(status == StatusCode::SWITCHING_PROTOCOLS),
+            Self::PassedOn { offered } => {
+                if status != StatusCode::SWITCHING_PROTOCOLS {
+                    return Ok(false);
+                }
+                return if is_offered_switch(offered.as_ref(), &response.headers) {
+                    Ok(true)
+                } else {
+                    refused
+                };
+            }
             Self::ExtendedConnect | Self::AnswerClient { .. } if status != StatusCode::OK => {
                 // Only a tunnel is a success (RFC 9110 section 9.3.6).
                 return if status.is_success() {
@@ -381,5 +411,45 @@ mod tests {
                 .finish(&mut response(404, &[]))
                 .unwrap()
         );
+    }
+
+    // Requirement: a backend can only switch to a protocol that it was offered (RFC 9110 section
+    // 7.8). Anything else would be a tunnel around the rules for requests.
+    #[test]
+    fn a_backend_can_switch_only_to_an_offered_protocol() {
+        for (offered, answer, is_accepted) in [
+            (Some("websocket"), &["websocket"][..], true),
+            (Some("websocket"), &["WebSocket"], true),
+            (Some("a, IRC/6.9"), &["irc/6.9"], true),
+            (Some("a, b"), &["b", "a"], true),
+            (None, &["websocket"], false),
+            (None, &[], false),
+            (Some("websocket"), &[], false),
+            (Some("websocket"), &[""], false),
+            (Some("websocket"), &["h2c"], false),
+            (Some("websocket"), &["websocket, h2c"], false),
+            (Some("websocket"), &["websocket", "h2c"], false),
+            (Some("a, b"), &["a b"], false),
+        ] {
+            let fields: Vec<_> = answer.iter().map(|&line| ("upgrade", line)).collect();
+            let handshake = Handshake::PassedOn {
+                offered: offered.map(HeaderValue::from_static),
+            };
+            let finished = handshake.finish(&mut response(101, &fields));
+            let case = format!("{offered:?} {answer:?}");
+            if is_accepted {
+                assert!(finished.unwrap(), "{case}");
+            } else {
+                assert_eq!(finished.unwrap_err().http_status(), 502, "{case}");
+            }
+        }
+        for offered in [None, Some(HeaderValue::from_static("websocket"))] {
+            let handshake = Handshake::PassedOn { offered };
+            assert!(
+                !handshake
+                    .finish(&mut response(200, &[("upgrade", "h2c")]))
+                    .unwrap()
+            );
+        }
     }
 }
