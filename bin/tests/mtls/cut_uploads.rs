@@ -13,6 +13,7 @@ use super::support::{
 use super::{GLOBAL, Lab};
 
 const BODY: &[u8] = b"0123456789";
+const CHUNKED: &[u8] = b"\r\ntransfer-encoding: chunked\r\n";
 const PART: &[u8] = b"01234";
 const LIMIT: Duration = Duration::from_secs(20);
 /// How long nothing may happen after a cut.
@@ -48,8 +49,8 @@ impl Protocol {
                 received.ends_with(b"\r\n0\r\n\r\n")
                     || (received.ends_with(BODY)
                         && !received
-                            .windows(BODY.len() + 4)
-                            .any(|line| line == b"\r\n\r\na\r\n01234567"))
+                            .windows(CHUNKED.len())
+                            .any(|bytes| bytes.eq_ignore_ascii_case(CHUNKED)))
             }
         }
     }
