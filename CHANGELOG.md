@@ -170,6 +170,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Event streams work with a compression dictionary**: with `dcz` and `dcb`, the events of a `text/event-stream` or the parts of a slow response stayed in the encoder until enough came together or the response ended. Ferric now sends what it has whenever the backend pauses, as with the other codings.
 - **Compressed responses keep the trailers of the backend**: they were dropped. A `Content-Digest` or `Repr-Digest` among them is still removed, since it is of the bytes before the compression.
 - **A reload doesn't take the compression dictionaries from requests that are running**: they looked up the files that the new configuration had read, and could get other content or none.
+- **A FIFO in place of a compression dictionary never blocks**: when the file became one just while Ferric opened it, the start, a reload or `ferric doctor` waited for a program to write to it.
 
 #### HTTP response control
 

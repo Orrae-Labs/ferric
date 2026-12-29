@@ -438,7 +438,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-compression
 
-- `modules/http-compression/src/dictionary.rs:402` (medium confidence): If the path is replaced by a FIFO between the metadata check and the open, File::open blocks until a writer appears, so the configuration load or `ferron doctor` hangs. The later fstat check is never reached.
 
 ### ferron-http-server
 

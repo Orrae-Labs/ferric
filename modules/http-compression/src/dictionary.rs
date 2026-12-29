@@ -427,11 +427,22 @@ pub(crate) struct OpenedDictionary {
 
 /// Opens a file for reading; what [`open_dictionary`] uses outside tests.
 ///
+/// On Unix, the open of a FIFO without a writer returns at once.
+///
 /// # Errors
 ///
-/// The error from [`std::fs::File::open`].
+/// The error from [`std::fs::OpenOptions::open`].
 pub(crate) fn open_file(file: &str) -> io::Result<std::fs::File> {
-    std::fs::File::open(file)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // No effect on the regular files that are read.
+        options.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+    }
+    options.open(file)
 }
 
 /// Opens `file` as a dictionary with `open`, with every check loading
@@ -455,8 +466,8 @@ pub(crate) fn open_dictionary(
     let not_a_file = || LoadError::NotAFile {
         file: file.to_owned(),
     };
-    // Check the type before opening: opening a FIFO for reading blocks
-    // until a writer appears, and a device can be read without end.
+    // Check the type before opening: the open of a device can have effects, and
+    // the open of a FIFO is visible to its writer.
     if !std::fs::metadata(file).map_err(read_error)?.is_file() {
         return Err(not_a_file());
     }
@@ -735,6 +746,26 @@ mod tests {
         crate::test_support::make_fifo(&fifo);
         let file = fifo.to_str().unwrap().to_owned();
         let result = crate::test_support::without_blocking(move || read_dictionary(&file));
+        std::assert_matches!(result, Err(LoadError::NotAFile { .. }));
+    }
+
+    // Requirement: loading doesn't wait for a writer when the file becomes a FIFO
+    // between the check and the open.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_by_a_fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swapped.dict");
+        std::fs::write(&path, "template").unwrap();
+        let file = path.to_str().unwrap().to_owned();
+        let result = crate::test_support::without_blocking(move || {
+            open_dictionary(&file, |file| {
+                std::fs::remove_file(file)?;
+                crate::test_support::make_fifo(std::path::Path::new(file));
+                open_file(file)
+            })
+            .map(|opened| opened.len)
+        });
         std::assert_matches!(result, Err(LoadError::NotAFile { .. }));
     }
 
