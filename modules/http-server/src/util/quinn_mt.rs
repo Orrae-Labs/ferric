@@ -107,6 +107,58 @@ impl QuinnMTEndpoint {
             guard.get(selected).cloned().flatten()
         }
     }
+
+    /// The queue of the endpoint that owns `datagram`, or `None` for this one.
+    fn owner(&self, datagram: &[u8], source: SocketAddr) -> Option<Arc<QuinnMTDatagramQueue>> {
+        // A datagram without an ID is the start of a connection or invalid. The
+        // address selects an endpoint, which can also reject it.
+        extract_short_conn_id(datagram).map_or_else(|| self.select(source), |cid| self.select(cid))
+    }
+
+    /// Sends the datagrams of other endpoints to their queues, and returns those
+    /// of this one, which are then at the start of `datagrams`.
+    ///
+    /// One buffer can hold several datagrams from the same address (generic
+    /// receive offload). All are `stride` bytes long, only the last can be
+    /// shorter, so this also holds for a part of them in the same order.
+    fn forward_others<'a>(&self, datagrams: &'a mut [u8], meta: quinn::udp::RecvMeta) -> &'a [u8] {
+        let mut own_len = 0;
+        let mut start = 0;
+        while let Some(rest) = datagrams.get(start..)
+            && !rest.is_empty()
+        {
+            let stride = if meta.stride == 0 {
+                rest.len()
+            } else {
+                meta.stride
+            };
+            let mut owners = rest
+                .chunks(stride)
+                .map(|datagram| (datagram.len(), self.owner(datagram, meta.addr)));
+            let Some((mut len, owner)) = owners.next() else {
+                break;
+            };
+            // What one endpoint gets in a row stays together.
+            let owner_ptr = owner.as_ref().map(Arc::as_ptr);
+            len += owners
+                .take_while(|(_, next)| next.as_ref().map(Arc::as_ptr) == owner_ptr)
+                .map(|(len, _)| len)
+                .sum::<usize>();
+            if let Some(owner) = owner {
+                let mut meta = meta;
+                meta.len = len;
+                owner.send(QuinnMTDatagram {
+                    data: rest.get(..len).unwrap_or_default().to_smallvec(),
+                    meta,
+                });
+            } else {
+                datagrams.copy_within(start..start + len, own_len);
+                own_len += len;
+            }
+            start += len;
+        }
+        datagrams.get(..own_len).unwrap_or_default()
+    }
 }
 
 /// Hashes `key` and maps it to an endpoint index in `0..endpoint_count`.
@@ -256,8 +308,6 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
                 return Poll::Ready(Ok(deliver(&dgram, bufs, meta)));
             }
 
-            // A batch may carry several datagrams (GRO) for different endpoints; route
-            // each one to the endpoint that owns it.
             let n = match self.inner.poll_recv(cx, bufs, meta) {
                 Poll::Ready(Ok(n)) => n,
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -273,54 +323,34 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
                 }
             };
 
-            // Walk every segment in the batch. Segments for other endpoints are
-            // forwarded; segments for this endpoint are compacted to the front of
-            // the buffer so we can return them all in one `poll_recv` call.
+            // Datagrams for other endpoints are forwarded. Buffers with some for
+            // this endpoint are moved to the front, so that one call returns all.
             let mut keep = 0;
             for src in 0..n {
                 // The inner socket fills `n` entries of both slices, each with
                 // `len` bytes at most its buffer's size. Entries outside that
                 // contract are dropped rather than indexed.
-                let Some(&src_meta) = meta.get(src) else {
+                let (Some(&src_meta), Some((kept, rest))) =
+                    (meta.get(src), bufs.split_at_mut_checked(src))
+                else {
                     break;
                 };
-                let len = src_meta.len;
-                let Some(packet) = bufs.get(src).and_then(|buf| buf.get(..len)) else {
+                let Some(packets) = rest.first_mut().and_then(|buf| buf.get_mut(..src_meta.len))
+                else {
                     continue;
                 };
-                // `None` means the packet is unparseable or it's connection establishment:
-                // IP-hash it rather than drop it, so this endpoint can reject it itself.
-                let routed = extract_short_conn_id(packet).map_or_else(
-                    || self.endpoint.select(src_meta.addr),
-                    |cid| self.endpoint.select(cid),
-                );
-                match routed {
-                    // Belongs to this endpoint (or is unparseable): keep it.
-                    None => {
-                        // `keep < src` always holds here, so splitting at `src`
-                        // lets us copy from `src` into `keep` without aliasing
-                        // the same mutable borrow of `bufs`.
-                        if keep != src {
-                            if let Some((left, right)) = bufs.split_at_mut_checked(src)
-                                && let (Some(dst), Some(src_buf)) =
-                                    (left.get_mut(keep), right.first())
-                            {
-                                copy_prefix(dst, src_buf.get(..len).unwrap_or_default());
-                            }
-                            if let Some(slot) = meta.get_mut(keep) {
-                                *slot = src_meta;
-                            }
-                        }
-                        keep += 1;
-                    }
-                    // Belongs to another endpoint: forward the whole segment.
-                    Some(target) => {
-                        target.send(QuinnMTDatagram {
-                            data: packet.to_smallvec(),
-                            meta: src_meta,
-                        });
-                    }
+                let own = self.endpoint.forward_others(packets, src_meta);
+                if own.is_empty() {
+                    continue;
                 }
+                if let Some(slot) = meta.get_mut(keep) {
+                    *slot = src_meta;
+                    slot.len = own.len();
+                }
+                if let Some(dst) = kept.get_mut(keep) {
+                    copy_prefix(dst, own);
+                }
+                keep += 1;
             }
 
             if keep == 0 {
@@ -502,6 +532,56 @@ mod tests {
         assert_eq!(extract_short_conn_id(&[0x40, 1, 2, 3, 4, 5, 6, 7]), None);
         assert_eq!(extract_short_conn_id(&[0xC0, 1, 2, 3, 4, 5, 6, 7, 8]), None);
         assert_eq!(extract_short_conn_id(&[]), None);
+    }
+
+    // Requirement: each datagram gets to the endpoint that owns its connection,
+    // also when the system hands over several in one buffer.
+    #[test]
+    fn datagrams_in_one_buffer_get_to_their_endpoints() {
+        const STRIDE: usize = 20;
+        let endpoints: Vec<_> = quinn_mt_endpoints(2)
+            .map(|endpoint| {
+                let queue = Arc::new(QuinnMTDatagramQueue::new());
+                endpoint.register(queue.clone());
+                (Arc::new(endpoint), queue)
+            })
+            .collect();
+        let datagram = |owner: usize, number: u8, len: usize| {
+            let cid = QuinnMTConnectionIdGenerator {
+                endpoint: endpoints[owner].0.clone(),
+            }
+            .generate_cid();
+            let mut datagram = [&[0x40], &cid[..]].concat();
+            datagram.resize(len, number);
+            datagram
+        };
+        let datagrams = [
+            (1, 1, STRIDE),
+            (0, 2, STRIDE),
+            (1, 3, STRIDE),
+            (1, 4, STRIDE),
+            (0, 5, 12),
+        ]
+        .map(|(owner, number, len)| datagram(owner, number, len));
+        let mut buffer = datagrams.concat();
+        let meta = quinn::udp::RecvMeta {
+            len: buffer.len(),
+            stride: STRIDE,
+            ..Default::default()
+        };
+
+        let own = endpoints[0].0.forward_others(&mut buffer, meta);
+        let [first, second, third, fourth, last] = datagrams;
+        assert_eq!(own, [second, last].concat());
+        let forwarded = std::iter::from_fn(|| endpoints[1].1.try_recv());
+        let forwarded: Vec<_> = forwarded
+            .map(|datagram| {
+                assert_eq!(datagram.meta.len, datagram.data.len());
+                assert_eq!(datagram.meta.stride, STRIDE);
+                datagram.data.to_vec()
+            })
+            .collect();
+        assert_eq!(forwarded, [first, [third, fourth].concat()]);
     }
 
     // Requirement: an endpoint that gets no forwarded datagrams polls its queue
