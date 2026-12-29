@@ -49,6 +49,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use crate::{
     HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
     budget::RateBudget,
+    content::{complete_content_length, is_without_content},
     early_hints::{EarlyHints, EarlyHintsMessage, EarlyHintsReceiver},
     h3::{
         control::{ControlEvent, ControlStreams},
@@ -709,15 +710,7 @@ impl<F> Exchange<F> {
             headers.entry(http::header::DATE).or_insert(http_date);
         }
         remove_invalid_http3_headers(headers);
-
-        if !response.body().is_end_stream()
-            && let Some(content_length) = response.body().size_hint().exact()
-        {
-            response
-                .headers_mut()
-                .entry(http::header::CONTENT_LENGTH)
-                .or_insert_with(|| content_length.into());
-        }
+        complete_content_length(response);
     }
 
     /// Writes the content of the response, and its trailers.
@@ -866,7 +859,8 @@ where
         } else {
             status
         };
-        let has_content = !is_head && !response.body().is_end_stream();
+        let has_content =
+            !is_head && !is_without_content(status) && !response.body().is_end_stream();
         let (head, body) = response.into_parts();
         send_response(&self.stream, status, &head.headers)
             .await

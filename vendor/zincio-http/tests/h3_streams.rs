@@ -362,6 +362,68 @@ async fn a_large_response_arrives_whole() {
     .await;
 }
 
+// Requirement: the response to HEAD, a 204 and a 304 have no content (RFC 9110
+// Section 6.4.1). A 204 has no `Content-Length` either, and the one of a 304 is
+// that of the content that the client has (Section 8.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn responses_without_content_end_with_their_header_section() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            Box::pin(async move {
+                let mut response = respond("hello")?;
+                let headers = request.headers();
+                *response.status_mut() = headers["x-status"].to_str().unwrap().parse().unwrap();
+                if let Some(length) = headers.get("x-length") {
+                    response
+                        .headers_mut()
+                        .insert(http::header::CONTENT_LENGTH, length.clone());
+                }
+                Ok(response)
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        for (method, status, length, expected_length, expected_content) in [
+            ("GET", "200", None, Some("5"), &b"hello"[..]),
+            ("HEAD", "200", None, Some("5"), b""),
+            ("HEAD", "200", Some("7"), Some("7"), b""),
+            ("GET", "204", None, None, b""),
+            ("GET", "204", Some("5"), None, b""),
+            ("GET", "304", None, None, b""),
+            ("GET", "304", Some("7"), Some("7"), b""),
+        ] {
+            let case = format!("{method} {status} {length:?}");
+            let mut fields = GET.to_vec();
+            fields[0].1 = method;
+            fields.push(("x-status", status));
+            fields.extend(length.map(|length| ("x-length", length)));
+            let (mut send, mut reply) = pair.open(&fields).await;
+            send.finish().unwrap();
+            let Some(Frame::Headers(block)) = reply.frame().await.unwrap() else {
+                panic!("{case}: no response head");
+            };
+            let head = Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap();
+            assert_eq!(head[0].value(), status.as_bytes(), "{case}");
+            let declared = head.iter().find(|field| field.name() == b"content-length");
+            assert_eq!(
+                declared.map(Header::value),
+                expected_length.map(str::as_bytes),
+                "{case}"
+            );
+            let mut content = Vec::new();
+            while let Some(frame) = reply.frame().await.unwrap() {
+                let Frame::Data(data) = frame else {
+                    panic!("{case}: unexpected {frame:?}");
+                };
+                content.extend_from_slice(&data);
+            }
+            assert_eq!(content, expected_content, "{case}");
+        }
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a field that was received as never indexed is sent on as never
 // indexed (RFC 9204 Section 4.5.4), and no other field becomes so.
 #[tokio::test(flavor = "multi_thread")]

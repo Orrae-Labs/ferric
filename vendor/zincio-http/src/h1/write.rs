@@ -8,6 +8,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::{
     FramingError,
+    content::is_without_content,
     h1::{
         Http1Options, WRITE_BUF_BATCH_THRESHOLD, ZerocopyResponse, ZerocopySend,
         head::normalize_content_length, io::within, write_chunk_size, writebuf::WriteBuf,
@@ -258,7 +259,7 @@ pub(super) fn set_framing(
     if headers.remove(header::TRANSFER_ENCODING).is_some() {
         headers.remove(header::CONTENT_LENGTH);
     }
-    if starts_upgrade || is_without_body(status) {
+    if starts_upgrade || is_without_content(status) {
         // A 304 may tell the length of the body that the client already has.
         if status == StatusCode::NOT_MODIFIED {
             normalize_content_length(headers)?;
@@ -295,13 +296,6 @@ pub(super) fn set_framing(
         }
     };
     Ok(if is_head { Framing::HeadOnly } else { framing })
-}
-
-/// Whether a response always ends with its header section, because of its status
-/// (RFC 9112 section 6.3).
-#[inline]
-fn is_without_body(status: StatusCode) -> bool {
-    status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
 }
 
 /// Sends a body from its file.

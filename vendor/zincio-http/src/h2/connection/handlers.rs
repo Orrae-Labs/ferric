@@ -8,6 +8,7 @@ use super::{
     Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg,
     ToConnection, body_channel, e2io, octets, sanitize_response,
 };
+use crate::content::complete_content_length;
 use crate::h2::stream::{
     Exchange, StreamKind, TunnelOffer, is_connection_specific, recv::BodyReader,
 };
@@ -310,16 +311,7 @@ where
         let response_fut = Box::pin(async move {
             let mut response = request_fn(request).await.map_err(e2io)?;
             sanitize_response(&mut response, send_date_header, &date_cache);
-            if !response.body().is_end_stream()
-                && let Some(content_length) = response.body().size_hint().exact()
-                && !response
-                    .headers()
-                    .contains_key(http::header::CONTENT_LENGTH)
-            {
-                response
-                    .headers_mut()
-                    .insert(http::header::CONTENT_LENGTH, content_length.into());
-            }
+            complete_content_length(&mut response);
             Ok::<Response<ConnBody>, std::io::Error>(response.map(ConnBody::new))
         });
 

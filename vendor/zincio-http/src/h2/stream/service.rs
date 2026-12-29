@@ -5,6 +5,7 @@ use super::{
     HeaderMap, Ordering, Pin, Poll, Response, SendSlot, StatusCode, StreamMsg, ToConnection,
     VecDeque, pin_project,
 };
+use crate::content::is_without_content;
 
 /// What the stream task has to know about the request.
 pub(in crate::h2) struct Exchange {
@@ -410,12 +411,17 @@ where
         response: Response<ResB>,
     ) -> ServicePoll<ResB> {
         let is_connect = exchange.is_connect;
-        let end_stream = exchange.is_head || (response.body().is_end_stream() && !is_connect);
         let (mut parts, body) = response.into_parts();
         if is_connect && parts.status == StatusCode::SWITCHING_PROTOCOLS {
             // HTTP/2 upgrades use 200 OK, not 101 Switching Protocols
             parts.status = StatusCode::OK;
         }
+        let offer = exchange
+            .tunnel_offer
+            .take()
+            .filter(|offer| offer.accepted.load(Ordering::Relaxed));
+        let head_only = offer.is_none() && (exchange.is_head || is_without_content(parts.status));
+        let end_stream = head_only || (body.is_end_stream() && !is_connect);
         // Other headers wait for the first frame of the body.
         let headers = if end_stream || is_connect {
             queue.push_back(StreamMsg::Headers { parts, end_stream });
@@ -424,14 +430,12 @@ where
             Some(parts)
         };
 
-        if let Some(offer) = exchange.tunnel_offer.take()
-            && offer.accepted.load(Ordering::Relaxed)
-        {
+        if let Some(offer) = offer {
             let (io, tunnel) = Tunnel::new(offer.body, connection.clone());
             let _application_gone = offer.sender.send(crate::Upgraded::new(io, None));
             return ServicePoll::Upgrade(Box::new(tunnel));
         }
-        if exchange.is_head {
+        if head_only {
             return ServicePoll::Done;
         }
         ServicePoll::Body { headers, body }
