@@ -488,7 +488,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `modules/http-server/src/handler/request_utils.rs:45` (high confidence): When HTTP/2 or HTTP/3 cookie fields are joined, any field with non-ASCII bytes is skipped, and the `insert` then replaces all Cookie headers. If at least one other field is ASCII, the skipped cookie disappears from the request without any error.
 - `modules/http-server/src/server/quic.rs:177` (high confidence): Bug: the `None` sentinel is queued right after the endpoint tasks are handed to the primary threads (an unbounded channel send that does not wait). Errors from build_endpoint are sent later by those tasks, so they normally arrive after the sentinel. new() then returns Ok, the receiver is dropped, and the failed send is discarded by unwrap_or_default. An HTTP/3 endpoint can fail to start with no error or log, contrary to the `# Errors` contract.
-- `modules/http-server/src/server/quic.rs`, `tcp.rs`: the listener handles have no `Drop`, so dropping a handle does not stop its tasks and module `Drop` must remember to call `cancel()`.
 - `modules/http-server/src/server/common.rs:231` (high confidence): With ip = None (every Unix socket connection) both control-plane helpers (also line 260) return None, so global `control_plane` metadata and span links are never attached to Unix connections. resolve_observability_sink handles the no-IP case with lookup_hostname/root_data.
 - `modules/http-server/src/server/common.rs:174` (medium confidence): An observability provider error is dropped with no log, so the sink silently disappears. The warm-up in mod.rs:783 also discards it (`let _warm_up_result`). global_observability_entry (mod.rs:679) says a missing global provider is reported by host-level extraction, but that extraction reads only the host block, so a missing global provider is silently skipped.
 - `modules/http-server/src/server/tcp.rs:722` (medium confidence): unwrap_or_default on Result<()> hides failures. A failed set_only_v6(false) silently drops IPv4 service, and configured send_buf/recv_buf (lines 205-214, 711-720) are ignored without notice. The same pattern is in quic.rs:377-382, and in quic.rs:137 and 170 for channel sends.
@@ -592,7 +591,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 These came up during the fixes and their reviews. Most were confirmed with a test or a running server; a few come from reading only.
 
 - `limit` of a proxy upstream applies per worker thread, not per server. docs/ says so; whether it should be a global limit is open.
-- Turning HTTP/3 on, or changing the `tcp` listen options of a running port, takes effect only after a restart.
 - tls-http starts one more receive loop with each reload.
 - An upstream URL with an uppercase scheme (`HTTPS://`) answers 502.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.

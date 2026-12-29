@@ -76,7 +76,12 @@ fn get_http3(lab: &Lab, port: u16) -> String {
     block_on(async {
         let mut client = http3_client(lab.ca.roots(), port).await;
         let stream = send_http3(&mut client, port, "/").await;
-        receive_http3(stream).await
+        let page = receive_http3(stream).await;
+        // The connection closes when the client is dropped. Without time to send
+        // this, Ferric would wait for the client to acknowledge the response.
+        drop(client);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        page
     })
 }
 
@@ -183,6 +188,79 @@ fn a_reload_turns_http3_off_after_the_requests_in_progress() {
     assert_eq!(get_http3(&lab, port), "<fifth>");
     let log = ferric.log();
     assert_eq!(log.matches("HTTP/3 server listening").count(), 2, "{log}");
+}
+
+// Requirement: a reload applies a change of the `tcp` block to a port that runs,
+// for HTTPS and HTTP/3 alike. It does not touch listeners that stay the same, and
+// a request in progress on a removed one gets its response.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reload_changes_the_listeners_of_a_port() {
+    let lab = Lab::new();
+    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    let backend_port = backend.local_addr().unwrap().port();
+    let port = free_port();
+    let config = |tcp: &str, page| {
+        config(&lab, port, HTTP3, page, backend_port).replacen("listen \"0.0.0.0\"", tcp, 1)
+    };
+    let listens_on = |address| TcpStream::connect((address, port)).is_ok();
+    let is_udp_free = |address| UdpSocket::bind((address, port)).is_ok();
+    let first = "listen \"127.0.0.1\"";
+    let ferric = Ferric::start(lab.path(), "edge", port, &config(first, "first"));
+    let logged = |line: &str| ferric.log().matches(line).count();
+    wait_for_page(&lab, port, "first", true);
+    assert!(!listens_on("127.0.0.2"));
+
+    // Another address, and nothing is new for the first one.
+    ferric.reload_with(&config("listen \"127.0.0.1\" \"127.0.0.2\"", "second"));
+    wait_for_page(&lab, port, "second", true);
+    assert!(listens_on("127.0.0.2") && !is_udp_free("127.0.0.2"));
+    assert_eq!(get_http3(&lab, port), "<second>");
+    assert_eq!(logged("HTTPS server listening"), 2);
+    assert_eq!(logged("HTTP/3 server listening"), 2);
+
+    // The addresses that end are in the way of the new one.
+    block_on(async {
+        let mut client = http3_client(lab.ca.roots(), port).await;
+        let stream = send_http3(&mut client, port, "/held").await;
+        let held = tokio::task::spawn_blocking(move || HeldRequest::accept(&backend));
+        let held = held.await.unwrap();
+        ferric.reload_with(&config("listen \"0.0.0.0\"", "third"));
+        wait_for_page(&lab, port, "third", false);
+        held.answer();
+        assert_eq!(receive_http3(stream).await, "held");
+        // The client has to stay until Ferric has closed its connection.
+        while logged("HTTP/3 server listening") < 3 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    wait_for_page(&lab, port, "third", true);
+    assert!(listens_on("127.0.0.3"));
+    assert_eq!(get_http3(&lab, port), "<third>");
+
+    // The other options do not concern HTTP/3.
+    ferric.reload_with(&config("listen \"0.0.0.0\"\nbacklog 128", "fourth"));
+    wait_for_page(&lab, port, "fourth", true);
+    assert_eq!(get_http3(&lab, port), "<fourth>");
+    // The old listener can still accept what was waiting when the reload came.
+    wait_until("the new listener runs", || {
+        logged("HTTPS server listening") == 4
+    });
+    assert_eq!(logged("HTTP/3 server listening"), 3);
+
+    // The address belongs to another program, so the reload changes nothing.
+    ferric.reload_with(&config(first, "fifth"));
+    wait_for_page(&lab, port, "fifth", true);
+    wait_until("the old listeners are closed", || {
+        !listens_on("127.0.0.2") && is_udp_free("127.0.0.2")
+    });
+    let _other_program = TcpListener::bind(("127.0.0.2", port)).unwrap();
+    ferric.reload_with(&config("listen \"127.0.0.1\" \"127.0.0.2\"", "refused"));
+    wait_until("the reload is refused", || {
+        ferric.log().contains("reload was refused")
+    });
+    wait_for_page(&lab, port, "fifth", true);
+    assert!(!ferric.log().contains("does not work"), "{}", ferric.log());
 }
 
 // Requirement: a UDP port that another program has refuses a reload that turns

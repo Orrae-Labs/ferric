@@ -279,11 +279,14 @@ Ferric accepts connections without a break during a reload. The ports and socket
 - The previous configuration answers only the first request of such a connection. With HTTP/2 and HTTP/3, it also answers the requests that the client has sent together with the first one.
 - An idle HTTP/1 connection can still have one request within 5 seconds after the reload. The response has `Connection: close`. After that time, Ferric closes the connection. With HTTP/2 and HTTP/3, Ferric tells the client at once that it has to open a new connection.
 
+If you change the [`tcp`](/docs/configuration/server/core-directives#network-and-listeners) block, Ferric opens listeners for new addresses and closes those of removed ones. It replaces a listener whose other settings change, or whose address is in the way of a new one, such as `0.0.0.0` when you change it to `127.0.0.1`. For a moment, clients can't connect to these.
+
 If Ferric cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 
-This includes a new HTTP, HTTPS or HTTP/3 port, a new `unix` socket or a new address of the admin API or a Prometheus endpoint that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
+This includes a new HTTP, HTTPS or HTTP/3 port or address, a new `unix` socket, or a new address of the admin API or a Prometheus endpoint that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
 
 - If the port still belongs to another listener of Ferric, such as the admin API that moves to a new address in the same reload, Ferric waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
+- If a new address for HTTP/3 overlaps with one that the reload removes, Ferric waits up to 5 seconds for the requests in progress over HTTP/3 there. If they take longer, it logs the same error and serves the new address without HTTP/3. The next reload tries again.
 - If Ferric has the UDP port for HTTP/3 but cannot set up HTTP/3 on it, it logs an error that starts with `A part of the new configuration does not work`. The port then serves HTTPS and does not advertise HTTP/3. The next reload tries again.
 - If the admin API or a Prometheus endpoint cannot use the port of another listener of Ferric after 5 seconds, Ferric logs that and runs without it.
 

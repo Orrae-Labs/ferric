@@ -649,6 +649,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Request variables in `admin_email`**: they were missing from the address on error pages. They now resolve.
 - **`request.host`**: it was the name of the host block, so `*.example.com` for a wildcard and empty for `*`. It is now the host that the request names. In an upstream URL, use it only in a block for one name: in a `*` or wildcard block, the client chooses it.
 - **Reloads that remove a port or socket**: Ferric closed its connections without a request at once. They now get 5 seconds, like the connections of the ports that stay.
+- **`tcp` settings at a reload**: Ferric ignored changes to `listen`, `backlog`, `send_buf`, `recv_buf` and `multipath` until a restart. A reload now applies them.
+- **UDP port in use**: with HTTP/3, Ferric could share its UDP port with another program that allows this, and each got a part of the packets. This is now an error, as it is for TCP.
 
 #### HTTP basic authentication
 

@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use arc_swap::ArcSwap;
+use ferric_core::listeners::HeldPort;
 use ferric_core::runtime::Runtime;
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
-use parking_lot::Mutex;
 use quinn::Incoming;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -138,64 +139,72 @@ fn transport_config() -> quinn::TransportConfig {
     transport_config
 }
 
-/// The UDP sockets of one port, which do not serve connections yet.
-pub(super) struct BoundQuicListeners(Vec<(SocketAddr, std::net::UdpSocket)>);
+/// A UDP socket that does not serve connections yet.
+pub(super) struct BoundQuicListener {
+    address: SocketAddr,
+    socket: std::net::UdpSocket,
+}
 
-impl BoundQuicListeners {
-    /// Binds a UDP socket on each address.
-    ///
+impl BoundQuicListener {
     /// # Errors
     ///
-    /// Returns the error of creating or binding a socket.
-    pub(super) fn bind(addresses: &[SocketAddr]) -> io::Result<Self> {
-        addresses
-            .iter()
-            .map(|address| Ok((*address, bind_udp_socket(*address)?)))
-            .collect::<io::Result<_>>()
-            .map(Self)
+    /// Returns the error of creating or binding the socket.
+    pub(super) fn bind(address: SocketAddr) -> io::Result<Self> {
+        let socket = bind_udp_socket(address)?;
+        Ok(Self { address, socket })
+    }
+
+    pub(super) const fn address(&self) -> SocketAddr {
+        self.address
     }
 }
 
+/// What the endpoints of a listener share with its handle.
 #[derive(Clone, Default)]
-pub(super) struct QuicListenerHandle {
+struct QuicListenerState {
     cancel_token: CancellationToken,
+    /// Whether new connections are refused.
+    is_refusing: Arc<AtomicBool>,
     /// The open connections. It is closed, so that waiting for it ends when
     /// there are none.
     connections: TaskTracker,
 }
 
+/// A running listener. Dropping it stops its endpoints once their connections
+/// have ended.
+#[derive(Default)]
+pub(super) struct QuicListenerHandle(QuicListenerState);
+
 impl QuicListenerHandle {
-    /// Starts one quinn endpoint for each socket on every primary runtime
-    /// thread, and waits until all of them are set up.
+    /// Starts one quinn endpoint for `bound` on every primary runtime thread,
+    /// and waits until all of them are set up.
     ///
     /// # Errors
     ///
     /// Returns the first error of setting up an endpoint on a primary thread.
-    /// No endpoint is left then.
+    /// No endpoint is left then, as one that is missing on a thread would lose
+    /// the connections that are routed to it.
     pub(super) fn start(
-        bound: BoundQuicListeners,
+        bound: &BoundQuicListener,
+        held_port: &Arc<HeldPort>,
         config: &ConfigArcSwap,
         runtime: &Runtime,
     ) -> io::Result<Self> {
-        // An endpoint that is missing on one thread would lose the connections
-        // that are routed to it, so an error stops the others too.
-        let stop_on_error = CancellationToken::new().drop_guard();
-        let listener = Self {
-            cancel_token: stop_on_error.token().clone(),
-            connections: TaskTracker::new(),
-        };
-        listener.connections.close();
-        for (address, udp_socket) in bound.0 {
-            start_endpoints(&udp_socket, address, config, &listener, runtime)?;
-            ferric_core::log_info!("HTTP/3 server listening on {address}");
-        }
-        stop_on_error.disarm();
+        let listener = Self::default();
+        listener.0.connections.close();
+        start_endpoints(bound, held_port, config, &listener.0, runtime)?;
+        ferric_core::log_info!("HTTP/3 server listening on {}", bound.address);
         Ok(listener)
     }
 
-    #[inline]
-    fn cancel(&self) {
-        self.cancel_token.cancel();
+    fn refuse_connections(&self, is_refusing: bool) {
+        self.0.is_refusing.store(is_refusing, Ordering::Relaxed);
+    }
+}
+
+impl Drop for QuicListenerHandle {
+    fn drop(&mut self) {
+        self.0.cancel_token.cancel();
     }
 }
 
@@ -203,18 +212,17 @@ impl QuicListenerHandle {
 enum Http3Phase {
     #[default]
     Stopped,
-    Serving(QuicListenerHandle),
+    Serving(Arc<QuicListenerHandle>),
     /// HTTP/3 is off, but connections are open. They need the UDP sockets, and a
     /// second listener on the port would get their datagrams.
-    Draining(QuicListenerHandle),
+    Draining(Arc<QuicListenerHandle>),
 }
 
-/// HTTP/3 on one port, which reloads turn on and off while the port serves TCP.
+/// HTTP/3 on one address and port, which reloads turn on and off while the port
+/// serves TCP.
 #[derive(Default)]
 pub(super) struct Http3Port {
     phase: ArcSwap<Http3Phase>,
-    /// The sockets for the next start, if the port was free.
-    pub(super) bound: Mutex<Option<BoundQuicListeners>>,
 }
 
 impl Http3Port {
@@ -227,17 +235,20 @@ impl Http3Port {
     }
 
     pub(super) fn serve(&self, listener: QuicListenerHandle) {
-        self.phase.store(Arc::new(Http3Phase::Serving(listener)));
+        self.phase
+            .store(Arc::new(Http3Phase::Serving(Arc::new(listener))));
     }
 
     /// Turns a listener that has not stopped on or off.
     pub(super) fn set_enabled(&self, enabled: bool) {
         self.phase.rcu(|phase| match &**phase {
             Http3Phase::Serving(listener) if !enabled => {
-                Arc::new(Http3Phase::Draining(listener.clone()))
+                listener.refuse_connections(true);
+                Arc::new(Http3Phase::Draining(Arc::clone(listener)))
             }
             Http3Phase::Draining(listener) if enabled => {
-                Arc::new(Http3Phase::Serving(listener.clone()))
+                listener.refuse_connections(false);
+                Arc::new(Http3Phase::Serving(Arc::clone(listener)))
             }
             Http3Phase::Stopped | Http3Phase::Serving(_) | Http3Phase::Draining(_) => {
                 Arc::clone(phase)
@@ -252,25 +263,18 @@ impl Http3Port {
         let Http3Phase::Draining(listener) = &*phase else {
             return;
         };
-        listener.connections.wait().await;
-        let previous = self
-            .phase
+        listener.0.connections.wait().await;
+        self.phase
             .compare_and_swap(&phase, Arc::new(Http3Phase::Stopped));
-        if Arc::ptr_eq(&previous, &phase) {
-            listener.cancel();
-        }
     }
 
-    /// Stops accepting connections. The open ones go on until a reload signal.
-    pub(super) fn cancel(&self) {
-        match &**self.phase.load() {
-            Http3Phase::Stopped => {}
-            Http3Phase::Serving(listener) | Http3Phase::Draining(listener) => listener.cancel(),
-        }
+    /// Stops the listener. Its open connections go on until a reload signal.
+    pub(super) fn stop(&self) {
+        self.phase.store(Arc::new(Http3Phase::Stopped));
     }
 }
 
-/// Fans `udp_socket` out to one independent quinn endpoint per primary
+/// Fans the socket of `bound` out to one independent quinn endpoint per primary
 /// (per-CPU) thread. [`QuinnMTRuntime`] routes each datagram to the endpoint
 /// that owns the connection.
 ///
@@ -278,19 +282,20 @@ impl Http3Port {
 ///
 /// Returns the first error of setting up an endpoint.
 fn start_endpoints(
-    udp_socket: &std::net::UdpSocket,
-    address: SocketAddr,
+    bound: &BoundQuicListener,
+    held_port: &Arc<HeldPort>,
     config: &ConfigArcSwap,
-    listener: &QuicListenerHandle,
+    listener: &QuicListenerState,
     runtime: &Runtime,
 ) -> io::Result<()> {
+    let address = bound.address;
     // One endpoint is pinned to each primary thread, so the number of endpoints
     // must match the thread count.
     let endpoints = quinn_mt_endpoints(runtime.primary_thread_count());
     let (outcome_tx, outcomes) = mpsc::channel::<io::Result<()>>();
 
     for (primary_thread, endpoint) in runtime.primary_threads().zip(endpoints) {
-        let udp_socket = udp_socket.try_clone().map_err(|error| {
+        let udp_socket = bound.socket.try_clone().map_err(|error| {
             io::Error::other(format!(
                 "Failed to clone UDP socket for HTTP/3 endpoint {}: {error}",
                 primary_thread.index()
@@ -299,11 +304,13 @@ fn start_endpoints(
         let quinn_runtime = Arc::new(QuinnMTRuntime::new(zincio_quinn::ZincioRuntime, endpoint));
         let config = config.clone();
         let listener = listener.clone();
+        let held_port = Arc::clone(held_port);
         let outcome_tx = outcome_tx.clone();
 
         primary_thread.spawn(move || {
             let config = config.clone();
             let listener = listener.clone();
+            let held_port = Arc::clone(&held_port);
             let outcome_tx = outcome_tx.clone();
             let udp_socket = udp_socket.try_clone();
             let quinn_runtime = quinn_runtime.clone();
@@ -319,7 +326,7 @@ fn start_endpoints(
                         let _start_has_failed = outcome_tx.send(Ok(()));
                         // `start` would wait for a thread that has ended as long as this lives.
                         drop(outcome_tx);
-                        run_endpoint(endpoint, config, listener, address).await;
+                        run_endpoint(held_port, endpoint, config, listener, address).await;
                     }
                     Err(error) => {
                         let _start_has_failed = outcome_tx.send(Err(error));
@@ -375,18 +382,24 @@ fn build_endpoint(
 }
 
 /// Accepts connections on one endpoint until the listener is cancelled,
-/// then waits for the endpoint's connections to close.
+/// then waits for the endpoint's connections to close. Parameters are dropped in
+/// reverse order, so `_held_port` outlives the socket.
 #[inline]
 async fn run_endpoint(
+    _held_port: Arc<HeldPort>,
     endpoint: quinn::Endpoint,
     config: ConfigArcSwap,
-    listener: QuicListenerHandle,
+    listener: QuicListenerState,
     address: SocketAddr,
 ) {
     while let Some(incoming) = tokio::select! {
         incoming = endpoint.accept() => incoming,
         () = listener.cancel_token.cancelled() => None,
     } {
+        if listener.is_refusing.load(Ordering::Relaxed) {
+            incoming.refuse();
+            continue;
+        }
         let open_connection = listener.connections.token();
         let server_config = config.load_full();
         let Some(quic_resolver) = server_config.quic_tls_resolver.clone() else {
@@ -517,8 +530,8 @@ fn bind_udp_socket(address: SocketAddr) -> io::Result<std::net::UdpSocket> {
         Some(socket2::Protocol::UDP),
     )?;
 
-    // A listener also works without these options, so a failure is ignored.
-    let _best_effort = listener_socket2.set_reuse_address(!cfg!(windows));
+    // A listener also works without this option, so a failure is ignored. The
+    // address is not reused: two sockets would share the datagrams.
     if address.is_ipv6() {
         let _best_effort = listener_socket2.set_only_v6(false);
     }
@@ -580,6 +593,8 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
+
     use super::*;
 
     /// Records that it was asked for a certificate, and has none.
@@ -643,7 +658,7 @@ mod tests {
     }
 
     // Requirement: `start` returns the error of an endpoint that cannot be set
-    // up, however late it comes, and leaves none of the others running. The
+    // up, however late it comes. Dropping the handle stops the endpoints. The
     // control is the same without the socket that is not a UDP one.
     #[cfg(unix)]
     #[test]
@@ -671,24 +686,27 @@ mod tests {
                 Runtime::new(&ferric_core::runtime::RuntimeSettings::default()).unwrap();
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
             let address = socket.local_addr().unwrap();
-            let mut sockets = vec![(address, socket)];
-            if is_broken {
-                let socket = OwnedFd::from(UnixDatagram::unbound().unwrap());
-                sockets.push((address, UdpSocket::from(socket)));
-            }
+            let socket = if is_broken {
+                drop(socket);
+                UdpSocket::from(OwnedFd::from(UnixDatagram::unbound().unwrap()))
+            } else {
+                socket
+            };
             // The endpoints are built after this.
             runtime.spawn_primary_task(|| {
                 std::thread::sleep(Duration::from_millis(100));
                 Box::pin(async {})
             });
 
-            let started =
-                QuicListenerHandle::start(BoundQuicListeners(sockets), &module.config, &runtime);
+            let bound = BoundQuicListener { address, socket };
+            let held_port = Arc::new(HeldPort::new(address.port()));
+            let started = QuicListenerHandle::start(&bound, &held_port, &module.config, &runtime);
+            drop(bound);
 
             assert_eq!(started.is_err(), is_broken);
             if let Ok(listener) = started {
                 assert!(UdpSocket::bind(address).is_err(), "nothing listens");
-                listener.cancel();
+                drop(listener);
             }
             let deadline = Instant::now() + Duration::from_secs(10);
             while let Err(error) = UdpSocket::bind(address) {

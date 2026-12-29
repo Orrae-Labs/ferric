@@ -660,7 +660,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
             module.bind()?;
         }
         for reload in &mut new.reloads {
-            reload.bind_http3()?;
+            reload.bind()?;
         }
         #[cfg(unix)]
         if let Some(module) = &new.unix {
@@ -671,7 +671,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         for reload in new.reloads {
             reload.apply();
         }
-        // The ports that run too, since HTTP/3 may have to start or stop.
+        // The ports that run too, since their listeners may have to change.
         for module in new.running.into_iter().chain(new.added) {
             modules.push(module);
         }

@@ -31,45 +31,43 @@ use super::native_sockets::{
 };
 use super::quic::Http3Port;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// What a listener socket is made with. A reload that changes any of it needs a
+/// new socket.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TcpListenerOptions {
-    pub address: Vec<SocketAddr>,
+    pub address: SocketAddr,
     pub send_buffer_size: Option<usize>,
     pub recv_buffer_size: Option<usize>,
     pub backlog: Option<i32>,
     pub multipath: bool,
 }
 
-/// The listener sockets of one port, which do not serve connections yet.
-pub(super) struct BoundTcpListeners(Vec<(SocketAddr, std::net::TcpListener)>);
+/// A listener socket that does not serve connections yet.
+pub(super) struct BoundTcpListener {
+    options: TcpListenerOptions,
+    listener: std::net::TcpListener,
+}
 
-impl BoundTcpListeners {
-    /// Binds a listener on each address.
-    ///
+impl BoundTcpListener {
     /// # Errors
     ///
-    /// Returns the error of creating, configuring, binding or listening on a
-    /// listener socket.
-    pub(super) fn bind(options: &TcpListenerOptions) -> io::Result<Self> {
-        options
-            .address
-            .iter()
-            .map(|address| {
-                let listener = build_tcp_listener(
-                    *address,
-                    (options.send_buffer_size, options.recv_buffer_size),
-                    options.backlog,
-                    options.multipath,
-                )?;
-                Ok((*address, listener))
-            })
-            .collect::<io::Result<_>>()
-            .map(Self)
+    /// Returns the error of creating, configuring, binding or listening on the
+    /// socket.
+    pub(super) fn bind(options: TcpListenerOptions) -> io::Result<Self> {
+        let listener = build_tcp_listener(options)?;
+        Ok(Self { options, listener })
+    }
+
+    pub(super) const fn address(&self) -> SocketAddr {
+        self.options.address
     }
 }
 
+/// A running listener. Dropping it closes the socket. The connections go on
+/// until a reload signal.
 pub(super) struct TcpListenerHandle {
-    cancel_token: Arc<CancellationToken>,
+    options: TcpListenerOptions,
+    cancel_token: CancellationToken,
 }
 
 /// Socket buffer sizes applied to every accepted socket.
@@ -80,49 +78,56 @@ struct SocketBufferSizes {
 }
 
 impl TcpListenerHandle {
-    /// Starts an accept loop for each listener on every primary runtime
-    /// thread.
+    /// Starts an accept loop for `bound` on every primary runtime thread.
+    /// Responses advertise `http3` while it serves.
     pub(super) fn start(
-        bound: BoundTcpListeners,
-        held_port: HeldPort,
-        options: &TcpListenerOptions,
+        bound: BoundTcpListener,
+        held_port: &Arc<HeldPort>,
         http3: &Arc<Http3Port>,
         config: &ConfigArcSwap,
         runtime: &mut Runtime,
     ) -> Self {
-        let held_port = Arc::new(held_port);
-        let cancel_token = Arc::new(CancellationToken::new());
+        let BoundTcpListener { options, listener } = bound;
+        let protocol = if config.load().tls_resolver.is_some() {
+            "HTTPS"
+        } else {
+            "HTTP"
+        };
+        log_info!("{protocol} server listening on {}", options.address);
+
+        let cancel_token = CancellationToken::new();
         let buffer_sizes = SocketBufferSizes {
             send: options.send_buffer_size,
             recv: options.recv_buffer_size,
         };
-        for (address, listener) in bound.0 {
-            if config.load().tls_resolver.is_some() {
-                log_info!("HTTPS server listening on {}", address);
-            } else {
-                log_info!("HTTP server listening on {}", address);
-            }
+        let task_cancel_token = cancel_token.clone();
+        let held_port = Arc::clone(held_port);
+        let http3 = Arc::clone(http3);
+        let config = Arc::clone(config);
+        runtime.spawn_primary_task(move || {
+            Box::pin(accept_loop(
+                Arc::clone(&held_port),
+                listener.try_clone(),
+                task_cancel_token.clone(),
+                Arc::clone(&config),
+                buffer_sizes,
+                Arc::clone(&http3),
+            ))
+        });
 
-            let http3 = Arc::clone(http3);
-            let config = config.clone();
-            let cancel_token = cancel_token.clone();
-            let held_port = held_port.clone();
-            runtime.spawn_primary_task(move || {
-                Box::pin(accept_loop(
-                    held_port.clone(),
-                    listener.try_clone(),
-                    cancel_token.clone(),
-                    config.clone(),
-                    buffer_sizes,
-                    Arc::clone(&http3),
-                ))
-            });
+        Self {
+            options,
+            cancel_token,
         }
-
-        Self { cancel_token }
     }
 
-    pub(super) fn cancel(&self) {
+    pub(super) const fn options(&self) -> &TcpListenerOptions {
+        &self.options
+    }
+}
+
+impl Drop for TcpListenerHandle {
+    fn drop(&mut self) {
         self.cancel_token.cancel();
     }
 }
@@ -163,7 +168,7 @@ fn report_listener_error(
 async fn accept_loop(
     _held_port: Arc<HeldPort>,
     listener: io::Result<std::net::TcpListener>,
-    cancel_token: Arc<CancellationToken>,
+    cancel_token: CancellationToken,
     config: ConfigArcSwap,
     buffer_sizes: SocketBufferSizes,
     http3: Arc<Http3Port>,
@@ -705,12 +710,14 @@ async fn reject_without_certificate(
     }
 }
 
-fn build_tcp_listener(
-    address: SocketAddr,
-    tcp_buffer_sizes: (Option<usize>, Option<usize>),
-    backlog: Option<i32>,
-    multipath: bool,
-) -> Result<std::net::TcpListener, io::Error> {
+fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpListener> {
+    let TcpListenerOptions {
+        address,
+        send_buffer_size,
+        recv_buffer_size,
+        backlog,
+        multipath,
+    } = options;
     let domain = if address.is_ipv6() {
         socket2::Domain::IPV6
     } else {
@@ -756,10 +763,10 @@ fn build_tcp_listener(
 
     // A listener also works without these options, so a failure is ignored.
     let _best_effort = listener_socket.set_reuse_address(!cfg!(windows));
-    if let Some(send_buffer_size) = tcp_buffer_sizes.0 {
+    if let Some(send_buffer_size) = send_buffer_size {
         let _best_effort = listener_socket.set_send_buffer_size(send_buffer_size);
     }
-    if let Some(recv_buffer_size) = tcp_buffer_sizes.1 {
+    if let Some(recv_buffer_size) = recv_buffer_size {
         let _best_effort = listener_socket.set_recv_buffer_size(recv_buffer_size);
     }
     if address.is_ipv6() {
