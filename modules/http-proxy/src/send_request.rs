@@ -1865,10 +1865,13 @@ mod tests {
         let address = http2_backend(Arc::default());
         run(async move {
             let mut wrapper = connect(address, true).await;
-            // The settings of the backend come before its response.
-            let (response, stream) = wrapper.send_request(get("/long-head")).await.unwrap();
-            response.into_body().collect().await.unwrap();
-            drop(stream);
+            // The settings of the backend come before its first response, and the
+            // next request takes its limit from them.
+            for _ in 0..2 {
+                let (response, stream) = wrapper.send_request(get("/long-head")).await.unwrap();
+                response.into_body().collect().await.unwrap();
+                drop(stream);
+            }
             assert!(wrapper.wait_ready(None).await);
             let Some(SendRequestInner::Http2 { streams, .. }) = &wrapper.inner else {
                 panic!("not an HTTP/2 connection");
