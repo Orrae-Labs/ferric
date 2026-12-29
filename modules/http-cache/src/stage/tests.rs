@@ -901,6 +901,142 @@ fn config_with_coalesce_timeout(coalesce_timeout: Option<u64>) -> LayeredConfigu
     cache_configuration(coalesce_timeout)
 }
 
+/// A layer with `max_entries`, definitions of zones and the zone that a host
+/// joins, in one `cache` block each.
+fn zone_layer(
+    max_entries: Option<i64>,
+    zone_max_entries: &[(&str, i64)],
+    joined_zone: Option<&str>,
+) -> Arc<ServerConfigurationBlock> {
+    let block = |name: &str, entry| ServerConfigurationBlock {
+        directives: Arc::new(FxHashMap::from_iter([(name.to_owned(), vec![entry])])),
+        matchers: FxHashMap::default(),
+        span: None,
+    };
+    let entry = |args, children| ServerConfigurationDirectiveEntry {
+        args,
+        children,
+        span: None,
+    };
+    let max_entries_of = |count| {
+        let count = ServerConfigurationValue::Number(count, None);
+        block("max_entries", entry(vec![count], None))
+    };
+    let zones = zone_max_entries.iter().map(|(name, count)| {
+        let name = ServerConfigurationValue::String((*name).to_owned(), None);
+        block("zone", entry(vec![name], Some(max_entries_of(*count))))
+    });
+    let joined = joined_zone.map(|name| {
+        let name = ServerConfigurationValue::String(name.to_owned(), None);
+        block("zone", entry(vec![name], None))
+    });
+    // `cache` itself.
+    let bare = ServerConfigurationBlock {
+        directives: Arc::new(FxHashMap::default()),
+        matchers: FxHashMap::default(),
+        span: None,
+    };
+    let caches = max_entries
+        .map(max_entries_of)
+        .into_iter()
+        .chain(zones)
+        .chain(joined)
+        .chain([bare])
+        .map(|children| entry(Vec::new(), Some(children)))
+        .collect();
+    Arc::new(ServerConfigurationBlock {
+        directives: Arc::new(FxHashMap::from_iter([("cache".to_owned(), caches)])),
+        matchers: FxHashMap::default(),
+        span: None,
+    })
+}
+
+// Requirement: the order in "Zone resolution order" of the documentation of the
+// cache: `zone name` of the host, its own `max_entries`, a global `max_entries`
+// without `zone` blocks, and else the hostname.
+#[test]
+fn a_host_gets_the_documented_zone() {
+    let host_zone = CacheZoneId::Host("example.com".to_owned());
+    let shared = CacheZoneId::Named("shared".to_owned());
+    let join = zone_layer(None, &[], Some("shared"));
+    let plain = || zone_layer(None, &[], None);
+    for (name, layers, expected, max_entries) in [
+        (
+            "a zone that is only defined",
+            vec![zone_layer(None, &[("shared", 8)], None), plain()],
+            host_zone.clone(),
+            crate::config::DEFAULT_MAX_CACHE_ENTRIES,
+        ),
+        (
+            "a zone that is joined",
+            vec![zone_layer(None, &[("other", 9), ("shared", 8)], None), join],
+            shared,
+            8,
+        ),
+        (
+            "the global zone",
+            vec![zone_layer(Some(16), &[], None), plain()],
+            CacheZoneId::Global,
+            16,
+        ),
+        (
+            "a wildcard host does not change the global zone",
+            vec![
+                zone_layer(Some(16), &[], None),
+                zone_layer(Some(2), &[], None),
+                plain(),
+            ],
+            CacheZoneId::Global,
+            16,
+        ),
+        (
+            "defined zones, next to a global `max_entries` in another block",
+            vec![zone_layer(Some(16), &[("shared", 8)], None), plain()],
+            host_zone.clone(),
+            16,
+        ),
+        (
+            "`max_entries` of the host",
+            vec![
+                zone_layer(Some(16), &[], None),
+                zone_layer(Some(4), &[], None),
+            ],
+            host_zone.clone(),
+            4,
+        ),
+        (
+            "`max_entries` of a wildcard host is not global",
+            vec![
+                zone_layer(None, &[], None),
+                zone_layer(Some(2), &[], None),
+                plain(),
+            ],
+            host_zone,
+            2,
+        ),
+    ] {
+        let mut configuration = LayeredConfiguration::new();
+        let host_index = layers.len() - 1;
+        for (index, layer) in layers.into_iter().enumerate() {
+            configuration.add_layer(layer);
+            if index == 0 {
+                configuration.mark_end_of_global_layers();
+            }
+            if index == host_index {
+                configuration.mark_current_skip_noinherit();
+            }
+        }
+        let config = super::parse_cache_config(&configuration);
+        let zone = super::helpers::resolve_zone_id(Some("example.com"), &config, &configuration);
+        assert_eq!(zone, expected, "{name}");
+        assert_eq!(
+            super::zone_max_entries(&zone, &configuration),
+            max_entries,
+            "{name}"
+        );
+    }
+}
+
 /// A host with a `cache` block that has one value for each of `settings`.
 fn cache_configuration(
     settings: impl IntoIterator<Item = (&'static str, ServerConfigurationValue)>,

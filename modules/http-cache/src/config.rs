@@ -438,20 +438,21 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
     }
 }
 
-/// Parse the `zone` directive from a host-level cache block.
+/// The zone that a host-level cache block joins with `zone "name"`, if any.
 ///
-/// Returns the zone name as a `CacheZoneId::Named` if `zone "name"` is present,
-/// or `None` if no explicit zone directive exists.
+/// A `zone` with a block defines a zone at global scope, and nothing joins it by
+/// that.
 fn parse_zone_name(configuration: &LayeredConfiguration) -> Option<CacheZoneId> {
-    for block in cache_blocks(configuration) {
-        if let Some(entries) = block.directives.get("zone")
-            && let Some(entry) = entries.last()
-            && let Some(value) = entry.args.first().and_then(|v| v.as_str())
-        {
-            return Some(CacheZoneId::Named(value.to_string()));
-        }
-    }
-    None
+    cache_blocks(configuration).into_iter().find_map(|block| {
+        block
+            .directives
+            .get("zone")?
+            .iter()
+            .rev()
+            .filter(|entry| entry.children.is_none())
+            .find_map(|entry| entry.args.first()?.as_str())
+            .map(|name| CacheZoneId::Named(name.to_owned()))
+    })
 }
 
 /// Parse `max_entries` for a named zone from the global `cache` block.
@@ -493,23 +494,45 @@ pub(crate) fn parse_global_zone_max_entries(
 ///
 /// A global zone exists when the global `cache` block contains `max_entries`
 /// but does NOT contain any explicit `zone` blocks. In this case, all hosts
-/// without an explicit `zone` directive share the global cache store.
+/// without an explicit `zone` directive share the global cache store. The blocks
+/// of a wildcard host that others inherit from are not global.
 #[must_use]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
-    for entry in configuration.get_entries("cache", true) {
-        if let Some(children) = &entry.children {
-            let has_max_entries = children.directives.contains_key("max_entries");
-            let has_zone_blocks = children.directives.contains_key("zone");
-            if has_max_entries && !has_zone_blocks {
-                return true;
-            }
-        }
-    }
-    false
+    let has = |directive| {
+        global_blocks(configuration).any(|block| block.directives.contains_key(directive))
+    };
+    has("max_entries") && !has("zone")
+}
+
+/// The capacity of the global zone, which must not depend on the host whose
+/// request comes first.
+#[must_use]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_global_max_entries(configuration: &LayeredConfiguration) -> usize {
+    global_blocks(configuration)
+        .filter_map(|block| block.directives.get("max_entries")?.last())
+        .last()
+        .and_then(|entry| entry.args.first()?.as_number())
+        .map_or(DEFAULT_MAX_CACHE_ENTRIES, non_negative_usize)
+}
+
+/// The `cache` blocks at global scope. The global layer is always added first
+/// (see the http-server resolver).
+fn global_blocks(
+    configuration: &LayeredConfiguration,
+) -> impl Iterator<Item = &ServerConfigurationBlock> {
+    configuration
+        .layers
+        .first()
+        .into_iter()
+        .flat_map(|layer| cache_block_children(layer))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -548,16 +571,14 @@ pub(crate) fn resolve_persist_config(
     zone: &CacheZoneId,
     configuration: &LayeredConfiguration,
 ) -> Option<PersistConfig> {
-    // The global layer is always added first (see the http-server resolver);
-    // any later layers are host/path scopes.
+    // The first layer is the global one, see `global_blocks`. Any later layers
+    // are host/path scopes.
     let layers = &configuration.layers;
 
     let mut blocks: Vec<&ServerConfigurationBlock> = Vec::new();
     match zone {
         CacheZoneId::Global => {
-            if let Some(global) = layers.first() {
-                blocks.extend(cache_block_children(global));
-            }
+            blocks.extend(global_blocks(configuration));
         }
         CacheZoneId::Host(_) => {
             for layer in layers.iter().rev() {
@@ -573,9 +594,7 @@ pub(crate) fn resolve_persist_config(
             if let Some(block) = named_zone_block(configuration, name) {
                 blocks.push(block);
             }
-            if let Some(global) = layers.first() {
-                blocks.extend(cache_block_children(global));
-            }
+            blocks.extend(global_blocks(configuration));
         }
     }
 

@@ -214,7 +214,8 @@ fn zone_max_entries(
             crate::config::parse_global_zone_max_entries(configuration, name)
                 .unwrap_or(crate::config::DEFAULT_MAX_CACHE_ENTRIES)
         }
-        CacheZoneId::Global | CacheZoneId::Host(_) => parse_max_entries(configuration),
+        CacheZoneId::Global => crate::config::parse_global_max_entries(configuration),
+        CacheZoneId::Host(_) => parse_max_entries(configuration),
     }
 }
 

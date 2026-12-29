@@ -247,6 +247,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A write error can't bring purged responses back**: after an error, Ferric stopped persisting the zone, but kept the files, and restored them at the next start without the purges since the error. It now removes them.
 - **A failed cache snapshot is retried after five minutes**: Ferric tried again several times per second, with a warning each time.
 - **Cache snapshots work on Windows**: Ferric tried to sync the directory, which Windows can't do, so each snapshot was reported as failed.
+- **A host joins a named zone only with `zone`**: when the global `cache` block defined zones, every host without its own `zone` used the last one, against the documented order. It now gets a zone of its own, with the global `max_entries`. A `max_entries` in the `cache` block of a wildcard host no longer turns that into a global zone for all hosts, or changes the size of the global zone.
 
 #### HTTP server core
 
