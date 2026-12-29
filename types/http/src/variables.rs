@@ -91,9 +91,7 @@ fn original_query(ctx: &HttpContext) -> Option<&str> {
 
 /// Resolves `request.uri.query.<name>`: the last value of that query
 /// parameter, URL-decoded.
-fn resolve_query_param(name: &str, ctx: &HttpContext) -> Option<String> {
-    // FIXME: a parameter whose own name starts with the prefix loses it.
-    let query_param = name.trim_start_matches(var::REQUEST_URI_QUERY_PREFIX);
+fn resolve_query_param(query_param: &str, ctx: &HttpContext) -> Option<String> {
     original_query(ctx).and_then(|query_string| {
         query_string
             .split('&')
@@ -117,9 +115,7 @@ fn resolve_query_param(name: &str, ctx: &HttpContext) -> Option<String> {
 
 /// Resolves `request.cookie.<name>`: the last value of that cookie,
 /// URL-decoded.
-fn resolve_cookie(name: &str, ctx: &HttpContext) -> Option<String> {
-    // FIXME: a cookie whose own name starts with the prefix loses it.
-    let cookie_name = name.trim_start_matches(var::REQUEST_COOKIE_PREFIX);
+fn resolve_cookie(cookie_name: &str, ctx: &HttpContext) -> Option<String> {
     let cookie_header = ctx
         .req
         .as_ref()
@@ -315,11 +311,7 @@ pub fn resolve_variable(name: &str, ctx: &HttpContext) -> Option<String> {
         BuiltinVariable::QueryParameter(name) => resolve_query_param(name, ctx),
         BuiltinVariable::Cookie(name) => resolve_cookie(name, ctx),
         BuiltinVariable::Header(name) => {
-            // FIXME: a header whose own name starts with the prefix loses it.
-            let header_name = name
-                .trim_start_matches(var::REQUEST_HEADER_PREFIX)
-                .to_ascii_lowercase()
-                .replace('_', "-");
+            let header_name = name.to_ascii_lowercase().replace('_', "-");
             ctx.req
                 .as_ref()
                 .and_then(|r| r.headers().get(&header_name))
@@ -421,6 +413,32 @@ mod tests {
             resolve_variable("trace.spanid", &ctx).as_deref(),
             Some("00f067aa0ba902b7")
         );
+    }
+
+    // Requirement: the prefix of a variable name counts once, so a parameter,
+    // cookie or header whose own name starts with it is found by that name.
+    #[test]
+    fn a_name_that_repeats_the_prefix_is_looked_up_whole() {
+        let mut ctx = context("/?request.uri.query.a=1&a=2", "request.cookie.a=1; a=2");
+        ctx.req.as_mut().unwrap().headers_mut().extend([
+            (
+                http::HeaderName::from_static("request.header.a"),
+                http::HeaderValue::from_static("1"),
+            ),
+            (
+                http::HeaderName::from_static("a"),
+                http::HeaderValue::from_static("2"),
+            ),
+        ]);
+        for prefix in ["request.uri.query.", "request.cookie.", "request.header."] {
+            for (name, expected) in [(format!("{prefix}a"), "1"), ("a".to_string(), "2")] {
+                assert_eq!(
+                    resolve_variable(&format!("{prefix}{name}"), &ctx).as_deref(),
+                    Some(expected),
+                    "{prefix}{name}"
+                );
+            }
+        }
     }
 
     // Requirement: names and values are URL-decoded, the last value counts, and
