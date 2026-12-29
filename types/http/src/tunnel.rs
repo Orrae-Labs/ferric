@@ -296,7 +296,7 @@ mod tests {
             }
             (client, backend)
         });
-        assert!(matches!(end.cause, EndCause::Silent), "{end:?}");
+        std::assert_matches!(end.cause, EndCause::Silent, "{end:?}");
         assert!(!end.is_upload_complete);
         assert!(after >= SHORT * 7 / 2 && after < LONG, "{after:?}");
     }
@@ -326,7 +326,7 @@ mod tests {
                     }
                     (ended, open)
                 });
-                assert!(matches!(end.cause, EndCause::Silent), "{end:?}");
+                std::assert_matches!(end.cause, EndCause::Silent, "{end:?}");
                 assert_eq!(end.is_upload_complete, is_client_first);
                 assert!(after >= SHORT * 9 / 2 && after < LONG, "{after:?}");
             }
@@ -342,7 +342,7 @@ mod tests {
             backend.shutdown().await.unwrap();
             (client, backend)
         });
-        assert!(matches!(end.cause, EndCause::Closed), "{end:?}");
+        std::assert_matches!(end.cause, EndCause::Closed, "{end:?}");
         assert!(end.is_upload_complete);
         assert!(after < HALF_CLOSED_TIMEOUT, "{after:?}");
     }
