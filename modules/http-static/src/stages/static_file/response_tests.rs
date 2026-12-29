@@ -374,3 +374,23 @@ fn tag_conditions_count_without_entity_tags() {
         }
     }
 }
+
+// Requirement: a 206 and a 304 have the `ETag` that the 200 to the same
+// request would have (RFC 9110 sections 15.3.7 and 15.4.5), and none when
+// the 200 has none. A 206 is a part of the file itself.
+#[test]
+fn a_206_and_a_304_have_the_etag_of_the_200() {
+    let since = http_date(MODIFIED_SECS);
+    let gzip = ("accept-encoding", "gzip");
+    for (site, of_file, of_gzip) in [
+        (Site::new(&[]), Some("W/\"abc\""), Some("W/\"abc-gzip\"")),
+        (Site::new(&[("etag", false)]), None, None),
+    ] {
+        for range in ["bytes=0-9", "bytes=0-9,20-29"] {
+            let served = site.request("GET", &[gzip, ("range", range)]);
+            assert_eq!((served.status, served.header(header::ETAG)), (206, of_file));
+        }
+        let served = site.request("GET", &[gzip, ("if-modified-since", &since)]);
+        assert_eq!((served.status, served.header(header::ETAG)), (304, of_gzip));
+    }
+}

@@ -63,6 +63,14 @@ fn with_cache_control(builder: Builder, cache_control: Option<&str>) -> Builder 
     }
 }
 
+/// Adds the weak `ETag` with this opaque tag, if there is one.
+fn with_etag(builder: Builder, opaque: Option<&str>) -> Builder {
+    match opaque {
+        Some(opaque) => builder.header(header::ETAG, weak_etag(opaque)),
+        None => builder,
+    }
+}
+
 /// Adds `Last-Modified` when the modification time is known.
 fn with_last_modified(builder: Builder, modified: Option<LastModified>) -> Builder {
     match modified {
@@ -251,7 +259,7 @@ async fn serve(
     }
 
     if let Some(plan) = plan {
-        return Ok(range_reply(plan, file, rep));
+        return Ok(range_reply(plan, file, rep, etag.as_deref()));
     }
 
     ctx.get_span_attributes().insert(
@@ -458,7 +466,7 @@ fn precondition_reply(
     if headers.contains_key(header::IF_NONE_MATCH) {
         if_none_match_reply(headers, etag, is_get_or_head, rep)
     } else if is_get_or_head {
-        if_modified_since_reply(headers, rep)
+        if_modified_since_reply(headers, etag, rep)
     } else {
         None
     }
@@ -556,9 +564,13 @@ fn if_none_match_reply(
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
-/// Evaluates If-Modified-Since for a GET or HEAD request. A date that does not parse is ignored
-/// (RFC 9110 section 13.1.3).
-fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<Reply> {
+/// Evaluates If-Modified-Since for a GET or HEAD request. A date that does
+/// not parse is ignored (RFC 9110 section 13.1.3).
+fn if_modified_since_reply(
+    headers: &HeaderMap,
+    etag: Option<&str>,
+    rep: &Representation,
+) -> Option<Reply> {
     let if_modified_since = headers
         .get(header::IF_MODIFIED_SINCE)?
         .to_str()
@@ -573,7 +585,7 @@ fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<
     let builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
         .header(header::VARY, rep.vary.clone());
-    let builder = with_last_modified(builder, rep.modified);
+    let builder = with_etag(with_last_modified(builder, rep.modified), etag);
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
@@ -644,8 +656,14 @@ fn if_range_matches(headers: &HeaderMap, modified: Option<LastModified>) -> bool
         .is_some_and(|(date, modified)| modified.is_strong() && modified.date() == date)
 }
 
-/// Builds the response for a planned range request.
-fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation) -> Reply {
+/// Builds the response for a planned range request. A 206 has the `ETag`,
+/// opaque tag `etag`, that a 200 would have (RFC 9110 section 15.3.7).
+fn range_reply(
+    plan: RangePlan,
+    file: ReusedFile,
+    rep: Representation,
+    etag: Option<&str>,
+) -> Reply {
     let file_length = rep.length;
     match plan {
         RangePlan::Unsatisfiable => {
@@ -664,9 +682,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation) -> Reply 
                     header::CONTENT_TYPE,
                     format!("multipart/byteranges; boundary={multipart_boundary}"),
                 );
-            let builder = with_last_modified(builder, rep.modified);
-            // According to RFC 7233 (HTTP/1.1: Range Requests), weak
-            // validators cannot be used in a 206 Partial Content response.
+            let builder = with_etag(with_last_modified(builder, rep.modified), etag);
             let builder = with_cache_control(builder, rep.cache_control.as_deref())
                 .header(header::VARY, rep.vary);
             let body = MultipartByterangeBody::new(
@@ -688,7 +704,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation) -> Reply 
                     header::CONTENT_RANGE,
                     format!("bytes {start}-{end}/{file_length}"),
                 );
-            let mut builder = with_last_modified(builder, rep.modified);
+            let mut builder = with_etag(with_last_modified(builder, rep.modified), etag);
             if let Some(content_type) = &rep.content_type {
                 builder = builder.header(header::CONTENT_TYPE, content_type);
             }
@@ -813,10 +829,7 @@ fn full_response_builder(
         .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     let mut builder = with_last_modified(builder, rep.modified);
 
-    if let Some(etag) = etag {
-        builder = builder.header(header::ETAG, weak_etag(etag));
-    }
-
+    builder = with_etag(builder, etag);
     builder = builder.header(header::VARY, rep.vary.clone());
     if let Some(content_type) = &rep.content_type {
         builder = builder.header(header::CONTENT_TYPE, content_type);
