@@ -73,18 +73,18 @@
       "patterns": [
         {
           "name": "variable.other.ferric",
-          "match": "[A-Za-z][A-Za-z0-9_\\-]*(?:\\.[A-Za-z][A-Za-z0-9_\\-]*)*"
+          "match": "\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*(?:\\.\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*)*"
         }
       ]
     },
 
     "identifier": {
       "name": "entity.name.directive.ferric",
-      "match": "\\b[A-Za-z][A-Za-z0-9_-]*\\b"
+      "match": "\\b\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*\\b"
     },
 
     "directive": {
-      "begin": "\\b([A-Za-z][A-Za-z0-9_-]*)\\b",
+      "begin": "\\b(\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*)\\b",
       "beginCaptures": {
         "1": { "name": "entity.name.directive.ferric" }
       },
@@ -148,7 +148,7 @@
     },
 
     "snippet-block": {
-      "begin": "\\b(snippet)\\s+([A-Za-z][A-Za-z0-9_-]*)\\s*(?=\\{)",
+      "begin": "\\b(snippet)\\s+(\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*)\\s*(?=\\{)",
       "beginCaptures": {
         "1": { "name": "keyword.control.snippet.ferric" },
         "2": { "name": "entity.name.snippet.ferric" }
@@ -158,7 +158,7 @@
     },
 
     "match-block": {
-      "begin": "\\b(match)\\s+([A-Za-z][A-Za-z0-9_-]*)\\s*(?=\\{)",
+      "begin": "\\b(match)\\s+(\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*)\\s*(?=\\{)",
       "beginCaptures": {
         "1": { "name": "keyword.control.match.ferric" },
         "2": { "name": "entity.name.matcher.ferric" }
@@ -182,7 +182,7 @@
 
     "identifier-path": {
       "name": "variable.other.property.ferric",
-      "match": "[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)+"
+      "match": "\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*(?:\\.\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_-]*)+"
     },
 
     "semicolon": {

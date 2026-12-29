@@ -39,7 +39,8 @@ value           ::= string
 
 interpolation   ::= '{{' identifier-path '}}'
 
-identifier-path ::= identifier ( '.' identifier )*
+identifier-path ::= identifier ( '.' path-char+ )*
+path-char       ::= bare-char - '.'
 
 operator        ::= '=='
                   | '!='
@@ -83,11 +84,11 @@ bare-string     ::= bare-char+
 
 /* any character except whitespace, braces, quotes, hash, comma, and semicolon */
 /* Note: [ and ] are structural at line start (IPv6), but part of bare strings elsewhere */
-bare-char       ::= [^?"{}",;#\n\r\t ]
+bare-char       ::= [^"{},;#\n\r\t ]
 
 /* a comma between tokens is discarded, but it separates hosts; a semicolon ends a statement */
 
-identifier      ::= ALPHA ( ALPHA | DIGIT | '_' | '-' )*
+identifier      ::= LETTER ( LETTER | NUMERIC | '_' | '-' )*
 
 boolean         ::= 'true'
                   | 'false'
@@ -101,3 +102,6 @@ comment-char    ::= . - ( '\r' | '\n' )
 
 ALPHA           ::= [A-Za-z]
 DIGIT           ::= [0-9]
+
+/* LETTER is each character with the Unicode property Alphabetic, and NUMERIC each one of the
+   Unicode categories Nd, Nl and No. ALPHA and DIGIT are among them. */

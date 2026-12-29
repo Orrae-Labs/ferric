@@ -188,6 +188,8 @@ The protocol defaults to `http`, which also covers HTTPS. Ferric refuses a host 
 
 A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferric refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
 
+Write a name that is not ASCII in its `xn--` form, because that is what clients send: `xn--mnchen-3ya.example` for `münchen.example`. Ferric refuses the other form, which no request would match.
+
 Hostnames are case-insensitive. A dot at the end of a hostname, as in `example.org.`, is ignored, and two dots in a row are an error. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
 
 ## Includes and snippets

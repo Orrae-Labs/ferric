@@ -846,10 +846,14 @@ fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {
         let host = host.to_string();
         return Err(ParseErrorKind::MisplacedWildcard { host }.at(span));
     }
+    if !host.is_ascii() {
+        let host = host.to_string();
+        return Err(ParseErrorKind::NonAsciiHost { host }.at(span));
+    }
     let is_label = |label: &&str| {
         label
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
     };
     if !name.iter().all(is_label) {
         return Err(ParseErrorKind::InvalidHost.at(span));

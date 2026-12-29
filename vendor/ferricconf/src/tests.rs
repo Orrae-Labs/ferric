@@ -2490,6 +2490,35 @@ fn two_dots_in_a_row_are_refused() {
     }
 }
 
+// Requirement: a label of a host has only ASCII characters (section 4.2), as clients send other
+// names in their `xn--` form. Other names can have any letters (section 2.1).
+#[test]
+fn a_host_name_that_is_not_ascii_is_refused() {
+    for host in [
+        "münchen.example",
+        "*.münchen.example",
+        "a.例え",
+        "a.b½",
+        "a.☃",
+    ] {
+        for text in [format!("http {host} {{ }}"), format!("a, {host}:80 {{ }}")] {
+            let host = host.to_string();
+            let kind = ParseErrorKind::NonAsciiHost { host };
+            assert_eq!(error_kind(&text), kind, "{text}");
+        }
+    }
+    let error = Config::from_str("bücher.example { }").unwrap_err();
+    assert!(error.to_string().contains("`xn--` form"), "{error}");
+
+    let text = "xn--bcher-kva.example {\n größe ñandú {{env.größe}}\n}\n\
+                match größe {\n größe.é == größe\n}\nsnippet größe { }";
+    let config = Config::from_str(text).unwrap();
+    let block = &config.find_host_blocks()[0].block;
+    let directive = block.find_directive("größe").unwrap();
+    assert_eq!(directive.get_string_arg(0), Some("ñandú"));
+    assert_eq!(config.find_match_blocks()[0].matcher, "größe");
+}
+
 // Requirement: a `*` is the whole name of a host or its whole first label (section 4.2). The
 // server has no other patterns.
 #[test]

@@ -74,6 +74,10 @@ pub enum ParseErrorKind {
     EmptyHostLabel {
         host: String,
     },
+    /// Clients send such a name in another form.
+    NonAsciiHost {
+        host: String,
+    },
     /// A `*` that is neither the whole name nor the whole first label.
     MisplacedWildcard {
         host: String,
@@ -170,10 +174,16 @@ impl fmt::Display for ParseErrorKind {
                 "The name of the variable `{name}` has an empty part. Write one dot between two parts, and none at the start or the end"
             ),
             Self::InvalidNumber => f.write_str("Invalid number"),
-            Self::InvalidHost => f.write_str("Invalid host name"),
+            Self::InvalidHost => f.write_str(
+                "Invalid host name. It has labels of letters, digits, '-' and '_', with a dot between two of them",
+            ),
             Self::EmptyHostLabel { host } => write!(
                 f,
                 "The host name `{host}` has two dots in a row. Write one dot between two labels"
+            ),
+            Self::NonAsciiHost { host } => write!(
+                f,
+                "The host name `{host}` has characters that are not ASCII, and no request would match it. Write it in the `xn--` form that clients send, such as `xn--mnchen-3ya.example` for `m\u{fc}nchen.example`"
             ),
             Self::MisplacedWildcard { host } => write!(
                 f,

@@ -897,6 +897,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **IPv4 addresses with zeros before a number are an error**: `010.0.0.1 { ... }` was read as the address `10.0.0.1`, although other programs read `010` as the octal number 8. Write the address without the zeros. **Check your configuration** with `ferric validate`.
 - **A port has only digits**: `example.com:+80 { ... }` was accepted as port 80. The sign is an error now.
 - **A `*` inside a host name is an error for every protocol, with its position**: Ferric refused names such as `www.*.org` and `*.*.example.org` only in blocks for HTTP. In a block for another protocol, such as `tcp`, such a name was accepted. `ferric-fmt` and `ferric-kdl2ferric` now refuse them too.
+- **Host names that are not ASCII are an error**: `münchen.example { ... }` was accepted, but no request ever matched it, because clients send such a name in its `xn--` form. The error asks for this form: `xn--mnchen-3ya.example`. **Check your configuration** with `ferric validate`.
 
 #### Abuse protection
 

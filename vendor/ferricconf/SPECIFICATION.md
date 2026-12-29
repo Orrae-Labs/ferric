@@ -11,7 +11,7 @@ This specification defines the formal syntax of the format based on its EBNF gra
 ### 2.1 Character set
 
 The configuration file is encoded in UTF-8 and contains:
-- **Alphabetic characters** - `A-Z`, `a-z`
+- **Alphabetic characters** - `A-Z`, `a-z`, and the other letters of Unicode, except in host names
 - **Numeric digits** - `0-9`
 - **Special symbols** - `{ } [ ] : . * , - = ! ~ / + _ " \ # % & ? @ ;`
 
@@ -62,7 +62,8 @@ directive       ::= identifier value* block?
 value           ::= string | number | boolean | interpolation
 block           ::= '{' statement* '}'
 interpolation   ::= '{{' identifier-path '}}'
-identifier-path ::= identifier ( '.' identifier )*
+identifier-path ::= identifier ( '.' path-char+ )*
+path-char       ::= bare-char - '.'
 ```
 
 **Examples:**
@@ -120,6 +121,7 @@ http api.example.com {
 **Notes:**
 - Host blocks are only allowed at the top level.
 - `*` alone matches any host. As the first label, as in `*.example.com`, it matches every name below the rest. Anywhere else, as in `www.*.com` or `www*.example.com`, it is an error.
+- A host name is ASCII, because clients send other names in their `xn--` form. A name such as `münchen.example` is an error; write `xn--mnchen-3ya.example`.
 - Each label has at least one character, so two dots in a row are an error. One dot at the end of a host name, as in `example.com.`, is ignored.
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
@@ -260,7 +262,7 @@ Interpolation allows referencing variables, environment variables, or configurat
 
 ```ebnf
 interpolation ::= '{{' identifier-path '}}'
-identifier-path ::= identifier ( '.' identifier )*
+identifier-path ::= identifier ( '.' path-char+ )*
 ```
 
 **Examples:**
@@ -437,7 +439,7 @@ The reference parser reports errors with:
 - `;` is an optional delimiter that can appear between statements (at top level or inside blocks). It ends a directive without a block, so in `a; b { }`, `b` is a host.
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
 - Match expressions are evaluated sequentially within a match block. Text without quotes must be on the line of its operator. Comments between them become comments before the block.
-- A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has letters, digits, `-` and `_`. The first one can be `*` instead.
+- A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has ASCII letters, digits, `-` and `_`. The first one can be `*` instead.
 - Dotted paths in identifiers and interpolation split on `.` to produce path segments. An empty segment, as in `request..path` or `request.`, is an error.
 - Number literals that include a `.` are split into a `Number` token and a `StringBare` continuation (e.g., `3.14` → `Number("3")` + `StringBare(".14")`).
 - A `Number` token immediately followed by `[` without whitespace is rejected as an error (e.g., `34[::1]34`), preventing silent token jamming.
