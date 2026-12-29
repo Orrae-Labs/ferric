@@ -161,7 +161,7 @@ async fn test_forward_proxy_http_forwarding() {
     assert_backend_response(&mut stream).await;
 }
 
-// The origin gets the host that the ACLs checked, and not the credentials for the proxy.
+// The origin gets the host that the ACLs checked and its own credentials, not those for the proxy.
 #[tokio::test]
 async fn test_forward_proxy_host_and_credentials() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -186,12 +186,17 @@ async fn test_forward_proxy_host_and_credentials() {
 
     let ctx = ForwardProxyTestContext::new("http-creds", config.as_bytes()).await;
 
-    for (header, received) in [("host", "backend:3000"), ("authorization", "")] {
+    for (header, received) in [
+        ("host", "backend:3000"),
+        ("proxy-authorization", ""),
+        ("authorization", "Bearer for-the-origin"),
+    ] {
         // The credentials are `test:test`.
         let request = format!(
             "GET http://backend:3000/echo-header?name={header} HTTP/1.1\r\n\
              Host: denied.example\r\n\
-             Authorization: Basic dGVzdDp0ZXN0\r\n\
+             Proxy-Authorization: Basic dGVzdDp0ZXN0\r\n\
+             Authorization: Bearer for-the-origin\r\n\
              Connection: close\r\n\r\n"
         );
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferric_port))

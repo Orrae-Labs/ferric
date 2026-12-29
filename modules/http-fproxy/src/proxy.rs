@@ -6,6 +6,7 @@ use std::str::FromStr;
 use bytes::Bytes;
 use ferric_http::HttpContext;
 use ferric_http::backend::BoundedReads;
+use ferric_http::credentials::AcceptedCredentials;
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
@@ -568,10 +569,10 @@ fn rewrite_for_backend(
 
 /// Removes the credentials that the client sent for this proxy.
 ///
-/// `basic_auth` reads them from `Authorization`, which is otherwise meant for the origin.
-fn strip_proxy_credentials(headers: &mut http::HeaderMap, auth_user: Option<&str>) {
+/// `Authorization` is for the origin, unless this server itself accepted the credentials in it.
+fn strip_proxy_credentials(headers: &mut http::HeaderMap, accepted: Option<&HeaderName>) {
     headers.remove(header::PROXY_AUTHORIZATION);
-    if auth_user.is_some() {
+    if accepted == Some(&header::AUTHORIZATION) {
         headers.remove(header::AUTHORIZATION);
     }
 }
@@ -637,7 +638,7 @@ async fn handle_http_forward(
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
-    strip_proxy_credentials(&mut parts.headers, ctx.auth_user.as_deref());
+    strip_proxy_credentials(&mut parts.headers, ctx.get::<AcceptedCredentials>());
 
     let proxy_request = Request::from_parts(parts, body);
 
@@ -1163,19 +1164,26 @@ mod tests {
     // Requirement: the origin never gets the credentials for the proxy, but gets its own.
     #[test]
     fn credentials_for_the_proxy_do_not_reach_the_origin() {
-        let forwarded = |auth_user: Option<&str>| {
+        let forwarded = |accepted: Option<&HeaderName>| {
             let mut headers = absolute_form_parts(&[
                 ("authorization", "Basic dXNlcjpwYXNz"),
                 ("proxy-authorization", "Basic dXNlcjpwYXNz"),
             ])
             .headers;
-            strip_proxy_credentials(&mut headers, auth_user);
+            strip_proxy_credentials(&mut headers, accepted);
             headers
                 .keys()
                 .map(|name| name.as_str().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(forwarded(Some("user")), Vec::<String>::new());
+        assert_eq!(
+            forwarded(Some(&header::AUTHORIZATION)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            forwarded(Some(&header::PROXY_AUTHORIZATION)),
+            ["authorization"]
+        );
         assert_eq!(forwarded(None), ["authorization"]);
     }
 }

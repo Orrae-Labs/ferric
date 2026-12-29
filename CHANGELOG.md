@@ -100,6 +100,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Applications no longer get the password that `basic_auth` has checked**: with `basic_auth` in front of `cgi`, `fcgi`, `fcgi_php` or `scgi`, the application got the username and the password of the client in `HTTP_AUTHORIZATION`. It now gets only `REMOTE_USER` and `AUTH_TYPE`. Without `basic_auth`, it still gets `Authorization`. If an application needs both, for example PHP code that reads `PHP_AUTH_USER`, set the new `pass_authorization` in the block of the gateway. Applications never get `Proxy-Authorization` any more.
 
+#### Forward proxy
+
+- **Breaking: `basic_auth` reads `Proxy-Authorization` for the forward proxy**: a client such as `curl -x http://user:password@proxy.example.com` could not log in, because `basic_auth` read only `Authorization`. For a request with a full URL, only `Proxy-Authorization` counts now, and a failed login gets a 407 instead of a 401. Such a request can now carry `Authorization` for the origin, and Ferric passes it on. A client that sent the credentials for the proxy in `Authorization` now gets a 407 and has to send them in `Proxy-Authorization`. For CONNECT requests, both headers work.
+
 ### Fixed
 
 #### Installation

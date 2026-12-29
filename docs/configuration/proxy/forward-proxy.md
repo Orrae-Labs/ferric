@@ -105,7 +105,11 @@ Ferric supports only the `http` scheme. It rejects `https` requests with 400.
 
 ### Authentication
 
-`basic_auth` protects the proxy like any other host. It reads the credentials from the `Authorization` header, so Ferric removes that header before it forwards an HTTP request that `basic_auth` accepted. Such a request can't carry other `Authorization` credentials for the origin; use a CONNECT tunnel when the origin needs its own. Ferric always removes `Proxy-Authorization`.
+With [`basic_auth`](/docs/configuration/security/basic-auth) on the same host, the client has to send its credentials for the proxy in `Proxy-Authorization`, as in `curl -x http://user:password@proxy.example.com http://example.com/`. Without valid credentials, it gets `407 Proxy Authentication Required` with a `Proxy-Authenticate` header. For a CONNECT request without `Proxy-Authorization`, `basic_auth` also accepts credentials in `Authorization`.
+
+Ferric always removes `Proxy-Authorization` from a request that it forwards. `Authorization` is for the origin, and Ferric passes it on.
+
+Requests with only a path, such as `GET /`, are not for the proxy. `basic_auth` reads `Authorization` for them and answers with `401`.
 
 With `auth_to`, Ferric can't tell which header held the credentials and forwards `Authorization`. Have the authentication backend use `Proxy-Authorization` instead.
 

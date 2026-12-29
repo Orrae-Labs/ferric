@@ -1,22 +1,23 @@
 //! HTTP Basic Authentication pipeline stage.
 //!
-//! Intercepts requests and validates the `Authorization: Basic` header against
-//! configured users. Returns 401 for regular requests and 407 for CONNECT
-//! requests when authentication fails.
+//! Validates the credentials of a request against the configured users. For an origin request
+//! they are in `Authorization`, and a failed login gets a 401. For a request to the forward proxy
+//! they are in `Proxy-Authorization`, and a failed login gets a 407 (RFC 9110 section 11).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use dashmap::DashMap;
+use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
 use ferric_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::span::HttpContextSpanExt;
-use ferric_http::{HttpContext, HttpResponse};
+use ferric_http::{HttpContext, HttpRequest, HttpResponse};
 use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use rustc_hash::FxBuildHasher;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use typemap_rev::TypeMapKey;
@@ -190,21 +191,16 @@ impl BasicAuthStage {
         }
     }
 
-    /// Build an authentication challenge response.
-    ///
-    /// For CONNECT requests, returns 407 Proxy Authentication Required.
-    /// For all other requests, returns 401 Unauthorized.
+    /// Asks for credentials: with a 407 for the forward proxy, with a 401 otherwise.
     fn make_auth_challenge_response(ctx: &HttpContext, realm: &str) -> HttpResponse {
-        let is_connect = ctx
+        let (status, header_name) = if ctx
             .req
             .as_ref()
-            .is_some_and(|r| r.method() == Method::CONNECT);
-
-        let status = if is_connect { 407 } else { 401 };
-        let header_name = if is_connect {
-            http::header::PROXY_AUTHENTICATE
+            .is_some_and(|request| is_proxy_request(ctx, request))
+        {
+            (407, http::header::PROXY_AUTHENTICATE)
         } else {
-            http::header::WWW_AUTHENTICATE
+            (401, http::header::WWW_AUTHENTICATE)
         };
 
         // A quoted-string (RFC 9110 section 5.6.4).
@@ -403,19 +399,19 @@ impl Stage<HttpContext> for BasicAuthStage {
             .as_ref()
             .map(|limits| self.brute_force_engine(limits));
 
-        let auth_header = ctx
-            .req
-            .as_ref()
-            .and_then(|req| req.headers().get(http::header::AUTHORIZATION))
-            .and_then(|v| v.to_str().ok());
+        let credentials = ctx.req.as_ref().and_then(|request| {
+            let header = credentials_header(ctx, request);
+            let value = request.headers().get(&header)?.to_str().ok()?;
+            Some((header, value))
+        });
 
-        let Some(auth_header) = auth_header else {
+        let Some((header, credentials)) = credentials else {
             ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
             record_auth_result(ctx, AuthResult::Skip);
             return Ok(StageOutcome::Stop);
         };
 
-        let Some((username, password)) = Self::parse_basic_auth_header(auth_header) else {
+        let Some((username, password)) = Self::parse_basic_auth_header(credentials) else {
             ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
@@ -465,7 +461,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                     trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 ctx.auth_user = Some(username.clone());
-                ctx.insert::<AcceptedCredentials>(http::header::AUTHORIZATION);
+                ctx.insert::<AcceptedCredentials>(header);
                 record_auth_result(ctx, AuthResult::Success);
                 ctx.get_span_attributes()
                     .insert("user.name", TraceAttributeValue::String(username));
@@ -497,6 +493,42 @@ impl Stage<HttpContext> for BasicAuthStage {
                 Ok(StageOutcome::Stop)
             }
         }
+    }
+}
+
+/// Whether the forward proxy answers the request, so that the login is for the proxy.
+///
+/// Without `forward_proxy`, a request with a full URL is for this server (RFC 9112 section 3.2.2)
+/// and needs the same login as one with a path.
+fn is_proxy_request(ctx: &HttpContext, request: &HttpRequest) -> bool {
+    if request.method() == Method::CONNECT {
+        return true;
+    }
+    request.uri().host().is_some()
+        && ctx
+            .configuration
+            .get_entry("forward_proxy", false)
+            .is_some_and(|entry| {
+                entry
+                    .args
+                    .first()
+                    .and_then(ServerConfigurationValue::as_boolean)
+                    != Some(false)
+            })
+}
+
+/// The header that has the credentials for this server.
+fn credentials_header(ctx: &HttpContext, request: &HttpRequest) -> HeaderName {
+    // A CONNECT request reaches no origin with its headers, so `Authorization` can only be for the
+    // proxy. In any other proxy request, it is for the origin.
+    let is_in_authorization = request.method() == Method::CONNECT
+        && !request
+            .headers()
+            .contains_key(http::header::PROXY_AUTHORIZATION);
+    if is_proxy_request(ctx, request) && !is_in_authorization {
+        http::header::PROXY_AUTHORIZATION
+    } else {
+        http::header::AUTHORIZATION
     }
 }
 
@@ -1073,6 +1105,89 @@ mod tests {
                 format!(r#"Basic realm={quoted}, charset="UTF-8""#)
             );
         }
+    }
+
+    // Requirement: RFC 9110 section 11.7, a login for the forward proxy is in `Proxy-Authorization`
+    // and the challenge for it is a 407. `Authorization` of a forwarded request is for the origin,
+    // and neither header stands in for the other. CONNECT also takes `Authorization`.
+    #[test]
+    fn the_forward_proxy_has_its_own_credentials() {
+        const PROXY: &str = "proxy-authorization";
+        const ORIGIN: &str = "authorization";
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .default_blocking_pool(64)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async {
+            for (method, uri, forward_proxy, sent, expected) in [
+                ("GET", "http://a.example/", Some(true), PROXY, Ok(PROXY)),
+                ("GET", "http://a.example/", Some(true), ORIGIN, Err(407)),
+                ("CONNECT", "a.example:443", Some(true), PROXY, Ok(PROXY)),
+                ("CONNECT", "a.example:443", Some(true), ORIGIN, Ok(ORIGIN)),
+                ("CONNECT", "a.example:443", Some(true), "x-none", Err(407)),
+                ("GET", "http://a.example/", Some(false), PROXY, Err(401)),
+                ("GET", "http://a.example/", Some(false), ORIGIN, Ok(ORIGIN)),
+                ("GET", "http://a.example/", None, PROXY, Err(401)),
+                ("GET", "http://a.example/", None, ORIGIN, Ok(ORIGIN)),
+                ("GET", "/", Some(true), PROXY, Err(401)),
+                ("GET", "/", Some(true), ORIGIN, Ok(ORIGIN)),
+            ] {
+                let mut configuration = make_basicauth_config(vec![(
+                    "alice",
+                    "$pbkdf2-sha256$1$c2FsdHNhbHQ$VOXPETF6Rd9XkFFDfSCLc5Dvz8sP5fAnraBdWuFL7Vk",
+                )]);
+                if let Some(is_on) = forward_proxy {
+                    let entry = ServerConfigurationDirectiveEntry {
+                        args: vec![ServerConfigurationValue::Boolean(is_on, None)],
+                        children: None,
+                        span: None,
+                    };
+                    configuration.mark_current_skip_noinherit();
+                    configuration.add_layer(Arc::new(ServerConfigurationBlock {
+                        directives: Arc::new(FxHashMap::from_iter([(
+                            "forward_proxy".to_string(),
+                            vec![entry],
+                        )])),
+                        matchers: FxHashMap::default(),
+                        span: None,
+                    }));
+                }
+                let mut ctx = make_test_context_with_auth_header(None, Some(configuration));
+                let request = ctx.req.as_mut().unwrap();
+                *request.method_mut() = method.parse().unwrap();
+                *request.uri_mut() = uri.parse().unwrap();
+                request.headers_mut().insert(
+                    sent,
+                    make_basic_auth_header("alice", "right").parse().unwrap(),
+                );
+
+                BasicAuthStage::new(Arc::default())
+                    .run(&mut ctx)
+                    .await
+                    .unwrap();
+
+                let case = format!("{method} {uri} {forward_proxy:?} {sent}");
+                let accepted = ctx.get::<AcceptedCredentials>().map(HeaderName::as_str);
+                match expected {
+                    Ok(header) => {
+                        assert!(ctx.res.is_none(), "{case}");
+                        assert_eq!(accepted, Some(header), "{case}");
+                    }
+                    Err(expected) => {
+                        let Some(HttpResponse::BuiltinError(status, Some(headers))) = &ctx.res
+                        else {
+                            panic!("expected a challenge: {case}");
+                        };
+                        assert_eq!(*status, expected, "{case}");
+                        assert_eq!(accepted, None, "{case}");
+                        let is_proxy = expected == 407;
+                        assert_eq!(headers.contains_key("proxy-authenticate"), is_proxy);
+                        assert_eq!(headers.contains_key("www-authenticate"), !is_proxy);
+                    }
+                }
+            }
+        });
     }
 
     // Requirement: other modules can tell that the header held credentials for Ferric.

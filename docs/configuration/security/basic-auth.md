@@ -133,9 +133,9 @@ When brute-force protection is active:
 - During lockout, the stage rejects all authentication attempts for that IP and returns `429 Too Many Requests` with a `Retry-After` header. This includes requests whose password check was waiting or running when the lockout began, also when the password is right.
 - After `lockout_duration`, the lockout expires and the stage resets the attempt history.
 
-### Forward proxy (CONNECT) support
+### Forward proxy support
 
-For a CONNECT request, failed authentication returns `407 Proxy Authentication Required` instead of `401`.
+On a host with [`forward_proxy`](/docs/configuration/proxy/forward-proxy), the login of a request to the proxy is in `Proxy-Authorization`, and a failed login returns `407 Proxy Authentication Required` instead of `401`. This applies to CONNECT requests and to requests with a full URL. See [Authentication](/docs/configuration/proxy/forward-proxy#authentication) of the forward proxy.
 
 ## Examples
 
