@@ -363,27 +363,59 @@ fn an_http2_client_learns_that_the_target_broke_off() {
 }
 
 // Requirement: a proxy that finds the connection of the client broken sends the target a TCP segment
-// with the RST bit set (RFC 9113 section 8.5).
+// with the RST bit set (RFC 9113 section 8.5), unless the client had ended its data.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_target_learns_that_the_client_broke_off() {
     let (seen, mut resets) = tokio::sync::mpsc::unbounded_channel();
     let address = target(move |mut stream| {
-        assert_eq!(stream.read_to_end(&mut Vec::new()).unwrap(), 0);
-        stream.write_all(b"nobody reads this").unwrap();
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
-            if let Some(error) = stream.take_error().unwrap() {
-                seen.send(error).unwrap();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        stream.read_exact(&mut [0; 4]).unwrap();
+        stream.write_all(b"more?").unwrap();
+        let error = stream.read_to_end(&mut Vec::new()).unwrap_err();
+        seen.send(error.kind()).unwrap();
     });
     run(async move {
-        drop(open_tunnel(configuration(&[address.port()]), address).await);
-        let reset = within("a reset", resets.recv()).await;
-        assert!(reset.is_some(), "the connection to the target is reset");
+        let (mut up, mut down) = open_h2_tunnel(configuration(&[address.port()]), address).await;
+        up.send_data("part".into(), false).unwrap();
+        let answer = within("an answer", down.data()).await;
+        assert_eq!(answer.unwrap().unwrap(), "more?");
+        up.send_reset(h2::Reason::CANCEL);
+        drop(down);
+        assert_eq!(
+            within("a reset", resets.recv()).await,
+            Some(std::io::ErrorKind::ConnectionReset)
+        );
+    });
+}
+
+// Requirement: a proxy attempts to send what is outstanding from a side that has closed (RFC 9110
+// section 9.3.6), also if that side does not take the answer.
+#[test]
+fn a_complete_upload_arrives_although_the_client_is_gone() {
+    // The target cannot take all of it before it reads.
+    const SIZE: usize = 1 << 20;
+    let (gone, is_gone) = std::sync::mpsc::channel();
+    let (seen, mut uploads) = tokio::sync::mpsc::unbounded_channel();
+    let address = target(move |mut stream| {
+        is_gone.recv().unwrap();
+        stream.write_all(b"answer").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut upload = Vec::new();
+        let result = stream
+            .read_to_end(&mut upload)
+            .map_err(|error| error.kind());
+        seen.send(result).unwrap();
+    });
+    run(async move {
+        let mut client = open_tunnel(configuration(&[address.port()]), address).await;
+        within("the upload", client.write_all(&vec![0; SIZE]))
+            .await
+            .unwrap();
+        drop(client);
+        // The proxy passes the rest and the end on.
+        zincio::time::sleep(Duration::from_millis(300)).await;
+        gone.send(()).unwrap();
+        assert_eq!(within("the upload", uploads.recv()).await, Some(Ok(SIZE)));
     });
 }
 

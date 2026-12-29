@@ -10,7 +10,7 @@ use ferric_http::backend::{BoundedReads, on_interim_response};
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::forwarding::{NextHop, add_via, count_down_max_forwards};
-use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
+use ferric_http::tunnel::{EndCause, TunnelLimits, copy_tunnel};
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
@@ -398,11 +398,25 @@ where
         return;
     };
 
-    match copy_tunnel(&mut upgraded, &mut target, limits).await {
-        Ok(end) => {
-            if end == TunnelEnd::Silent {
-                emit_silent_tunnel_log(&events, connect_address, trace_context.clone());
-            }
+    let end = copy_tunnel(&mut upgraded, &mut target, limits).await;
+    let failure = match end.cause {
+        EndCause::Closed => None,
+        EndCause::Silent => {
+            emit_silent_tunnel_log(&events, &connect_address, trace_context.clone());
+            None
+        }
+        EndCause::Failed(failure) => Some(failure),
+    };
+    if failure.is_some() {
+        // The client may not take this for the end of the data (RFC 9113 section 8.5).
+        upgraded.abort();
+        // Nor may the target. A complete upload has to arrive (RFC 9110 section 9.3.6).
+        if !end.is_upload_complete {
+            ferric_core::tcp::reset_on_close(&target);
+        }
+    }
+    match failure {
+        None => {
             emit_forward_proxy_metric_to_events(
                 &events,
                 ForwardProxyMode::Tunnel,
@@ -412,16 +426,13 @@ where
                 trace_context,
             );
         }
-        Err(err) => {
-            // Neither side may take this for the end of the data (RFC 9113 section 8.5).
-            upgraded.abort();
-            ferric_core::tcp::reset_on_close(&target);
+        Some(failure) => {
             report_tunnel_error(
                 &events,
                 trace_context,
                 &connect_address,
                 ConnectErrorKind::Copy {
-                    error: err.to_string(),
+                    error: failure.to_string(),
                 },
                 "tunnel_error",
             );
@@ -994,7 +1005,7 @@ fn emit_log_with_attrs(
 
 fn emit_silent_tunnel_log(
     events: &CompositeEventSink,
-    connect_address: String,
+    connect_address: &str,
     trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     let summary = "Forward proxy: closed a silent tunnel";
@@ -1005,7 +1016,7 @@ fn emit_silent_tunnel_log(
         target: LOG_TARGET,
         attributes: vec![(
             "forward_proxy.target",
-            LogAttributeValue::String(connect_address),
+            LogAttributeValue::String(connect_address.to_owned()),
         )],
         trace_context,
     }));

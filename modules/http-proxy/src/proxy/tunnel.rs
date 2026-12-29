@@ -1,6 +1,6 @@
 //! What can go wrong with a tunnel between a client and a backend.
 
-use std::io;
+use ferric_http::tunnel::TunnelFailure;
 
 /// Why there is no tunnel, or no longer.
 #[derive(Debug)]
@@ -10,7 +10,7 @@ pub(super) enum TunnelError {
     /// The connection to the client could not be taken over.
     Client,
     /// One of the two streams failed.
-    Copy(io::Error),
+    Copy(TunnelFailure),
 }
 
 impl TunnelError {

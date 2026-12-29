@@ -7,7 +7,7 @@ use ferric_http::HttpContext;
 use ferric_http::backend::on_interim_response;
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::trace_context::current_event_trace_context;
-use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
+use ferric_http::tunnel::{EndCause, TunnelLimits, copy_tunnel};
 use http_body_util::BodyExt;
 use hyper::body::Body;
 use rustls::pki_types::ServerName;
@@ -948,24 +948,25 @@ fn handle_upgrade(
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
         let _held_until_the_end = held;
-        let copied = match hyper::upgrade::on(resp_for_upgrade).await {
+        let silent = match hyper::upgrade::on(resp_for_upgrade).await {
             Ok(upgraded_backend) => {
                 let Some(client) = upgrade_future else {
                     return;
                 };
                 let backend = ZincioIo::new(upgraded_backend);
                 match client.await {
-                    Some(client) => copy_tunnel(client, backend, limits)
-                        .await
-                        .map_err(TunnelError::Copy),
+                    Some(client) => match copy_tunnel(client, backend, limits).await.cause {
+                        EndCause::Closed => return,
+                        EndCause::Silent => Ok(()),
+                        EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
+                    },
                     None => Err(TunnelError::Client),
                 }
             }
             Err(error) => Err(TunnelError::Backend(error)),
         };
-        let (level, message, error) = match copied {
-            Ok(TunnelEnd::Closed) => return,
-            Ok(TunnelEnd::Silent) => (
+        let (level, message, error) = match silent {
+            Ok(()) => (
                 ferric_observability::LogLevel::Info,
                 "Reverse proxy: closed a silent tunnel",
                 None,
