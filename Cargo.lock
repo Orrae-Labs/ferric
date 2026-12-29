@@ -1847,6 +1847,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "clap",
+ "ferric-http",
  "ferricconf",
  "glob",
  "kdlite",

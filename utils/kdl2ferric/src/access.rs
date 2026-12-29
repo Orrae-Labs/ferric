@@ -724,7 +724,7 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
         let (variables, pattern, op): (&[&[&str]], _, _) = match filter {
             Filter::Url(url) => (
                 &[&["request", "uri", "path"]],
-                percent_decoded(url),
+                decoded_path(url),
                 Operator::Eq,
             ),
             Filter::Regex(regex) => (
@@ -752,21 +752,18 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
     names
 }
 
-/// Ferric 3 compares the decoded path.
-fn percent_decoded(url: &str) -> String {
-    let mut bytes = Vec::with_capacity(url.len());
-    let mut rest = url.as_bytes();
-    while let Some((&byte, tail)) = rest.split_first() {
-        let hex = tail.split_at_checked(2).filter(|_| byte == b'%');
-        let decoded = hex.and_then(|(hex, tail)| {
-            let hex = std::str::from_utf8(hex).ok()?;
-            Some((u8::from_str_radix(hex, 16).ok()?, tail))
-        });
-        let (byte, tail) = decoded.unwrap_or((byte, tail));
-        bytes.push(byte);
-        rest = tail;
+/// The value of `request.uri.path` in Ferric 3 for a request with the path `url`:
+/// it is decoded, slashes next to each other are one, and bytes that are not UTF-8
+/// are U+FFFD.
+fn decoded_path(url: &str) -> String {
+    let bytes = urlencoding::decode_binary(url.as_bytes());
+    let mut decoded = String::with_capacity(bytes.len());
+    for character in String::from_utf8_lossy(&bytes).chars() {
+        if character != '/' || !decoded.ends_with('/') {
+            decoded.push(character);
+        }
     }
-    String::from_utf8(bytes).unwrap_or_else(|_| url.to_owned())
+    decoded
 }
 
 /// Puts `content` into an `if` (or `if_not`) block for each of the `matchers`.
@@ -915,20 +912,15 @@ fn write_logins(
             report_extra_users(login, "an outer block", diagnostics);
         }
     }
-    let is_one_url = |login: &Login| matches!(login.filters.as_slice(), [Filter::Url(_)]);
     let with_filters: Vec<_> = accepted
         .iter()
         .filter(|(login, _)| !login.filters.is_empty())
         .collect();
     for (index, (login, names)) in with_filters.iter().enumerate() {
         let others = with_filters.iter().skip(index + 1);
-        let can_overlap = |other: &Login| {
-            !(is_one_url(login) && is_one_url(other)) || login.filters == other.filters
-        };
-        if others
-            .into_iter()
-            .any(|(other, others)| can_overlap(other) && others != names)
-        {
+        if others.into_iter().any(|(other, others)| {
+            can_match_same_request(&login.filters, &other.filters) && others != names
+        }) {
             report_extra_users(login, "another `status 401` for the same path", diagnostics);
         }
     }
@@ -1010,7 +1002,7 @@ fn report_redirect_of_inner_logins(
             Scope::Location(path) => {
                 redirected.is_empty()
                     || redirected.iter().any(|filter| match filter {
-                        Filter::Url(url) => is_below(&percent_decoded(url), path),
+                        Filter::Url(url) => is_below(&decoded_path(url), &decoded_path(path)),
                         Filter::Regex(_) => true,
                     })
             }
@@ -1067,9 +1059,7 @@ fn can_match_same_request(filters: &[Filter], others: &[Filter]) -> bool {
         || others.is_empty()
         || filters.iter().any(|filter| {
             others.iter().any(|other| match (filter, other) {
-                (Filter::Url(url), Filter::Url(other)) => {
-                    percent_decoded(url) == percent_decoded(other)
-                }
+                (Filter::Url(url), Filter::Url(other)) => decoded_path(url) == decoded_path(other),
                 (Filter::Regex(_), _) | (_, Filter::Regex(_)) => true,
             })
         })
@@ -1207,4 +1197,75 @@ pub(crate) fn translate_address_status(
         statements.push(conditional("if", &matcher, vec![content.clone()]));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ferric_http::HttpContext;
+    use ferric_http::variables::resolve_variable;
+
+    use super::*;
+    use crate::translate::translate;
+
+    fn converted(directives: &str) -> (String, String) {
+        let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA";
+        let source = format!(
+            "example.com {{\nuser \"alice\" \"{hash}\"\nuser \"bob\" \"{hash}\"\n{directives}\n}}\n"
+        );
+        let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+        let mut diagnostics = MigrationDiagnostics::new();
+        let config = translate(&document, Path::new("ferron.kdl"), &mut diagnostics).unwrap();
+        (config.to_string(), diagnostics.warnings.join("\n"))
+    }
+
+    // Requirement: a request whose path is written like the `url` of a `status 401` needs
+    // the login, as in Ferron 2, so the condition has the path that Ferric 3 compares.
+    #[test]
+    fn a_login_for_a_url_is_for_requests_with_this_path() {
+        for (url, path) in [
+            ("/admin", "/admin"),
+            ("/a%20b", "/a b"),
+            ("/%C5%BC", "/\u{17c}"),
+            ("/%FF", "/\u{fffd}"),
+            ("/%C5%BC%FF", "/\u{17c}\u{fffd}"),
+            ("/%2Fadmin", "/admin"),
+            ("/a%2f/b", "/a/b"),
+            ("//admin///x", "/admin/x"),
+            // Not escapes.
+            ("/%+f", "/%+f"),
+            ("/%4", "/%4"),
+        ] {
+            let mut request = HttpContext::default();
+            request.original_uri = Some(url.parse().unwrap());
+            let compared = resolve_variable("request.uri.path", &request);
+            assert_eq!(compared.as_deref(), Some(path), "{url}");
+
+            let (config, _) = converted(&format!("status 401 url=\"{url}\""));
+            let condition = format!("request.uri.path == \"{path}\"");
+            assert!(config.contains(&condition), "{url}: {config}");
+        }
+    }
+
+    // Requirement: the tool says so if the users of two logins add up.
+    #[test]
+    fn logins_for_the_same_decoded_path_are_reported() {
+        for (url, is_reported) in [("/%2Fadmin", true), ("/%61dmin", true), ("/other", false)] {
+            let (_, warnings) = converted(&format!(
+                "status 401 url=\"/admin\" users=\"alice\"\nstatus 401 url=\"{url}\" users=\"bob\""
+            ));
+            let message = "another `status 401` for the same path";
+            assert_eq!(warnings.contains(message), is_reported, "{url}: {warnings}");
+        }
+    }
+
+    // Requirement: a redirect is compared with the logins in a `location` for its path.
+    #[test]
+    fn a_redirect_is_found_in_an_escaped_location() {
+        let (_, warnings) = converted(
+            "status 302 url=\"/a%20b/x\" location=\"/t\"\nlocation \"/a%20b\" {\nstatus 401\n}",
+        );
+        assert!(warnings.contains("before it asks for the"), "{warnings}");
+    }
 }
