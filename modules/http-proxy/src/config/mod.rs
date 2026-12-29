@@ -110,7 +110,11 @@ fn last_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u6
 }
 
 /// Whether `value` has a variable other than `env.NAME`.
-fn depends_on_request(value: &ServerConfigurationValue) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn depends_on_request(value: &ServerConfigurationValue) -> bool {
     match value {
         ServerConfigurationValue::InterpolatedString(parts, _) => {
             parts.iter().any(|part| match part {
@@ -156,7 +160,8 @@ fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
 /// # Errors
 ///
 /// Returns an error when a `proxy` sub-directive has an invalid value (an
-/// unknown algorithm, PROXY header version, affinity type or header name),
+/// upstream URL, unknown algorithm, PROXY header version, affinity type or
+/// header name),
 /// or when a CA bundle or client certificate cannot be used.
 #[expect(
     clippy::redundant_pub_crate,
@@ -177,7 +182,7 @@ pub(crate) fn parse_proxy_config(
 
     for arg in &entry.args {
         if let Some(url) = arg.as_string_with_interpolations(ctx) {
-            cfg.upstreams.push(upstream::upstream_from_url(url));
+            cfg.upstreams.push(upstream::upstream_from_url(&url)?);
         }
     }
 

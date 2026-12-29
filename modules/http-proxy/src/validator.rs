@@ -16,12 +16,13 @@ use crate::config::tls_files::{
     CredentialEntries, TlsFileError, fixed_ca_path, read_ca_bundle, read_credentials,
 };
 use crate::config::{
-    parse_active_health_check, parse_affinity_entry, parse_algorithm, parse_proxy_header,
+    depends_on_request, parse_active_health_check, parse_affinity_entry, parse_algorithm,
+    parse_proxy_header,
 };
+use crate::types::backend_url::BackendUrl;
 use crate::types::flapping::MAX_FLAPPING_TRANSITIONS;
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::srv::srv_scheme;
-use crate::types::upstream::uses_tls;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -73,6 +74,7 @@ fn validate_proxy_entries(
                 )
                 .with_span(entry_span(entry)));
             }
+            validate_upstream_url(arg, entry)?;
             warn_user_controlled_upstream(arg, entry, ctx);
         }
         if let Some(block) = &entry.children {
@@ -386,6 +388,27 @@ fn validate_request_header(
     Ok(())
 }
 
+/// The URL that every request gets from `value`, or `None` if it depends on the
+/// request.
+fn fixed_url(value: &ServerConfigurationValue) -> Option<Result<BackendUrl, String>> {
+    if depends_on_request(value) {
+        return None;
+    }
+    value
+        .as_string_with_interpolations(&HashMap::new())
+        .map(|url| BackendUrl::parse(&url))
+}
+
+fn validate_upstream_url(
+    value: &ServerConfigurationValue,
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    fixed_url(value)
+        .transpose()
+        .map(|_| ())
+        .map_err(|error| ConfigurationValidationError::from(error).with_span(entry_span(entry)))
+}
+
 fn validate_upstream_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -405,6 +428,7 @@ fn validate_upstream_directives(
                 .with_span(entry_span(e)));
             }
             if let Some(value) = e.args.first() {
+                validate_upstream_url(value, e)?;
                 warn_user_controlled_upstream(value, e, ctx);
             }
             if let Some(up_block) = &e.children {
@@ -540,8 +564,8 @@ fn refuse_unused_client_certificate(
     let without_tls = entry
         .args
         .first()
-        .and_then(ServerConfigurationValue::as_str)
-        .is_some_and(|url| !uses_tls(url));
+        .and_then(fixed_url)
+        .is_some_and(|url| url.is_ok_and(|url| !url.uses_tls()));
     if without_tls && block.directives.contains_key("cert") {
         return Err(ConfigurationValidationError::from(
             "`cert` needs an upstream with an `https://` URL",
@@ -1322,6 +1346,9 @@ mod tests {
             ServerConfigurationInterpolatedStringPart::Variable("request.host".to_owned()),
         ];
         for (wrap, directive, value, is_valid) in [
+            (in_proxy, "upstream", text("HTTPS://backend:8443/app"), true),
+            (in_proxy, "upstream", text("backend:8080"), false),
+            (in_proxy, "upstream", text("http://user@backend"), false),
             (in_proxy, "metrics_resolved_ip", flag(true), true),
             (in_proxy, "metrics_resolved_ip", text("yes"), false),
             (

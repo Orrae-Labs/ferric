@@ -304,13 +304,7 @@ async fn execute_probe_request(
     use http_body_util::Full;
     use hyper::Request;
 
-    let uri = match url.parse::<http::Uri>() {
-        Ok(uri) => uri,
-        Err(e) if url.contains("://") => return Err(ProbeError::InvalidUrl(e)),
-        Err(_without_scheme) => format!("http://{url}")
-            .parse()
-            .map_err(ProbeError::InvalidUrl)?,
-    };
+    let uri: http::Uri = url.parse().map_err(ProbeError::InvalidUrl)?;
 
     let request = Request::builder()
         .method(config.method.as_str())
@@ -860,7 +854,7 @@ async fn resolve_probe_upstreams(
     event_sink: &ferric_observability::CompositeEventSink,
 ) -> Vec<Arc<ResolvedUpstream>> {
     let (upstream_type, upstream_address) = match upstream {
-        Upstream::Static(cfg) => ("static", cfg.url.clone()),
+        Upstream::Static(cfg) => ("static", cfg.url.to_string()),
         Upstream::Srv(cfg) => ("srv", cfg.srv_name.clone()),
     };
     match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve(dns_caches)).await {
@@ -1637,7 +1631,7 @@ mod tests {
         settings.health_check.interval = interval;
         settings.health_check.consecutive_fails = 1;
         Upstream::Static(crate::types::upstream::StaticUpstream {
-            url: target.proxy_to,
+            url: crate::types::backend_url::BackendUrl::parse(&target.proxy_to).unwrap(),
             target: ConnectTarget::Literal,
             inner: target.inner,
         })

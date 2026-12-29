@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, sync::Arc};
 
+use super::backend_url::BackendUrl;
 use super::dns_cache::DnsCaches;
 
 /// How the address of a backend was found, for the `ferric.proxy.dns_status`
@@ -173,7 +174,7 @@ pub(crate) enum ProxyHeader {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct StaticUpstream {
-    pub url: String,
+    pub url: BackendUrl,
     pub target: ConnectTarget,
     pub inner: UpstreamInner,
 }
@@ -203,7 +204,7 @@ impl ConnectTarget {
     /// A Unix socket needs no DNS lookup, whatever `logical_dns` says.
     /// `dns_servers` has no effect unless the host needs strict DNS.
     pub(crate) fn new(
-        url: &str,
+        url: &BackendUrl,
         unix_socket: Option<String>,
         is_logical_dns_set: bool,
         dns_servers: Vec<std::net::IpAddr>,
@@ -213,7 +214,7 @@ impl ConnectTarget {
         }
         if is_logical_dns_set {
             Self::LogicalDns
-        } else if is_ip_literal_or_localhost(url) {
+        } else if url.needs_no_lookup() {
             Self::Literal
         } else {
             Self::StrictDns { dns_servers }
@@ -272,8 +273,13 @@ impl Upstream {
             Self::Static(StaticUpstream { url, target, inner }) => {
                 let (proxy_unix, dns_status) = match target {
                     ConnectTarget::StrictDns { dns_servers } => {
-                        return super::strict_dns::resolve_strict_dns(url, dns_servers, inner, dns)
-                            .await;
+                        return super::strict_dns::resolve_strict_dns(
+                            &url,
+                            dns_servers,
+                            inner,
+                            dns,
+                        )
+                        .await;
                     }
                     ConnectTarget::UnixSocket { path } => {
                         (Some(path), DnsResolutionStatus::NotApplicable)
@@ -282,7 +288,7 @@ impl Upstream {
                     ConnectTarget::Literal => (None, DnsResolutionStatus::NotApplicable),
                 };
                 vec![Arc::new(ResolvedUpstream {
-                    proxy_to: url,
+                    proxy_to: url.to_string(),
                     connect_to: None,
                     proxy_unix,
                     inner,
@@ -292,40 +298,6 @@ impl Upstream {
             Self::Srv(srv_data) => super::srv::resolve_srv(srv_data, dns).await,
         }
     }
-}
-
-/// Whether Ferric connects to `url` over TLS. It reads a URL without a scheme,
-/// such as `backend:8443`, as one without TLS.
-#[must_use]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn uses_tls(url: &str) -> bool {
-    url.parse::<http::Uri>()
-        .is_ok_and(|uri| uri.scheme() == Some(&http::uri::Scheme::HTTPS))
-}
-
-/// Returns true if the URL host is an IP literal (IPv4 or IPv6) or localhost.
-#[inline]
-#[must_use]
-fn is_ip_literal_or_localhost(url: &str) -> bool {
-    let host = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(url);
-    let host = host.split('/').next().unwrap_or(host);
-    // An IPv6 address has colons of its own, inside brackets.
-    let host = host
-        .strip_prefix('[')
-        .map_or_else(|| host.split(':').next(), |ipv6| ipv6.split(']').next())
-        .unwrap_or(host);
-    let host = host.to_lowercase();
-    host.parse::<std::net::IpAddr>().is_ok()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".localdomain")
-        || host.ends_with(".localdomain6")
 }
 
 /// A client certificate chain and its private key, ready for TLS handshakes.
@@ -430,7 +402,8 @@ mod tests {
         let dns_servers = vec![std::net::IpAddr::from([192, 0, 2, 53])];
         let target = |url, unix_socket: Option<&str>, is_logical_dns_set| {
             let unix_socket = unix_socket.map(str::to_owned);
-            ConnectTarget::new(url, unix_socket, is_logical_dns_set, dns_servers.clone())
+            let url = BackendUrl::parse(url).unwrap();
+            ConnectTarget::new(&url, unix_socket, is_logical_dns_set, dns_servers.clone())
         };
 
         for url in ["http://backend", "http://192.0.2.1"] {
@@ -468,22 +441,5 @@ mod tests {
         assert_ne!(setup(true, false), setup(true, true));
         assert_ne!(setup(true, false), setup(false, false));
         assert_eq!(setup(false, false), ConnectionSetup::default());
-    }
-
-    #[test]
-    fn addresses_need_no_dns_lookup() {
-        for url in [
-            "http://192.0.2.1",
-            "https://192.0.2.1:8443/app",
-            "http://[2001:db8::1]",
-            "https://[::1]:8443/app",
-            "http://localhost:3000",
-            "http://APP.localhost",
-        ] {
-            assert!(is_ip_literal_or_localhost(url), "{url}");
-        }
-        for url in ["http://backend", "https://backend.example:8443/[::1]"] {
-            assert!(!is_ip_literal_or_localhost(url), "{url}");
-        }
     }
 }

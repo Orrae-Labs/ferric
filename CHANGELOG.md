@@ -407,6 +407,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ferric.proxy.upstream.consecutive_failures` counts only consecutive failures**: a health check that passes starts the count of an unhealthy backend anew.
 - **Hosts with `http2_only` share their backends**: hosts whose settings differed only in `http2`, which has no effect with `http2_only`, had their own connections, connection limit and health for the same backend.
 - **Unix sockets report `static` as `ferric.proxy.dns_status`**: with `logical_dns` set, they reported `logical_dns`, although Ferric looks up no name for them.
+- **An upstream URL is used as it is written, or refused**: Ferric had no backend for `backend:8080` and `HTTPS://backend`, without a log entry, and looked up names such as `user@backend`. The scheme no longer depends on the case. `ferric validate` refuses a URL without `http://` or `https://`, and one with a user name, a query, a fragment or an invalid port. Requests get an error if a request variable makes the URL invalid.
+- **Metrics name a backend by its configured URL**: the URL of a backend with a hostname had the default port added, for example `http://backend:80` for `http://backend`.
 
 #### Forward proxy
 

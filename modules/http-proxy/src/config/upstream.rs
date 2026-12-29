@@ -11,12 +11,13 @@ use super::{
     last_arg, last_duration, last_flag, last_number, last_str, last_string,
     tls_files::client_credentials,
 };
+use crate::types::backend_url::BackendUrl;
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::srv::srv_scheme;
+use crate::types::upstream::SrvUpstream;
 use crate::types::upstream::{
     BackendSettings, ConnectTarget, MtlsCredentials, StaticUpstream, Upstream, UpstreamInner,
 };
-use crate::types::upstream::{SrvUpstream, uses_tls};
 
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_KEEPALIVE_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
@@ -166,17 +167,22 @@ impl CommonUpstreamOptions {
 }
 
 /// A backend from `proxy <url>`, which gets the defaults of an `upstream` block.
-pub(super) fn upstream_from_url(url: String) -> Upstream {
+///
+/// # Errors
+///
+/// Returns an error for an invalid URL.
+pub(super) fn upstream_from_url(url: &str) -> Result<Upstream, String> {
+    let url = BackendUrl::parse(url)?;
     let (inner, dns_servers) = CommonUpstreamOptions::new().into_parts(None);
     let target = ConnectTarget::new(&url, None, false, dns_servers);
-    Upstream::Static(StaticUpstream { url, target, inner })
+    Ok(Upstream::Static(StaticUpstream { url, target, inner }))
 }
 
 /// Parses an `upstream` entry and appends it to `cfg.upstreams`.
 ///
 /// # Errors
 ///
-/// Returns an error when the URL is missing, a client certificate cannot be
+/// Returns an error when the URL is missing or invalid, a client certificate cannot be
 /// used or would not be used, or the `active_check` block is invalid.
 pub(super) fn parse_upstream_entry(
     entry: &ServerConfigurationDirectiveEntry,
@@ -188,6 +194,7 @@ pub(super) fn parse_upstream_entry(
         .first()
         .and_then(|v| v.as_string_with_interpolations(ctx))
         .ok_or("upstream requires a URL argument")?;
+    let url = BackendUrl::parse(&url)?;
 
     let mut options = CommonUpstreamOptions::new();
     let mut unix_socket: Option<String> = None;
@@ -214,7 +221,7 @@ pub(super) fn parse_upstream_entry(
     }
 
     // The URL can depend on the request, so the validator cannot catch this.
-    if mtls.is_some() && !uses_tls(&url) {
+    if mtls.is_some() && !url.uses_tls() {
         return Err(format!("`cert` needs an upstream with an `https://` URL, not `{url}`").into());
     }
     let (inner, dns_servers) = options.into_parts(mtls);

@@ -7,45 +7,23 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use super::backend_url::BackendUrl;
 use super::dns_cache::{DnsCaches, LookupOutcome};
 use super::dns_resolver::{ADDRESSES, Answer};
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
 
-/// The path part of `url` (everything after the authority), with a leading `/`
-/// per segment, or an empty string when there is none.
-fn url_path(url: &str) -> String {
-    let mut split = url.split('/');
-    if split.next().is_some_and(|s| s.ends_with(':')) {
-        split.next();
-        split.next();
-    }
-    split.fold(String::new(), |mut s, j| {
-        s.push('/');
-        s.push_str(j);
-        s
-    })
-}
-
 /// One backend for each address of the host of `url`.
 fn backends(
-    url: &str,
+    url: &BackendUrl,
     inner: &UpstreamInner,
-    hostname: &str,
-    port: u16,
     addresses: Vec<IpAddr>,
 ) -> Vec<Arc<ResolvedUpstream>> {
-    let scheme = if url.starts_with("https://") {
-        "https"
-    } else {
-        "http"
-    };
-    let path = url_path(url);
     addresses
         .into_iter()
         .map(|ip| {
             Arc::new(ResolvedUpstream {
-                proxy_to: format!("{scheme}://{hostname}:{port}{path}"),
-                connect_to: Some(SocketAddr::new(ip, port)),
+                proxy_to: url.to_string(),
+                connect_to: Some(SocketAddr::new(ip, url.port())),
                 proxy_unix: None,
                 inner: inner.clone(),
                 dns_status: DnsResolutionStatus::Resolved,
@@ -133,18 +111,15 @@ async fn look_up_addresses(
 /// Results are cached based on the minimum TTL from the DNS response.
 #[inline]
 pub(super) async fn resolve_strict_dns(
-    url: String,
+    url: &BackendUrl,
     dns_servers: Vec<IpAddr>,
     inner: UpstreamInner,
     dns: &DnsCaches,
 ) -> Vec<Arc<ResolvedUpstream>> {
-    let Some((hostname, port)) = parse_host_port(&url) else {
-        return Vec::new();
-    };
-
-    let key = (hostname.clone(), port, dns_servers.clone());
+    let hostname = url.host().to_owned();
+    let key = (hostname.clone(), dns_servers.clone());
     if let Some(addresses) = dns.strict_dns.cached(&key) {
-        return backends(&url, &inner, &hostname, port, addresses);
+        return backends(url, &inner, addresses);
     }
 
     let Some((runtime, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
@@ -155,47 +130,9 @@ pub(super) async fn resolve_strict_dns(
         return Vec::new();
     };
 
-    let lookup = look_up_addresses(event_sink, hostname.clone(), dns_servers);
+    let lookup = look_up_addresses(event_sink, hostname, dns_servers);
     let addresses = dns.strict_dns.look_up(&runtime, key, lookup).await;
-    backends(&url, &inner, &hostname, port, addresses)
-}
-
-/// Extract hostname and port from a URL string.
-///
-/// Returns `(hostname, port)` or `None` if parsing fails.
-#[inline]
-fn parse_host_port(url: &str) -> Option<(String, u16)> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))?;
-    let rest = rest.split_once('/').map_or(rest, |(r, _)| r);
-
-    let default_port = if url.starts_with("https://") { 443 } else { 80 };
-
-    // Handle IPv6 brackets: [::1]:8080
-    if rest.starts_with('[') {
-        let close = rest.find(']')?;
-        let ipv6 = &rest[1..close];
-        let after = &rest[close + 1..];
-        let port = if let Some(stripped) = after.strip_prefix(':') {
-            stripped.parse().ok()?
-        } else {
-            default_port
-        };
-        return Some((ipv6.to_string(), port));
-    }
-
-    let (host, port_str) = rest
-        .rfind(':')
-        .map_or((rest, ""), |pos| (&rest[..pos], &rest[pos + 1..]));
-
-    let port = if port_str.is_empty() {
-        default_port
-    } else {
-        port_str.parse().ok()?
-    };
-
-    Some((host.to_string(), port))
+    backends(url, &inner, addresses)
 }
 
 #[cfg(test)]
@@ -220,7 +157,7 @@ mod tests {
         let addresses: Vec<IpAddr> = vec!["192.0.2.1".parse().unwrap(), "::1".parse().unwrap()];
         let dns = DnsCaches::default();
         dns.strict_dns.insert(
-            ("shared.example".to_owned(), 8443, Vec::new()),
+            ("shared.example".to_owned(), Vec::new()),
             addresses.clone(),
             Duration::from_secs(300),
         );
@@ -228,8 +165,13 @@ mod tests {
             ("https://shared.example:8443/a", 1),
             ("http://shared.example:8443/b/c", 7),
         ] {
-            let backends =
-                resolve_strict_dns(url.to_owned(), Vec::new(), options(weight), &dns).await;
+            let backends = resolve_strict_dns(
+                &BackendUrl::parse(url).unwrap(),
+                Vec::new(),
+                options(weight),
+                &dns,
+            )
+            .await;
             assert_eq!(backends.len(), addresses.len());
             for (backend, address) in backends.iter().zip(&addresses) {
                 assert_eq!(backend.proxy_to, url);

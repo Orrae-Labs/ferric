@@ -40,8 +40,8 @@ const EMPTY_RECHECK: Duration = Duration::from_secs(5);
 /// (RFC 8767 section 5, "client response timer").
 const STALE_AFTER: Duration = Duration::from_millis(1_800);
 
-type StrictDnsKey = (String, u16, Vec<IpAddr>);
-type SrvKey = (String, Vec<IpAddr>);
+/// A name and the DNS servers to ask.
+type LookupKey = (String, Vec<IpAddr>);
 
 /// The DNS records that all requests and health checks share.
 #[derive(Default)]
@@ -50,10 +50,10 @@ type SrvKey = (String, Vec<IpAddr>);
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct DnsCaches {
-    /// The addresses of hostnames, by `(hostname, port, dns_servers)`.
-    pub(super) strict_dns: Arc<LookupCache<StrictDnsKey, IpAddr>>,
+    /// The addresses of hostnames, by `(hostname, dns_servers)`.
+    pub(super) strict_dns: Arc<LookupCache<LookupKey, IpAddr>>,
     /// The targets of SRV records, by `(srv_name, dns_servers)`.
-    pub(super) srv: Arc<LookupCache<SrvKey, SrvTarget>>,
+    pub(super) srv: Arc<LookupCache<LookupKey, SrvTarget>>,
 }
 
 /// How often the caches had usable records, and how often they had none.
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn the_use_of_both_caches_is_counted_and_taken_once() {
         let caches = DnsCaches::default();
-        let host = ("backend.example".to_owned(), 80, Vec::new());
+        let host = ("backend.example".to_owned(), Vec::new());
         assert_eq!(caches.strict_dns.cached(&host), None);
         let address = IpAddr::from([192, 0, 2, 1]);
         caches.strict_dns.insert(host.clone(), vec![address], TTL);
