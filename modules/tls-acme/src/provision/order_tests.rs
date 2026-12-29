@@ -13,10 +13,11 @@ use super::*;
 use crate::cache::tests::test_config;
 use crate::config::CertKeySpec;
 
-/// A request that the ACME server got.
+/// A request that the ACME server got, with the payload of its JWS, if any.
 #[derive(Clone, Debug)]
 struct Received {
     path: String,
+    payload: Value,
 }
 
 struct Answer {
@@ -128,19 +129,30 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Received> {
         .map_or(0, |(_, value)| value.parse().unwrap());
     let mut body = vec![0; body_len];
     stream.read_exact(&mut body).await.ok()?;
+    let payload = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|jws| {
+            let payload = URL_SAFE_NO_PAD.decode(jws.get("payload")?.as_str()?).ok()?;
+            serde_json::from_slice(&payload).ok()
+        })
+        .unwrap_or_default();
     Some(Received {
         path: head.split(' ').nth(1)?.to_string(),
+        payload,
     })
 }
 
-/// Caches a certificate that a CA issued `age` ago for `lifetime`.
-async fn cache_certificate(config: &AcmeConfig, age: Duration, lifetime: Duration) {
+/// Caches a certificate that a CA issued `age` ago for `lifetime`. Returns its
+/// serial number.
+async fn cache_certificate(config: &AcmeConfig, age: Duration, lifetime: Duration) -> Vec<u8> {
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::default();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let issuer = rcgen::Issuer::new(ca_params, ca_key);
     let key = rcgen::KeyPair::generate().unwrap();
     let mut params = rcgen::CertificateParams::new(config.domains.clone()).unwrap();
+    let serial = vec![1, 2, 3, 4];
+    params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
     params.use_authority_key_identifier_extension = true;
     params.not_before = (std::time::SystemTime::now() - age).into();
     params.not_after = params.not_before + lifetime;
@@ -157,6 +169,7 @@ async fn cache_certificate(config: &AcmeConfig, age: Duration, lifetime: Duratio
         )
         .await
         .unwrap();
+    serial
 }
 
 fn event_sink() -> Arc<CompositeEventSink> {
@@ -258,4 +271,56 @@ async fn a_failed_order_is_not_repeated_in_the_next_cycle() {
         .await
         .unwrap();
     assert_eq!(outcome, ProvisionOutcome::AlreadyValid);
+}
+
+/// Renews an expired certificate at a server that answers with `respond`, and
+/// returns the predecessors that the orders named. Every order fails.
+async fn predecessors_of_renewal(respond: Box<Respond>) -> Vec<Option<String>> {
+    let server = AcmeServer::start(respond).await;
+    let config = server.config().await;
+    let serial = cache_certificate(&config, DAY * 91, DAY * 90).await;
+    let configs = tokio::sync::RwLock::new(vec![config]);
+    crate::install_cached_certificates(&configs, &event_sink()).await;
+    let mut config = configs.into_inner().pop().unwrap();
+    assert!(
+        provision_certificate(&mut config, &event_sink())
+            .await
+            .is_err()
+    );
+
+    let serial = URL_SAFE_NO_PAD.encode(serial);
+    server
+        .requests("/order")
+        .iter()
+        .map(|order| {
+            let replaces = order.payload.get("replaces")?.as_str()?;
+            // RFC 9773 section 4.1: the key identifier, a dot and the serial.
+            Some(replaces.split_once('.')?.1.to_string())
+        })
+        .inspect(|replaced| assert!(replaced.as_ref().is_none_or(|it| *it == serial)))
+        .collect()
+}
+
+fn problem(status: u16, name: &str) -> Answer {
+    Answer {
+        status,
+        body: json!({"type": format!("urn:ietf:params:acme:error:{name}")}),
+    }
+}
+
+// Requirement (RFC 9773 section 5): the order for a renewal names the
+// certificate that it replaces. The server may refuse that with alreadyReplaced
+// (section 7.4) or when it did not issue the certificate. The renewal then goes
+// on without it. Other errors do not lead to a second order.
+#[tokio::test]
+async fn a_renewal_names_the_certificate_that_it_replaces() {
+    let named = Some(URL_SAFE_NO_PAD.encode([1, 2, 3, 4]));
+    for (status, name) in [(409, "alreadyReplaced"), (404, "malformed")] {
+        let orders = predecessors_of_renewal(Box::new(move |_| problem(status, name))).await;
+        assert_eq!(orders, [named.clone(), None], "{name}");
+    }
+    for (status, name) in [(429, "rateLimited"), (500, "serverInternal")] {
+        let orders = predecessors_of_renewal(Box::new(move |_| problem(status, name))).await;
+        assert_eq!(orders, std::slice::from_ref(&named), "{name}");
+    }
 }

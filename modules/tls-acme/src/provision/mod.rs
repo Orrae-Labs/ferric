@@ -18,7 +18,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instant_acme::{AuthorizationStatus, Identifier, NewOrder, OrderStatus, RetryPolicy};
+use instant_acme::{
+    AuthorizationStatus, CertificateIdentifier, Identifier, NewOrder, OrderStatus, RetryPolicy,
+};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -36,7 +38,7 @@ use self::cert_install::install_certified_key;
 use self::challenge::{cleanup_challenge_data, wait_for_dns_propagation};
 use self::csr::generate_csr;
 use self::keyed_lock::{ACCOUNT_LOCKS, KeyedLockGuard, NAME_LOCKS};
-use self::validity::check_certificate_validity_or_install_cached;
+use self::validity::{cert_id_from_cert, check_certificate_validity_or_install_cached};
 
 /// Emits a lock lifecycle counter (`ferric.acme.lock_*_total`).
 fn emit_lock_metric(
@@ -545,10 +547,18 @@ async fn provision_certificate_inner(
         })
         .collect();
 
-    let mut new_order = NewOrder::new(&acme_identifiers);
-    if let Some(profile) = &config.profile {
-        new_order = new_order.profile(profile);
-    }
+    let predecessor = config
+        .certified_key_lock
+        .read()
+        .await
+        .as_deref()
+        .and_then(|certified_key| cert_id_from_cert(certified_key.cert.first()?).ok())
+        .map(CertificateIdentifier::into_owned);
+    let order_request = OrderRequest {
+        identifiers: &acme_identifiers,
+        profile: config.profile.as_deref(),
+        predecessor: predecessor.as_ref(),
+    };
 
     emit_log(
         event_sink,
@@ -561,7 +571,14 @@ async fn provision_certificate_inner(
             ferric_observability::LogAttributeValue::String(domains.clone()),
         )],
     );
-    let mut order = create_order(config, acme_account, account_cache_key, &new_order, &log).await?;
+    let mut order = create_order(
+        config,
+        acme_account,
+        account_cache_key,
+        &order_request,
+        &log,
+    )
+    .await?;
 
     let mut dns_01_domains = Vec::new();
     let order_result = async {
@@ -586,18 +603,83 @@ async fn provision_certificate_inner(
     order_result
 }
 
+/// What to order.
+struct OrderRequest<'a> {
+    identifiers: &'a [Identifier],
+    profile: Option<&'a str>,
+    /// The certificate that the new one replaces.
+    predecessor: Option<&'a CertificateIdentifier<'a>>,
+}
+
+impl OrderRequest<'_> {
+    /// Places the order with `account`. The order names the predecessor (RFC
+    /// 9773 section 5), and is placed without it when the server refuses that,
+    /// for example because another account or CA issued the predecessor.
+    async fn place(
+        &self,
+        account: &instant_acme::Account,
+    ) -> Result<instant_acme::Order, instant_acme::Error> {
+        let new_order = || {
+            let order = NewOrder::new(self.identifiers);
+            match self.profile {
+                Some(profile) => order.profile(profile),
+                None => order,
+            }
+        };
+        if let Some(predecessor) = self.predecessor {
+            match account
+                .new_order(&new_order().replaces(predecessor.clone()))
+                .await
+            {
+                Err(error) if may_be_about_predecessor(&error) => {}
+                result => return result,
+            }
+        }
+        account.new_order(&new_order()).await
+    }
+}
+
+/// Whether an order can succeed without the predecessor that it named. ACME
+/// servers use several problem types to refuse a predecessor.
+fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
+    match error {
+        // The server has no renewal information, or its response does not name
+        // the predecessor.
+        instant_acme::Error::Unsupported(_) | instant_acme::Error::Other(_) => true,
+        instant_acme::Error::Api(problem) => !matches!(
+            problem.r#type.as_deref(),
+            Some(
+                "urn:ietf:params:acme:error:accountDoesNotExist"
+                    | "urn:ietf:params:acme:error:badNonce"
+                    | "urn:ietf:params:acme:error:rateLimited"
+                    | "urn:ietf:params:acme:error:serverInternal"
+                    | "urn:ietf:params:acme:error:userActionRequired"
+            )
+        ),
+        instant_acme::Error::Crypto
+        | instant_acme::Error::KeyRejected
+        | instant_acme::Error::Http(_)
+        | instant_acme::Error::Hyper(_)
+        | instant_acme::Error::InvalidUri(_)
+        | instant_acme::Error::Json(_)
+        | instant_acme::Error::Timeout(_)
+        | instant_acme::Error::Str(_)
+        | _ => false,
+    }
+}
+
 /// Places a new order, recreating the ACME account once if the server no
 /// longer knows it.
 async fn create_order(
     config: &AcmeConfig,
     acme_account: &instant_acme::Account,
     account_cache_key: &str,
-    new_order: &NewOrder<'_>,
+    order_request: &OrderRequest<'_>,
     log: &OrderLog<'_>,
 ) -> Result<instant_acme::Order, Box<dyn std::error::Error + Send + Sync>> {
     let domains = log.domains;
     let event_sink = log.event_sink;
-    match acme_account.new_order(new_order).await {
+    match order_request.place(acme_account).await {
         Ok(o) => Ok(o),
         Err(instant_acme::Error::Api(ref problem))
             if problem.r#type.as_deref()
@@ -652,7 +734,7 @@ async fn create_order(
                 )
                 .await?
             };
-            Ok(new_account.new_order(new_order).await?)
+            Ok(order_request.place(&new_account).await?)
         }
         Err(e) => {
             log.step_failed(

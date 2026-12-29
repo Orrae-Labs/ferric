@@ -116,7 +116,8 @@ pub(super) async fn check_certificate_validity_or_install_cached(
     Ok(false)
 }
 
-fn cert_id_from_cert<'a>(
+/// The identifier of a certificate for the ACME server (RFC 9773 section 4.1).
+pub(super) fn cert_id_from_cert<'a>(
     certificate: &CertificateDer<'a>,
 ) -> Result<instant_acme::CertificateIdentifier<'a>, String> {
     let parsed = rasn::der::decode::<rasn_pkix::Certificate>(certificate.as_ref())
