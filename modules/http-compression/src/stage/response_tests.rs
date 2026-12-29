@@ -547,7 +547,7 @@ fn a_304_and_a_206_have_the_vary_of_the_200() {
             ] {
                 assert_eq!(
                     vary(&respond_with(name, value)),
-                    [&[][..]; 0],
+                    [&b""[..]; 0],
                     "{status} {accept} {value}"
                 );
             }
