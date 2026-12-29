@@ -90,6 +90,15 @@ pub fn remove_response_connection_fields(status: StatusCode, headers: &mut Heade
     }
 }
 
+/// Removes the fields that told where a received body ends, once that is known:
+/// the transfer coding, and a `Content-Length` beside one, which does not count
+/// (RFC 9112 section 6.3).
+pub fn remove_transfer_coding(headers: &mut HeaderMap) {
+    if headers.remove(header::TRANSFER_ENCODING).is_some() {
+        headers.remove(header::CONTENT_LENGTH);
+    }
+}
+
 /// Removes the header fields that say how the body is sent.
 ///
 /// Call this for a request that is sent on without its body. Otherwise the

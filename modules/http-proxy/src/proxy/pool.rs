@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use ferric_http::HttpContext;
 use ferric_http::backend::on_interim_response;
-use ferric_http::connection::remove_response_connection_fields;
+use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::trace_context::current_event_trace_context;
 use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use http_body_util::BodyExt;
@@ -830,7 +830,7 @@ async fn send_via_wrapper(
     metrics.status_code = Some(status.as_u16());
 
     let (mut parts, body) = response.into_parts();
-    crate::proxy::response::remove_transfer_coding(&mut parts.headers);
+    remove_transfer_coding(&mut parts.headers);
 
     let is_accepted = match handshake.finish(&mut parts) {
         Ok(is_accepted) => is_accepted,

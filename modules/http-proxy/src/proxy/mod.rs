@@ -5,7 +5,6 @@ mod connect;
 mod ext_connect;
 mod pool;
 mod request;
-mod response;
 #[cfg(test)]
 mod tests;
 mod tls;
