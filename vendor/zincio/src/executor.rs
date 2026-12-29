@@ -295,7 +295,7 @@ pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<Zomb
         .ok()
         .and_then(|e| e.as_ref().cloned());
     if let Some(option) = option {
-        Some(option.clone())
+        Some(option)
     } else {
         let reaper = runtime.spawn(start_zombie_reaper()).await;
         if let Ok(mut option) = runtime.zombie_reaper.try_borrow_mut() {

@@ -72,10 +72,10 @@ impl WaitPidOp {
     /// Registers for the exit of the child before it looks whether the child has exited, so an
     /// exit in between still wakes the task.
     fn poll_exit(&mut self, cx: &mut Context<'_>, driver: &AnyDriver) -> Poll<io::Result<i32>> {
-        if let WaitPidState::Done = self.state {
+        if matches!(self.state, WaitPidState::Done) {
             return Poll::Ready(Err(io::Error::other("WaitPidOp already completed")));
         }
-        if let WaitPidState::Init = self.state {
+        if matches!(self.state, WaitPidState::Init) {
             let pidfd = Self::open_pidfd(self.pid)?;
             // A pidfd can only be polled, also with io_uring.
             let handle = InnerRawHandle::new_with_mode(

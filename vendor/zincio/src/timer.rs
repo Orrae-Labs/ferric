@@ -203,7 +203,7 @@ mod tests {
     fn test_timer_submit_and_deadline() {
         let timer = Timer::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = timer.submit(Instant::now() + Duration::from_millis(50), waker);
 
@@ -220,7 +220,7 @@ mod tests {
     fn test_timer_cancel() {
         let timer = Timer::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let handle = timer
             .submit(Instant::now() + Duration::from_millis(100), waker)
@@ -243,7 +243,7 @@ mod tests {
     fn test_queue_insert_and_expire_single() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = ticks.insert(waker, 10);
         assert!(!ticks.is_empty());
@@ -266,7 +266,7 @@ mod tests {
     fn test_queue_insert_and_expire_immediate() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = ticks.insert(waker, 0);
         // Note: nearest_wakeup returns None for tick 0 because NonZeroU64 can't represent 0
@@ -283,7 +283,7 @@ mod tests {
     fn test_queue_cancel() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let handle = ticks.insert(waker, 100);
         assert!(!ticks.is_empty());
@@ -303,7 +303,7 @@ mod tests {
         ticks.remove(first_handle);
 
         // The first handle does not stand for the second timer
-        let waker2 = mock_waker(counter.clone());
+        let waker2 = mock_waker(counter);
         let second_handle = ticks.insert(waker2, 200);
 
         ticks.remove(first_handle);
@@ -385,7 +385,7 @@ mod tests {
     fn test_queue_large_advance() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = ticks.insert(waker, 1000);
 
@@ -400,9 +400,9 @@ mod tests {
         let counter1 = Arc::new(Mutex::new(0));
         let counter2 = Arc::new(Mutex::new(0));
 
-        let _h1 = ticks.insert(mock_waker(counter1.clone()), 63);
+        let _h1 = ticks.insert(mock_waker(counter1), 63);
         // Insert timer that wraps around
-        let _h2 = ticks.insert(mock_waker(counter2.clone()), 65);
+        let _h2 = ticks.insert(mock_waker(counter2), 65);
 
         let expired = ticks.advance(65);
         assert_eq!(expired.len(), 2);
@@ -425,7 +425,7 @@ mod tests {
             Some(std::num::NonZeroU64::new(50).unwrap())
         );
 
-        let _h3 = ticks.insert(mock_waker(counter.clone()), 200);
+        let _h3 = ticks.insert(mock_waker(counter), 200);
         assert_eq!(
             ticks.nearest_wakeup(),
             Some(std::num::NonZeroU64::new(50).unwrap())
@@ -455,7 +455,7 @@ mod tests {
         let expired = ticks.advance(4095);
         assert_eq!(expired.len(), 1);
 
-        let _h4 = ticks.insert(mock_waker(counter.clone()), 4096);
+        let _h4 = ticks.insert(mock_waker(counter), 4096);
         let expired = ticks.advance(4096);
         assert_eq!(expired.len(), 1);
     }
@@ -464,7 +464,7 @@ mod tests {
     fn test_queue_zero_advance() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = ticks.insert(waker, 100);
         let expired = ticks.advance(0);
@@ -477,7 +477,7 @@ mod tests {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
 
-        let _handle = ticks.insert(mock_waker(counter.clone()), 5000);
+        let _handle = ticks.insert(mock_waker(counter), 5000);
 
         let expired = ticks.advance(5000);
         assert_eq!(expired.len(), 1);
@@ -540,7 +540,7 @@ mod tests {
     fn test_queue_reinsert_on_early_wake() {
         let mut ticks = Ticks::new();
         let counter = Arc::new(Mutex::new(0));
-        let waker = mock_waker(counter.clone());
+        let waker = mock_waker(counter);
 
         let _handle = ticks.insert(waker, 100);
 
