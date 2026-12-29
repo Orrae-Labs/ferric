@@ -191,7 +191,7 @@ example.com {
 }
 ```
 
-With `dynamic_compressed`, Ferric adds `Accept-Encoding` to `Vary` whenever it chooses a coding from `Accept-Encoding`, including when that choice is no compression, unless `Vary` already names it or is `*`.
+With `dynamic_compressed`, Ferric adds `Accept-Encoding` to `Vary` whenever it chooses a coding from `Accept-Encoding`, including when that choice is no compression, unless `Vary` already names it or is `*`. The `206 Partial Content` and `304 Not Modified` responses for the same URL get it too. A `206` has the backend's ETag without a suffix, because its body is a part of the uncompressed content, so a client cannot combine it with a compressed `200`.
 
 ## Browser compatibility
 

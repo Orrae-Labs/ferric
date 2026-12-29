@@ -420,6 +420,8 @@ fn a_partial_response_is_passed_through_unencoded() {
             std::slice::from_ref(&content_range)
         );
         assert_eq!(header_text(&response, header::ETAG), ["\"v1\""]);
+        // RFC 9110 section 15.3.7: the `Vary` of the 200.
+        assert_eq!(vary_names(&response), DICTIONARY_VARY);
         assert_eq!(
             header_text(&response, header::CONTENT_LENGTH),
             [PAGE.len().to_string()]

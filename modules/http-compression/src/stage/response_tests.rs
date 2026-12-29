@@ -505,16 +505,54 @@ fn a_backend_304_gets_the_compressed_tag_back() {
 }
 
 #[test]
-fn a_backend_304_for_the_backend_tag_is_passed_through() {
-    // Control: the client revalidated with the backend's own tag, so the
-    // 304 is about that representation and keeps its tag.
+fn a_backend_304_for_the_backend_tag_keeps_the_tag() {
+    // The client revalidated with the backend's own tag, so the 304 is about
+    // that representation and keeps its tag. It still has the `Vary` that
+    // the 200 has (RFC 9110 section 15.4.5); this test once expected none.
     let response = respond(
         &[("accept-encoding", "gzip"), ("if-none-match", "\"v1\"")],
         StatusCode::NOT_MODIFIED,
         &[],
     );
     assert_eq!(etag(&response), Some(&b"\"v1\""[..]));
-    assert_eq!(response.headers().get(header::VARY), None);
+    assert_eq!(vary(&response), [&b"Accept-Encoding"[..]]);
+}
+
+#[test]
+fn a_304_and_a_206_have_the_vary_of_the_200() {
+    // RFC 9110 sections 15.3.7 and 15.4.5. A backend's own `Vary` is kept,
+    // because it replaces the stored one. Where the 200 is not negotiated,
+    // none of them names `Accept-Encoding`.
+    for status in [
+        StatusCode::OK,
+        StatusCode::PARTIAL_CONTENT,
+        StatusCode::NOT_MODIFIED,
+    ] {
+        for accept in ["gzip", "identity"] {
+            let respond_with = |name, value| {
+                respond(
+                    &[("accept-encoding", accept)],
+                    status,
+                    &[(name, HeaderValue::from_static(value))],
+                )
+            };
+            assert_eq!(
+                vary(&respond_with("vary", "Cookie")),
+                [&b"Cookie, Accept-Encoding"[..]],
+                "{status} {accept}"
+            );
+            for (name, value) in [
+                ("cache-control", "no-transform"),
+                ("content-type", "image/png"),
+            ] {
+                assert_eq!(
+                    vary(&respond_with(name, value)),
+                    [&[][..]; 0],
+                    "{status} {accept} {value}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

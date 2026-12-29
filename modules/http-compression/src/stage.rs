@@ -218,6 +218,16 @@ struct CapturedState {
     dictionaries: Option<DictionaryRequest>,
 }
 
+impl CapturedState {
+    const fn negotiated_on(&self) -> NegotiatedOn {
+        if self.dictionaries.is_some() {
+            NegotiatedOn::Dictionary
+        } else {
+            NegotiatedOn::AcceptEncoding
+        }
+    }
+}
+
 struct CapturedStateKey;
 impl typemap_rev::TypeMapKey for CapturedStateKey {
     type Value = CapturedState;
@@ -243,16 +253,16 @@ fn compression_enabled(configuration: &LayeredConfiguration) -> bool {
 }
 
 /// Restores the compressed entity tag on a 304, so the client keeps the
-/// representation it cached.
+/// representation it cached, and adds the `Vary` that the 200 would have
+/// (RFC 9110 section 15.4.5).
+///
+/// A 304 rarely has a `Content-Type`, so this one can name a request header
+/// in `Vary` that the 200 of an incompressible type would not name.
 fn not_modified_response<B>(
     mut response: http::Response<B>,
     state: CapturedState,
 ) -> http::Response<B> {
-    let negotiated_on = if state.dictionaries.is_some() {
-        NegotiatedOn::Dictionary
-    } else {
-        NegotiatedOn::AcceptEncoding
-    };
+    let negotiated_on = state.negotiated_on();
     // The suffix a 200 would have had. A 304 without
     // `Access-Control-Allow-Origin` fails the RFC 9842 section
     // 9.3.3 check of a cross-origin cors request, as a 200 would.
@@ -266,43 +276,41 @@ fn not_modified_response<B>(
         Compression::Coded(coding) => Some(coding.etag_suffix()),
         Compression::Identity => None,
     });
-    restore_revalidated_tag(
-        response.headers_mut(),
-        &state.revalidated,
-        preferred,
-        negotiated_on,
-    );
+    let is_restored =
+        restore_revalidated_tag(response.headers_mut(), &state.revalidated, preferred);
+    if is_restored || !headers_leave_unencoded(response.headers(), state.user_agent.as_deref()) {
+        add_negotiation_vary(response.headers_mut(), negotiated_on);
+    }
     response
 }
 
-/// Responses that must go out without a content coding.
-fn leaves_unencoded<B>(response: &http::Response<B>, user_agent: Option<&str>) -> bool {
-    // These have no content (RFC 9110 sections 15.3.5 and 15.3.6), and an
-    // encoder makes some even from an empty body.
-    if matches!(
-        response.status(),
-        http::StatusCode::NO_CONTENT | http::StatusCode::RESET_CONTENT
-    ) {
-        return true;
-    }
+/// Whether a response with this status must go out without a content coding.
+fn status_leaves_unencoded(status: http::StatusCode) -> bool {
+    matches!(
+        status,
+        // These have no content (RFC 9110 sections 15.3.5 and 15.3.6), and an
+        // encoder makes some even from an empty body.
+        http::StatusCode::NO_CONTENT
+            | http::StatusCode::RESET_CONTENT
+            // The body is a byte range of the unencoded representation, and
+            // `Content-Range` counts those bytes. Encoding it would leave
+            // offsets that match no representation the client can combine.
+            | http::StatusCode::PARTIAL_CONTENT
+    )
+}
 
-    // A 206 body is a byte range of the unencoded representation, and its
-    // `Content-Range` counts those bytes. Encoding it would leave offsets
-    // that match no representation the client can combine.
-    if response.status() == http::StatusCode::PARTIAL_CONTENT {
-        return true;
-    }
-
+/// Whether these headers, or a known bug of the client, rule out a content
+/// coding whatever `Accept-Encoding` says.
+fn headers_leave_unencoded(headers: &http::HeaderMap, user_agent: Option<&str>) -> bool {
     // RFC 9111 section 5.2.2.6: an intermediary must not transform the
     // content of a response marked `no-transform`, and adding a content
     // coding is such a transformation (RFC 9110 section 7.7). That covers
     // both the dictionary delta and the plain codings.
-    if has_no_transform(response.headers()) {
+    if has_no_transform(headers) {
         return true;
     }
 
-    let content_type = response
-        .headers()
+    let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.split_once(';').map_or(v, |s| s.0).trim());
@@ -408,12 +416,23 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
-        if leaves_unencoded(&response, state.user_agent.as_deref()) {
+        if headers_leave_unencoded(response.headers(), state.user_agent.as_deref()) {
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
         }
 
         let (mut parts, body) = response.into_parts();
+
+        if status_leaves_unencoded(parts.status) {
+            // RFC 9110 section 15.3.7: a 206 has the `Vary` of the 200.
+            if parts.status == http::StatusCode::PARTIAL_CONTENT {
+                add_negotiation_vary(&mut parts.headers, state.negotiated_on());
+            }
+            ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+                parts, body,
+            )));
+            return Ok(());
+        }
 
         let negotiated_on = if let Some(dictionaries) = state.dictionaries {
             // RFC 9842 section 2.1: tell the browser where to fetch the
@@ -581,28 +600,27 @@ fn delta_etag_suffix(delta: &Delta) -> String {
     )
 }
 
-/// Gives a backend 304 for a mapped tag the encoded tag and `Vary` a 200
-/// would have had (RFC 9110 section 15.4.5). When the client sent the tag of
+/// Gives a backend 304 for a mapped tag the encoded tag that a 200 would
+/// have had (RFC 9110 section 15.4.5), and returns whether it did. When the client sent the tag of
 /// a delta and the one of a plain coding, the one with the `preferred`
 /// suffix, the one Ferric would choose now, wins.
 fn restore_revalidated_tag(
     headers: &mut http::HeaderMap,
     revalidated: &[RevalidatedTag],
     preferred: Option<&str>,
-    negotiated_on: NegotiatedOn,
-) {
+) -> bool {
     let restored = {
         let Some(current) = headers
             .get(header::ETAG)
             .and_then(|value| EntityTag::parse(value.as_bytes()))
         else {
-            return;
+            return false;
         };
         let mut matching = revalidated
             .iter()
             .filter(|tag| tag.backend_opaque == current.opaque());
         let Some(first) = matching.next() else {
-            return;
+            return false;
         };
         let chosen = std::iter::once(first)
             .chain(matching)
@@ -611,10 +629,11 @@ fn restore_revalidated_tag(
         let opaque = [current.opaque(), chosen.suffix.as_slice()].concat();
         http::HeaderValue::from_bytes(&[b"W/\"", opaque.as_slice(), b"\""].concat()).ok()
     };
-    if let Some(restored) = restored {
-        headers.insert(header::ETAG, restored);
-        add_negotiation_vary(headers, negotiated_on);
-    }
+    let Some(restored) = restored else {
+        return false;
+    };
+    headers.insert(header::ETAG, restored);
+    true
 }
 
 /// Whether any `Cache-Control` field line of `headers` holds the
