@@ -24,6 +24,8 @@ Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-fea
 
 After batch 3 came about 180 `fix:` commits for the security bugs of batches 1 to 3 and for what their reviews found: `client_auth` and mTLS to upstreams, cache keys and purging, forwarded headers, routing of encoded paths, forward proxy, basic and forwarded authentication, CGI-type gateways, admin and metrics endpoints, DNS, health checks, reload and signals. CHANGELOG.md describes each one. A second round fixed the older security entries of the list (rate limits, conditions, `tls false`, CGI, telemetry) and what a reload lost or left open.
 
+After batch 5, attack reviews of HTTP/1.1, HTTP/2, HTTP/3, the proxy, the CGI-type gateways, the configuration parser and the async runtime led to another round of fixes. For it, `zincio` 0.2.30 and the `cegla` crates came into `vendor/`. BUGS.md was not checked against this round: some of its entries may be fixed.
+
 ## e2e baseline
 
 No known failures. Any e2e failure needs an explanation before a push.
@@ -32,7 +34,9 @@ Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc
 
 ## Remaining units
 
-All units in [units.json](units.json) are done. Third-party crates that the fork brings in have to meet the full standard as well: `vendor/zincio-http` is in the workspace, and its strict lints and review are still to do.
+All units in [units.json](units.json) are done. Third-party crates that the fork brings in have to meet the full standard as well. `vendor/zincio-http`, `vendor/zincio`, `vendor/cegla*` and `vendor/ferronconf` are in the workspace and had a security review. For `zincio-http` and `zincio`, `[lints] workspace = true` is still to do.
+
+After that, every protocol gets an audit against the latest version of its specification (rfc-editor.org, IANA, W3C, NIST), looked up at that time.
 
 These files are in no unit yet, or were added after their unit was done:
 
@@ -41,6 +45,7 @@ These files are in no unit yet, or were added after their unit was done:
 - `core/src/config/macros/tests.rs`, `core/src/config/secret.rs`, `core/src/listeners.rs`
 - `modules/config-ferronconf/src/error.rs`, `modules/http-canary/src/keyword.rs`, `modules/http-cgi/src/{output_timeout,process}.rs`, `modules/http-ratelimit/src/backends/test_redis.rs`, `modules/http-static/src/stages/reply.rs`
 - `modules/metrics-process/src/collection.rs` and `collection/*.rs`, `modules/observability-logfile/src/path.rs`, `modules/observability-otlp/src/transport/signal.rs`, `modules/tls-http/src/tests.rs`, `utils/passwd/tests/stdin.rs`
+- `bin/tests/mtls/cgi.rs`, `bin/tests/mtls/cut_uploads.rs`, `bin/tests/mtls/multiplex.rs`, `bin/tests/stage_order.rs`, `fuzz/fuzz_targets/fuzz_ferronconf.rs`, `modules/http-cgi/src/process_group.rs`, `modules/http-fcgi/src/stages/socket_tests.rs`, `modules/http-scgi/src/socket_tests.rs`, `modules/http-server/src/config/replaced_settings.rs`, `types/http/src/backend.rs`, `utils/fmt/src/tree.rs`
 - `types/http/src/connection.rs`, `modules/http-proxy/src/upstream/unused.rs`, `utils/kdl2ferron/src/{access,client_certificates,host_tls}.rs`
 
 ## How a batch runs
