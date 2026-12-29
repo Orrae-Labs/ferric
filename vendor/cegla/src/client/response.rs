@@ -38,6 +38,7 @@ pub enum InvalidResponse {
     HeadSyntax(httparse::Error),
     ContentLengthNotANumber,
     ContentLengthsDiffer,
+    StatusNotThreeDigits,
     /// The client would wait for a final response.
     StatusNotFinal,
     /// The status or a header is not one that a response can have.
@@ -54,6 +55,7 @@ impl fmt::Display for InvalidResponse {
             Self::HeadSyntax(error) => error.fmt(f),
             Self::ContentLengthNotANumber => f.write_str("its Content-Length is not a number"),
             Self::ContentLengthsDiffer => f.write_str("it has Content-Length headers that differ"),
+            Self::StatusNotThreeDigits => f.write_str("its status is not a number of three digits"),
             Self::StatusNotFinal => f.write_str("its status is not a final one"),
             Self::NotRepresentable(error) => error.fmt(f),
         }
@@ -71,6 +73,7 @@ impl std::error::Error for InvalidResponse {
             | Self::HeadIncomplete
             | Self::ContentLengthNotANumber
             | Self::ContentLengthsDiffer
+            | Self::StatusNotThreeDigits
             | Self::StatusNotFinal => None,
         }
     }
@@ -109,7 +112,8 @@ where
     let mut is_redirect = false;
     for header in headers {
         if header.name.eq_ignore_ascii_case("status") {
-            status_code = parse_status(header.value).or(status_code);
+            let code = parse_status(header.value).ok_or(InvalidResponse::StatusNotThreeDigits)?;
+            status_code = Some(code);
             continue;
         }
         if CONNECTION_HEADERS
@@ -155,17 +159,22 @@ fn parse_content_length(value: &[u8]) -> Option<u64> {
     std::str::from_utf8(value).ok()?.parse().ok()
 }
 
-/// The code of a `Status` header, which can start with an HTTP version.
+/// The code of a `Status` header, which is three digits (RFC 3875 section 6.3.3). An HTTP version
+/// can be before it, and the text after it can have any encoding.
 fn parse_status(value: &[u8]) -> Option<u16> {
-    let value = std::str::from_utf8(value).ok()?;
-    let mut words = value.split_ascii_whitespace();
+    let mut words = value
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
     let first = words.next()?;
-    let code = if first.starts_with("HTTP/") {
+    let code = if first.starts_with(b"HTTP/") {
         words.next()?
     } else {
         first
     };
-    code.parse().ok()
+    if code.len() != 3 || !code.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(code).ok()?.parse().ok()
 }
 
 /// Reads until `received` holds the whole head, and returns the length of the head with the
@@ -346,6 +355,10 @@ mod tests {
                 "it has Content-Length headers that differ",
             ),
             (
+                InvalidResponse::StatusNotThreeDigits,
+                "its status is not a number of three digits",
+            ),
+            (
                 InvalidResponse::StatusNotFinal,
                 "its status is not a final one",
             ),
@@ -435,22 +448,42 @@ mod tests {
         );
     }
 
+    // Requirement: RFC 3875 section 6.3.3, the status is three digits, which text can follow. The
+    // failure of a program with another one is not a success: this test once expected a 200.
     #[tokio::test]
     async fn the_status_header_sets_the_status() {
         for (status, code) in [
-            ("404 Not Found", 404),
-            ("404", 404),
-            ("HTTP/1.1  404 Not Found", 404),
-            ("unknown", 200),
+            (&b"404 Not Found"[..], 404),
+            (b"404", 404),
+            (b"HTTP/1.1  404 Not Found", 404),
+            (b"404 Non trouv\xe9", 404),
+            (b"599 Unknown", 599),
         ] {
-            let output = format!("Status: {status}\n\n");
-            let (head, _) = convert(&[output.as_bytes()]).await.unwrap();
-            assert_eq!(head.status, code, "{status}");
+            let output = [b"Status: ", status, b"\n\n"].concat();
+            let (head, _) = convert(&[&output]).await.unwrap();
+            assert_eq!(head.status, code, "{}", status.escape_ascii());
             assert!(!head.headers.contains_key("status"));
         }
-        assert_matches!(
-            refusal("Status: 1000\n\n").await,
-            InvalidResponse::NotRepresentable(error) if error.is::<http::status::InvalidStatusCode>()
-        );
+        for status in [
+            "unknown",
+            "",
+            "HTTP/1.1",
+            "Not Found 404",
+            "40",
+            "1000",
+            "0404",
+            "+404",
+            "-40",
+            "404x",
+            "4 04",
+        ] {
+            for rest in ["", "Location: /a\n", "Status: 200\n"] {
+                assert_matches!(
+                    refusal(&format!("Status: {status}\n{rest}\n")).await,
+                    InvalidResponse::StatusNotThreeDigits,
+                    "{status:?} {rest:?}"
+                );
+            }
+        }
     }
 }

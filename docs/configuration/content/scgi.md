@@ -41,7 +41,7 @@ TCP URLs must include a host and a port. Unix socket paths must be absolute.
 
 When the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
 
-Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
 If an upload ends early, Ferric resets a TCP connection, so that the application gets an error instead of the end of the body. This covers a client that disconnects or cancels the request, an upload that stalls or reaches the [`timeout`](/docs/configuration/server/host#timeout) of the request, and the end of Ferric itself.
 

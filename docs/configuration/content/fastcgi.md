@@ -45,7 +45,7 @@ The URL supports interpolation. TCP URLs must include a host and a port. Unix so
 
 If the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. If the application writes to stderr, Ferric logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
 
-Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
 ### `extension`
 

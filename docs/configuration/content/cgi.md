@@ -98,7 +98,7 @@ Ferric also drops request headers whose name contains a character other than let
 
 Ferric sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferric returns `500 Internal Server Error`. If a script writes to stderr, Ferric logs a `WARN` message with the trimmed output.
 
-Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
 ### `output_timeout`
 
