@@ -289,7 +289,6 @@ fn answers(
         security,
         connection_options: HttpConnectionOptions::default(),
         connection_observability: CompositeEventSink::new(Vec::new()),
-        shutdown_token: CancellationToken::new(),
         http3: Some(http3),
     }
     .into_parts();

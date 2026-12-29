@@ -261,7 +261,7 @@ impl Http3Port {
         }
     }
 
-    /// Stops accepting connections and shuts down the open ones gracefully.
+    /// Stops accepting connections. The open ones go on until a reload signal.
     pub(super) fn cancel(&self) {
         match &**self.phase.load() {
             Http3Phase::Stopped => {}
@@ -393,18 +393,10 @@ async fn run_endpoint(
             incoming.refuse();
             continue;
         };
-        let shutdown_token = listener.cancel_token.clone();
         zincio::spawn_detached(async move {
             let _open_connection = open_connection;
             let _conn_guard = ConnectionCountGuard::new();
-            serve_quic_connection(
-                incoming,
-                server_config,
-                &quic_resolver,
-                shutdown_token,
-                address,
-            )
-            .await;
+            serve_quic_connection(incoming, server_config, &quic_resolver, address).await;
         });
     }
 
@@ -421,7 +413,6 @@ async fn serve_quic_connection(
     incoming: Incoming,
     server_config: Arc<super::common::HttpServerConfig>,
     quic_resolver: &QuicTlsResolver,
-    shutdown_token: CancellationToken,
     address: SocketAddr,
 ) {
     let local_ip = incoming.local_ip().unwrap_or_else(|| address.ip());
@@ -498,7 +489,6 @@ async fn serve_quic_connection(
         },
         connection_options,
         connection_observability: tls_observability,
-        shutdown_token,
         http3: None,
     };
     handle_http3_connection(connection, http_connection).await;

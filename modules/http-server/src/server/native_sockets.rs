@@ -308,8 +308,6 @@ pub(super) struct HttpConnection {
     pub security: ConnectionSecurity,
     pub connection_options: HttpConnectionOptions,
     pub connection_observability: CompositeEventSink,
-    /// Cancelled when the listener shuts down.
-    pub shutdown_token: CancellationToken,
     /// Whose HTTP/3 the responses advertise, if any.
     pub http3: Option<Arc<Http3Port>>,
 }
@@ -365,7 +363,8 @@ impl TransportErrorKind {
 /// connection that it opened before.
 const FIRST_REQUEST_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Tells the connections of a configuration that a reload has replaced it.
+/// Tells the connections of a configuration that a reload has replaced it, or
+/// has removed their listener.
 #[derive(Default)]
 pub(super) struct ReloadSignal {
     token: CancellationToken,
@@ -403,7 +402,6 @@ impl ReloadSignal {
 pub(super) struct ConnectionDriver {
     pub(super) conn_addr: ConnectionAddr,
     pub(super) connection_options: HttpConnectionOptions,
-    shutdown_token: CancellationToken,
     reload: Arc<ReloadSignal>,
     request_received: CancellationToken,
     /// Set if the protocol can announce its last response while the client may still send a
@@ -422,7 +420,6 @@ impl HttpConnection {
             security,
             connection_options,
             connection_observability,
-            shutdown_token,
             http3,
         } = self;
         let (local_address, remote_address, unix_socket_path) = match &conn_addr {
@@ -482,7 +479,6 @@ impl HttpConnection {
         let driver = ConnectionDriver {
             conn_addr,
             connection_options,
-            shutdown_token,
             reload: Arc::clone(&server_config.reload),
             request_received,
             last_response: None,
@@ -499,8 +495,8 @@ impl ConnectionDriver {
             .clone()
     }
 
-    /// Runs the connection until it ends. When the listener shuts down or the
-    /// configuration reloads, the connection is shut down gracefully and
+    /// Runs the connection until it ends. When a reload replaces the
+    /// configuration or removes the listener, the connection is shut down gracefully and
     /// still awaited. A connection that has its first turn too long after a
     /// reload is not served at all. A connection error is logged with `protocol` (such as
     /// `"HTTP/1"`) in the message.
@@ -553,22 +549,15 @@ impl ConnectionDriver {
         reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
     )]
     async fn closing(&self) {
-        let deadline = tokio::select! {
-            () = self.shutdown_token.cancelled() => return,
-            deadline = self.reload.received() => deadline,
-        };
+        let deadline = self.reload.received().await;
         // A request can be on its way. Its client would get a reset connection,
         // and could not tell this from a server that is down.
         if let Some(last_response) = &self.last_response {
             last_response.cancel();
-            tokio::select! {
-                () = self.shutdown_token.cancelled() => {}
-                () = zincio::time::sleep_until(deadline) => {}
-            }
+            zincio::time::sleep_until(deadline).await;
             return;
         }
         tokio::select! {
-            () = self.shutdown_token.cancelled() => {}
             () = self.request_received.cancelled() => {}
             () = zincio::time::sleep_until(deadline) => {}
         }
@@ -793,7 +782,6 @@ mod tests {
                 local_address: ([127, 0, 0, 1], 2).into(),
             },
             connection_options: HttpConnectionOptions::default(),
-            shutdown_token: CancellationToken::new(),
             reload: Arc::default(),
             request_received: CancellationToken::new(),
             last_response: None,
@@ -833,25 +821,29 @@ mod tests {
     // still sent. An HTTP/2 connection loses it if it sees the end first.
     #[test]
     fn a_connection_handles_what_is_ready_before_it_ends() {
-        // Without a fixed order, one try can succeed by chance.
-        for _ in 0..64 {
-            let driver = driver();
-            driver.shutdown_token.cancel();
-            let graceful_shutdown = CancellationToken::new();
-            let mut is_response_sent = false;
-            let connection = std::future::poll_fn(|_| {
-                if graceful_shutdown.is_cancelled() {
-                    return Poll::Ready(Ok::<_, std::io::Error>(()));
-                }
-                is_response_sent = true;
-                Poll::Pending
-            });
-            let events = CompositeEventSink::new(Vec::new());
-            let served =
-                std::pin::pin!(driver.run(connection, &graceful_shutdown, &events, "test"))
-                    .poll(&mut Context::from_waker(Waker::noop()));
-            assert!(served.is_ready());
-            assert!(is_response_sent);
-        }
+        let runtime = zincio::RuntimeBuilder::new().enable_timer(true).build();
+        runtime.unwrap().block_on(async {
+            // Without a fixed order, one try can succeed by chance.
+            for _ in 0..64 {
+                let driver = driver();
+                driver.reload.send();
+                driver.request_received.cancel();
+                let graceful_shutdown = CancellationToken::new();
+                let mut is_response_sent = false;
+                let connection = std::future::poll_fn(|_| {
+                    if graceful_shutdown.is_cancelled() {
+                        return Poll::Ready(Ok::<_, std::io::Error>(()));
+                    }
+                    is_response_sent = true;
+                    Poll::Pending
+                });
+                let events = CompositeEventSink::new(Vec::new());
+                let served =
+                    std::pin::pin!(driver.run(connection, &graceful_shutdown, &events, "test"))
+                        .poll(&mut Context::from_waker(Waker::noop()));
+                assert!(served.is_ready());
+                assert!(is_response_sent);
+            }
+        });
     }
 }

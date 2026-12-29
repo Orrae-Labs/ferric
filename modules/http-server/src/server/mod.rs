@@ -43,8 +43,6 @@ use ferric_observability::{ObservabilityConfigExtractor, ObservabilityContext};
 use ferric_tls::TlsContext;
 use ferric_tls::config::TlsClientAuthConfig;
 use parking_lot::Mutex;
-#[cfg(test)]
-use tokio_util::sync::CancellationToken;
 
 use crate::client_auth::{
     ClientAuthPolicy, HostPolicies, HttpsPolicies, PolicyReader, PolicySource,
@@ -1882,6 +1880,7 @@ impl Drop for BasicHttpModule {
             listener.cancel();
         }
         self.http3.cancel();
+        self.config.load().reload.send();
     }
 }
 
@@ -2009,6 +2008,14 @@ impl UnixHttpModule {
             config: Arc::new(new_cfg),
             http3: None,
         })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixHttpModule {
+    fn drop(&mut self) {
+        self.listeners.lock().clear();
+        self.config.load().reload.send();
     }
 }
 
@@ -2910,33 +2917,22 @@ no-tls-block.wild.example:443 {
             "PROXY TCP4 ",
             "PROXY TCP4 192.0.2.1 192.0.2.2 1 443\r\n",
         ] {
-            for shut_down in [false, true] {
-                let mut client =
-                    std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-                client.write_all(sent.as_bytes()).unwrap();
-                let (socket, _) = listener.accept().unwrap();
-                socket.set_nonblocking(true).unwrap();
-                let config = tls_server_config();
-                assert_ends(async move {
-                    let token = CancellationToken::new();
-                    let timeout = if shut_down {
-                        token.cancel();
-                        std::time::Duration::from_secs(60)
-                    } else {
-                        std::time::Duration::from_millis(50)
-                    };
-                    let socket = zincio::net::TcpStream::from_std(socket).unwrap();
-                    tcp::serve_tcp_connection(
-                        socket.into_poll().unwrap(),
-                        config,
-                        token.clone(),
-                        common::ConnectionSetup::start(token, timeout),
-                        Arc::default(),
-                    )
-                    .await;
-                });
-                drop(client);
-            }
+            let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.write_all(sent.as_bytes()).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let config = tls_server_config();
+            assert_ends(async move {
+                let socket = zincio::net::TcpStream::from_std(socket).unwrap();
+                tcp::serve_tcp_connection(
+                    socket.into_poll().unwrap(),
+                    config,
+                    common::ConnectionSetup::start(std::time::Duration::from_millis(50)),
+                    Arc::default(),
+                )
+                .await;
+            });
+            drop(client);
         }
     }
 
@@ -2947,13 +2943,11 @@ no-tls-block.wild.example:443 {
         socket.set_nonblocking(true).unwrap();
         let config = tls_server_config();
         assert_ends(async move {
-            let token = CancellationToken::new();
             let socket = zincio::net::UnixStream::from_std(socket).unwrap();
             let accepted = unix::AcceptedUnix {
                 server_config: config,
                 unix_path: "/run/test.sock".into(),
-                shutdown_token: token.clone(),
-                setup: common::ConnectionSetup::start(token, std::time::Duration::from_millis(50)),
+                setup: common::ConnectionSetup::start(std::time::Duration::from_millis(50)),
             };
             unix::serve_unix_connection(socket.into_poll().unwrap(), accepted).await;
         });

@@ -574,18 +574,16 @@ pub(super) const fn connection_setup_timeout(
 }
 
 /// Ends the setup of a connection, which is everything before HTTP, when the
-/// client is too slow or the listener is shut down.
+/// client is too slow.
 pub(super) struct ConnectionSetup {
     deadline: std::time::Instant,
-    shutdown_token: CancellationToken,
 }
 
 impl ConnectionSetup {
     /// Starts the setup time of a connection that was just accepted.
-    pub(super) fn start(shutdown_token: CancellationToken, timeout: std::time::Duration) -> Self {
+    pub(super) fn start(timeout: std::time::Duration) -> Self {
         Self {
             deadline: std::time::Instant::now() + timeout,
-            shutdown_token,
         }
     }
 
@@ -594,8 +592,7 @@ impl ConnectionSetup {
     ///
     /// # Errors
     ///
-    /// Returns the error of `step`, `TimedOut` after the deadline, or
-    /// `ConnectionAborted` when the listener is shut down.
+    /// Returns the error of `step`, or `TimedOut` after the deadline.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -610,11 +607,6 @@ impl ConnectionSetup {
         tokio::select! {
             biased;
             result = step => result,
-            () = self.shutdown_token.cancelled() => Err(std::io::Error::new(
-                std::io::ErrorKind::ConnectionAborted,
-                "the listener is shutting down",
-            )
-            .into()),
             () = zincio::time::sleep(remaining) => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "the client took too long to set up the connection",

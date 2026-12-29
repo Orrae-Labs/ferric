@@ -305,13 +305,9 @@ async fn accept_loop(
 
         let server_config = config.load_full();
         let accepted = AcceptedUnix {
-            setup: ConnectionSetup::start(
-                (*cancel_token).clone(),
-                server_config.connection_setup_timeout,
-            ),
+            setup: ConnectionSetup::start(server_config.connection_setup_timeout),
             server_config,
             unix_path: unix_path.clone(),
-            shutdown_token: (*cancel_token).clone(),
         };
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
@@ -324,7 +320,6 @@ async fn accept_loop(
 pub(super) struct AcceptedUnix {
     pub(super) server_config: Arc<HttpServerConfig>,
     pub(super) unix_path: PathBuf,
-    pub(super) shutdown_token: CancellationToken,
     pub(super) setup: ConnectionSetup,
 }
 
@@ -352,7 +347,6 @@ impl AcceptedUnix {
             security,
             connection_options,
             connection_observability,
-            shutdown_token: self.shutdown_token,
             http3: None,
         }
     }

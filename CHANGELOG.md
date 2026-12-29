@@ -648,6 +648,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Weights in `in` conditions**: an item of a header such as `Accept-Encoding` with an invalid weight, such as `q=2` or `q=inf`, no longer counts as accepted.
 - **Request variables in `admin_email`**: they were missing from the address on error pages. They now resolve.
 - **`request.host`**: it was the name of the host block, so `*.example.com` for a wildcard and empty for `*`. It is now the host that the request names. In an upstream URL, use it only in a block for one name: in a `*` or wildcard block, the client chooses it.
+- **Reloads that remove a port or socket**: Ferric closed its connections without a request at once. They now get 5 seconds, like the connections of the ports that stay.
 
 #### HTTP basic authentication
 

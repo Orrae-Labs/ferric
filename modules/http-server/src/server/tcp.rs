@@ -254,20 +254,11 @@ async fn accept_loop(
         };
 
         let server_config = config.load_full();
-        let connection_cancel_token = cancel_token.clone();
         let http3 = Arc::clone(&http3);
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
-            let shutdown_token = (*connection_cancel_token).clone();
-            let setup_timeout = server_config.connection_setup_timeout;
-            serve_tcp_connection(
-                socket,
-                server_config,
-                shutdown_token.clone(),
-                ConnectionSetup::start(shutdown_token, setup_timeout),
-                http3,
-            )
-            .await;
+            let setup = ConnectionSetup::start(server_config.connection_setup_timeout);
+            serve_tcp_connection(socket, server_config, setup, http3).await;
         });
     }
 }
@@ -390,7 +381,6 @@ async fn connection_addresses(
 pub(super) async fn serve_tcp_connection(
     socket: zincio::net::PollTcpStream,
     server_config: Arc<HttpServerConfig>,
-    shutdown_token: CancellationToken,
     setup: ConnectionSetup,
     http3: Arc<Http3Port>,
 ) {
@@ -413,7 +403,6 @@ pub(super) async fn serve_tcp_connection(
         remote_addr,
         local_addr,
         ip_observability,
-        shutdown_token,
         setup,
         http3,
     };
@@ -431,7 +420,6 @@ struct AcceptedTcp {
     local_addr: SocketAddr,
     /// Observability for the local IP, before a hostname is known.
     ip_observability: CompositeEventSink,
-    shutdown_token: CancellationToken,
     setup: ConnectionSetup,
     http3: Arc<Http3Port>,
 }
@@ -477,7 +465,6 @@ impl AcceptedTcp {
             security,
             connection_options,
             connection_observability,
-            shutdown_token: self.shutdown_token,
             http3: Some(self.http3),
         }
     }

@@ -271,6 +271,45 @@ fn a_reload_waits_for_the_first_request_of_a_connection() {
     );
 }
 
+// Requirement: the connections of a port or socket that a reload removes end
+// like those of one that stays: a client that has just connected gets a
+// response, and one that stays silent is disconnected.
+#[test]
+fn a_removed_listener_waits_for_the_first_request_of_a_connection() {
+    fn check([mut waiting, mut silent]: [impl std::io::Read + std::io::Write; 2]) {
+        waiting
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        waiting.read_to_string(&mut response).unwrap();
+        assert!(response.contains("<removed>"), "{response:?}");
+        assert_eq!(silent.read(&mut [0]).unwrap(), 0);
+    }
+
+    let lab = Lab::new();
+    let (port, removed_port) = (free_port(), free_port());
+    let page = tcp_config(port, "stays");
+    let both = page.clone() + &page_config(removed_port, "removed");
+    let ferric = Ferric::start(lab.path(), "tcp", removed_port, &both);
+    let connections = [(); 2].map(|()| connect(removed_port).unwrap());
+    // The connections before this one are accepted once it has a response.
+    assert_ok(&get(removed_port, "localhost", &[]), "removed");
+    ferric.reload_with(&page);
+    wait_until("the port is closed", || {
+        TcpStream::connect(("127.0.0.1", removed_port)).is_err()
+    });
+    check(connections);
+
+    let socket = lab.path().join("edge.sock");
+    let config = unix_config(&socket, "removed");
+    let ferric = Ferric::start_unix(lab.path(), "unix", &socket, &config);
+    let connections = [(); 2].map(|()| UnixStream::connect(&socket).unwrap());
+    assert_ok(&get_unix(&socket, "localhost").unwrap(), "removed");
+    ferric.reload_with(&tcp_config(free_port(), "stays"));
+    wait_until("the socket is removed", || !socket.exists());
+    check(connections);
+}
+
 /// A TLS page on `port`, with `directives` in the host.
 fn tls_config(lab: &Lab, port: u16, page: &str, directives: &str) -> String {
     format!(
