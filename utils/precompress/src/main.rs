@@ -197,46 +197,55 @@ fn parse_arguments() -> ArgMatches {
         .get_matches()
 }
 
-fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
-    if assets_pathbuf.is_dir() {
-        let entries = std::fs::read_dir(assets_pathbuf)?;
-        let mut paths = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
-            let extension = path.extension().and_then(|ext| ext.to_str());
-
-            // Compressed files, including dictionary deltas
-            if matches!(
-                extension,
-                Some("gz" | "deflate" | "br" | "zst" | "dcb" | "dcz")
-            ) {
-                continue;
-            }
-
-            // A delta left half-written by an interrupted run
-            if extension.is_some_and(|ext| ext.starts_with("tmp-")) {
-                continue;
-            }
-
-            if extension.is_some_and(|ext| NON_COMPRESSIBLE_EXTENSIONS.contains(&ext)) {
-                continue;
-            }
-
-            if path.is_file() {
-                paths.push(path);
-            } else if path.is_dir() {
-                paths.extend(get_paths(&path)?);
-            }
-        }
-        Ok(paths)
-    } else if assets_pathbuf.is_file() {
-        Ok(vec![assets_pathbuf.clone()])
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Invalid path",
-        ))
+/// The assets at `path`, which is a file or a directory.
+fn get_paths(path: &Path) -> Result<Vec<PathBuf>, PathError> {
+    let metadata = std::fs::metadata(path).map_err(|error| PathError::new(path, error))?;
+    if metadata.is_file() {
+        return Ok(vec![path.to_path_buf()]);
     }
+    let mut paths = Vec::new();
+    list_directory(path, &mut Vec::new(), &mut paths)?;
+    Ok(paths)
+}
+
+/// Adds the assets under `directory` to `paths`. `ancestors` are the resolved
+/// directories that the walk is in.
+fn list_directory(
+    directory: &Path,
+    ancestors: &mut Vec<PathBuf>,
+    paths: &mut Vec<PathBuf>,
+) -> Result<(), PathError> {
+    let on_directory = |error| PathError::new(directory, error);
+    let resolved = directory.canonicalize().map_err(on_directory)?;
+    // A link to a directory above it would never end.
+    if ancestors.contains(&resolved) {
+        return Ok(());
+    }
+    ancestors.push(resolved);
+    for entry in std::fs::read_dir(directory).map_err(on_directory)? {
+        let path = entry.map_err(on_directory)?.path();
+        let is_skipped = is_skipped_name(&path);
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => list_directory(&path, ancestors, paths)?,
+            Ok(metadata) if metadata.is_file() && !is_skipped => paths.push(path),
+            Err(error) if !is_skipped => return Err(PathError::new(&path, error)),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    ancestors.pop();
+    Ok(())
+}
+
+/// Whether the name says that the file is a sidecar or already compressed.
+fn is_skipped_name(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    // Compressed files, including dictionary deltas
+    matches!(extension, "gz" | "deflate" | "br" | "zst" | "dcb" | "dcz")
+        // A sidecar left half-written by an interrupted run
+        || extension.starts_with("tmp-")
+        || NON_COMPRESSIBLE_EXTENSIONS.contains(&extension)
 }
 
 /// The path of `asset` with `.<ext>` added, which is where the static file module
@@ -600,10 +609,7 @@ fn read_options(args: &ArgMatches) -> Result<Options, MissingArgument> {
 
 #[derive(Debug)]
 enum CollectError {
-    List {
-        argument: PathBuf,
-        error: std::io::Error,
-    },
+    List(PathError),
     ResolveDirectory {
         asset: PathBuf,
         error: std::io::Error,
@@ -613,11 +619,7 @@ enum CollectError {
 impl std::fmt::Display for CollectError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::List { argument, error } => write!(
-                formatter,
-                "Error obtaining paths at {}: {error}",
-                argument.display()
-            ),
+            Self::List(error) => write!(formatter, "Error obtaining paths at {error}"),
             Self::ResolveDirectory { asset, error } => write!(
                 formatter,
                 "Error resolving the directory of {}: {error}",
@@ -630,9 +632,8 @@ impl std::fmt::Display for CollectError {
 impl std::error::Error for CollectError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::List { error, .. } | Self::ResolveDirectory { error, .. } => {
-                std::error::Error::source(error)
-            }
+            Self::List(error) => std::error::Error::source(error),
+            Self::ResolveDirectory { error, .. } => std::error::Error::source(error),
         }
     }
 }
@@ -654,10 +655,7 @@ fn collect_paths(
             }),
             max_dictionaries: options.max_dictionaries,
         });
-        let found = get_paths(assets_pathbuf).map_err(|error| CollectError::List {
-            argument: assets_pathbuf.clone(),
-            error,
-        })?;
+        let found = get_paths(assets_pathbuf).map_err(CollectError::List)?;
         paths.extend(
             found
                 .into_iter()
@@ -828,7 +826,7 @@ mod tests {
         let other = directory.path().join("other.js");
         std::fs::write(&app, b"x").expect("write");
         std::fs::write(&other, b"x").expect("write");
-        let mut paths: Vec<_> = get_paths(&directory.path().to_path_buf())
+        let mut paths: Vec<_> = get_paths(directory.path())
             .expect("listed")
             .into_iter()
             .map(|path| (path, 1))
@@ -928,10 +926,11 @@ mod tests {
             mode: Mode::Check,
         })
         .expect_err("refused");
+        let not_found = std::fs::metadata(&missing).expect_err("missing");
         assert_eq!(
             list.to_string(),
             format!(
-                "Error obtaining paths at {}: Invalid path",
+                "Error obtaining paths at {}: {not_found}",
                 missing.display()
             )
         );
@@ -947,6 +946,33 @@ mod tests {
         );
     }
 
+    // Requirement: an asset that cannot be read stops the run with its name, rather
+    // than being left without sidecars in silence. A link that leads up is no error.
+    #[cfg(unix)]
+    #[test]
+    fn get_paths_reports_what_it_cannot_read() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let nested = directory.path().join("nested");
+        std::fs::create_dir(&nested).expect("mkdir");
+        // The extensions are those of files.
+        let v1 = nested.join("v1.doc");
+        std::fs::create_dir(&v1).expect("mkdir");
+        let app = v1.join("app.js");
+        std::fs::write(&app, b"x").expect("write");
+        symlink("..", nested.join("up")).expect("symlink");
+        // Not an asset, so its target doesn't matter.
+        symlink("missing.png", nested.join("logo.png")).expect("symlink");
+        assert_eq!(get_paths(directory.path()).expect("listed"), [app]);
+
+        let dangling = nested.join("dangling.js");
+        symlink("missing.js", &dangling).expect("symlink");
+        let error = get_paths(directory.path()).expect_err("refused");
+        assert_eq!(error.path, dangling);
+        assert_eq!(error.source.kind(), std::io::ErrorKind::NotFound);
+    }
+
     #[test]
     fn get_paths_skips_sidecars_and_interrupted_deltas() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -958,7 +984,7 @@ mod tests {
         ] {
             std::fs::write(directory.path().join(name), b"x").expect("write");
         }
-        let paths = get_paths(&directory.path().to_path_buf()).expect("listed");
+        let paths = get_paths(directory.path()).expect("listed");
         assert_eq!(paths, [directory.path().join("app.3f9a1c2b.js")]);
     }
 }

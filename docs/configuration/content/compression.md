@@ -46,7 +46,7 @@ Ferric never compresses `101 Switching Protocols`, `204 No Content`, `205 Reset 
 
 A named host does not inherit `precompressed` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits from its host.
 
-The `ferric-precompress` utility writes these sidecar files for the files and directories you pass to it. When arguments overlap, such as `dist dist/app.js`, each file is compressed once. If a file's directory cannot be resolved, the utility stops with an error. A sidecar gets its name only when it is complete, so you can run the utility while Ferric serves the directory. When a file can't be compressed, the utility reports it, goes on with the others, and exits with status 1.
+The `ferric-precompress` utility writes these sidecar files for the files and directories you pass to it. When arguments overlap, such as `dist dist/app.js`, each file is compressed once. If a file's directory cannot be resolved, the utility stops with an error, as for a link to a missing file. A sidecar gets its name only when it is complete, so you can run the utility while Ferric serves the directory. When a file can't be compressed, the utility reports it, goes on with the others, and exits with status 1.
 
 ```ferric
 example.com {
