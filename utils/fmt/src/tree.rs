@@ -15,7 +15,8 @@ pub(crate) fn reads_back_as(text: &str, config: Config) -> bool {
 
 /// Sorts the directives in blocks by name. Statements stay on their side of a `use` or
 /// `include`, because of a repeated directive the last one counts, also if one of them is from
-/// a snippet. For the same reason, repeated directives keep their order.
+/// a snippet. For the same reason, repeated directives keep their order. Comments stay in front
+/// of the statement that follows them, or at the end of the block.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -33,18 +34,27 @@ fn sort_block(block: &mut Block) {
 
     let mut section = 0;
     let mut sorted = Vec::with_capacity(block.statements.len());
+    let mut comments = Vec::new();
     for listed in std::mem::take(&mut block.statements) {
+        if matches!(listed.statement, Statement::Comment(..)) {
+            comments.push(listed);
+            continue;
+        }
         let is_boundary = is_expanded_in_place(&listed.statement);
         section += usize::from(is_boundary);
-        sorted.push((section, listed));
+        sorted.push((section, std::mem::take(&mut comments), listed));
         section += usize::from(is_boundary);
     }
-    sorted.sort_by(|(section, listed), (other_section, other)| {
+    sorted.sort_by(|(section, _, listed), (other_section, _, other)| {
         section
             .cmp(other_section)
             .then_with(|| name(&listed.statement).cmp(name(&other.statement)))
     });
-    block.statements = sorted.into_iter().map(|(_, listed)| listed).collect();
+    for (_, comments_before, listed) in sorted {
+        block.statements.extend(comments_before);
+        block.statements.push(listed);
+    }
+    block.statements.extend(comments);
 }
 
 /// Whether other directives take the place of the statement.
@@ -132,6 +142,31 @@ mod tests {
             sorted("a.example {\n    root /b # first\n    index a\n\n    root /a # second\n}\n"),
             "a.example {\n    index a\n    root /b # first\n\n    root /a # second\n}\n"
         );
+    }
+
+    // Requirement: a comment on its own line moves with the statement that follows it, and
+    // one at the end of a block stays there.
+    #[test]
+    fn comments_move_with_the_statement_below_them() {
+        for (input, output) in [
+            (
+                "    # About root\n    # Two lines\n    root /b\n    # About index\n    index a\n    # End\n",
+                "    # About index\n    index a\n    # About root\n    # Two lines\n    root /b\n    # End\n",
+            ),
+            (
+                "    root /b\n    # About the snippet\n    use common\n    # About tls\n    tls {\n        # Key\n        key a\n        # Certificate\n        cert b\n        # End of tls\n    }\n    cors\n",
+                "    root /b\n    # About the snippet\n    use common\n    cors\n    # About tls\n    tls {\n        # Certificate\n        cert b\n        # Key\n        key a\n        # End of tls\n    }\n",
+            ),
+            (
+                "    root /b\n\n    # About index\n\n    index a\n",
+                "    # About index\n\n    index a\n    root /b\n",
+            ),
+            ("    # Only a comment\n", "    # Only a comment\n"),
+        ] {
+            let block = |content: &str| format!("a.example {{\n{content}}}\n");
+            assert_eq!(sorted(&block(input)), block(output));
+            assert_eq!(sorted(&block(output)), block(output));
+        }
     }
 
     #[test]

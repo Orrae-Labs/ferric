@@ -786,6 +786,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Long files are formatted in time**: for each directive, `ferron-fmt` read the file from its start to find line continuations, so a generated file with 200,000 directives took minutes. The time now grows with the length of the file.
 - **Line continuations after a value with a backslash stay in place**: `ferron-fmt` moved the `\` at the end of a line to a later value if a value before it had a backslash.
 - **Variables whose name ends with a brace**: `ferron-fmt` refused a file with a variable such as `"{{b} }}"` and called it a bug in itself, because it wrote the name without the space after it. It also did not escape a quote or a line break in such a name.
+- **Sorting keeps comments with their directive**: `ferric-fmt --sort-directives` moved every comment on its own line to the top of the block. Such a comment now moves with the directive below it, and one at the end of a block stays there.
 
 #### CLI utilities
 

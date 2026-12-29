@@ -199,7 +199,7 @@ example.com {
 }
 ```
 
-Repeated directives keep their order, because the last one counts for many of them. For the same reason, nothing moves across a `use` or `include`: the directives before it and those after it are sorted on their own. Top-level statements are not sorted.
+Repeated directives keep their order, because the last one counts for many of them. For the same reason, nothing moves across a `use` or `include`: the directives before it and those after it are sorted on their own. A comment on its own line moves with the directive below it, and one at the end of a block stays there. Top-level statements are not sorted.
 
 ## Blank lines
 
