@@ -579,7 +579,8 @@ impl<F> Exchange<F> {
         let headers = if let Some(timeout) = self.context.header_read_timeout {
             let Ok(headers) = zincio::time::timeout(timeout, poll_headers).await else {
                 self.report("stream header read timeout");
-                self.reject(H3Error::RequestCancelled.code()).await;
+                // The client can send it again (RFC 9114 Section 4.1.1).
+                self.reject(H3_REQUEST_REJECTED).await;
                 return None;
             };
             headers

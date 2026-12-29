@@ -1111,7 +1111,9 @@ async fn a_blocked_request_ends_with_the_header_read_timeout() {
             Frame::Headers(section.block).encode(&mut wire);
             let (mut send, recv) = pair.client.open_bi().await.unwrap();
             send.write_all(&wire).await.unwrap();
-            assert_eq!(Reply::new(recv).read().await, Err(0x010c));
+            // No handler has seen the request, so it is rejected and not
+            // cancelled (RFC 9114 Section 4.1.1), which this test expected.
+            assert_eq!(Reply::new(recv).read().await, Err(0x010b));
             // The Stream Cancellation shows that the section is gone.
             let mut cancellation = [0];
             decoder_stream.read_exact(&mut cancellation).await.unwrap();
