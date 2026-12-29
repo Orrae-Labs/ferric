@@ -149,7 +149,7 @@ fn load_parsed(
 /// What a client does besides naming a host.
 #[derive(Clone, Copy, Debug)]
 struct Client {
-    /// Whether it has a certificate of the CA in `ca.pem`.
+    /// Whether it has a certificate that every configured CA file verifies.
     certificate: bool,
     /// `X-Forwarded-Proto: https`.
     forwarded_https: bool,
@@ -211,8 +211,7 @@ fn connections(
             };
             let policy = &settings.client_auth;
             let certificate = client.certificate && policy.is_enabled();
-            let trusted = policy.to_string().contains("ca.pem");
-            if (certificate && !trusted) || (!certificate && policy.requires_certificate()) {
+            if !certificate && policy.requires_certificate() {
                 // The handshake fails.
                 continue;
             }
@@ -1863,7 +1862,6 @@ fn no_accepted_configuration_opens_protected_content() {
     let mut accepted = 0;
     let mut protected = 0;
     let mut over_http3 = 0;
-    // Seeds that find the bugs that this test was made for.
     for seed in 500..1100 {
         let generated = Generated::new(seed);
         let config = generated.config();
