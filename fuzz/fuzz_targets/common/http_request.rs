@@ -20,10 +20,9 @@ pub fn parse_http_request(
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut req = httparse::Request::new(&mut headers);
 
-    match req.parse(data) {
-        Ok(httparse::Status::Complete(_)) => {}
-        _ => return None,
-    }
+    let Ok(httparse::Status::Complete(_)) = req.parse(data) else {
+        return None;
+    };
 
     let method = req.method?;
     let path = req.path?;
