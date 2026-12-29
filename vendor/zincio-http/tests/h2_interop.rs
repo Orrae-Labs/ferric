@@ -7,6 +7,7 @@
 //! path the h2spec harness uses.
 
 #![cfg(feature = "h2")]
+#![expect(clippy::expect_used, reason = "a failed step must fail the test")]
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn h2_client_talks_to_native_server() {
                 stream.into_poll().expect("into_poll"),
                 Http2Options::default(),
             );
-            let _ = conn
+            let _ended = conn
                 .handle(|request| async move {
                     // Echo the request method + path + body length so the
                     // client can confirm the native server received the
@@ -85,7 +86,7 @@ fn h2_client_talks_to_native_server() {
 
             let (mut send_request, conn) = h2::client::handshake(stream).await.expect("handshake");
             tokio::spawn(async move {
-                let _ = conn.await;
+                let _ended = conn.await;
             });
 
             // GET: server echoes method + path + body length ("GET / 0").

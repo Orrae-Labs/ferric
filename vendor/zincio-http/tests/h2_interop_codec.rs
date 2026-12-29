@@ -6,6 +6,15 @@
 //! GOAWAY frames.
 
 #![cfg(feature = "h2")]
+#![expect(
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -96,6 +105,10 @@ fn total_data(frames: &[Frame]) -> usize {
         .sum()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one session, which share the connection"
+)]
 #[tokio::test]
 async fn real_h2_session_frames_decode() {
     let (client_end, server_end) = tokio::io::duplex(1 << 16);
@@ -113,9 +126,8 @@ async fn real_h2_session_frames_decode() {
     let server_task = tokio::spawn(async move {
         let mut conn = h2::server::handshake(server_io).await.unwrap();
         while let Some(request) = conn.accept().await {
-            let (_request, mut respond) = match request {
-                Ok(request) => request,
-                Err(_) => break,
+            let Ok((_request, mut respond)) = request else {
+                break;
             };
             let Ok(mut send) = respond.send_response(http::Response::new(()), false) else {
                 break;
@@ -139,8 +151,8 @@ async fn real_h2_session_frames_decode() {
     let (mut send_request, conn) = h2::client::handshake(client_io).await.unwrap();
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let _ = conn.await;
-        let _ = done_tx.send(());
+        let _ended = conn.await;
+        let _received = done_tx.send(());
     });
 
     let request = http::Request::builder()
@@ -166,7 +178,7 @@ async fn real_h2_session_frames_decode() {
             Ok(Some(Ok(chunk))) => received += chunk.len(),
             Ok(Some(Err(_))) => panic!("response body error"),
             Ok(None) => break,
-            Err(_) => panic!("response body timed out"),
+            Err(elapsed) => panic!("response body: {elapsed}"),
         }
     }
     assert_eq!(received, 8192);

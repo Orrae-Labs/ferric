@@ -6,6 +6,7 @@
     clippy::future_not_send,
     reason = "no test sends these futures to another thread"
 )]
+#![expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 
 use std::time::Duration;
 
@@ -82,7 +83,7 @@ fn a_response_that_the_client_does_not_take_is_cancelled() {
                 .await
                 .unwrap();
             zincio::spawn(async move {
-                let _ = connection.await;
+                let _ended = connection.await;
             });
             let mut client = client.ready().await.unwrap();
             while !client.is_extended_connect_protocol_enabled() {

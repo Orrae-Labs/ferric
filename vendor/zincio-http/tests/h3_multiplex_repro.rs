@@ -11,6 +11,12 @@
 //! once the large response ends (or hang).
 
 #![cfg(feature = "h3-quinn")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -109,16 +115,13 @@ where
             Ok(Err(e)) => eprintln!("SERVER handle returned error: {e:?}"),
             Err(p) => eprintln!(
                 "SERVER handle PANICKED: {}",
-                if let Some(s) = p.downcast_ref::<String>() {
-                    s.clone()
-                } else if let Some(s) = p.downcast_ref::<&str>() {
-                    s.to_string()
-                } else {
-                    "<non-string panic>".to_string()
-                }
+                p.downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| p.downcast_ref::<&str>().copied())
+                    .unwrap_or("<non-string panic>")
             ),
         }
-        let _ = result_tx.send(result.map_or_else(
+        let _received = result_tx.send(result.map_or_else(
             |_| Err("<panic>".to_string()),
             |r| r.map_err(|e| e.to_string()),
         ));
@@ -153,6 +156,14 @@ async fn run_scenario_cancel_midflight(tiny: bool) {
     run_scenario_inner(tiny, true).await;
 }
 
+/// How often small requests start while the large response is under way.
+const WAVES: usize = 4;
+const PER_WAVE: usize = 6;
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one session, which share the connection"
+)]
 async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
     tokio::time::timeout(Duration::from_secs(60), async {
         let (_server_ep, _client_ep, client_conn, server_conn) = loopback_pair(tiny).await;
@@ -211,8 +222,6 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
 
         // Fire small requests in waves across the large response's lifetime so
         // they overlap it on the same connection.
-        const WAVES: usize = 4;
-        const PER_WAVE: usize = 6;
         let mut all_small: Vec<(usize, tokio::task::JoinHandle<Result<Duration, String>>)> =
             Vec::new();
         for wave in 0..WAVES {
@@ -276,25 +285,26 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
 
         let ok_small = by_wave.len();
         let max_small = by_wave.iter().map(|(_, d)| *d).max().unwrap_or_default();
-        let mut per_wave_max = String::new();
-        for w in 0..WAVES {
-            let m = by_wave
-                .iter()
-                .filter(|(ww, _)| *ww == w)
-                .map(|(_, d)| *d)
-                .max()
-                .unwrap_or_default();
-            per_wave_max.push_str(&format!(" w{w}={m:?}"));
-        }
+        let per_wave_max: Vec<String> = (0..WAVES)
+            .map(|wave| {
+                let longest = by_wave
+                    .iter()
+                    .filter(|(of, _)| *of == wave)
+                    .map(|(_, d)| *d)
+                    .max()
+                    .unwrap_or_default();
+                format!("w{wave}={longest:?}")
+            })
+            .collect();
         println!(
-            "[tiny={}] large: {} bytes in {:?}; small ok={}/{} max={:?};{}",
+            "[tiny={}] large: {} bytes in {:?}; small ok={}/{} max={:?}; {}",
             tiny,
             large_got,
             large_dur,
             ok_small,
             WAVES * PER_WAVE,
             max_small,
-            per_wave_max
+            per_wave_max.join(" ")
         );
 
         if let Ok(srv) = srv_result.recv_timeout(Duration::from_secs(2)) {

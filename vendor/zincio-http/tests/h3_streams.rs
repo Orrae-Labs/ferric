@@ -8,6 +8,17 @@
     clippy::future_not_send,
     reason = "no test sends these futures to another thread"
 )]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
 
 use std::{
     convert::Infallible,
@@ -46,9 +57,16 @@ const WEBSOCKET: [(&str, &str); 5] = [
     GET[3],
 ];
 
+/// What a request that is refused still sends.
+static LATE_BODY: [u8; 200_000] = [0; 200_000];
+
 type HandlerResult = Result<Response<BoxBody<Bytes, Infallible>>, Infallible>;
 type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult>>>;
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it has the type of a handler result"
+)]
 fn respond(body: impl Into<Bytes>) -> HandlerResult {
     Ok(Response::new(Full::new(body.into()).boxed()))
 }
@@ -68,7 +86,8 @@ async fn body_len(mut body: Incoming) -> Result<u64, String> {
 struct Pair {
     client: quinn::Connection,
     shutdown: CancellationToken,
-    served: mpsc::Receiver<std::io::Result<()>>,
+    /// How the connection ended.
+    result: mpsc::Receiver<std::io::Result<()>>,
     /// Its drop ends the runtime of the server. In a real server, the runtime
     /// and the tasks on it outlive a connection.
     _running: kanal::AsyncSender<()>,
@@ -104,7 +123,7 @@ impl Pair {
 
         let shutdown = CancellationToken::new();
         let token = shutdown.clone();
-        let (served_tx, served) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
         let (running, stopped) = kanal::bounded_async(1);
         std::thread::spawn(move || {
             let runtime = zincio::RuntimeBuilder::new()
@@ -117,13 +136,13 @@ impl Pair {
                     .graceful_shutdown_token(token)
                     .handle(handler),
             );
-            let _ = served_tx.send(result);
+            let _received = result_tx.send(result);
             let _dropped = runtime.block_on(async move { stopped.recv().await });
         });
         Self {
             client: client_conn.unwrap(),
             shutdown,
-            served,
+            result: result_rx,
             _running: running,
             _endpoints: (server, client),
         }
@@ -176,7 +195,7 @@ impl Pair {
     async fn stop(self) {
         self.shutdown.cancel();
         assert_eq!(self.close_code().await, 0x0100);
-        self.served
+        self.result
             .recv_timeout(Duration::from_secs(5))
             .expect("the server ends")
             .expect("without an error");
@@ -299,23 +318,26 @@ async fn a_long_data_frame_is_streamed_with_backpressure() {
         let (mut send, reply) = pair.open(&POST).await;
         // The type and a 4 byte length.
         let mut frame = BytesMut::from(&[0x00][..]);
-        frame.extend_from_slice(&(LEN as u32 | 0b10 << 30).to_be_bytes());
+        frame.extend_from_slice(&(u32::try_from(LEN).unwrap() | 0b10 << 30).to_be_bytes());
         send.write_all(&frame).await.unwrap();
 
         let chunk = vec![0; 64 * 1024];
-        let mut sent = 0;
-        while let Ok(written) =
+        let mut written = 0;
+        while let Ok(count) =
             tokio::time::timeout(Duration::from_millis(300), send.write(&chunk)).await
         {
-            sent += written.unwrap();
+            written += count.unwrap();
         }
-        assert!(sent < 8 * 1024 * 1024, "{sent} bytes without a reader");
+        assert!(
+            written < 8 * 1024 * 1024,
+            "{written} bytes without a reader"
+        );
 
         read.send(()).await.unwrap();
-        while sent < LEN {
-            let len = chunk.len().min(LEN - sent);
+        while written < LEN {
+            let len = chunk.len().min(LEN - written);
             send.write_all(&chunk[..len]).await.unwrap();
-            sent += len;
+            written += len;
         }
         send.finish().unwrap();
         let expected = format!("Ok({LEN})").into_bytes();
@@ -423,7 +445,7 @@ async fn content_must_match_content_length() {
                 send.write_all(&frame).await.unwrap();
             }
             // Refused when the server has already stopped the stream.
-            let _ = send.finish();
+            let _already_closed = send.finish();
             let expected = if malformed {
                 Err(0x010e)
             } else {
@@ -451,7 +473,7 @@ async fn a_connection_error_in_a_body_closes_the_connection() {
         within(async {
             let pair = Pair::new(Http3Options::new(), |request| {
                 Box::pin(async move {
-                    let _ = body_len(request.into_body()).await;
+                    let _body = body_len(request.into_body()).await;
                     std::future::pending().await
                 })
             })
@@ -580,11 +602,10 @@ async fn uploads_that_cross_a_shutdown_do_not_end_the_connection() {
         pair.shutdown.cancel();
         assert_eq!(control.goaway().await, 4);
 
-        static PAYLOAD: [u8; 200_000] = [0; 200_000];
         for _ in 0..100 {
             let (mut late, rejected) = pair.open(&POST).await;
             // Ends as soon as the server refuses the stream.
-            let _refused = late.write_all(&data(&PAYLOAD)).await;
+            let _refused = late.write_all(&data(&LATE_BODY)).await;
             assert_eq!(rejected.read().await, Err(0x010b));
         }
 
@@ -771,7 +792,7 @@ async fn a_tunnel_reports_its_end_to_the_application() {
             match end {
                 "trailers" => assert_eq!(pair.close_code().await, 0x0105),
                 "close" => {
-                    let served = pair.served.recv_timeout(Duration::from_secs(5));
+                    let served = pair.result.recv_timeout(Duration::from_secs(5));
                     assert!(served.is_ok(), "the server ends");
                 }
                 _ => pair.stop().await,
@@ -899,7 +920,7 @@ struct Guard(kanal::Sender<()>);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.0.send(());
+        let _received = self.0.send(());
     }
 }
 
@@ -1048,7 +1069,7 @@ async fn a_close_without_an_error_is_not_an_error() {
                     None => None,
                 };
                 pair.client.close(code.into(), b"");
-                let served = pair.served.recv_timeout(Duration::from_secs(5)).unwrap();
+                let served = pair.result.recv_timeout(Duration::from_secs(5)).unwrap();
                 assert_eq!(
                     served.is_err(),
                     is_error,
@@ -1125,7 +1146,7 @@ async fn a_response_that_the_client_does_not_take_is_cancelled() {
 async fn waiting_server(options: Http3Options) -> (Pair, kanal::AsyncReceiver<()>) {
     let (seen_tx, seen) = kanal::unbounded_async();
     let pair = Pair::new(options, move |request| {
-        let _ = seen_tx.try_send(());
+        let _received = seen_tx.try_send(());
         Box::pin(async move {
             match request.uri().path() {
                 "/" => respond("ok"),

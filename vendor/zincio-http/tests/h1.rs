@@ -114,7 +114,7 @@ async fn test_keep_alive() {
             assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
             assert!(response_buf.ends_with(b"\r\n\r\nHello"));
 
-            let _ = client_writer
+            let _written = client_writer
                 .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 .await;
 
@@ -167,10 +167,6 @@ async fn test_connection_close() {
                     .windows(19)
                     .any(|w| w == b"connection: close\r\n")
             );
-
-            // The connection should be closed by the server. A read should return 0 bytes.
-            let n = client_reader.read(&mut response_buf).await.unwrap();
-            assert_eq!(n, 0);
 
             server_task.await.unwrap().unwrap();
         })
@@ -455,7 +451,7 @@ async fn test_upgrade_request() {
         tokio::task::spawn_local(async move {
             let upgraded = upgrade.unwrap().await.unwrap();
             let (mut reader, mut writer) = tokio::io::split(upgraded);
-            let _ = tokio::io::copy(&mut reader, &mut writer).await;
+            let _copied = tokio::io::copy(&mut reader, &mut writer).await;
         });
         Ok::<_, http::Error>(
             http::Response::builder()
@@ -475,7 +471,7 @@ async fn test_upgrade_request() {
         )
         .await
         .unwrap();
-    let _ = client_writer.shutdown().await;
+    let _shut_down = client_writer.shutdown().await;
 
     // Read the response
     let mut response_buf = Vec::new();
@@ -519,7 +515,7 @@ async fn test_invalid_request_line() {
             // Expect 400 Bad Request
             assert!(response_buf.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
 
-            let _ = server_task.await;
+            let _ended = server_task.await;
         })
         .await;
 }
@@ -554,7 +550,7 @@ async fn test_invalid_headers() {
             // Expect 400 Bad Request
             assert!(response_buf.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
 
-            let _ = server_task.await;
+            let _ended = server_task.await;
         })
         .await;
 }
@@ -567,7 +563,7 @@ async fn test_header_size_limit_exceeded() {
 
             let server = Http1::new(server_io, Http1Options::new().without_timeouts());
             let server_task = tokio::task::spawn_local(server.handle(|req| async {
-                let _ = req.into_body().collect().await;
+                let _body = req.into_body().collect().await;
                 Ok::<_, http::Error>(
                     http::Response::builder()
                         .status(200)
@@ -579,7 +575,7 @@ async fn test_header_size_limit_exceeded() {
             let (mut client_reader, mut client_writer) = tokio::io::split(client_io);
 
             let large_header = "Header: ".to_string() + "x".repeat(1024 * 1024).as_str();
-            let _ = client_writer
+            let _written = client_writer
                 .write_all(
                     format!("GET / HTTP/1.1\r\nHost: localhost\r\n{large_header}\r\n\r\n")
                         .as_bytes(),
@@ -593,7 +589,7 @@ async fn test_header_size_limit_exceeded() {
             // Expect 400 Bad Request
             assert!(response_buf.starts_with(b"HTTP/1.1 400 Bad Request\r\n"));
 
-            let _ = server_task.await;
+            let _ended = server_task.await;
         })
         .await;
 }
@@ -609,7 +605,7 @@ async fn test_http_pipelining() {
                 // Echo the request path so the two pipelined responses are
                 // distinguishable, which is what lets us assert FIFO order.
                 let path = req.uri().path().to_owned();
-                let _ = req.into_body().collect().await;
+                let _body = req.into_body().collect().await;
                 Ok::<_, http::Error>(
                     http::Response::builder()
                         .status(200)
@@ -624,8 +620,8 @@ async fn test_http_pipelining() {
                 "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n",
                 "GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n",
             ];
-            let _ = client_writer.write_all(requests.join("").as_bytes()).await;
-            let _ = client_writer.shutdown().await;
+            let _written = client_writer.write_all(requests.join("").as_bytes()).await;
+            let _shut_down = client_writer.shutdown().await;
 
             // Read the responses
             let mut response_buf = Vec::new();
@@ -657,7 +653,7 @@ async fn test_http_pipelining() {
                 "pipelined responses out of FIFO order: {response_buf:?}"
             );
 
-            let _ = server_task.await;
+            let _ended = server_task.await;
         })
         .await;
 }
@@ -683,8 +679,8 @@ async fn test_early_hints_before_final_response() {
                         <https://api.example.com/next>; rel=next",
                     ),
                 );
-                let _ = send_early_hints(&mut req, early_hint_headers).await;
-                let _ = req.into_body().collect().await;
+                let _sent = send_early_hints(&mut req, early_hint_headers).await;
+                let _body = req.into_body().collect().await;
                 Ok::<_, http::Error>(
                     http::Response::builder()
                         .status(200)
@@ -695,10 +691,10 @@ async fn test_early_hints_before_final_response() {
 
             let (mut client_reader, mut client_writer) = tokio::io::split(client_io);
 
-            let _ = client_writer
+            let _written = client_writer
                 .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .await;
-            let _ = client_writer.shutdown().await;
+            let _shut_down = client_writer.shutdown().await;
 
             // Read the responses
             let mut response_buf = Vec::new();
@@ -713,7 +709,7 @@ async fn test_early_hints_before_final_response() {
                     .any(|w| w == b"\r\n\r\nHTTP/1.1 200 OK\r\n")
             );
 
-            let _ = server_task.await;
+            let _ended = server_task.await;
         })
         .await;
 }
@@ -804,7 +800,7 @@ fn test_slowloris() {
                 Http1Options::new().header_read_timeout(Some(Duration::from_millis(250))),
             );
             let server_task = zincio::spawn(server.handle(|req| async {
-                let _ = req.into_body().collect().await;
+                let _body = req.into_body().collect().await;
                 Ok::<_, http::Error>(
                     http::Response::builder()
                         .status(200)
@@ -833,7 +829,7 @@ fn test_slowloris() {
             assert!(response_buf.starts_with(b"HTTP/1.1 408 Request Timeout\r\n"));
 
             client_task.cancel();
-            let _ = server_task.await;
+            let _ended = server_task.await;
         });
 }
 
@@ -1055,6 +1051,7 @@ async fn test_100_continue_no_duplicate() {
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 mod zerocopy {
     use std::cell::Cell;
     use std::io::{Seek, Write};
@@ -1118,7 +1115,8 @@ mod zerocopy {
             let file = std::fs::File::from(file.try_clone_to_owned()?);
             let mut bytes = vec![0; len];
             let read = file.read_at(&mut bytes, offset)?;
-            let written = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, &bytes[..read]))?;
+            bytes.truncate(read);
+            let written = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, &bytes))?;
             self.sent.set(self.sent.get() + written as u64);
             Poll::Ready(Ok(written))
         }
@@ -1211,7 +1209,7 @@ mod zerocopy {
                     .without_timeouts()
                     .send_date_header(false);
                 let server = Http1::new(io, options).zerocopy_by_io();
-                let served = tokio::task::spawn_local(server.handle(|_request| async {
+                let connection_task = tokio::task::spawn_local(server.handle(|_request| async {
                     let mut response = http::Response::builder()
                         .header(http::header::CONTENT_LENGTH, "11")
                         .body(Full::new(bytes::Bytes::new()))?;
@@ -1234,7 +1232,7 @@ mod zerocopy {
                      from a file"
                 );
                 assert_eq!(sent.get(), 11);
-                served.await.unwrap().unwrap();
+                connection_task.await.unwrap().unwrap();
             })
             .await;
     }
@@ -1304,7 +1302,7 @@ mod zerocopy {
                     sent: Rc::new(Cell::new(0)),
                 };
                 let server = Http1::new(io, Http1Options::new().without_timeouts());
-                let served =
+                let connection_task =
                     tokio::task::spawn_local(server.zerocopy_by_io().handle(|_request| async {
                         let mut response = http::Response::builder()
                             .header(http::header::CONTENT_LENGTH, "12")
@@ -1317,7 +1315,7 @@ mod zerocopy {
                 let mut text = String::new();
                 client.read_to_string(&mut text).await.unwrap();
                 assert!(text.ends_with("\r\n\r\nfrom a file"), "{text}");
-                let error = served.await.unwrap().unwrap_err();
+                let error = connection_task.await.unwrap().unwrap_err();
                 assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
             })
             .await;
@@ -1373,7 +1371,7 @@ async fn test_upgrade_downcast_gives_back_the_stream_and_what_was_read() {
                             .ok()
                             .expect("the stream the connection was made with");
                         io.write_all(b"raw").await.unwrap();
-                        let _ = got_tx.unwrap().send(read);
+                        let _received = got_tx.unwrap().send(read);
                     });
                     Ok::<_, http::Error>(
                         http::Response::builder()

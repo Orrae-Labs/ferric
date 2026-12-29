@@ -3,6 +3,7 @@
 //! the tunnel both ways (the request body up, the response body down).
 
 #![cfg(feature = "h2")]
+#![expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 
 use std::time::Duration;
 
@@ -46,7 +47,7 @@ fn websocket_over_h2_reaches_the_handler_and_tunnels_both_ways() {
                     zincio::spawn(async move {
                         let upgraded = upgrade.unwrap().await.unwrap();
                         let (mut reader, mut writer) = tokio::io::split(upgraded);
-                        let _ = tokio::io::copy(&mut reader, &mut writer).await;
+                        let _copied = tokio::io::copy(&mut reader, &mut writer).await;
                     });
 
                     Ok::<_, std::io::Error>(
@@ -61,7 +62,7 @@ fn websocket_over_h2_reaches_the_handler_and_tunnels_both_ways() {
 
             let (client, connection) = h2::client::handshake(client_io).await.unwrap();
             zincio::spawn(async move {
-                let _ = connection.await;
+                let _ended = connection.await;
             });
             let mut client = client.ready().await.unwrap();
             // The server's SETTINGS (with ENABLE_CONNECT_PROTOCOL) arrive after the
@@ -102,7 +103,7 @@ fn websocket_over_h2_reaches_the_handler_and_tunnels_both_ways() {
                         .expect("the echo arrives")
                         .expect("the stream is open")
                         .unwrap();
-                    let _ = down.flow_control().release_capacity(chunk.len());
+                    let _released = down.flow_control().release_capacity(chunk.len());
                     echoed.extend_from_slice(&chunk);
                 }
                 assert_eq!(echoed, message);

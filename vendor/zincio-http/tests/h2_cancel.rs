@@ -6,6 +6,11 @@
     clippy::future_not_send,
     reason = "no test sends these futures to another thread"
 )]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{
     cell::Cell,
@@ -155,12 +160,13 @@ fn a_handler_is_dropped_with_its_stream() {
                     .unwrap();
                 let (response, mut stream) = client.send_request(request, end_stream).unwrap();
                 within(&case, observed.started.cancelled()).await;
-                let mut body = None;
-                if path == "/body" {
+                let body = if path == "/body" {
                     let mut received = within(&case, response).await.unwrap().into_body();
                     within(&case, received.data()).await.unwrap().unwrap();
-                    body = Some(received);
-                }
+                    Some(received)
+                } else {
+                    None
+                };
                 assert!(!observed.dropped.is_cancelled(), "{case}");
 
                 match end {

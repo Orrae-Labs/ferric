@@ -37,7 +37,7 @@ fn a_failed_handler_resets_its_stream_and_shutdown_completes() {
 
             let (client, connection) = h2::client::handshake(client_io).await.unwrap();
             zincio::spawn(async move {
-                let _ = connection.await;
+                let _ended = connection.await;
             });
             let mut client = client.ready().await.unwrap();
             let get = |path: &str| {

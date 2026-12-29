@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! Clients that stop in the middle of a request or a response, or are slow.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::io::{self, Read as _, Write as _};
@@ -53,7 +59,7 @@ fn a_body_that_stops_arriving_is_refused() {
         run(async move {
             let (mut client, server) = tokio::io::duplex(1 << 16);
             let options = Http1Options::new().body_read_timeout(Some(LIMIT));
-            let served = zincio::spawn(echo(server, options));
+            let connection_task = zincio::spawn(echo(server, options));
             let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{rest}");
             client.write_all(request.as_bytes()).await.unwrap();
             let mut response = String::new();
@@ -62,7 +68,7 @@ fn a_body_that_stops_arriving_is_refused() {
             assert!(response.starts_with("HTTP/1.1 408 "), "{response}");
             assert!(response.contains("connection: close\r\n"), "{response}");
             drop(client);
-            let error = served.await.unwrap_err();
+            let error = connection_task.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         });
     }
@@ -129,12 +135,12 @@ fn a_response_that_nobody_reads_ends_the_connection() {
             let connection = Http1::new(server, options).handle(|_request| async {
                 Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(vec![b'x'; 10_000]))))
             });
-            let served = zincio::spawn(connection);
+            let connection_task = zincio::spawn(connection);
             client
                 .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
                 .await
                 .unwrap();
-            let error = served.await.unwrap_err();
+            let error = connection_task.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         });
     }
@@ -162,7 +168,7 @@ fn an_interim_response_that_nobody_reads_ends_the_connection() {
                 }
                 Ok::<_, io::Error>(Response::new(Full::new(Bytes::from_static(b"late"))))
             });
-            let served = zincio::spawn(connection);
+            let connection_task = zincio::spawn(connection);
             client
                 .write_all(
                     b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\
@@ -171,7 +177,7 @@ fn an_interim_response_that_nobody_reads_ends_the_connection() {
                 .await
                 .unwrap();
             let start = Instant::now();
-            let error = served.await.unwrap_err();
+            let error = connection_task.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             assert!(start.elapsed() < 2 * LIMIT, "{:?}", start.elapsed());
             let mut sent = Vec::new();
@@ -216,7 +222,7 @@ fn a_client_that_is_still_sending_gets_the_answer() {
             .unwrap();
         for _ in 0..8 {
             std::thread::sleep(Duration::from_millis(20));
-            stream.write_all(&[b'x'; 100_000]).unwrap();
+            stream.write_all(&vec![b'x'; 100_000]).unwrap();
         }
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
@@ -256,13 +262,14 @@ fn a_body_that_a_task_keeps_ends_with_the_connection() {
             let options = Http1Options::new().close_timeout(Some(LIMIT));
             let (body_tx, body_rx) = tokio::sync::oneshot::channel();
             let body_tx = Rc::new(Cell::new(Some(body_tx)));
-            let served = zincio::spawn(Http1::new(server, options).handle(move |request| {
-                let sent = body_tx.take().unwrap().send(request.into_body());
-                async move {
-                    assert!(sent.is_ok());
-                    Ok::<_, io::Error>(Response::new(Full::new(Bytes::from("early"))))
-                }
-            }));
+            let connection_task =
+                zincio::spawn(Http1::new(server, options).handle(move |request| {
+                    let sent = body_tx.take().unwrap().send(request.into_body());
+                    async move {
+                        assert!(sent.is_ok());
+                        Ok::<_, io::Error>(Response::new(Full::new(Bytes::from("early"))))
+                    }
+                }));
             let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\n";
             client.write_all(head.as_bytes()).await.unwrap();
             let body = body_rx.await.unwrap();
@@ -278,7 +285,7 @@ fn a_body_that_a_task_keeps_ends_with_the_connection() {
             }
             // The wait for the body, and the one for the client to stop
             assert!(start.elapsed() < 3 * LIMIT, "{:?}", start.elapsed());
-            served.await.unwrap();
+            connection_task.await.unwrap();
             let error = reader.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         });

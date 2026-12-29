@@ -7,6 +7,11 @@
     clippy::future_not_send,
     reason = "no test sends these futures to another thread"
 )]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{
     io,
@@ -49,6 +54,10 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 
 /// Answers with `LENGTH` octets, as a body or through a tunnel, and counts in
 /// `taken` what the connection has taken of them.
+#[expect(
+    clippy::unused_async,
+    reason = "the server takes a handler that returns a future"
+)]
 async fn handle(
     mut request: Request<Incoming>,
     taken: Arc<AtomicUsize>,
@@ -58,7 +67,7 @@ async fn handle(
         zincio::spawn_detached(async move {
             let mut tunnel = upgrade.await.unwrap();
             for _ in 0..LENGTH / CHUNK {
-                tunnel.write_all(&[0; CHUNK]).await.unwrap();
+                tunnel.write_all(&vec![0; CHUNK]).await.unwrap();
                 taken.fetch_add(CHUNK, Ordering::Relaxed);
             }
             tunnel.shutdown().await.unwrap();

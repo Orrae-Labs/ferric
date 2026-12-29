@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! Where a request ends, and what counts as the next one.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::rc::Rc;
@@ -69,7 +75,7 @@ async fn serve(parts: &[&str]) -> Served {
                     Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
                 }
             });
-            let served = tokio::task::spawn_local(connection);
+            let connection_task = tokio::task::spawn_local(connection);
             for part in parts {
                 // The server may have closed the connection already.
                 let _refused = client.write_all(part.as_bytes()).await;
@@ -82,7 +88,7 @@ async fn serve(parts: &[&str]) -> Served {
                 .await
                 .expect("the server should close the connection")
                 .unwrap();
-            let result = served.await.unwrap();
+            let result = connection_task.await.unwrap();
             Served {
                 handled: handled.take(),
                 responses,
@@ -192,8 +198,8 @@ async fn trailers_belong_to_the_request_before_them() {
         );
         let body = "3\r\nabc\r\n0\r\nx:GET /trailer HTTP/1.1\r\nHost: b\r\n\r\n";
         let whole = format!("{head}{body}{NEXT}");
-        let (start, end) = whole.split_at(whole.len() - NEXT.len() - 20);
-        for parts in [&[whole.as_str()][..], &[start, end]] {
+        let halves: [&str; 2] = whole.split_at(whole.len() - NEXT.len() - 20).into();
+        for parts in [&[whole.as_str()][..], &halves] {
             let served = serve(parts).await;
             assert_eq!(served.targets(), ["/", "/next"], "{parts:?}");
             assert_eq!(served.statuses(), ["200", "200"]);
@@ -384,6 +390,7 @@ async fn a_chunk_is_passed_on_in_parts() {
 
 // Requirement: the size of a chunk does not decide how much of a body is held in memory while the
 // handler does not read it.
+#[expect(clippy::large_futures, reason = "one test runs it once")]
 #[tokio::test]
 async fn a_large_chunk_waits_for_the_handler() {
     const CHUNK: usize = 64 << 20;

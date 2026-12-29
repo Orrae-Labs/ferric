@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! Responses that come before the end of their request, and how a connection ends.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::io;
@@ -116,7 +122,7 @@ async fn a_response_can_use_a_body_that_is_still_arriving() {
             let connection = Http1::new(server, options()).handle(|request| async {
                 Ok::<_, Infallible>(Response::new(request.into_body()))
             });
-            let served = tokio::task::spawn_local(connection);
+            let connection_task = tokio::task::spawn_local(connection);
             client
                 .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 6\r\n\r\nabc")
                 .await
@@ -125,7 +131,7 @@ async fn a_response_can_use_a_body_that_is_still_arriving() {
             assert!(start.contains("connection: close\r\n"), "{start}");
             client.write_all(b"def").await.unwrap();
             assert_eq!(read_all(&mut client).await, "3\r\ndef\r\n0\r\n\r\n");
-            within(served).await.unwrap().unwrap();
+            within(connection_task).await.unwrap().unwrap();
         })
         .await;
 }
@@ -275,10 +281,10 @@ async fn only_an_orderly_end_shuts_the_stream_down() {
                         let body = StreamBody::new(futures_util::stream::iter(frames));
                         Ok::<_, Infallible>(Response::new(body.boxed_unsync()))
                     });
-                let served = tokio::task::spawn_local(connection);
+                let connection_task = tokio::task::spawn_local(connection);
                 client.write_all(request.as_bytes()).await.unwrap();
                 let _response = read_all(&mut client).await;
-                let result = within(served).await.unwrap();
+                let result = within(connection_task).await.unwrap();
                 assert_eq!(shutdowns.get(), expected, "{request:?}: {result:?}");
             })
             .await;
@@ -300,7 +306,7 @@ async fn a_handler_can_answer_a_request_that_broke_off() {
                     let error = request.into_body().collect().await.unwrap_err();
                     Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(error.to_string()))))
                 });
-                let served = tokio::task::spawn_local(connection);
+                let connection_task = tokio::task::spawn_local(connection);
                 let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{rest}");
                 client.write_all(request.as_bytes()).await.unwrap();
                 client.shutdown().await.unwrap();
@@ -310,7 +316,7 @@ async fn a_handler_can_answer_a_request_that_broke_off() {
                     response.ends_with("\r\n\r\nunexpected end of file"),
                     "{response}"
                 );
-                let error = within(served).await.unwrap().unwrap_err();
+                let error = within(connection_task).await.unwrap().unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
             })
             .await;

@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! How a response shows where it ends.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::convert::Infallible;
 use std::io;
 use std::time::Duration;

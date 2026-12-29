@@ -1,6 +1,13 @@
 #![cfg(feature = "h1")]
 //! Interim responses on a stream that takes one byte at a time.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
+
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -102,10 +109,10 @@ async fn exchange<F: Future<Output = Answer> + 'static>(
         client.read_to_end(&mut got).await.unwrap();
         String::from_utf8(got).unwrap()
     };
-    let (text, served) = tokio::time::timeout(TIMEOUT, async { tokio::join!(client, connection) })
+    let (text, outcome) = tokio::time::timeout(TIMEOUT, async { tokio::join!(client, connection) })
         .await
         .expect("the connection should not hang");
-    served.unwrap();
+    outcome.unwrap();
     text
 }
 
@@ -115,6 +122,10 @@ fn hints() -> HeaderMap {
     headers
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it has the type of a handler result"
+)]
 fn done(body: Bytes) -> Answer {
     Ok(Response::new(
         Full::new(body).map_err(io::Error::other).boxed_unsync(),

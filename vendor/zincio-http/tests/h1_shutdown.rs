@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! What a client gets when the server stops while its connection is open.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -24,14 +30,14 @@ fn serve(
     let (client, server) = tokio::io::duplex(4096);
     let options = Http1Options::new().without_timeouts();
     let connection = Http1::new(server, options).graceful_shutdown_token(stop.clone());
-    let served = tokio::task::spawn_local(connection.handle(move |_request| {
+    let connection_task = tokio::task::spawn_local(connection.handle(move |_request| {
         let during_request = during_request.clone();
         async move {
             during_request();
             Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"served"))))
         }
     }));
-    (client, served)
+    (client, connection_task)
 }
 
 async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -140,16 +146,18 @@ async fn every_decided_close_is_announced() {
                     let options = Http1Options::new().without_timeouts();
                     let connection =
                         Http1::new(server, options).graceful_shutdown_token(stop.clone());
-                    let served = tokio::task::spawn_local(connection.handle(move |_request| {
-                        let mut response = Response::new(Full::new(Bytes::from_static(b"served")));
-                        if handler_closes {
-                            let headers = response.headers_mut();
-                            headers.insert("connection", "x-hop, Close".parse().unwrap());
-                        } else {
-                            in_handler.cancel();
-                        }
-                        async { Ok::<_, Infallible>(response) }
-                    }));
+                    let connection_task =
+                        tokio::task::spawn_local(connection.handle(move |_request| {
+                            let mut response =
+                                Response::new(Full::new(Bytes::from_static(b"served")));
+                            if handler_closes {
+                                let headers = response.headers_mut();
+                                headers.insert("connection", "x-hop, Close".parse().unwrap());
+                            } else {
+                                in_handler.cancel();
+                            }
+                            async { Ok::<_, Infallible>(response) }
+                        }));
                     let request = format!(
                         "GET / HTTP/{version}\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
                     );
@@ -163,7 +171,7 @@ async fn every_decided_close_is_announced() {
                         .lines()
                         .find(|line| line.starts_with("connection"));
                     assert_eq!(connection, Some("connection: close"), "{responses}");
-                    within(served).await.unwrap().unwrap();
+                    within(connection_task).await.unwrap().unwrap();
                 })
                 .await;
         }
@@ -180,7 +188,7 @@ async fn an_idle_connection_can_have_one_last_request() {
             let (mut client, server) = tokio::io::duplex(4096);
             let options = Http1Options::new().without_timeouts();
             let connection = Http1::new(server, options).last_response_token(last.clone());
-            let served = tokio::task::spawn_local(connection.handle(|_request| async {
+            let connection_task = tokio::task::spawn_local(connection.handle(|_request| async {
                 Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"served"))))
             }));
             client.write_all(REQUEST).await.unwrap();
@@ -190,7 +198,7 @@ async fn an_idle_connection_can_have_one_last_request() {
             tokio::time::sleep(Duration::from_millis(50)).await;
             client.write_all(&REQUEST.repeat(2)).await.unwrap();
             assert_served_and_closed(&read_all(&mut client).await);
-            within(served).await.unwrap().unwrap();
+            within(connection_task).await.unwrap().unwrap();
         })
         .await;
 }

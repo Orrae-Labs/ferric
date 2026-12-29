@@ -13,6 +13,21 @@
 //! `:path`) with hand-crafted frames.
 
 #![cfg(feature = "h3-quinn")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
+#![expect(
+    clippy::large_futures,
+    reason = "each test runs one of them, so the copies do not matter"
+)]
 
 use std::{
     collections::HashMap,
@@ -140,20 +155,20 @@ async fn read_body_and_trailers(body: Incoming) -> (Vec<u8>, Option<HeaderMap>) 
 
 /// RFC 9000 Section 16 variable-length integer encoding.
 fn write_varint(dst: &mut BytesMut, value: u64) {
-    match value {
-        0..=63 => dst.put_u8(value as u8),
-        64..=16_383 => {
-            dst.put_u8(0x40 | (value >> 8) as u8);
-            dst.put_u8(value as u8);
-        }
-        16_384..=1_073_741_823 => {
-            dst.put_u8(0x80 | (value >> 24) as u8);
-            dst.put_u32(value as u32);
-        }
-        _ => {
-            dst.put_u8(0xc0 | (value >> 56) as u8);
-            dst.put_u64(value);
-        }
+    if let Ok(value) = u8::try_from(value)
+        && value < 1 << 6
+    {
+        dst.put_u8(value);
+    } else if let Ok(value) = u16::try_from(value)
+        && value < 1 << 14
+    {
+        dst.put_u16(0b01 << 14 | value);
+    } else if let Ok(value) = u32::try_from(value)
+        && value < 1 << 30
+    {
+        dst.put_u32(0b10 << 30 | value);
+    } else {
+        dst.put_u64(0b11 << 62 | value);
     }
 }
 
@@ -169,10 +184,9 @@ struct Fixture {
     /// Kept alive for the fixture's lifetime: quinn auto-FINishes a
     /// `SendStream` on drop, and closing a critical stream is a connection
     /// error for the server.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "its drop would close the stream")]
     control: quinn::SendStream,
     encoder_stream: quinn::SendStream,
-    #[allow(dead_code)]
     decoder_stream: quinn::SendStream,
     /// The server's QPACK encoder stream (type 0x02), fed to `decoder`.
     server_encoder: Option<quinn::RecvStream>,
@@ -218,7 +232,7 @@ impl Fixture {
         Self {
             conn,
             encoder: Encoder::new(0, false),
-            decoder: Decoder::new(capacity, blocked as usize),
+            decoder: Decoder::new(capacity, usize::try_from(blocked).expect("a small count")),
             control,
             encoder_stream,
             decoder_stream,
@@ -254,10 +268,15 @@ impl Fixture {
         send.write_all(&buf).await.expect("write data");
     }
 
+    /// The clock of the decoder.
+    fn now(&self) -> u64 {
+        u64::try_from(self.started_at.elapsed().as_nanos()).expect("a short test")
+    }
+
     /// Decodes a response HEADERS block. The server is advertised a QPACK
     /// table capacity of 0, so blocks decode statelessly.
     fn decode(&mut self, block: &Bytes, stream_id: u64) -> Vec<(Bytes, Bytes)> {
-        let now = self.started_at.elapsed().as_nanos() as u64;
+        let now = self.now();
         self.decoder
             .decode_block(block, stream_id, now)
             .expect("decode response headers")
@@ -278,23 +297,20 @@ impl Fixture {
             recv.read_exact(&mut type_byte)
                 .await
                 .expect("uni stream type");
-            match type_byte[0] {
-                0x02 => self.server_encoder = Some(recv),
-                other => {
-                    // Control (0x00), decoder (0x03), push (0x01) or grease:
-                    // nothing to decode here. These streams stay open for
-                    // the connection's lifetime, so drain only what is
-                    // buffered right now (a short timeout), then drop.
-                    let _ = other;
-                    let mut buf = [0u8; 16 * 1024];
-                    loop {
-                        let read =
-                            tokio::time::timeout(Duration::from_millis(100), recv.read(&mut buf))
-                                .await;
-                        match read {
-                            Ok(Ok(Some(n))) if n > 0 => {}
-                            _ => break,
-                        }
+            if type_byte == [0x02] {
+                self.server_encoder = Some(recv);
+            } else {
+                // Control (0x00), decoder (0x03), push (0x01) or grease:
+                // nothing to decode here. These streams stay open for
+                // the connection's lifetime, so drain only what is
+                // buffered right now (a short timeout), then drop.
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    let read =
+                        tokio::time::timeout(Duration::from_millis(100), recv.read(&mut buf)).await;
+                    match read {
+                        Ok(Ok(Some(n))) if n > 0 => {}
+                        _ => break,
                     }
                 }
             }
@@ -305,9 +321,8 @@ impl Fixture {
     /// decoder, which unblocks any field section whose Required Insert
     /// Count has been reached. Returns the field sections that unblocked.
     async fn feed_server_encoder(&mut self) -> Vec<UnblockedSection> {
-        let recv = match self.server_encoder.as_mut() {
-            Some(recv) => recv,
-            None => return Vec::new(),
+        let Some(recv) = self.server_encoder.as_mut() else {
+            return Vec::new();
         };
         if let Some(chunk) = recv
             .read_chunk(64 * 1024, true)
@@ -326,7 +341,7 @@ impl Fixture {
     /// decoder, pumping the server's encoder stream until the block
     /// unblocks. This mirrors Chromium's blocked-decoding flow.
     async fn decode_dynamic(&mut self, block: &[u8], stream_id: u64) -> Vec<(Bytes, Bytes)> {
-        let now = self.started_at.elapsed().as_nanos() as u64;
+        let now = self.now();
         if let Some(headers) = self
             .decoder
             .decode_block(block, stream_id, now)
@@ -440,6 +455,10 @@ fn pseudo(headers: &[(&str, &str)]) -> Vec<(Bytes, Bytes)> {
         .collect()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one session, which share the connection"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h3_client_get_post_trailers_and_date() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -826,9 +845,9 @@ async fn h3_accept_timeout_ignores_in_flight_requests() {
                     let (done, wait) = tokio::sync::oneshot::channel();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_secs(1));
-                        let _ = done.send(());
+                        let _received = done.send(());
                     });
-                    let _ = wait.await;
+                    let _ended = wait.await;
                 }
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
@@ -1414,7 +1433,7 @@ async fn fixture_client_malformed_message_resets_stream_and_connection_survives(
                 (":path", "/malformed"),
             ]))
             .await;
-        let _ = send.finish();
+        let _already_closed = send.finish();
         let stream_id = u64::from(recv.id());
         let mut buf = [0u8; 1];
         let reset_code = match recv.read(&mut buf).await {
@@ -1490,7 +1509,7 @@ async fn fixture_client_connection_specific_fields_reset_the_stream() {
                     (name, value),
                 ]))
                 .await;
-            let _ = send.finish();
+            let _already_closed = send.finish();
             let mut buf = [0u8; 1];
             match recv.read(&mut buf).await {
                 Err(quinn::ReadError::Reset(code)) => {
@@ -1562,7 +1581,7 @@ async fn fixture_client_local_error_reset_budget_closes_with_excessive_load() {
                     (":path", &format!("/bad-{i}")),
                 ]))
                 .await;
-            let _ = send.finish();
+            let _already_closed = send.finish();
         }
         let closed = client_conn.closed().await;
         match closed {
@@ -1620,7 +1639,7 @@ async fn fixture_client_pending_accept_reset_budget_closes_with_excessive_load()
         // third one costs the connection.
         for _ in 0..3 {
             let (mut send, _recv) = fixture.conn.open_bi().await.expect("open request stream");
-            let _ = send.reset(0x010cu32.into()); // H3_REQUEST_CANCELLED
+            let _already_closed = send.reset(0x010cu32.into()); // H3_REQUEST_CANCELLED
         }
         let closed = client_conn.closed().await;
         match closed {
@@ -1777,7 +1796,7 @@ async fn fixture_client_uppercase_field_name_is_malformed() {
                 ("X-Upper", "1"),
             ]))
             .await;
-        let _ = send.finish();
+        let _already_closed = send.finish();
         assert_eq!(
             reset_code(recv).await,
             Some(0x010e),
@@ -1822,7 +1841,7 @@ async fn fixture_client_pending_accept_resets_over_time_keep_the_connection() {
         // more than it refills, so the connection stays open.
         for _ in 0..25 {
             let (mut send, _recv) = fixture.conn.open_bi().await.expect("open request stream");
-            let _ = send.reset(0x010cu32.into()); // H3_REQUEST_CANCELLED
+            let _already_closed = send.reset(0x010cu32.into()); // H3_REQUEST_CANCELLED
             tokio::time::sleep(Duration::from_millis(110)).await;
         }
         let (mut send, recv) = fixture

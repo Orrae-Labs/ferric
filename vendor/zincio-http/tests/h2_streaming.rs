@@ -1,6 +1,11 @@
 //! Requests and responses that stream in both directions at the same time.
 
 #![cfg(feature = "h2")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{io, time::Duration};
 

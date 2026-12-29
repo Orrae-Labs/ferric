@@ -7,6 +7,11 @@
     clippy::future_not_send,
     reason = "no test sends these futures to another thread"
 )]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{cell::RefCell, io, rc::Rc, time::Duration};
 
@@ -189,7 +194,7 @@ fn all_streams_together_hold_one_connection_window() {
         // A stream without a body needs no window.
         let get = Request::get("https://example.com/").body(()).unwrap();
         let (response, _) = client.send_request(get, true).unwrap();
-        assert!(within("a GET", body_of(response)).await.is_empty());
+        assert_eq!(within("a GET", body_of(response)).await, []);
 
         // Streams that end give back what nobody read.
         drop(streams);

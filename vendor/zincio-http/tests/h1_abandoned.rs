@@ -1,6 +1,12 @@
 #![cfg(feature = "h1")]
 //! Clients that leave, or stop sending, while they wait for a response.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
+
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::io;
@@ -99,12 +105,12 @@ fn a_reset_ends_the_request_at_once() {
             is_reset: Rc::clone(&is_reset),
         };
         let options = options().client_end_timeout(None);
-        let served = zincio::spawn(Http1::new(server, options).handle(wait));
+        let connection_task = zincio::spawn(Http1::new(server, options).handle(wait));
         client.write_all(GET).await.unwrap();
         zincio::time::sleep(LIMIT / 3).await;
         is_reset.set(true);
         drop(client);
-        let error = served.await.unwrap_err();
+        let error = connection_task.await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
     });
 }
@@ -118,11 +124,11 @@ fn a_request_ends_some_time_after_its_client_has_stopped_sending() {
     ] {
         run(async move {
             let (mut client, server) = tokio::io::duplex(1 << 16);
-            let served = zincio::spawn(Http1::new(server, options()).handle(wait));
+            let connection_task = zincio::spawn(Http1::new(server, options()).handle(wait));
             client.write_all(request).await.unwrap();
             let start = Instant::now();
             drop(client);
-            let error = served.await.unwrap_err();
+            let error = connection_task.await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
             assert!(start.elapsed() >= LIMIT);
         });

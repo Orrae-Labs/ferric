@@ -7,6 +7,13 @@
 //! decoder. Gated on `--features h3`, which owns the QPACK module.
 
 #![cfg(feature = "h3")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{
     collections::VecDeque,
@@ -281,20 +288,23 @@ fn replay_encode(story: &Story) {
             .iter()
             .map(|(name, value)| (Bytes::copy_from_slice(name), Bytes::copy_from_slice(value)))
             .collect();
-        let encoded = encoder.encode_section(0, &headers);
-        for section in decoder
-            .feed_encoder_stream(&encoded.encoder_stream)
+        let section = encoder.encode_section(0, &headers);
+        for unblocked in decoder
+            .feed_encoder_stream(&section.encoder_stream)
             .expect("encoder stream accepted")
         {
             let (stream_id, expected) = parked.pop_front().expect("parked section unblocked");
-            assert_eq!(section.stream_id, stream_id, "unblocked stream mismatch");
-            assert_headers(section.headers.as_ref().expect("field section"), &expected);
+            assert_eq!(unblocked.stream_id, stream_id, "unblocked stream mismatch");
+            assert_headers(
+                unblocked.headers.as_ref().expect("field section"),
+                &expected,
+            );
         }
         match decoder
-            .decode_block(&encoded.block, case.stream_id, 0)
+            .decode_block(&section.block, case.stream_id, 0)
             .expect("our own block decodes")
         {
-            Some(decoded) => assert_headers(&decoded, &headers),
+            Some(fields) => assert_headers(&fields, &headers),
             None => parked.push_back((case.stream_id, headers)),
         }
     }

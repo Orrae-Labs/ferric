@@ -5,6 +5,12 @@
 //! that consume the corpus are added by the HPACK implementation commits.
 
 #![cfg(feature = "h2")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{
     fs,

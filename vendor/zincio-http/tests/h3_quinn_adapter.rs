@@ -13,6 +13,11 @@
 //! what makes the connections actually drive their I/O.
 
 #![cfg(feature = "h3-quinn")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step must fail the test"
+)]
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -38,8 +43,7 @@ const fn loopback() -> SocketAddr {
 /// A connected loopback pair. Both endpoints are kept alive (cloned into the
 /// scenario) so neither side's connections are torn down early.
 struct Loopback {
-    _server_endpoint: Endpoint,
-    _client_endpoint: Endpoint,
+    endpoints: (Endpoint, Endpoint),
     /// The server-side adapter (HTTP/3 server role).
     server: QuinnConnection,
     /// The client-side adapter.
@@ -84,8 +88,7 @@ async fn loopback_pair() -> Loopback {
     );
 
     Loopback {
-        _server_endpoint: server_endpoint,
-        _client_endpoint: client_endpoint,
+        endpoints: (server_endpoint, client_endpoint),
         server: QuinnConnection::new(server_conn),
         client: QuinnConnection::new(client_conn.clone()),
         client_raw: client_conn,
@@ -131,8 +134,7 @@ async fn loopback_pair_tiny_window() -> Loopback {
     );
 
     Loopback {
-        _server_endpoint: server_endpoint,
-        _client_endpoint: client_endpoint,
+        endpoints: (server_endpoint, client_endpoint),
         server: QuinnConnection::new(server_conn),
         client: QuinnConnection::new(client_conn.clone()),
         client_raw: client_conn,
@@ -238,7 +240,7 @@ async fn uni_streams_flow_both_ways_and_parity_holds() {
         });
 
         // Keep the endpoints alive and the adapters off the main task.
-        let (_server_ep, _client_ep) = (pair._server_endpoint, pair._client_endpoint);
+        let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
     })
     .await
@@ -276,7 +278,7 @@ async fn bidi_request_response_round_trips() {
             conn
         });
 
-        let (_server_ep, _client_ep) = (pair._server_endpoint, pair._client_endpoint);
+        let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
     })
     .await
@@ -314,7 +316,7 @@ async fn reset_propagates_as_transport_error() {
             conn
         });
 
-        let (_server_ep, _client_ep) = (pair._server_endpoint, pair._client_endpoint);
+        let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
     })
     .await
@@ -372,7 +374,7 @@ async fn stop_sending_propagates_as_transport_error() {
             conn
         });
 
-        let (_server_ep, _client_ep) = (pair._server_endpoint, pair._client_endpoint);
+        let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
     })
     .await
@@ -422,7 +424,7 @@ async fn shutdown_closes_both_sides_gracefully() {
             client
         });
 
-        let (_server_ep, _client_ep) = (pair._server_endpoint, pair._client_endpoint);
+        let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
     })
     .await
