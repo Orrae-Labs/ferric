@@ -195,16 +195,26 @@ pub(super) struct HandshakeFailure<'a> {
     pub(super) duration: std::time::Duration,
 }
 
+/// Whether a handshake failed because the server has no usable certificate.
+///
+/// rustls 0.23 reports this only as `General`. In a server, this variant has
+/// nothing but errors of the server's own configuration.
+fn is_server_fault(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<rustls::Error>())
+        .is_some_and(|error| matches!(error, rustls::Error::General(_)))
+}
+
 /// Logs a failed TLS handshake and records the error and handshake metrics.
-/// When the error mentions resolution, the resolver's background error (for
-/// example a failed certificate fetch) is added as the possible cause.
+/// When the server is at fault, the resolver's background error (for example a
+/// failed certificate fetch) is added as the possible cause.
 pub(super) fn report_handshake_failure(
     mut failure: HandshakeFailure<'_>,
     error: &std::io::Error,
     resolver: &dyn ferric_tls::TlsResolver,
 ) {
-    let lowercase_error = error.to_string().to_lowercase();
-    if (lowercase_error.contains("resolve") || lowercase_error.contains("resolution"))
+    if is_server_fault(error)
         && let Some(possible_cause) = resolver.get_tls_background_error()
     {
         failure.message.push_str("\nPossible cause: ");
@@ -807,6 +817,35 @@ mod tests {
             request_received: CancellationToken::new(),
             last_response: None,
         }
+    }
+
+    // Requirement: the log names a failed certificate fetch when there is no
+    // certificate, but not when the client is the one that ended the handshake.
+    #[test]
+    fn only_a_missing_certificate_is_the_fault_of_the_server() {
+        let mut config = ferric_tls::builder::server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(super::super::common::NoCertResolver));
+        config.alpn_protocols.clear();
+        let mut server = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let client_config = ferric_tls::builder::client_config_builder()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let name = "a.test".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(client_config), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        server.read_tls(&mut hello.as_slice()).unwrap();
+        let no_certificate = server.process_new_packets().unwrap_err();
+
+        let alert = rustls::Error::AlertReceived(rustls::AlertDescription::BadCertificate);
+        for (error, expected) in [(no_certificate, true), (alert, false)] {
+            let error = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+            assert_eq!(is_server_fault(&error), expected, "{error}");
+        }
+        assert!(!is_server_fault(&std::io::ErrorKind::UnexpectedEof.into()));
     }
 
     /// The sum of the changes of `tls.server.connections_active`.
