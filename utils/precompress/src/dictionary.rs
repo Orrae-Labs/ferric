@@ -141,13 +141,10 @@ pub fn build_deltas(
     };
     let content = fs::read(asset).map_err(|source| PathError::new(asset, source))?;
     let content_hash = DictionaryHash::of_content(&content);
-    let dictionaries = load_dictionaries(asset, &versioned_name, sources, indexes)?;
+    let dictionaries = load_dictionaries(asset, &content_hash, &versioned_name, sources, indexes)?;
 
     let mut reports = Vec::new();
-    for dictionary in dictionaries
-        .iter()
-        .filter(|dictionary| dictionary.hash != content_hash)
-    {
+    for dictionary in &dictionaries {
         for coding in DictionaryCoding::ALL {
             let delta = encode_delta(&content, dictionary, coding)
                 .map_err(|source| PathError::new(&dictionary.path, source))?;
@@ -437,9 +434,11 @@ fn parse_delta_name(name: &str) -> Option<(&str, DictionaryHash, DictionaryCodin
 }
 
 /// Earlier versions of the asset, newest first, at most
-/// `sources.max_dictionaries`, with duplicate content dropped.
+/// `sources.max_dictionaries`, with duplicate content dropped, also that of the
+/// asset itself, whose hash is `asset_hash`.
 fn load_dictionaries(
     asset: &Path,
+    asset_hash: &DictionaryHash,
     versioned_name: &VersionedName<'_>,
     sources: &DictionarySources,
     indexes: &DirectoryIndexes,
@@ -451,9 +450,10 @@ fn load_dictionaries(
         }
         let content = fs::read(&path).map_err(|source| PathError::new(&path, source))?;
         let hash = DictionaryHash::of_content(&content);
-        if dictionaries
-            .iter()
-            .all(|dictionary| dictionary.hash != hash)
+        if hash != *asset_hash
+            && dictionaries
+                .iter()
+                .all(|dictionary| dictionary.hash != hash)
         {
             dictionaries.push(Dictionary {
                 path,
@@ -858,6 +858,34 @@ mod tests {
                 .expect("built")
                 .is_empty()
         );
+    }
+
+    // Requirement: `--max-dictionaries` counts the versions that deltas are built
+    // against.
+    #[test]
+    fn an_identical_version_takes_no_place() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let content = pseudo_random(CONTENT_LEN, 1);
+        let asset = directory.path().join(NEW_NAME);
+        let identical = directory.path().join("app.1c2d3e4f.js");
+        let older = directory.path().join(OLD_NAME);
+        let other_content = pseudo_random(CONTENT_LEN, 2);
+        for (path, content, age) in [
+            (&older, &other_content, 1),
+            (&identical, &content, 2),
+            (&asset, &content, 3),
+        ] {
+            fs::write(path, content).expect("write");
+            let file = fs::File::options().write(true).open(path).expect("open");
+            file.set_modified(at(age)).expect("set time");
+        }
+        let only_one = DictionarySources {
+            max_dictionaries: 1,
+            ..sources()
+        };
+        let reports = build(&asset, &only_one, ANY_DELTA_IS_SMALLER).expect("built");
+        assert_eq!(reports.len(), DictionaryCoding::ALL.len());
+        assert!(reports.iter().all(|report| report.dictionary == older));
     }
 
     /// A fixed modification time `offset_secs` after an arbitrary base, so
