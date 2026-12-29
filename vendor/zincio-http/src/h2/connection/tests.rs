@@ -7,7 +7,7 @@ use super::*;
 use crate::h2::codec::Setting;
 use crate::h2::error::Reason;
 use crate::h2::hpack::{Encoder, Header as HpackHeader};
-use crate::h2::stream::StreamMsg;
+use crate::h2::stream::{StreamKind, StreamMsg};
 
 /// Runs a connection against a scripted peer over an in-memory
 /// duplex stream and collects the server's reply bytes.
@@ -1932,6 +1932,30 @@ fn a_failed_response_is_reset_without_its_waiting_data() {
         matches!(frames[..], [Frame::Reset { stream_id: 1, error_code: code }] if code == error_code),
         "{frames:?}"
     );
+}
+
+// Requirement: HEADERS on a connected stream is a stream error (RFC 9113
+// Section 8.5). On a request with a body, the same frame is its trailer section.
+#[test]
+fn headers_in_a_tunnel_are_a_stream_error() {
+    let request_fn =
+        Arc::new(|_| std::future::pending::<Result<Response<Incoming>, std::io::Error>>());
+    let error = Some(Reason::ProtocolError.code());
+    for (kind, expected) in [(StreamKind::Request, None), (StreamKind::Tunnel, error)] {
+        let (_client, server) = tokio::io::duplex(1 << 16);
+        let mut conn = Connection::new(server, None);
+        inject_responded_stream(&mut conn, 1);
+        conn.streams.get_mut(&1).unwrap().kind = kind;
+        let block = FieldBlock {
+            stream_id: 1,
+            end_stream: true,
+            bytes: Bytes::from_static(PROBE_LITERAL),
+        };
+        conn.finalize_field_block(block, &request_fn);
+        let decoded = decode_frames(&conn.out);
+        assert_eq!(reset_code(&decoded, 1), expected, "{kind:?}: {decoded:?}");
+        assert_eq!(goaway_code(&decoded), None, "{kind:?}: {decoded:?}");
+    }
 }
 
 // Requirement: a field that was received as never indexed is sent on as never

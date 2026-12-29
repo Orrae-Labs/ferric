@@ -224,7 +224,7 @@ where
     }
 
     /// The trailer section of a request body. `fields` is `None` when the list
-    /// was too large.
+    /// was too large. A tunnel has none (RFC 9113 Section 8.5).
     #[inline]
     fn handle_trailers(
         &mut self,
@@ -232,6 +232,14 @@ where
         end_stream: bool,
         fields: Option<Vec<HpackHeader>>,
     ) {
+        let is_tunnel = self
+            .streams
+            .get(&stream_id)
+            .is_some_and(|entry| entry.kind == StreamKind::Tunnel);
+        if is_tunnel {
+            self.stream_error(stream_id, Reason::ProtocolError);
+            return;
+        }
         let trailers = fields.and_then(|fields| crate::h2::stream::parse_trailers(&fields).ok());
         // Trailers must end the stream (RFC 9113 Section 8.1).
         let Some(trailers) = trailers.filter(|_| end_stream) else {

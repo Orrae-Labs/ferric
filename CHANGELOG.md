@@ -569,6 +569,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Joined cookies keep the mark against compression**: Ferron joins the `Cookie` lines of an HTTP/2 or HTTP/3 request into one. If a client had marked one of them so that no hop puts it into a compression table, the joined header now has the mark too.
 - **Old priority signals do not end an HTTP/2 connection**: when a client sent a priority that made a request depend on itself, Ferric closed the connection with all its requests. The current HTTP/2 standard no longer has that rule, and Ferric does not use these priorities, so it now ignores them.
 - **HTTP/2 clients must begin with their settings**: Ferric served requests of an HTTP/2 client that sent no `SETTINGS` frame at the start of the connection. The standard requires that frame, so Ferric now closes such a connection with an error.
+- **Headers in the middle of an HTTP/2 tunnel are refused**: when a client sent trailers on a tunnel, such as a WebSocket connection, Ferric stopped reading from the client, which got no error. A tunnel carries only data, so Ferric now resets it with a protocol error. Other requests on the connection go on.
 
 #### HTTP basic authentication
 
