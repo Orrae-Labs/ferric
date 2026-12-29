@@ -21,7 +21,6 @@ use crate::proto::opentelemetry::proto::collector::{
     },
 };
 
-/// The channel every generated gRPC client is built over.
 pub(super) type GrpcService = InterceptedService<Channel, AuthInterceptor>;
 
 /// An OTLP signal: its export request and response types and its generated
