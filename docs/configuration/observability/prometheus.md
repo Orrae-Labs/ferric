@@ -96,7 +96,7 @@ Each `key` entry configures one baggage key:
 | Directive      | Arguments           | Description                                                                               | Default                 |
 | -------------- | ------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
 | `key`          | `<string>`          | W3C Baggage key to extract. Required.                                                     | none                    |
-| `attribute`    | `<string>`          | Prometheus label name.                                                                    | same as the baggage key |
+| `attribute`    | `<string>`          | Prometheus label name. See [Metric naming](#metric-naming).                               | same as the baggage key |
 | `max_distinct` | `<number> \| false` | Maximum distinct label values before dropping. Prevents high-cardinality label explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
 
 > [!warning]
@@ -148,8 +148,12 @@ http_server_request_duration_seconds_count{http_request_method="GET"} 195
 Ferric converts OpenTelemetry metric names and types to Prometheus format:
 
 - OpenTelemetry metric names become snake_case.
-- Attributes become Prometheus labels.
+- Attributes, promoted baggage keys and control plane metadata become Prometheus labels.
 - Counters, gauges, and histograms keep their type.
+
+In a label name, every character other than an ASCII letter, a digit or `_` becomes `_`, so the baggage key `user-tier` becomes `user_tier`. A name that then starts with a digit or `_`, and the name `le`, gets the prefix `exported_`, because Prometheus reserves these names or doesn't accept them.
+
+Each label name appears once per time series. If several names become the same, Ferric keeps the first one: the attributes of the metric come first, then the baggage keys in the order of the configuration, then the control plane metadata. To keep both of two baggage keys, give one of them another name with `attribute`.
 
 ## Configuration examples
 

@@ -443,34 +443,64 @@ impl MetricUpdate {
     }
 }
 
+/// The label name for an attribute, a baggage key or a metadata key.
+///
+/// A name has only ASCII letters, digits and `_`, and starts with a letter, because names that
+/// start with `_` are reserved (`OpenMetrics`, "Label"). `le` is the label of histogram buckets.
+fn label_name(attribute: &str) -> String {
+    let name: String = attribute
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let starts_with_letter = name.starts_with(|first: char| first.is_ascii_alphabetic());
+    if starts_with_letter && name != "le" {
+        name
+    } else {
+        format!("exported_{name}")
+    }
+}
+
+/// Adds a label unless the set has one with this name, because one duplicate makes a scraper refuse
+/// the metrics of the whole endpoint.
+fn add_label(labels: &mut Vec<(String, String)>, name: String, value: String) {
+    if !labels.iter().any(|(existing, _)| *existing == name) {
+        labels.push((name, value));
+    }
+}
+
 /// Build the label set for one event: its own attributes, promoted W3C
-/// Baggage keys (capped by `tracker`), and control plane metadata.
+/// Baggage keys (capped by `tracker`), and control plane metadata. Of several
+/// labels with one name, the first in this order stays.
 fn build_labels(
     event: &MetricEvent,
     promotions: &[BaggageKeyPromotion],
     tracker: &mut DistinctValueTracker,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
 ) -> DynamicLabels {
-    let mut attrs: Vec<(String, String)> = event
-        .attributes
-        .iter()
-        .map(|(k, v)| {
-            let raw = match v {
-                MetricAttributeValue::F64(number) => number.to_string(),
-                MetricAttributeValue::I64(number) => number.to_string(),
-                MetricAttributeValue::String(text) => text.to_owned(),
-                MetricAttributeValue::StaticStr(text) => (*text).to_string(),
-                MetricAttributeValue::Bool(flag) => {
-                    if *flag {
-                        "1".to_string()
-                    } else {
-                        "0".to_string()
-                    }
+    let mut labels: Vec<(String, String)> = Vec::with_capacity(event.attributes.len());
+    for (attribute, value) in &event.attributes {
+        let raw = match value {
+            MetricAttributeValue::F64(number) => number.to_string(),
+            MetricAttributeValue::I64(number) => number.to_string(),
+            MetricAttributeValue::String(text) => text.to_owned(),
+            MetricAttributeValue::StaticStr(text) => (*text).to_string(),
+            MetricAttributeValue::Bool(flag) => {
+                if *flag {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
                 }
-            };
-            (k.replace('.', "_"), baggage::sanitize_attribute_value(&raw))
-        })
-        .collect();
+            }
+        };
+        let value = baggage::sanitize_attribute_value(&raw);
+        add_label(&mut labels, label_name(attribute), value);
+    }
 
     if let Some(baggage_str) = event
         .trace_context
@@ -478,29 +508,30 @@ fn build_labels(
         .and_then(|c| c.baggage.as_deref())
     {
         let extracted = baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::METRICS);
-        for attr in extracted {
-            let Some(value) = tracker.canonicalize(
-                &attr.attribute_name,
-                &attr.value,
-                promotions
-                    .iter()
-                    .find(|p| p.effective_attribute_name() == attr.attribute_name)
-                    .and_then(|p| p.max_distinct),
-            ) else {
-                continue;
-            };
-            attrs.push((attr.attribute_name.replace('.', "_"), value));
+        // The client chooses the order of its baggage, so the configuration has to decide which of
+        // two keys with one label name counts.
+        for promotion in promotions {
+            let attribute = promotion.effective_attribute_name();
+            let value = extracted
+                .iter()
+                .find(|attr| attr.attribute_name == attribute)
+                .and_then(|attr| {
+                    tracker.canonicalize(attribute, &attr.value, promotion.max_distinct)
+                });
+            if let Some(value) = value {
+                add_label(&mut labels, label_name(attribute), value);
+            }
         }
     }
 
     if let Some(metadata) = control_plane_metadata {
         for (key, value) in metadata.iter() {
-            let attr_key = format!("ferric_control_plane_{key}");
-            attrs.push((attr_key, value.clone()));
+            let name = label_name(&format!("ferric_control_plane_{key}"));
+            add_label(&mut labels, name, value.clone());
         }
     }
 
-    DynamicLabels(attrs)
+    DynamicLabels(labels)
 }
 
 /// Create the Prometheus metric for a name seen for the first time.
@@ -938,6 +969,84 @@ mod tests {
             unit: None,
             description: None,
             trace_context: None,
+        }
+    }
+
+    fn promotion(key: &str, attribute: Option<&str>) -> BaggageKeyPromotion {
+        BaggageKeyPromotion {
+            baggage_key: key.to_string(),
+            attribute_name: attribute.map(str::to_string),
+            signals: SignalSet::METRICS,
+            max_distinct: None,
+        }
+    }
+
+    /// The labels of a counter with the attribute `http.method`, for a client that sends `baggage`.
+    fn labels(baggage: &str, promotions: &[BaggageKeyPromotion], metadata: &[&str]) -> String {
+        let method = ("http.method", MetricAttributeValue::StaticStr("GET"));
+        let one = Measurement::Counter(UnsignedOrFloat::U64(1));
+        let mut event = event("a", one, vec![method]);
+        event.trace_context = Some(ferric_observability::EventTraceContext {
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".parse().unwrap(),
+            span_id: "00f067aa0ba902b7".parse().unwrap(),
+            baggage: Some(baggage.to_string()),
+            tracestate: None,
+            sampled: None,
+        });
+        let metadata = metadata
+            .iter()
+            .map(|key| (key.to_string(), format!("value of {key}")))
+            .collect();
+        let mut tracker = DistinctValueTracker::new();
+        let labels = build_labels(&event, promotions, &mut tracker, Some(&Arc::new(metadata)));
+        labels
+            .0
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    // Requirement: OpenMetrics, "Label": a name has only letters, digits and `_`, and does not
+    // start with a digit or, as such names are reserved, with `_`. Buckets have the label `le`.
+    #[test]
+    fn a_configured_name_becomes_a_valid_label() {
+        for (key, name) in [
+            ("tenant.id", "tenant_id"),
+            ("user-tier", "user_tier"),
+            ("a/b:c", "a_b_c"),
+            ("caf\u{e9}", "caf_"),
+            ("2fa", "exported_2fa"),
+            ("__name__", "exported___name__"),
+            ("le", "exported_le"),
+            ("level", "level"),
+        ] {
+            let labels = labels("k=1", &[promotion("k", Some(key))], &[]);
+            assert_eq!(labels, format!("http_method=GET,{name}=1"), "{key}");
+        }
+        assert_eq!(
+            labels("", &[], &["data-center"]),
+            "http_method=GET,ferric_control_plane_data_center=value of data-center"
+        );
+    }
+
+    // Requirement: OpenMetrics, "Label": a name is unique within a set of labels. Neither the
+    // client nor the order of its baggage decides which value counts.
+    #[test]
+    fn one_label_stays_of_several_with_the_same_name() {
+        let promotions = [
+            promotion("user-tier", None),
+            promotion("user.tier", None),
+            promotion("http-method", None),
+        ];
+        for baggage in [
+            "user-tier=a,user.tier=b,http-method=c",
+            "http-method=c,user.tier=b,user-tier=a,user-tier=d",
+        ] {
+            assert_eq!(
+                labels(baggage, &promotions, &["a-b", "a.b"]),
+                "http_method=GET,user_tier=a,ferric_control_plane_a_b=value of a-b"
+            );
         }
     }
 
