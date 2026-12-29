@@ -85,28 +85,19 @@ pub(super) const FRAME_MAX_PUSH_ID: u64 = 0xd;
 /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (RFC 9204 Section 5).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
-#[allow(dead_code)]
 pub(super) const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x1;
 /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (RFC 9114 Section 7.2.4.1).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
-#[allow(dead_code)]
 pub(super) const SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x6;
 /// `SETTINGS_QPACK_BLOCKED_STREAMS` (RFC 9204 Section 5).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
-#[allow(dead_code)]
 pub(super) const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x7;
 /// `SETTINGS_ENABLE_CONNECT_PROTOCOL` (RFC 9114 Section 7.2.4.1).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
-#[allow(dead_code)]
 pub(super) const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
-/// `SETTINGS_H3_DATAGRAM` (RFC 9297 Section 3.1).
-///
-/// Consumed by the control-stream driver when interpreting peer SETTINGS.
-#[allow(dead_code)]
-pub(super) const SETTINGS_H3_DATAGRAM: u64 = 0x33;
 
 /// A single SETTINGS parameter: `(identifier, value)`.
 pub(super) type Setting = (u64, u64);

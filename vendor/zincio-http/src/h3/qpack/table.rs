@@ -250,6 +250,7 @@ impl DynamicTable {
     ///
     /// Returns the entry's absolute index.
     #[inline]
+    #[cfg(test)]
     pub(in crate::h3) fn find_name(&self, name: &[u8]) -> Option<u64> {
         if self.maintain_maps && self.entries.len() > HYBRID_THRESHOLD {
             return self.name.get(name).copied();
@@ -330,6 +331,7 @@ impl DynamicTable {
     /// Returns the (name, value) pair at deque position `i` (0 = most
     /// recently inserted).
     #[inline]
+    #[cfg(test)]
     pub(in crate::h3) fn entry_at(&self, i: u64) -> Option<(&[u8], &[u8])> {
         let i = usize::try_from(i).ok()?;
         let (name, value) = self.entries.get(i)?;

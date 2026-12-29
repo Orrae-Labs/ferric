@@ -1,10 +1,7 @@
 //! QPACK encoder (RFC 9204 Sections 4.3 and 4.5).
 //!
 //! Consumption: the HTTP/3 layer drives the encoder per connection (it feeds
-//! field sections and drains the encoder stream); until that lands, the whole
-//! module is dead in non-test builds, which is why `dead_code` is expected
-//! here. It errors again once the encoder is used, reminding us to remove the
-//! expectation.
+//! field sections and drains the encoder stream).
 //!
 //! The encoder owns the shared dynamic table (Section 4.2): it alone adds
 //! entries, and it emits an unframed sequence of instructions on the encoder
@@ -32,7 +29,6 @@
 //!
 //! Huffman encoding follows RFC 9204 Section 4.1.2: a string is Huffman
 //! encoded when that is shorter, matching HPACK practice.
-#![expect(dead_code)]
 
 use std::collections::{VecDeque, hash_map::Entry};
 
@@ -45,18 +41,13 @@ use crate::hpack::{huffman, integer};
 /// `001` + 5-bit capacity: Set Dynamic Table Capacity (RFC 9204 4.3.1).
 const SET_CAPACITY: u8 = 0b0010_0000;
 /// `1 T` + 6-bit name index: Insert with Name Reference (RFC 9204 4.3.2).
+#[cfg(test)]
 const INSERT_WITH_NAME_REF: u8 = 0b1000_0000;
 /// `01` + H + 5-bit name length: Insert with Literal Name (RFC 9204 4.3.3).
 const INSERT_WITH_LITERAL_NAME: u8 = 0b0100_0000;
 /// `000` + 5-bit relative index: Duplicate (RFC 9204 4.3.4).
+#[cfg(test)]
 const DUPLICATE: u8 = 0b0000_0000;
-
-/// `1` + 7-bit stream ID: Section Acknowledgment (RFC 9204 4.4.1).
-const SECTION_ACK: u8 = 0x80;
-/// `01` + 6-bit stream ID: Stream Cancellation (RFC 9204 4.4.2).
-const STREAM_CANCELLATION: u8 = 0x40;
-/// `00` + 6-bit increment: Insert Count Increment (RFC 9204 4.4.3).
-const INSERT_COUNT_INCREMENT: u8 = 0x00;
 
 /// Largest possible decoder-stream instruction: a 6-bit prefix plus nine
 /// continuation octets carrying a 62-bit integer (RFC 9204 Section 4.1.1).
@@ -247,6 +238,7 @@ impl Encoder {
     /// The insert count a decoder must have reached to process the most
     /// recently encoded section.
     #[inline]
+    #[cfg(test)]
     pub(crate) const fn required_insert_count(&self) -> u64 {
         self.dynamic.inserted()
     }
@@ -531,6 +523,7 @@ impl Encoder {
     /// and mirrors it in the local table. Returns the instruction, or `None`
     /// when the entry does not fit in the dynamic table.
     #[inline]
+    #[cfg(test)]
     pub(crate) fn insert_literal(&mut self, name: &[u8], value: &[u8]) -> Option<Bytes> {
         let size = DynamicTable::entry_size(name, value);
         if size > self.dynamic.capacity() || self.insert_would_evict_needed(size) {
@@ -554,6 +547,7 @@ impl Encoder {
     /// mirrors it in the local table. Returns the instruction, or `None`
     /// when the name is not indexed anywhere or the entry does not fit.
     #[inline]
+    #[cfg(test)]
     pub(crate) fn insert_with_name_ref(&mut self, name: &[u8], value: &[u8]) -> Option<Bytes> {
         let size = DynamicTable::entry_size(name, value);
         if size > self.dynamic.capacity() || self.insert_would_evict_needed(size) {
@@ -588,6 +582,7 @@ impl Encoder {
     /// it in the local table. Returns the instruction, or `None` when the
     /// index is out of range or the copy does not fit.
     #[inline]
+    #[cfg(test)]
     pub(crate) fn duplicate(&mut self, relative: u64) -> Option<Bytes> {
         if relative >= self.dynamic.len() as u64 {
             return None;
@@ -636,6 +631,7 @@ impl Encoder {
     /// decoder still needs (RFC 9204 Section 2.1.1): one that is not yet
     /// acknowledged or is referenced by an unacknowledged field section.
     #[inline]
+    #[cfg(test)]
     fn insert_would_evict_needed(&self, size: u64) -> bool {
         self.dynamic.inserted() - self.dynamic.len() as u64 + self.dynamic.would_evict(size)
             > self.evictable_floor()

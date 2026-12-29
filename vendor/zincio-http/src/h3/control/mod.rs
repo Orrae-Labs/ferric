@@ -32,7 +32,6 @@
 //! The peer's QPACK decoder stream is drained and discarded: the encoder
 //! emits instructions without tracking acknowledgements, so the stream is
 //! consumed only to keep flow control moving.
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -43,7 +42,7 @@ use futures_util::ready;
 
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{self, Frame, FrameDecoder, FrameError, FrameType, WholeFrame};
-use crate::h3::qpack::{Encoder, QpackError, UnblockedSection};
+use crate::h3::qpack::{Encoder, QpackError};
 use crate::h3::settings::{LocalSettings, PeerSettings};
 use crate::h3::stream::SharedCodecs;
 use crate::h3::transport::{Connection, UniStream};
@@ -159,6 +158,13 @@ const MAX_QUEUED_INSTRUCTIONS: usize = 1024;
 
 /// A control-plane event for the connection driver.
 #[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the driver only needs to know which event it is, the tests check the contents"
+    )
+)]
 pub(super) enum ControlEvent {
     /// The peer's SETTINGS, the first frame of its control stream.
     Settings(PeerSettings),
@@ -167,9 +173,6 @@ pub(super) enum ControlEvent {
     Goaway { id: u64 },
     /// The peer's `MAX_PUSH_ID` (client to server; a server never sends it).
     MaxPushId { id: u64 },
-    /// The peer's `CANCEL_PUSH` (client to server; it is `H3_ID_ERROR` for a
-    /// server that never promised the push).
-    CancelPush { push_id: u64 },
 }
 
 /// The peer's control stream plus its frame decoder.
@@ -250,13 +253,6 @@ impl ControlStreams {
         }
     }
 
-    /// The peer's settings once its SETTINGS frame arrived (defaults
-    /// before that).
-    #[inline]
-    pub(super) const fn peer_settings(&self) -> &PeerSettings {
-        &self.peer
-    }
-
     /// The QPACK codecs shared with the connection's request streams.
     ///
     /// The decoder's capacity is fixed by our own SETTINGS; the encoder is
@@ -270,7 +266,8 @@ impl ControlStreams {
     /// Field sections the peer's encoder stream unblocked, drained for the
     /// request-stream handler.
     #[inline]
-    pub(super) fn take_unblocked(&mut self) -> Vec<UnblockedSection> {
+    #[cfg(test)]
+    pub(super) fn take_unblocked(&mut self) -> Vec<crate::h3::qpack::UnblockedSection> {
         let mut map = self.shared.unblocked.lock();
         let mut out = Vec::new();
         for (_, mut deque) in map.drain() {
@@ -281,12 +278,14 @@ impl ControlStreams {
 
     /// Whether the peer's SETTINGS frame was received.
     #[inline]
+    #[cfg(test)]
     pub(super) const fn settings_received(&self) -> bool {
         self.settings_received
     }
 
     /// The peer's `MAX_PUSH_ID`, once received.
     #[inline]
+    #[cfg(test)]
     pub(super) const fn max_push_id(&self) -> Option<u64> {
         self.max_push_id
     }
@@ -301,6 +300,7 @@ impl ControlStreams {
     /// streams from the announced ID on and closes with `H3_NO_ERROR` once
     /// they drain.
     #[inline]
+    #[cfg(test)]
     pub(super) const fn shutting_down(&self) -> bool {
         self.goaway_sent.is_some()
     }
@@ -405,6 +405,7 @@ impl ControlStreams {
 
     /// Queues a `MAX_PUSH_ID` frame (client side only).
     #[inline]
+    #[cfg(test)]
     pub(super) fn send_max_push_id(&mut self, id: u64) {
         let mut buf = BytesMut::new();
         Frame::MaxPushId(id).encode(&mut buf);
@@ -413,28 +414,11 @@ impl ControlStreams {
 
     /// Queues a `CANCEL_PUSH` frame (client side only).
     #[inline]
+    #[cfg(test)]
     pub(super) fn send_cancel_push(&mut self, push_id: u64) {
         let mut buf = BytesMut::new();
         Frame::CancelPush(push_id).encode(&mut buf);
         self.control_buf.extend_from_slice(&buf);
-    }
-
-    /// Queues encoder stream instructions (e.g. the section-encoding
-    /// output of [`Encoder::encode_section`]) for the QPACK encoder
-    /// stream; [`ControlStreams::poll_flush`] writes them.
-    #[inline]
-    pub(super) fn queue_encoder_stream(&mut self, bytes: Bytes) {
-        if !bytes.is_empty() {
-            self.encoder_pending.push_back(bytes);
-        }
-    }
-
-    /// Moves all queued QPACK encoder instructions from the shared codecs.
-    /// The connection driver uses this to transfer a whole burst without an
-    /// intermediate allocation or per-instruction lock handoff.
-    #[inline]
-    pub(super) fn queue_encoder_streams(&mut self, bytes: &mut VecDeque<Bytes>) {
-        self.encoder_pending.append(bytes);
     }
 
     /// Drains the shared encoder stream queue (split-Mutex version).
@@ -779,17 +763,6 @@ impl ControlStreams {
             }
         }
         Ok(())
-    }
-
-    /// Moves the QPACK decoder's accumulated acknowledgements (Section
-    /// Acknowledgment, Insert Count Increment) to the outbound decoder
-    /// stream queue.
-    #[inline]
-    fn queue_decoder_acks(&mut self) {
-        let acks = self.shared.decoder.lock().take_decoder_stream();
-        if !acks.is_empty() {
-            self.decoder_pending.push_back(acks);
-        }
     }
 }
 

@@ -149,7 +149,6 @@ pub struct PeerSettings {
     pub(super) initial_window_size: u32,
     pub(super) max_frame_size: usize,
     /// Kept for the field block decoder's bomb protection (C2).
-    #[allow(dead_code)]
     pub(super) max_header_list_size: u32,
 }
 
@@ -222,10 +221,6 @@ pub struct Connection<Io> {
     request_decoder: HpackDecoder,
     /// The peer's settings, updated by non-ACK SETTINGS frames.
     peer: PeerSettings,
-    /// The settings this connection announced (public RFC defaults
-    /// plus `SETTINGS_MAX_CONCURRENT_STREAMS`).
-    #[allow(dead_code)]
-    local: PeerSettings,
     /// Bounds the wait for the client's 24-octet preface. A peer that
     /// is too slow is disconnected without a GOAWAY.
     preface_timeout: Option<Duration>,
@@ -344,7 +339,6 @@ where
             encoder: Encoder::new(handlers::ENCODER_TABLE_SIZE),
             request_decoder: HpackDecoder::new(4096),
             peer: PeerSettings::default(),
-            local: PeerSettings::default(),
             preface_timeout,
             header_read_timeout,
             streams: FxHashMap::default(),
@@ -380,7 +374,7 @@ where
             peer_goaway: false,
             graceful_last_stream: 0,
             shutdown: None,
-            date_cache: Arc::new(DateCache::new()),
+            date_cache: Arc::new(DateCache::default()),
             frame_buffer: Vec::new(),
             stream_error_callback: None,
             reports: RateBudget::new(REPORT_BURST, REPORTS_PER_SECOND, Instant::now()),

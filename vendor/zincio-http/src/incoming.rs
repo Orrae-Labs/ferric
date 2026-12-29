@@ -18,7 +18,13 @@ use crate::Http1Body;
 /// Data frames are yielded as [`bytes::Bytes`] chunks. Trailer frames (like
 /// HTTP/1.1 chunked trailers) are forwarded transparently. The stream ends when
 /// [`Body::poll_frame`] returns `Poll::Ready(None)`.
-#[allow(private_interfaces)]
+#[cfg_attr(
+    any(feature = "h1", feature = "h2"),
+    expect(
+        private_interfaces,
+        reason = "applications match no variant and use the `Body` implementation, so the body types stay private"
+    )
+)]
 pub enum Incoming {
     #[cfg(feature = "h1")]
     H1(Http1Body),

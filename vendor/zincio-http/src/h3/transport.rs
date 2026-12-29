@@ -61,9 +61,8 @@ pub trait SendStream: Unpin + Send {
 
     /// Polls until the peer stops the stream or reads the stream to
     /// completion.
-    #[allow(unused_variables)]
     #[inline]
-    fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
+    fn poll_stopped(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         Poll::Ready(Ok(()))
     }
 

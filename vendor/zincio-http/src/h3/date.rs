@@ -8,12 +8,6 @@ pub(super) struct DateCache {
 }
 
 impl DateCache {
-    #[allow(dead_code)]
-    #[inline]
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
     #[inline]
     pub(super) fn get_date_header_value(&self) -> Option<HeaderValue> {
         let now = std::time::SystemTime::now();

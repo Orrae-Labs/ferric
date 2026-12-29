@@ -26,7 +26,6 @@
 //! All methods are polling-based: the connection driver runs the request
 //! stream on its own task, and the transport's flow control shows up as
 //! `Pending`.
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -252,20 +251,6 @@ impl SharedCodecs {
         }
     }
 
-    /// Drains and returns every waiter parked on shared codec state, so
-    /// the caller can wake them after releasing the lock.
-    ///
-    /// Waking a waiter whose section is still blocked is harmless: it
-    /// re-polls, finds nothing, and re-registers.
-    #[inline]
-    pub(super) fn take_waiters(&self) -> Vec<Waker> {
-        self.waiters
-            .lock()
-            .drain()
-            .map(|(_, waker)| waker)
-            .collect()
-    }
-
     /// Wakes the connection driver, which writes the queued QPACK
     /// instructions and closes the connection for a recorded error.
     #[inline]
@@ -352,7 +337,6 @@ pub(super) struct RequestStream {
     // Send state.
     sent_headers: bool,
     sent_trailers: bool,
-    sent_fin: bool,
     pending_send: PendingSend,
     send_buf: VecDeque<Bytes>,
 }
@@ -388,16 +372,9 @@ impl RequestStream {
             counted: false,
             sent_headers: false,
             sent_trailers: false,
-            sent_fin: false,
             pending_send: PendingSend::None,
             send_buf: VecDeque::new(),
         }
-    }
-
-    /// The QUIC stream ID of this request stream.
-    #[inline]
-    pub(super) const fn id(&self) -> u64 {
-        self.stream_id
     }
 
     /// Builds the request and notes how much content it announces.

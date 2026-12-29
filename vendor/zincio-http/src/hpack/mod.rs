@@ -34,7 +34,6 @@ pub use crate::h2::hpack::{Decoder, Encoder, Header};
 /// these to protocol errors (`COMPRESSION_ERROR` for HTTP/2, the `0x2xx`
 /// QPACK error family for HTTP/3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
 pub enum HpackError {
     /// An integer representation overflowed or ran out of input.
     InvalidInteger,

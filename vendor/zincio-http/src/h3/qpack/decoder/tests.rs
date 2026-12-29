@@ -818,7 +818,7 @@ fn encoder_stream_refs_evicted_entry() {
     // An Insert with Name Reference to the evicted entry (relative
     // index 1, the second-newest at insert time) is rejected.
     let mut ref_instr = Vec::new();
-    integer::encode(&mut ref_instr, 1, 6, INSERT_WITH_NAME_REF);
+    integer::encode(&mut ref_instr, 1, 6, 0b1000_0000);
     ref_instr.push(1);
     ref_instr.push(b'v');
     assert_eq!(

@@ -64,6 +64,7 @@
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 mod budget;
+#[cfg(any(feature = "h1", feature = "h2"))]
 #[cfg(any(feature = "h1", feature = "h2", feature = "h3"))]
 #[expect(
     clippy::redundant_pub_crate,
@@ -152,12 +153,11 @@ pub trait HttpProtocol: Sized {
     /// connection handler refuses before `request_fn` gets it.
     ///
     /// Only the HTTP/1.x handlers call `error_fn`.
-    #[allow(unused_variables)]
     #[inline]
     fn handle_with_error_fn<F, Fut, ResB, ResBE, ResE, EF, EFut, EResB, EResBE, EResE>(
         self,
         request_fn: F,
-        error_fn: EF,
+        _error_fn: EF,
     ) -> impl std::future::Future<Output = Result<(), std::io::Error>>
     where
         F: Fn(Request<Incoming>) -> Fut + 'static,

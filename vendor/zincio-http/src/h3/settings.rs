@@ -10,7 +10,6 @@
 //! Validation of the SETTINGS *frame* (reserved identifiers, duplicates)
 //! is the frame codec's job; this module only extracts values and tracks
 //! which identifiers the peer sent.
-#![allow(dead_code)]
 
 use crate::h3::frame::{
     SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_MAX_FIELD_SECTION_SIZE,
@@ -51,12 +50,6 @@ impl PeerSettings {
     #[inline]
     pub(super) const fn qpack_blocked_streams(&self) -> u64 {
         self.qpack_blocked_streams
-    }
-
-    /// The peer's `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
-    #[inline]
-    pub(super) const fn enable_connect_protocol(&self) -> bool {
-        self.enable_connect_protocol
     }
 
     /// Overlays the values of a received SETTINGS frame onto these
@@ -148,7 +141,7 @@ mod tests {
         assert_eq!(peer.qpack_max_table_capacity(), 0);
         assert_eq!(peer.max_field_section_size(), None);
         assert_eq!(peer.qpack_blocked_streams(), 0);
-        assert!(!peer.enable_connect_protocol());
+        assert!(!peer.enable_connect_protocol);
     }
 
     #[test]
@@ -164,7 +157,7 @@ mod tests {
         assert_eq!(peer.qpack_max_table_capacity(), 4096);
         assert_eq!(peer.max_field_section_size(), Some(16384));
         assert_eq!(peer.qpack_blocked_streams(), 16);
-        assert!(peer.enable_connect_protocol());
+        assert!(peer.enable_connect_protocol);
 
         // Partial frames only overlay what they carry.
         let mut partial = FrameSettings::new();
@@ -189,7 +182,7 @@ mod tests {
         assert_eq!(peer.qpack_max_table_capacity(), 4096);
         assert_eq!(peer.qpack_blocked_streams(), 16);
         assert_eq!(peer.max_field_section_size(), Some(100));
-        assert!(peer.enable_connect_protocol());
+        assert!(peer.enable_connect_protocol);
     }
 
     #[test]
