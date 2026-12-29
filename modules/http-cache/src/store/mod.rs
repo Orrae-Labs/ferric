@@ -6,6 +6,7 @@ mod key;
 )]
 pub(crate) mod persist;
 mod purge;
+mod purges;
 mod tests;
 mod types;
 mod validators;
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 use dashmap::Entry;
 use http::header::{self, HeaderMap};
 use parking_lot::Mutex;
@@ -24,7 +25,7 @@ use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use tokio::sync::Notify;
 
-use crate::lscache::{LiteSpeedCacheControl, PurgeOperation};
+use crate::lscache::{LiteSpeedCacheControl, PurgeMode, PurgeOperation};
 use crate::policy::{
     CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields, upstream_age,
 };
@@ -48,14 +49,20 @@ pub(crate) use self::purge::PrivatePurge;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::purges::PurgeId;
+use self::purges::RecentPurges;
 use self::types::StoredVariant;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::types::{
-    InvalidatedEntries, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
-    VaryRule,
+    AnsweredRequest, LookupEntry, LookupHit, LookupMiss, LookupOutcome, Overtaken, Purged,
+    ScopeCounts, StoreOutcome, StoreStats, StoredEntry, VaryRule,
 };
 
 #[expect(
@@ -154,6 +161,7 @@ pub(crate) struct CacheStore {
     entries: Cache<String, StoredEntry, UnitWeighter, DefaultHashBuilder, StoreLifecycle>,
     index: KeyIndex,
     writes: RecentWrites,
+    purges: RecentPurges,
     max_entries: AtomicUsize,
     inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
     persist: SharedPersistence,
@@ -261,6 +269,7 @@ impl CacheStore {
             ),
             index: KeyIndex::new(),
             writes: RecentWrites::default(),
+            purges: RecentPurges::default(),
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
             persist,
@@ -560,132 +569,175 @@ impl CacheStore {
         .next()
     }
 
-    #[inline]
-    pub(crate) fn insert_with_request(
+    /// Stores a response, unless its URL was written to or its entry was purged
+    /// since the request.
+    pub(crate) fn store_response(
         &self,
         mut entry: StoredEntry,
+        request: AnsweredRequest<'_>,
+    ) -> StoreOutcome {
+        if entry.scope == CacheScope::Private {
+            entry.private_key = request.private_key.map(str::to_owned);
+        }
+        if let Some(overtaken) = self.overtaken(&entry, request.time, request.own_purge) {
+            return StoreOutcome {
+                stats: StoreStats {
+                    expired_evictions: self.take_expired_count(),
+                    ..Default::default()
+                },
+                items: self.len(),
+                overtaken: Some(overtaken),
+            };
+        }
+        let key = build_entry_key(
+            &entry.base_key,
+            entry.scope,
+            request.private_key,
+            &entry.vary,
+            request.headers,
+            request.cookies,
+            request.variables,
+        );
+        let headers = Arc::clone(&entry.headers);
+        let stats = self.insert_new(&key, entry);
+        // A write or a purge that is recorded after the check above can have
+        // looked for the entry before it was stored.
+        let overtaken = self
+            .change_entry(&key, |stored| {
+                let overtaken = Arc::ptr_eq(&stored.headers, &headers)
+                    .then(|| self.overtaken(stored, request.time, request.own_purge))
+                    .flatten();
+                let change = if overtaken.is_some() {
+                    EntryChange::Remove
+                } else {
+                    EntryChange::Keep
+                };
+                (change, overtaken)
+            })
+            .flatten();
+        StoreOutcome {
+            stats,
+            items: self.len(),
+            overtaken,
+        }
+    }
+
+    /// Stores an entry for a request that nothing overtook.
+    #[cfg(test)]
+    pub(crate) fn insert_with_request(
+        &self,
+        entry: StoredEntry,
         private_key: Option<&str>,
-        request_headers: &HeaderMap,
-        request_cookies: &AHashMap<String, String>,
+        headers: &HeaderMap,
+        cookies: &AHashMap<String, String>,
         variables: &FxHashMap<String, String>,
     ) -> (StoreStats, usize) {
+        let outcome = self.store_response(
+            entry,
+            AnsweredRequest {
+                headers,
+                cookies,
+                variables,
+                private_key,
+                time: Instant::now(),
+                own_purge: None,
+            },
+        );
+        assert_eq!(outcome.overtaken, None);
+        (outcome.stats, outcome.items)
+    }
+
+    fn insert_new(&self, key: &str, entry: StoredEntry) -> StoreStats {
         let mut stats = StoreStats {
             expired_evictions: self.take_expired_count(),
             ..Default::default()
         };
-
-        let max_entries = self.max_entries.load(Ordering::Relaxed);
-        if max_entries == 0 {
-            return (stats, self.cached_len.load(Ordering::Relaxed));
+        if self.max_entries.load(Ordering::Relaxed) == 0 {
+            return stats;
         }
-
-        let key = build_entry_key(
-            &entry.base_key,
-            entry.scope,
-            private_key,
-            &entry.vary,
-            request_headers,
-            request_cookies,
-            variables,
-        );
-
-        if entry.scope == CacheScope::Private {
-            entry.private_key = private_key.map(str::to_string);
-        }
-
         // Before the insert, so that the `Delete` of an eviction or a purge that
         // comes right after it follows the `Put`.
-        self.record_put(&key, &entry);
-        stats.size_evictions = self.insert(key.clone(), entry) + self.trim(Some(&key));
-        (stats, self.cached_len.load(Ordering::Relaxed))
+        self.record_put(key, &entry);
+        stats.size_evictions = self.insert(key.to_owned(), entry) + self.trim(Some(key));
+        stats
     }
 
-    #[inline]
+    /// What happened to the entry of a response since its request at `time`. The
+    /// purge that the response itself asked for doesn't count.
+    fn overtaken(
+        &self,
+        entry: &StoredEntry,
+        time: Instant,
+        own_purge: Option<PurgeId>,
+    ) -> Option<Overtaken> {
+        if self
+            .writes
+            .any_since(&entry.purge_host, requested_url(&entry.base_key), time)
+        {
+            Some(Overtaken::ByWrite)
+        } else if self.purges.any_since(entry, time, own_purge) {
+            Some(Overtaken::ByPurge)
+        } else {
+            None
+        }
+    }
+
+    /// Runs a purge: deletes the entries that it is about, or makes them stale.
+    ///
+    /// A stale entry stays stored, so the next lookup can still serve it within
+    /// its stale windows. Without one that is a plain miss, as after a deletion.
     pub(crate) fn purge(
         &self,
         operations: &[PurgeOperation],
         private: PrivatePurge<'_>,
         requesting_host: Option<&str>,
-    ) -> (StoreStats, usize) {
-        let mut stats = StoreStats::default();
-        let mut keys_to_remove = AHashSet::default();
-
-        for (key, entry) in self.entries.iter() {
-            if operations.iter().any(|operation| {
-                purge::entry_matches_purge(&entry, operation, private, requesting_host)
-            }) {
-                keys_to_remove.insert(key);
-            }
-        }
-
-        stats.purged = keys_to_remove.len();
-        for key in keys_to_remove {
-            self.remove(&key);
-        }
-
-        (stats, self.cached_len.load(Ordering::Relaxed))
-    }
-
-    /// Records a write to the URL of `base_key` on `host`, and removes its entries
-    /// like [`Self::remove_url`].
-    pub(crate) fn invalidate_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
+    ) -> Purged {
         // Recorded first: a response that is stored in between is then removed
         // here or by the one who stored it.
-        self.writes.record(host, requested_url(base_key));
-        self.remove_url(host, base_key)
+        let mut purged = Purged {
+            id: self.purges.record(operations, private, requesting_host),
+            deleted: ScopeCounts::default(),
+            expired: ScopeCounts::default(),
+        };
+        let mode_of =
+            |entry: &StoredEntry| purge::purge_mode(entry, operations, private, requesting_host);
+        let keys: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| mode_of(entry).is_some())
+            .map(|(key, _)| key)
+            .collect();
+        for key in keys {
+            self.change_entry(&key, |entry| match mode_of(entry) {
+                None => (EntryChange::Keep, ()),
+                Some(PurgeMode::Delete) => {
+                    purged.deleted.add(entry.scope);
+                    (EntryChange::Remove, ())
+                }
+                Some(PurgeMode::Expire) => {
+                    purged.expired.add(entry.scope);
+                    entry.ttl = Duration::ZERO;
+                    (EntryChange::Save, ())
+                }
+            });
+        }
+        purged
     }
 
-    /// Whether [`Self::invalidate_url`] may have run for the URL since `time`.
-    pub(crate) fn was_written_since(&self, host: &str, base_key: &str, time: Instant) -> bool {
-        self.writes.any_since(host, requested_url(base_key), time)
-    }
-
-    /// Removes every entry of `host` for the path and query of `base_key`: all
-    /// variants, scopes and clients, whatever listener stored them.
-    pub(crate) fn remove_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
-        let mut invalidated = InvalidatedEntries::default();
-        for key in self.index.entry_keys_of_url(requested_url(base_key)) {
-            let removed = self.remove_if(&key, |entry| entry.purge_host == host);
-            match removed.map(|entry| entry.scope) {
-                Some(CacheScope::Public) => invalidated.public += 1,
-                Some(CacheScope::Private) => invalidated.private += 1,
-                None => {}
+    /// Records a write to the URL of `base_key` on `host`, and removes the
+    /// entries of `host` for its path and query: all variants, scopes and
+    /// clients, whatever listener stored them.
+    pub(crate) fn invalidate_url(&self, host: &str, base_key: &str) -> ScopeCounts {
+        let url = requested_url(base_key);
+        // Recorded first, as in `purge`.
+        self.writes.record(host, url);
+        let mut invalidated = ScopeCounts::default();
+        for key in self.index.entry_keys_of_url(url) {
+            if let Some(entry) = self.remove_if(&key, |entry| entry.purge_host == host) {
+                invalidated.add(entry.scope);
             }
         }
         invalidated
-    }
-
-    /// Soft-purge matching entries: expire them in place instead of deleting.
-    ///
-    /// Expired entries stay stored with `ttl` zeroed, so the next lookup can
-    /// still serve them as `StaleWhileRevalidate` (or `StaleIfError`) when the
-    /// stored freshness windows allow it. Without a stale window this degrades
-    /// to a plain miss, exactly like a hard purge. Persistence mirrors the
-    /// mutation via `Put` records so replay converges.
-    #[inline]
-    pub(crate) fn purge_stale(
-        &self,
-        operations: &[PurgeOperation],
-        private: PrivatePurge<'_>,
-        requesting_host: Option<&str>,
-    ) -> (StoreStats, usize) {
-        let mut stats = StoreStats::default();
-
-        let mut keys_to_expire = AHashSet::default();
-        for (key, entry) in self.entries.iter() {
-            if operations.iter().any(|operation| {
-                purge::entry_matches_purge(&entry, operation, private, requesting_host)
-            }) {
-                keys_to_expire.insert(key);
-            }
-        }
-
-        stats.purged = keys_to_expire.len();
-        for key in keys_to_expire {
-            self.expire(&key);
-        }
-
-        (stats, self.cached_len.load(Ordering::Relaxed))
     }
 
     /// Makes the entry stale and keeps it.
@@ -760,7 +812,8 @@ impl CacheStore {
     /// entry is gone, or was replaced by one with other validators.
     ///
     /// Header fields that may be meant for one client must not get into a public
-    /// entry. It then stays as it was, and the result is `None` too.
+    /// entry. It then stays as it was, and the result is `None` too. So it does
+    /// when its URL was written to or it was purged since the request.
     #[inline]
     pub(crate) fn update_entry_headers_by_key(
         &self,
@@ -768,11 +821,12 @@ impl CacheStore {
         update: HeaderUpdate<'_>,
     ) -> Option<Arc<HeaderMap>> {
         self.change_entry(cache_key, |entry| {
-            if update.validators == Validators::of(entry) {
-                apply_header_update(entry, update)
-            } else {
-                (EntryChange::Keep, None)
+            if update.validators != Validators::of(entry)
+                || self.overtaken(entry, update.request_time, None).is_some()
+            {
+                return (EntryChange::Keep, None);
             }
+            apply_header_update(entry, update)
         })
         .flatten()
     }

@@ -240,6 +240,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Evicted entries stay away after a restart**: with `persist`, an entry that `max_entries` evicted was not removed from the journal, so it could come back after a restart, and take the place of one that was still in use. A stored response that was too old to restore could also bring an even older one for the same key back.
 - **Concurrent requests, purges and expiries keep the cache consistent**: a response that was stored while the last entry for its URL was removed could become unreachable, and take up space until it expired. The cleanup of expired entries could remove a response that had just replaced one, and a `304 Not Modified` could bring back an entry that was purged at the same moment. Lowering `max_entries`, and restoring more entries than fit, left some memory in use for every entry that was dropped.
 - **A zone that a reload removes is released**: its entries stayed in memory until Ferric stopped.
+- **A purge also counts for responses on their way**: a page that the backend made before a `PURGE` or an `X-LiteSpeed-Purge`, but that arrived after it, was stored, so the old page stayed in the cache until it expired. It now goes only to the client that asked for it, with `purged-meanwhile` in `Cache-Status`. A `304 Not Modified` on its way no longer makes an entry fresh again after a `stale` purge.
 
 #### HTTP server core
 

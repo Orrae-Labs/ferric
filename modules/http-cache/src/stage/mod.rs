@@ -112,15 +112,6 @@ impl RequestState {
         }
         self.host.name()
     }
-
-    /// The host, when its request URL was written to after this request began.
-    /// The response may then show the state before the write.
-    fn written_host(&self) -> Option<&str> {
-        self.host.name().filter(|host| {
-            self.store
-                .was_written_since(host, &self.base_key, self.request_time)
-        })
-    }
 }
 
 enum LookupResult {

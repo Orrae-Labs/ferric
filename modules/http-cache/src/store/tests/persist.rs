@@ -208,7 +208,7 @@ fn purge_persists_tombstone() {
                 &cookies,
                 &FxHashMap::default(),
             );
-            let (stats, len) = store.purge(
+            let purged = store.purge(
                 &[PurgeOperation {
                     scope: CacheScope::Public,
                     selectors: vec![PurgeSelector::Url("https://example.com/page".to_string())],
@@ -217,8 +217,8 @@ fn purge_persists_tombstone() {
                 PrivatePurge::AllClients,
                 None,
             );
-            assert_eq!(stats.purged, 1);
-            assert_eq!(len, 0);
+            assert_eq!(purged.deleted.total(), 1);
+            assert_eq!(store.len(), 0);
             persist.flush_all_sync().unwrap();
 
             let fresh = Arc::new(CacheStore::new(16));

@@ -24,9 +24,9 @@ use crate::policy::{
     upstream_age,
 };
 use crate::store::{
-    CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
-    NotModifiedMatch, PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule,
-    merge_revalidation_headers,
+    AnsweredRequest, CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit,
+    LookupMiss, LookupOutcome, NotModifiedMatch, Overtaken, PrivatePurge, PurgeId, StoreOutcome,
+    StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
 use super::helpers::{propagation_secret_verified, purge_allowed, resolve_zone_id};
@@ -819,7 +819,8 @@ pub(super) async fn run_inverse_handler(
         invalidate_url(ctx, &state.zone_id, &state.store, host, &state.base_key);
     }
 
-    let purge_scope = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
+    let own_purge = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
+    let purge_scope = own_purge.map(|purge| purge.scope);
 
     let ls_control = parse_litespeed_cache_control(response.headers());
     // `no-vary` suppresses both the `X-LiteSpeed-Vary` cookies and the
@@ -864,6 +865,7 @@ pub(super) async fn run_inverse_handler(
                     lsc_cookies,
                     answers_authorized,
                     forward,
+                    own_purge: own_purge.map(|purge| purge.id),
                 },
             )
             .await
@@ -1210,14 +1212,21 @@ fn serve_stale_if_error(
     true
 }
 
-/// Runs the purges an `X-LiteSpeed-Purge` response header asks for, and
-/// returns the scope of the last one.
+/// The purge that a response asked for.
+#[derive(Clone, Copy)]
+struct OwnPurge {
+    id: PurgeId,
+    /// The scope of its last operation.
+    scope: CacheScope,
+}
+
+/// Runs the purges an `X-LiteSpeed-Purge` response header asks for.
 fn apply_litespeed_purge(
     cache_stage: &HttpCacheStage,
     ctx: &HttpContext,
     state: &RequestState,
     headers: &HeaderMap,
-) -> Option<CacheScope> {
+) -> Option<OwnPurge> {
     let requesting_host = match &state.host {
         RequestHost::Named(name) => Some(name.as_str()),
         RequestHost::Missing => ctx.hostname.as_deref(),
@@ -1240,10 +1249,8 @@ fn apply_litespeed_purge(
             trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
     }
-    if purge_ops.is_empty() {
-        return None;
-    }
-    purge(
+    let scope = purge_ops.last()?.scope;
+    let purged = purge(
         ctx,
         &state.zone_id,
         &state.store,
@@ -1252,7 +1259,10 @@ fn apply_litespeed_purge(
         requesting_host,
         Some(cache_stage.purge_propagation(&state.config.purge_propagation)),
     );
-    purge_ops.last().map(|operation| operation.scope)
+    Some(OwnPurge {
+        id: purged.id,
+        scope,
+    })
 }
 
 /// Decides whether and how to store the response.
@@ -1304,6 +1314,7 @@ struct StorePlan {
     lsc_cookies: Vec<HeaderValue>,
     answers_authorized: bool,
     forward: ForwardReason,
+    own_purge: Option<PurgeId>,
 }
 
 /// Buffers the response body and stores the response, or streams it on
@@ -1335,6 +1346,50 @@ async fn store_response(
     Ok(())
 }
 
+/// The entry for a fully buffered response.
+fn entry_to_store(
+    state: &RequestState,
+    plan: StorePlan,
+    parts: &http::response::Parts,
+    body: Option<Bytes>,
+    tags: Vec<ScopedTag>,
+) -> StoredEntry {
+    let age = upstream_age(&parts.headers).unwrap_or_default();
+    let (created_at, freshness) = plan
+        .terms
+        .freshness
+        .with_stale_if_error(state.config.enable_stale_if_error)
+        .counted_from(state.request_time, age);
+    let mut headers = parts.headers.clone();
+    for header_name in &state.config.ignored_store_headers {
+        headers.remove(header_name);
+    }
+    crate::policy::strip_no_cache_fields(&mut headers, &plan.terms.no_cache_field_names);
+    crate::store::strip_store_headers(&mut headers);
+    StoredEntry {
+        scope: plan.terms.scope,
+        base_key: state.base_key.clone(),
+        vary: plan.vary_rule,
+        status: parts.status,
+        etag: headers.get(header::ETAG).cloned(),
+        last_modified: headers.get(header::LAST_MODIFIED).cloned(),
+        headers: Arc::new(headers),
+        body,
+        lsc_cookies: Arc::new(plan.lsc_cookies),
+        created_at,
+        ttl: freshness.ttl,
+        private_key: None,
+        tags,
+        purge_url: state.purge_url.clone(),
+        // Without a name the response is not stored, see `RequestReason::AmbiguousHost`.
+        purge_host: state.host.name().unwrap_or_default().to_owned(),
+        stale_while_revalidate: freshness.stale_while_revalidate,
+        stale_if_error: freshness.stale_if_error,
+        must_revalidate: freshness.must_revalidate,
+        answers_authorized: plan.answers_authorized,
+    }
+}
+
 /// Stores a fully buffered response and answers the request with it.
 fn store_complete(
     ctx: &mut HttpContext,
@@ -1344,23 +1399,31 @@ fn store_complete(
     body_bytes: Option<Bytes>,
     tags: Vec<ScopedTag>,
 ) {
-    let StorePlan {
-        terms,
-        vary_rule,
-        lsc_cookies,
-        answers_authorized,
-        forward,
-    } = plan;
-    if state.written_host().is_some() {
-        answer_unstored(ctx, state, forward, parts, body_bytes);
+    let (forward, own_purge) = (plan.forward, plan.own_purge);
+    let stored_entry = entry_to_store(state, plan, &parts, body_bytes.clone(), tags);
+    let (scope, status) = (stored_entry.scope, stored_entry.status);
+    let cookie_names = &stored_entry.vary.cookie_names;
+    let evaluated_cookies = (!cookie_names.is_empty()).then(|| cookie_names.clone());
+    let StoreOutcome {
+        stats: evictions,
+        items,
+        overtaken,
+    } = state.store.store_response(
+        stored_entry,
+        AnsweredRequest {
+            headers: &state.request_headers,
+            cookies: &state.request_cookies,
+            variables: &state.request_variables,
+            private_key: state.private_key.as_deref(),
+            time: state.request_time,
+            own_purge,
+        },
+    );
+    if let Some(overtaken) = overtaken {
+        emit_eviction_metrics(ctx, &state.zone_id, evictions);
+        answer_unstored(ctx, state, forward, parts, body_bytes, overtaken);
         return;
     }
-    let scope = terms.scope;
-    let age = upstream_age(&parts.headers).unwrap_or_default();
-    let (created_at, freshness) = terms
-        .freshness
-        .with_stale_if_error(state.config.enable_stale_if_error)
-        .counted_from(state.request_time, age);
     // An SWR leader revalidated the entry with the upstream and stores the
     // fresh response; it is served the fresh response instead of the stale
     // entry it triggered the revalidation for.
@@ -1373,52 +1436,7 @@ fn store_complete(
         stored: true,
         detail: if is_refresh { "revalidated" } else { STORABLE },
     };
-    let status = parts.status;
-    let mut stored_headers = parts.headers.clone();
-    let outgoing_response = buffered_response(state, parts, body_bytes.clone(), header_state);
-
-    for header_name in &state.config.ignored_store_headers {
-        stored_headers.remove(header_name);
-    }
-    crate::policy::strip_no_cache_fields(&mut stored_headers, &terms.no_cache_field_names);
-    crate::store::strip_store_headers(&mut stored_headers);
-    let etag = stored_headers.get(header::ETAG).cloned();
-    let last_modified = stored_headers.get(header::LAST_MODIFIED).cloned();
-    let evaluated_cookies =
-        (!vary_rule.cookie_names.is_empty()).then(|| vary_rule.cookie_names.clone());
-    let stored_entry = StoredEntry {
-        scope,
-        base_key: state.base_key.clone(),
-        vary: vary_rule,
-        status,
-        headers: Arc::new(stored_headers),
-        body: body_bytes,
-        lsc_cookies: Arc::new(lsc_cookies),
-        created_at,
-        ttl: freshness.ttl,
-        private_key: None,
-        tags,
-        purge_url: state.purge_url.clone(),
-        // Without a name the response is not stored, see `RequestReason::AmbiguousHost`.
-        purge_host: state.host.name().unwrap_or_default().to_owned(),
-        etag,
-        last_modified,
-        stale_while_revalidate: freshness.stale_while_revalidate,
-        stale_if_error: freshness.stale_if_error,
-        must_revalidate: freshness.must_revalidate,
-        answers_authorized,
-    };
-    let (evictions, items) = state.store.insert_with_request(
-        stored_entry,
-        state.private_key.as_deref(),
-        &state.request_headers,
-        &state.request_cookies,
-        &state.request_variables,
-    );
-    if let Some(host) = state.written_host() {
-        // The write came in after the check above.
-        state.store.remove_url(host, &state.base_key);
-    }
+    let outgoing_response = buffered_response(state, parts, body_bytes, header_state);
 
     if let LookupResult::StaleWhileRevalidate {
         scope: stale_scope,
@@ -1454,29 +1472,28 @@ fn store_complete(
     ctx.res = Some(outgoing_response);
 }
 
-/// Answers the request with a response that a write to its URL overtook, without
-/// storing it.
+/// Answers the request with a response that a write or a purge overtook, which is
+/// not stored.
 fn answer_unstored(
     ctx: &mut HttpContext,
     state: &RequestState,
     forward: ForwardReason,
     parts: http::response::Parts,
     body: Option<Bytes>,
+    overtaken: Overtaken,
 ) {
-    const DETAIL: &str = "written-meanwhile";
-
     report(
         ctx,
         &CacheOutcome {
             items: Some(state.store.len()),
-            detail: Some(DETAIL),
+            detail: Some(overtaken.as_str()),
             ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
         },
     );
     let header_state = CacheHeaderState::Forwarded {
         forward,
         stored: false,
-        detail: DETAIL,
+        detail: overtaken.as_str(),
     };
     ctx.res = Some(buffered_response(state, parts, body, header_state));
 }

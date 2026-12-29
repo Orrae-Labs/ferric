@@ -1,12 +1,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ahash::AHashMap;
 use bytes::Bytes;
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, StatusCode};
+use rustc_hash::FxHashMap;
 
 use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
+
+use super::purges::PurgeId;
 
 #[derive(Clone, Debug)]
 #[expect(
@@ -137,18 +141,92 @@ impl LookupEntry {
 pub(crate) struct StoreStats {
     pub size_evictions: usize,
     pub expired_evictions: usize,
-    pub purged: usize,
 }
 
-/// How many entries of each scope an invalidation removed.
+/// A number of entries by scope.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct InvalidatedEntries {
+pub(crate) struct ScopeCounts {
     pub public: usize,
     pub private: usize,
+}
+
+impl ScopeCounts {
+    pub(super) const fn add(&mut self, scope: CacheScope) {
+        match scope {
+            CacheScope::Public => self.public += 1,
+            CacheScope::Private => self.private += 1,
+        }
+    }
+
+    pub(crate) const fn total(self) -> usize {
+        self.public + self.private
+    }
+}
+
+/// What a purge did.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Purged {
+    pub id: PurgeId,
+    pub deleted: ScopeCounts,
+    /// The entries that are stale now.
+    pub expired: ScopeCounts,
+}
+
+/// What happened after a request began, so that its response can be out of date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Overtaken {
+    ByWrite,
+    ByPurge,
+}
+
+impl Overtaken {
+    /// The `detail` in `Cache-Status`.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ByWrite => "written-meanwhile",
+            Self::ByPurge => "purged-meanwhile",
+        }
+    }
+}
+
+/// The request that a response answers.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AnsweredRequest<'a> {
+    pub headers: &'a HeaderMap,
+    pub cookies: &'a AHashMap<String, String>,
+    pub variables: &'a FxHashMap<String, String>,
+    pub private_key: Option<&'a str>,
+    /// When the request was sent.
+    pub time: Instant,
+    /// The purge that the response asked for.
+    pub own_purge: Option<PurgeId>,
+}
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StoreOutcome {
+    pub stats: StoreStats,
+    pub items: usize,
+    /// Why the response is not stored, or `None` when it is.
+    pub overtaken: Option<Overtaken>,
 }
 
 /// Why a lookup found no entry to serve.

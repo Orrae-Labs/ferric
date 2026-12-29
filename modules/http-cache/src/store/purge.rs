@@ -1,6 +1,6 @@
 use http::{HeaderMap, header};
 
-use crate::lscache::{PurgeOperation, PurgeSelector};
+use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 
 use super::key::requested_url;
@@ -20,7 +20,26 @@ pub(crate) enum PrivatePurge<'a> {
     Client(Option<&'a str>),
 }
 
-pub(super) fn entry_matches_purge(
+/// What a purge does with the entry, or `None` when it is not about it.
+pub(super) fn purge_mode(
+    entry: &StoredEntry,
+    operations: &[PurgeOperation],
+    private: PrivatePurge<'_>,
+    requesting_host: Option<&str>,
+) -> Option<PurgeMode> {
+    let mut mode = None;
+    for operation in operations {
+        if entry_matches_purge(entry, operation, private, requesting_host) {
+            if !operation.mode.keeps_entry() {
+                return Some(operation.mode);
+            }
+            mode = Some(operation.mode);
+        }
+    }
+    mode
+}
+
+fn entry_matches_purge(
     entry: &StoredEntry,
     operation: &PurgeOperation,
     private: PrivatePurge<'_>,

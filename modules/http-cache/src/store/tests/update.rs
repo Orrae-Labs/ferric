@@ -258,9 +258,9 @@ fn purge_all_scoped_to_requesting_host() {
         mode: PurgeMode::Delete,
     }];
 
-    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, Some("b.example.com"));
-    assert_eq!(stats.purged, 1);
-    assert_eq!(len, 1);
+    let purged = store.purge(&operations, PrivatePurge::AllClients, Some("b.example.com"));
+    assert_eq!(purged.deleted.total(), 1);
+    assert_eq!(store.len(), 1);
     assert!(
         store
             .lookup(
@@ -287,9 +287,9 @@ fn purge_all_scoped_to_requesting_host() {
     );
 
     // A host-ambiguous purge (no requesting host) is zone-wide.
-    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, None);
-    assert_eq!(stats.purged, 1);
-    assert_eq!(len, 0);
+    let purged = store.purge(&operations, PrivatePurge::AllClients, None);
+    assert_eq!(purged.deleted.total(), 1);
+    assert_eq!(store.len(), 0);
 }
 
 #[test]
@@ -330,9 +330,9 @@ fn tag_purge_scoped_to_requesting_host() {
         mode: PurgeMode::Delete,
     }];
 
-    let (stats, len) = store.purge(&operations, PrivatePurge::AllClients, Some("a.example.com"));
-    assert_eq!(stats.purged, 1);
-    assert_eq!(len, 1);
+    let purged = store.purge(&operations, PrivatePurge::AllClients, Some("a.example.com"));
+    assert_eq!(purged.deleted.total(), 1);
+    assert_eq!(store.len(), 1);
     assert!(
         store
             .lookup(
@@ -559,10 +559,10 @@ fn purge_stale_expires_entry_for_stale_serving() {
         selectors: vec![PurgeSelector::Tag("stale-tag".to_string())],
         mode: PurgeMode::Expire,
     }];
-    let (stats, len) = store.purge_stale(&operations, PrivatePurge::AllClients, None);
-    assert_eq!(stats.purged, 1);
+    let purged = store.purge(&operations, PrivatePurge::AllClients, None);
+    assert_eq!(purged.expired.total(), 1);
     // Soft purge retains the entry (unlike a hard purge).
-    assert_eq!(len, 1);
+    assert_eq!(store.len(), 1);
 
     let LookupOutcome { entry: lookup, .. } = store.lookup(
         "https://example.com/page",
@@ -601,9 +601,9 @@ fn purge_stale_without_window_behaves_like_miss() {
         selectors: vec![PurgeSelector::All],
         mode: PurgeMode::Expire,
     }];
-    let (stats, len) = store.purge_stale(&operations, PrivatePurge::AllClients, None);
-    assert_eq!(stats.purged, 1);
-    assert_eq!(len, 1);
+    let purged = store.purge(&operations, PrivatePurge::AllClients, None);
+    assert_eq!(purged.expired.total(), 1);
+    assert_eq!(store.len(), 1);
 
     let outcome = store.lookup(
         "https://example.com/page",
@@ -822,11 +822,60 @@ fn the_url_index_holds_only_base_keys_with_entries() {
     assert_eq!(indexed(&store), 2);
 
     let other_host = store.invalidate_url("other.test", "https://other.test\0/page");
-    assert_eq!(other_host, InvalidatedEntries::default());
+    assert_eq!(other_host, ScopeCounts::default());
     assert_eq!(indexed(&store), 2);
 
     let removed = store.invalidate_url("example.com", "https://example.com\0/page");
     assert_eq!(removed.public, 2);
     assert_eq!(indexed(&store), 0);
     assert_eq!(store.index.len(), 0);
+}
+
+// Requirement: a purge that expires an entry says that it is out of date. The
+// 304 to an earlier request must not make it fresh again, but one to a later
+// request must.
+#[test]
+fn a_304_does_not_undo_a_purge_after_its_request() {
+    let store = CacheStore::new(4);
+    let mut entry = stored_entry("/page", CacheScope::Public, "body", VaryRule::default());
+    entry.etag = Some(HeaderValue::from_static("\"v1\""));
+    entry.stale_while_revalidate = Some(Duration::from_secs(60));
+    store.insert_with_request(
+        entry,
+        None,
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+    let key = "/page\nscope=public";
+    let headers = request_headers(&[(&CACHE_CONTROL, "public, max-age=60")]);
+    let refresh_at = |request_time| {
+        let etag = HeaderValue::from_static("\"v1\"");
+        let update = HeaderUpdate {
+            headers: headers.clone(),
+            vary: Some(&VaryRule::default()),
+            ls_control: None,
+            litespeed_override_cache_control: false,
+            enable_stale_if_error: true,
+            has_authorization: false,
+            request_time,
+            validators: Validators {
+                etag: Some(&etag),
+                last_modified: None,
+            },
+        };
+        store.update_entry_headers_by_key(key, update).is_some()
+    };
+    let before = Instant::now();
+    let operations = [PurgeOperation {
+        scope: CacheScope::Public,
+        selectors: vec![PurgeSelector::All],
+        mode: PurgeMode::Expire,
+    }];
+    store.purge(&operations, PrivatePurge::AllClients, None);
+
+    assert!(!refresh_at(before));
+    assert_eq!(store.entries.get(key).unwrap().ttl, Duration::ZERO);
+    assert!(refresh_at(Instant::now() + Duration::from_nanos(1)));
+    assert_eq!(store.entries.get(key).unwrap().ttl, Duration::from_secs(60));
 }

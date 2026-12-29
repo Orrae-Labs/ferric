@@ -9,7 +9,7 @@ use http::header::HeaderName;
 use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
-use crate::store::{CacheStore, PrivatePurge};
+use crate::store::{CacheStore, PrivatePurge, Purged, ScopeCounts};
 use ferric_observability::{
     Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
@@ -49,8 +49,20 @@ pub(super) struct PurgePropagation<'a> {
     pub(super) client: &'a OnceLock<PropagationClient>,
 }
 
-pub(super) struct PurgeStats {
-    pub(super) purged: usize,
+/// Reports how many entries of each scope were purged, and how many are left.
+fn emit_purge_metrics<const N: usize>(
+    ctx: &HttpContext,
+    zone_id: &CacheZoneId,
+    store: &CacheStore,
+    counts: [ScopeCounts; N],
+) {
+    let of_scope = |count: fn(ScopeCounts) -> usize| counts.into_iter().map(count).sum();
+    for (scope, purged) in [
+        (CacheScope::Public, of_scope(|counts| counts.public)),
+        (CacheScope::Private, of_scope(|counts| counts.private)),
+    ] {
+        emit_purge_metric(ctx, zone_id, scope, purged, store.len());
+    }
 }
 
 /// Emit the purge metric for one cache scope, together with the entries
@@ -113,53 +125,25 @@ pub(super) fn purge(
     private: PrivatePurge<'_>,
     requesting_host: Option<&str>,
     propagation: Option<PurgePropagation<'_>>,
-) -> PurgeStats {
-    let mut total_purged = 0;
-    let mut total_stale = 0;
-    for scope in [CacheScope::Public, CacheScope::Private] {
-        let scope_operations: Vec<PurgeOperation> = operations
-            .iter()
-            .filter(|operation| operation.scope == scope)
-            .cloned()
-            .collect();
-        if scope_operations.is_empty() {
-            continue;
-        }
-        let (stale_operations, hard_operations): (Vec<_>, Vec<_>) = scope_operations
-            .into_iter()
-            .partition(|operation| operation.mode.keeps_entry());
-        if !hard_operations.is_empty() {
-            let (stats, remaining) = store.purge(&hard_operations, private, requesting_host);
-            emit_purge_metric(ctx, zone_id, scope, stats.purged, remaining);
-            total_purged += stats.purged;
-        }
-        if !stale_operations.is_empty() {
-            let (stats, remaining) = store.purge_stale(&stale_operations, private, requesting_host);
-            emit_purge_metric(ctx, zone_id, scope, stats.purged, remaining);
-            total_purged += stats.purged;
-            total_stale += stats.purged;
-        }
-    }
+) -> Purged {
+    let purged = store.purge(operations, private, requesting_host);
+    emit_purge_metrics(ctx, zone_id, store, [purged.deleted, purged.expired]);
+    let total_stale = purged.expired.total();
+    let total_purged = purged.deleted.total() + total_stale;
 
     if total_purged > 0 {
-        let stats = PurgeStats {
-            purged: total_purged,
-        };
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Debug,
             target: LOG_TARGET,
             message: if total_stale > 0 {
-                format!(
-                    "Purged {} cache entries ({} stale; served stale until revalidated)",
-                    stats.purged, total_stale
-                )
+                format!("Purged {total_purged} cache entries ({total_stale} stale; served stale until revalidated)")
             } else {
-                format!("Purged {} cache entries", stats.purged)
+                format!("Purged {total_purged} cache entries")
             },
             summary: "Cache purged".into(),
             attributes: vec![(
                 "cache.purged.count",
-                LogAttributeValue::I64(i64::try_from(stats.purged).unwrap_or(i64::MAX)),
+                LogAttributeValue::I64(i64::try_from(total_purged).unwrap_or(i64::MAX)),
             )],
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
@@ -190,9 +174,7 @@ pub(super) fn purge(
         }));
     }
 
-    PurgeStats {
-        purged: total_purged,
-    }
+    purged
 }
 
 /// Removes the stored responses for the URL of a successful write request, and
@@ -206,24 +188,11 @@ pub(super) fn invalidate_url(
     base_key: &str,
 ) {
     let removed = store.invalidate_url(host, base_key);
-    let total = removed.public + removed.private;
+    let total = removed.total();
     if total == 0 {
         return;
     }
-    emit_purge_metric(
-        ctx,
-        zone_id,
-        CacheScope::Public,
-        removed.public,
-        store.len(),
-    );
-    emit_purge_metric(
-        ctx,
-        zone_id,
-        CacheScope::Private,
-        removed.private,
-        store.len(),
-    );
+    emit_purge_metrics(ctx, zone_id, store, [removed]);
     ctx.events.emit(Event::Log(LogEvent {
         level: LogLevel::Debug,
         target: LOG_TARGET,

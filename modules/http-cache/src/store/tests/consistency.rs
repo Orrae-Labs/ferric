@@ -5,12 +5,16 @@ use rustc_hash::FxHashMap;
 use super::*;
 
 fn insert(store: &CacheStore, url: &str, body: &str) {
-    store.insert_with_request(
+    store.store_response(
         stored_entry(url, CacheScope::Public, body, VaryRule::default()),
-        None,
-        &HeaderMap::new(),
-        &AHashMap::default(),
-        &FxHashMap::default(),
+        AnsweredRequest {
+            headers: &HeaderMap::new(),
+            cookies: &AHashMap::default(),
+            variables: &FxHashMap::default(),
+            private_key: None,
+            time: Instant::now(),
+            own_purge: None,
+        },
     );
 }
 

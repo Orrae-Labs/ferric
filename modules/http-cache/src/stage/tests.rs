@@ -7,6 +7,7 @@ use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
+use ferric_http::HttpResponse;
 use ferric_http::configuration_id::ConfigurationId;
 use ferric_http::mtls::MtlsCertificates;
 use ferric_observability::CompositeEventSink;
@@ -703,7 +704,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         selectors: vec![PurgeSelector::UrlPath("/purge/me".to_string())],
         mode: PurgeMode::Delete,
     }];
-    let stats = super::purge::purge(
+    let purged = super::purge::purge(
         &ctx,
         &CacheZoneId::Host("example.com".to_string()),
         &store,
@@ -713,7 +714,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         None,
     );
 
-    assert_eq!(stats.purged, 1);
+    assert_eq!(purged.deleted.total(), 1);
     assert_eq!(store.len(), 1);
 }
 
@@ -1168,12 +1169,12 @@ fn upstream_response(
     status: http::StatusCode,
     headers: &[(&'static str, &str)],
     body: &str,
-) -> ferric_http::HttpResponse {
+) -> HttpResponse {
     let mut response = http::Response::builder().status(status);
     for (name, value) in headers {
         response = response.header(*name, *value);
     }
-    ferric_http::HttpResponse::Custom(
+    HttpResponse::Custom(
         response
             .body(
                 http_body_util::Full::new(bytes::Bytes::copy_from_slice(body.as_bytes()))
@@ -1194,7 +1195,7 @@ fn upstream_response(
 async fn exchange(
     stage: &HttpCacheStage,
     ctx: &mut HttpContext,
-    upstream: ferric_http::HttpResponse,
+    upstream: HttpResponse,
 ) -> (bool, http::StatusCode, String) {
     let (asked_upstream, response) = exchange_response(stage, ctx, upstream).await;
     (asked_upstream, response.status(), response.into_body())
@@ -1208,7 +1209,7 @@ async fn exchange(
 async fn exchange_response(
     stage: &HttpCacheStage,
     ctx: &mut HttpContext,
-    upstream: ferric_http::HttpResponse,
+    upstream: HttpResponse,
 ) -> (bool, http::Response<String>) {
     let asked_upstream = match stage.run(ctx).await.unwrap() {
         StageOutcome::Continue => {
@@ -1219,18 +1220,18 @@ async fn exchange_response(
     };
     stage.run_inverse(ctx).await.unwrap();
     let response = match ctx.res.take() {
-        Some(ferric_http::HttpResponse::Custom(response)) => {
+        Some(HttpResponse::Custom(response)) => {
             let (parts, body) = response.into_parts();
             let body = body.collect().await.unwrap().to_bytes();
             http::Response::from_parts(parts, String::from_utf8(body.to_vec()).unwrap())
         }
-        Some(ferric_http::HttpResponse::BuiltinError(status, headers)) => {
+        Some(HttpResponse::BuiltinError(status, headers)) => {
             let mut response = http::Response::new(String::new());
             *response.status_mut() = http::StatusCode::from_u16(status).unwrap();
             *response.headers_mut() = headers.unwrap_or_default();
             response
         }
-        Some(ferric_http::HttpResponse::Abort) | None => panic!("no response"),
+        Some(HttpResponse::Abort) | None => panic!("no response"),
     };
     (asked_upstream, response)
 }
@@ -1844,7 +1845,7 @@ fn listener_request(
     ctx
 }
 
-fn public_page(body: &str) -> ferric_http::HttpResponse {
+fn public_page(body: &str) -> HttpResponse {
     upstream_response(
         http::StatusCode::OK,
         &[("cache-control", "public, max-age=60")],
@@ -3271,7 +3272,7 @@ fn followers_use_a_response_that_expired_while_it_was_fetched() {
             };
             assert_eq!(outcome.unwrap(), expected, "{cache_control} {request:?}");
             if is_answered {
-                let Some(ferric_http::HttpResponse::Custom(response)) = follower.res.take() else {
+                let Some(HttpResponse::Custom(response)) = follower.res.take() else {
                     panic!("no response");
                 };
                 let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -3308,7 +3309,7 @@ fn a_page_that_a_write_overtook_is_not_stored() {
 
             slow.res = Some(public_page("old"));
             stage.run_inverse(&mut slow).await.unwrap();
-            let Some(ferric_http::HttpResponse::Custom(response)) = slow.res.take() else {
+            let Some(HttpResponse::Custom(response)) = slow.res.take() else {
                 panic!("no response");
             };
             let cache_status = response.headers()["cache-status"].to_str().unwrap();
@@ -3323,6 +3324,116 @@ fn a_page_that_a_write_overtook_is_not_stored() {
             let mut next = cached_context("/page", &[]);
             exchange(&stage, &mut next, public_page("new")).await;
             assert!(is_stored(&stage, cached_context("/page", &[])).await);
+        });
+    }
+}
+
+/// A cacheable page with the tag `news`.
+fn tagged_page(body: &'static str, purge: Option<&str>) -> HttpResponse {
+    let mut headers = vec![
+        (
+            "cache-control",
+            "public, max-age=60, stale-while-revalidate=60",
+        ),
+        ("x-litespeed-tag", "news"),
+        ("etag", "\"v1\""),
+    ];
+    headers.extend(purge.map(|purge| ("x-litespeed-purge", purge)));
+    upstream_response(http::StatusCode::OK, &headers, body)
+}
+
+// Requirement: a purge says that the pages made before it are out of date. The
+// answer to a request that began before the purge must not bring one back.
+#[test]
+fn a_page_that_a_purge_overtook_is_not_stored() {
+    let purges = [
+        ("tag=news", false),
+        ("*", false),
+        ("url=/page", false),
+        ("stale, tag=news", false),
+        ("tag=sport", true),
+        ("url=/other", true),
+        // The entry is public.
+        ("private, tag=news", true),
+    ];
+    for (purge, is_stored_after) in purges {
+        block_on(async move {
+            let stage = test_stage();
+            let mut slow = cached_context("/page", &[("cookie", "PHPSESSID=1")]);
+            assert_eq!(stage.run(&mut slow).await.unwrap(), StageOutcome::Continue);
+
+            let mut change = cached_context("/change", &[("cookie", "PHPSESSID=1")]);
+            exchange(&stage, &mut change, tagged_page("changed", Some(purge))).await;
+
+            slow.res = Some(tagged_page("old", None));
+            stage.run_inverse(&mut slow).await.unwrap();
+            let Some(HttpResponse::Custom(response)) = slow.res.take() else {
+                panic!("no response");
+            };
+            let cache_status = response.headers()["cache-status"].to_str().unwrap();
+            assert_eq!(
+                cache_status.contains("; stored;"),
+                is_stored_after,
+                "{purge}"
+            );
+            assert_eq!(
+                cache_status.contains("purged-meanwhile"),
+                !is_stored_after,
+                "{purge}"
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "old");
+            let is_kept = is_stored(&stage, cached_context("/page", &[])).await;
+            assert_eq!(is_kept, is_stored_after, "{purge}");
+
+            // Control: a request after the purge is stored, also with a purge of
+            // its own.
+            let mut next = cached_context("/page", &[]);
+            exchange(&stage, &mut next, tagged_page("new", Some(purge))).await;
+            assert!(
+                is_stored(&stage, cached_context("/page", &[])).await,
+                "{purge}"
+            );
+        });
+    }
+}
+
+// Requirement: as above, for the `PURGE` method.
+#[test]
+fn a_page_that_a_purge_request_overtook_is_not_stored() {
+    use ferric_core::config::ServerConfigurationValue;
+
+    for (purged_path, is_stored_after) in [("/page", false), ("/other", true)] {
+        block_on(async move {
+            let stage = test_stage();
+            let mut slow = cached_context("/page", &[]);
+            stage.run(&mut slow).await.unwrap();
+
+            let mut purge = method_context(
+                http::Method::from_bytes(b"PURGE").unwrap(),
+                purged_path,
+                &[],
+            );
+            purge.configuration = cache_configuration([
+                (
+                    "purge_method",
+                    ServerConfigurationValue::Boolean(true, None),
+                ),
+                (
+                    "purge_allowed_ips",
+                    ServerConfigurationValue::String("127.0.0.2".to_owned(), None),
+                ),
+            ]);
+            assert_eq!(stage.run(&mut purge).await.unwrap(), StageOutcome::Stop);
+            let Some(HttpResponse::Custom(response)) = purge.res.take() else {
+                panic!("the purge is allowed");
+            };
+            assert_eq!(response.status(), http::StatusCode::OK);
+
+            slow.res = Some(public_page("old"));
+            stage.run_inverse(&mut slow).await.unwrap();
+            let is_kept = is_stored(&stage, cached_context("/page", &[])).await;
+            assert_eq!(is_kept, is_stored_after, "{purged_path}");
         });
     }
 }
