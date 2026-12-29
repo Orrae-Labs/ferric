@@ -11,27 +11,30 @@ const DEFAULT_WEIGHT: u16 = 1000;
 /// The acceptable elements of `header`, the highest weight first. Elements of
 /// the same weight stay in order. The weight 0 means "not acceptable", so such
 /// an element is left out.
-///
-/// An element without a `q` parameter has the weight 1, and one whose weight is
-/// not valid has 0 (RFC 9110 section 12.4.2). Other parameters are ignored.
 pub(super) fn sorted_by_weight(header: &str) -> Vec<WeightedValue<'_>> {
-    let mut values: Vec<_> = header
-        .split(',')
-        .map(|element| {
-            let mut parts = element.split(';').map(str::trim);
-            let value = parts.next().unwrap_or_default();
-            let weight = parts
-                .map(|parameter| parameter.split_once('=').unwrap_or((parameter, "")))
-                .find(|(name, _)| name.eq_ignore_ascii_case("q"))
-                .map_or(DEFAULT_WEIGHT, |(_, weight)| {
-                    parse_weight(weight).unwrap_or(0)
-                });
-            WeightedValue { value, weight }
-        })
+    let mut values: Vec<_> = weighted_values(header)
         .filter(|value| value.weight > 0)
         .collect();
     values.sort_by_key(|value| std::cmp::Reverse(value.weight));
     values
+}
+
+/// Every element of `header` with its weight, in order.
+///
+/// An element without a `q` parameter has the weight 1, and one whose weight is
+/// not valid has 0 (RFC 9110 section 12.4.2). Other parameters are ignored.
+pub(super) fn weighted_values(header: &str) -> impl Iterator<Item = WeightedValue<'_>> {
+    header.split(',').map(|element| {
+        let mut parts = element.split(';').map(str::trim);
+        let value = parts.next().unwrap_or_default();
+        let weight = parts
+            .map(|parameter| parameter.split_once('=').unwrap_or((parameter, "")))
+            .find(|(name, _)| name.eq_ignore_ascii_case("q"))
+            .map_or(DEFAULT_WEIGHT, |(_, weight)| {
+                parse_weight(weight).unwrap_or(0)
+            });
+        WeightedValue { value, weight }
+    })
 }
 
 /// Parses a `qvalue` into thousandths: `0` or `1`, with up to three decimals

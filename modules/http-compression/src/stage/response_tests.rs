@@ -635,3 +635,14 @@ fn accept_encoding_joins_the_last_of_several_vary_lines() {
         [&b"Origin"[..], b"Cookie, Accept-Encoding"]
     );
 }
+
+#[test]
+fn every_accept_encoding_line_counts() {
+    // RFC 9110 section 5.3: several lines are one list.
+    let response = respond(
+        &[("accept-encoding", "br;q=0.5"), ("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+}

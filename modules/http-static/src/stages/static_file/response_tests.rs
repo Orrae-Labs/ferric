@@ -437,3 +437,20 @@ fn multipart_ranges_are_in_the_order_of_the_request() {
         format!("{}{}--{boundary}--\r\n", part(501..=505), part(3..=4))
     );
 }
+
+// Requirement: every `Accept-Encoding` and `If-None-Match` line counts (RFC
+// 9110 section 5.3).
+#[test]
+fn every_line_of_a_list_field_counts() {
+    let site = Site::new(&[]);
+    let accept = [("accept-encoding", "br;q=0.5"), ("accept-encoding", "gzip")];
+    let served = site.request("GET", &accept);
+    assert_eq!(served.header(header::CONTENT_ENCODING), Some("gzip"));
+
+    let tags = [
+        ("if-none-match", "\"x\""),
+        ("if-none-match", "W/\"abc-gzip\""),
+    ];
+    let served = site.request("GET", &[accept[0], accept[1], tags[0], tags[1]]);
+    assert_eq!(served.status, 304);
+}

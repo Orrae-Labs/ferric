@@ -23,7 +23,7 @@ use ferric_http::cache_control::CacheControl;
 use ferric_http::entity_tag::{self, EntityTag, EntityTagCondition};
 use ferric_http::field_list;
 use ferric_http::span::HttpContextSpanExt;
-use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::util::accept_encoding::accepted_codings;
 use ferric_http::{HttpContext, HttpResponse};
 use ferric_observability::TraceAttributeValue;
 use futures_util::StreamExt;
@@ -338,12 +338,9 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(StageOutcome::Continue);
         }
 
-        let compression = determine_compression(
-            ctx.req
-                .as_ref()
-                .and_then(|r| r.headers().get(header::ACCEPT_ENCODING))
-                .and_then(|v| v.to_str().ok()),
-        );
+        let compression = ctx.req.as_ref().map_or(Compression::Identity, |request| {
+            determine_compression(request.headers())
+        });
 
         let configured = self.dictionaries.load().for_request(&ctx.configuration);
         let dictionaries = if configured.is_empty() {
@@ -777,24 +774,14 @@ fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool 
     user_agent.starts_with("w3m/") && content_type == Some("text/html")
 }
 
-fn determine_compression(accept_encoding: Option<&str>) -> Compression {
-    let Some(accept_encoding) = accept_encoding else {
-        return Compression::Identity;
-    };
-
-    if accept_encoding == "*" {
-        return Compression::in_preference_order()
-            .next()
-            .unwrap_or(Compression::Identity);
-    }
-
-    parse_q_value_header_grouped(accept_encoding)
-        .iter()
-        .find_map(|equal_weight_codings| {
-            Compression::in_preference_order()
-                .find(|preferred| equal_weight_codings.contains(preferred.accept_token()))
-        })
-        .unwrap_or(Compression::Identity)
+/// The coding with the highest weight in `Accept-Encoding`.
+fn determine_compression(headers: &http::HeaderMap) -> Compression {
+    accepted_codings(headers, Compression::in_preference_order(), |compression| {
+        compression.accept_token()
+    })
+    .into_iter()
+    .next()
+    .unwrap_or(Compression::Identity)
 }
 
 /// Adds `name` to `Vary` unless the field already names it or is `*`.
@@ -954,9 +941,17 @@ mod tests {
             (Some("gzip;q=0"), Compression::Identity),
             (Some("zstd;q=0, br;q=0.0, gzip;q=0.1"), gzip),
             (Some("*;q=0"), Compression::Identity),
+            (Some("identity;q=0, *"), zstd),
         ] {
+            let mut headers = http::HeaderMap::new();
+            if let Some(accept_encoding) = accept_encoding {
+                headers.insert(
+                    header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static(accept_encoding),
+                );
+            }
             assert_eq!(
-                determine_compression(accept_encoding),
+                determine_compression(&headers),
                 expected,
                 "{accept_encoding:?}"
             );

@@ -1,6 +1,5 @@
 //! Static file serving stage with streaming I/O and optional zerocopy.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -11,7 +10,7 @@ use ferric_core::registry::StageConstraint;
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferric_http::span::HttpContextSpanExt;
-use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::util::accept_encoding::accepted_codings;
 use ferric_http::{HttpFileContext, HttpRequest};
 use ferric_observability::TraceAttributeValue;
 use futures_util::TryStreamExt;
@@ -341,35 +340,12 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     }
     negotiated.allowed = true;
 
-    let Some(accept_enc) = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-    else {
-        return negotiated;
-    };
-
-    let groups: Vec<BTreeSet<String>> = if accept_enc == "*" {
-        vec![
-            Compression::in_preference_order()
-                .map(|compression| compression.accept_token().to_owned())
-                .collect(),
-        ]
-    } else {
-        parse_q_value_header_grouped(accept_enc)
-    };
-    let mut acceptable = groups.iter().flat_map(|equal_weight| {
-        Compression::in_preference_order()
-            .filter(|compression| equal_weight.contains(compression.accept_token()))
+    let accepted = accepted_codings(headers, Compression::in_preference_order(), |compression| {
+        compression.accept_token()
     });
+    negotiated.compression = accepted.first().copied().unwrap_or(Compression::Identity);
     if options.precompressed {
-        negotiated.precompressed_candidates = acceptable.collect();
-        negotiated.compression = negotiated
-            .precompressed_candidates
-            .first()
-            .copied()
-            .unwrap_or(Compression::Identity);
-    } else {
-        negotiated.compression = acceptable.next().unwrap_or(Compression::Identity);
+        negotiated.precompressed_candidates = accepted;
     }
     negotiated
 }
@@ -1053,6 +1029,7 @@ mod tests {
             ("gzip;q=0", &[][..]),
             ("zstd;q=0, br;q=0.0, gzip;q=0.1", &[gzip][..]),
             ("*;q=0", &[][..]),
+            ("identity;q=0, *", &all[..4]),
         ] {
             let mut headers = HeaderMap::new();
             headers.insert(

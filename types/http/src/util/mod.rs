@@ -7,6 +7,7 @@
 pub const CSS_COMMON: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/common.css"));
 
+pub mod accept_encoding;
 /// HTML entity escaping for XSS protection.
 pub mod anti_xss;
 mod default_html_page;
