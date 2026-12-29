@@ -28,7 +28,7 @@ proxy.example.com {
 
 | Nested directive | Arguments        | Description                                                                                | Default                                                    |
 | ---------------- | ---------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `allow_domains`  | `<string>...`    | Allowed destination domains. Supports `*` wildcards. An empty list denies all domains.     | none (deny all)                                            |
+| `allow_domains`  | `<string>...`    | Allowed destination domains, without a port: a name, `*.` and a name for every domain below it, or `*` for all. An empty list denies all domains. | none (deny all) |
 | `allow_ports`    | `<int>...`       | Allowed destination ports.                                                                 | `80`, `443`                                                |
 | `deny_ips`       | `<CIDR>...`      | Denied destination IP ranges, checked after DNS resolution.                                | Addresses that are not public (below) |
 | `connect_method` | `<bool>` or bare | Enable HTTP CONNECT tunneling. When disabled, Ferric rejects CONNECT requests with 403.    | `true`                                                     |
@@ -73,7 +73,7 @@ The deny list, built-in or your own, also applies to the IPv4 address inside an 
 
 The forward proxy denies by default:
 
-- Domains: if `allow_domains` is empty, Ferric denies every destination domain.
+- Domains: if `allow_domains` is empty, Ferric denies every destination domain. Names match without regard to case or to a dot at the end. Write international names in their `xn--` form.
 - Ports: Ferric permits only the ports in `allow_ports`, which defaults to 80 and 443.
 - IPs: after DNS resolution, Ferric checks the final IP against the deny list.
 

@@ -7,7 +7,7 @@ use ferric_core::config::validator::{
 use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
 
-use crate::config::UpstreamHttpVersion;
+use crate::config::{DomainPattern, UpstreamHttpVersion};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -69,11 +69,21 @@ fn validate_forward_proxy_block(
 
     if let Some(entries) = block.directives.get("allow_domains") {
         for entry in entries {
-            if entry
+            let mut allows_all = false;
+            for pattern in entry
                 .args
                 .iter()
-                .any(|arg| arg.as_str().is_some_and(|domain| domain == "*"))
+                .filter_map(ServerConfigurationValue::as_str)
             {
+                let Ok(parsed) = DomainPattern::try_from(pattern) else {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `allow_domains`: expected a domain without a port, `*.` with a domain, or `*`, but got `{pattern}`"
+                    ))
+                    .with_span(entry_span(entry)));
+                };
+                allows_all |= parsed == DomainPattern::Any;
+            }
+            if allows_all {
                 ctx.add_best_practice_violation(
                     "`allow_domains \"*\"` permits proxying to any public domain; restrict forward proxy access to the destinations your clients actually need",
                     entry_span(entry),
@@ -231,6 +241,36 @@ fn add_deny_ips_best_practice_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: a pattern that no destination can match does not pass validation.
+    #[test]
+    fn a_domain_pattern_that_matches_nothing_is_an_error() {
+        for (pattern, is_valid) in [
+            ("*.example.com", true),
+            ("*", true),
+            ("*example.com", false),
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(pattern.to_owned(), None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let block = ferric_core::config::ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once(("allow_domains".to_owned(), vec![entry])).collect(),
+                ),
+                ..ferric_core::config::ServerConfigurationBlock::default()
+            };
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::default(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            let result = validate_forward_proxy_block(&block, &mut ctx);
+            assert_eq!(result.is_ok(), is_valid, "{pattern}");
+        }
+    }
 
     // Requirement: `tunnel_timeout` is one duration longer than zero, or `false`.
     #[test]

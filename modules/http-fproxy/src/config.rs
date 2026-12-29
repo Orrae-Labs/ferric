@@ -51,8 +51,31 @@ const DEFAULT_DENIED_IPS: [IpNet; 29] = [
 /// The same as for the tunnels of the reverse proxy.
 const DEFAULT_TUNNEL_TIMEOUT: Duration = Duration::from_hours(1);
 
-fn default_allowed_ports() -> Vec<u16> {
-    vec![80, 443]
+const DEFAULT_ALLOWED_PORTS: [u16; 2] = [80, 443];
+
+/// The form of a host that patterns are compared with. Names do not depend on case and may end with
+/// the dot of the root (RFC 9110 section 4.2.3, RFC 1034 section 3.1), and an IPv6 address has more
+/// than one form.
+fn normalized_host(host: &str) -> String {
+    let address = host
+        .strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(host);
+    address.parse::<Ipv6Addr>().map_or_else(
+        |_| host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase(),
+        |address| address.to_string(),
+    )
+}
+
+/// Whether `host`, in its normalized form, is one that a request can name.
+fn is_host(host: &str) -> bool {
+    host.parse::<Ipv6Addr>().is_ok()
+        || host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
 }
 
 /// An `allow_domains` pattern.
@@ -64,30 +87,46 @@ fn default_allowed_ports() -> Vec<u16> {
 pub(crate) enum DomainPattern {
     /// `*`: every domain.
     Any,
-    /// A domain that must match exactly.
+    /// A domain that must match exactly, in its normalized form.
     Exact(String),
-    /// `*.parent`: every domain below `parent`, but not `parent` itself. Holds `parent` without
-    /// the leading dot.
+    /// `*.parent`: every domain below `parent`, but not `parent` itself. Holds the
+    /// normalized form of `parent` without the leading dot.
     Subdomain(String),
 }
 
-impl From<&str> for DomainPattern {
-    fn from(pattern: &str) -> Self {
+/// An `allow_domains` argument that no destination can match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InvalidDomainPattern;
+
+impl TryFrom<&str> for DomainPattern {
+    type Error = InvalidDomainPattern;
+
+    /// Parses an `allow_domains` argument.
+    fn try_from(pattern: &str) -> Result<Self, Self::Error> {
         if pattern == "*" {
-            Self::Any
-        } else if let Some(parent) = pattern.strip_prefix("*.") {
-            Self::Subdomain(parent.to_string())
-        } else {
-            // FIXME: any other leading `*` is dropped and the rest is an exact match, so
-            // `*example.com` matches only `example.com`. The validator accepts such patterns.
-            Self::Exact(pattern.strip_prefix('*').unwrap_or(pattern).to_string())
+            return Ok(Self::Any);
         }
+        let parent = pattern.strip_prefix("*.");
+        let host = normalized_host(parent.unwrap_or(pattern));
+        if !is_host(&host) {
+            return Err(InvalidDomainPattern);
+        }
+        Ok(if parent.is_some() {
+            Self::Subdomain(host)
+        } else {
+            Self::Exact(host)
+        })
     }
 }
 
 impl DomainPattern {
+    /// Whether it matches `domain`, which is in its normalized form.
     #[inline]
-    pub(crate) fn matches(&self, domain: &str) -> bool {
+    fn matches(&self, domain: &str) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(name) => domain == name,
@@ -166,7 +205,7 @@ impl Default for ForwardProxyConfig {
     fn default() -> Self {
         Self {
             allow_domains: Vec::new(),
-            allow_ports: Vec::new(),
+            allow_ports: DEFAULT_ALLOWED_PORTS.to_vec(),
             deny_ips: DEFAULT_DENIED_IPS.to_vec(),
             connect_method: true,
             http_version: UpstreamHttpVersion::Http11,
@@ -195,9 +234,6 @@ pub(crate) fn parse_forward_proxy_config(
         return Ok(None);
     }
 
-    // FIXME: without a block, `allow_ports` is empty instead of the documented 80 and 443. Every
-    // request is still denied because `allow_domains` is empty too, but the log reports a port
-    // denial instead of a domain denial.
     let Some(block) = &entry.children else {
         return Ok(Some(ForwardProxyConfig::default()));
     };
@@ -249,8 +285,12 @@ fn parse_forward_proxy_block(
 
     let allow_domains = directive_args(block, "allow_domains")
         .filter_map(ServerConfigurationValue::as_str)
-        .map(DomainPattern::from)
-        .collect();
+        .map(|pattern| {
+            DomainPattern::try_from(pattern).map_err(|InvalidDomainPattern| {
+                format!("Invalid `allow_domains`: {pattern}. Expected a domain, `*.` with a domain, or `*`")
+            })
+        })
+        .collect::<Result<_, _>>()?;
 
     let allow_ports = if block.directives.contains_key("allow_ports") {
         directive_args(block, "allow_ports")
@@ -258,7 +298,7 @@ fn parse_forward_proxy_block(
             .filter_map(|port| u16::try_from(port).ok().filter(|&port| port != 0))
             .collect()
     } else {
-        default_allowed_ports()
+        DEFAULT_ALLOWED_PORTS.to_vec()
     };
 
     let deny_ips = if block.directives.contains_key("deny_ips") {
@@ -296,7 +336,8 @@ fn parse_forward_proxy_block(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn domain_matches(allow_domains: &[DomainPattern], domain: &str) -> bool {
-    allow_domains.iter().any(|d| d.matches(domain))
+    let domain = normalized_host(domain);
+    allow_domains.iter().any(|pattern| pattern.matches(&domain))
 }
 
 #[inline]
@@ -356,12 +397,13 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 mod tests {
     use super::*;
 
+    fn pattern(pattern: &str) -> DomainPattern {
+        DomainPattern::try_from(pattern).unwrap()
+    }
+
     #[test]
     fn test_domain_matches() {
-        let patterns = [
-            DomainPattern::from("example.com"),
-            DomainPattern::from("*.example.com"),
-        ];
+        let patterns = ["example.com", "*.example.com"].map(pattern);
 
         assert!(domain_matches(&patterns, "example.com"));
         assert!(domain_matches(&patterns, "api.example.com"));
@@ -532,19 +574,74 @@ mod tests {
     #[test]
     fn domain_patterns_parse_documented_forms() {
         // Requirement: `*` allows every domain and `*.parent` allows the subdomains of `parent`.
-        assert_eq!(DomainPattern::from("*"), DomainPattern::Any);
+        assert_eq!(pattern("*"), DomainPattern::Any);
         assert_eq!(
-            DomainPattern::from("*.example.com"),
+            pattern("*.example.com"),
             DomainPattern::Subdomain("example.com".to_string())
         );
         assert_eq!(
-            DomainPattern::from("example.com"),
+            pattern("example.com"),
             DomainPattern::Exact("example.com".to_string())
         );
-        assert!(DomainPattern::from("*").matches("any.host"));
-        assert!(DomainPattern::from("*.example.com").matches("a.b.example.com"));
-        assert!(!DomainPattern::from("*.example.com").matches("example.com"));
-        assert!(!DomainPattern::from("example.com").matches("api.example.com"));
+        assert!(pattern("*").matches("any.host"));
+        assert!(pattern("*.example.com").matches("a.b.example.com"));
+        assert!(!pattern("*.example.com").matches("example.com"));
+        assert!(!pattern("example.com").matches("api.example.com"));
+    }
+
+    // Requirement: names do not depend on case (RFC 9110 section 4.2.3) and may end with the dot of
+    // the root (RFC 1034 section 3.1), in patterns and in requests.
+    #[test]
+    fn every_form_of_a_name_matches() {
+        for (allowed, host) in [
+            ("example.com", "EXAMPLE.com"),
+            ("Example.com", "example.com"),
+            ("example.com", "example.com."),
+            ("example.com.", "example.com"),
+            ("*.Example.com", "API.example.com."),
+            ("2001:DB8::1", "[2001:db8:0::1]"),
+            ("[2001:db8::1]", "2001:db8::1"),
+            ("192.0.2.1", "192.0.2.1"),
+        ] {
+            assert!(
+                domain_matches(&[pattern(allowed)], host),
+                "{allowed} {host}"
+            );
+        }
+        assert!(!domain_matches(&[pattern("example.com")], "example.com.."));
+    }
+
+    // Requirement: a pattern that no destination can match is an error.
+    #[test]
+    fn a_pattern_that_matches_nothing_is_an_error() {
+        for pattern in [
+            "*example.com",
+            "api.*.com",
+            "*.*",
+            "*.",
+            "",
+            ".",
+            ".example.com",
+            "example..com",
+            "example.com:443",
+            "http://example.com",
+            "example.com/path",
+            "b\u{fc}cher.example",
+        ] {
+            assert_eq!(
+                DomainPattern::try_from(pattern),
+                Err(InvalidDomainPattern),
+                "{pattern}"
+            );
+            let block = block(vec![("allow_domains", vec![string(pattern)])]);
+            assert!(parse_forward_proxy_block(&block).is_err(), "{pattern}");
+        }
+    }
+
+    // Requirement: the defaults are the same with and without a block.
+    #[test]
+    fn a_forward_proxy_without_a_block_has_the_documented_ports() {
+        assert_eq!(ForwardProxyConfig::default().allow_ports, [80, 443]);
     }
 
     #[test]

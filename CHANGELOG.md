@@ -417,6 +417,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Max-Forwards` is respected**: the forward proxy passed `OPTIONS` and `TRACE` requests on without a look at this header. It now lowers the number by one, and answers a request with `0` itself.
 - **Connections of HTTP/1.0 clients end after one request**: Ferric kept them open if the client asked for `Connection: keep-alive`, which a proxy must not do. An older proxy in between can pass that header on without knowing it, and then wait forever for the end of the connection.
 - **`OPTIONS` for a whole server reaches it**: Ferric forwarded an `OPTIONS` request for a URI without a path, such as `http://example.com`, as one for the page `/`. For HTTP/1.x clients, it now sends `OPTIONS *`, which asks about the server. Over HTTP/2 and HTTP/3, Ferric still answers such a request itself.
+- **`allow_domains` matches every form of a name**: `Example.com` in the configuration or in a request, and a name with a dot at the end, such as `example.com.`, did not match `example.com` and were denied. IPv6 addresses match in every form, with and without brackets.
+- **Breaking: `allow_domains` rejects patterns that match nothing**: `*example.com` allowed only `example.com`, and patterns such as `api.*.com` or `example.com:443` allowed nothing. They are now configuration errors. Write `*.example.com` for the domains below `example.com`, and `example.com` for itself.
 
 #### Forwarded authentication
 
