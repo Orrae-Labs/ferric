@@ -435,9 +435,10 @@ async fn select_delta(
 /// Evaluates the conditional headers in RFC 9110 section 13.2.2 order:
 /// If-Match, If-Unmodified-Since, If-None-Match, If-Modified-Since.
 ///
-/// `etag` is the opaque tag of the selected representation. If-Match and
-/// If-None-Match count only when `ETags` are enabled; when one counts, the
-/// date condition after it is not evaluated.
+/// `etag` is the opaque tag of the selected representation, `None` when
+/// `ETags` are disabled. A date condition does not count next to the tag
+/// condition before it, with or without a tag to compare (sections 13.1.3
+/// and 13.1.4).
 fn precondition_reply(
     request: &HttpRequest,
     rep: &Representation,
@@ -446,7 +447,7 @@ fn precondition_reply(
     let headers = request.headers();
     let is_get_or_head = matches!(request.method(), &Method::GET | &Method::HEAD);
 
-    if let (Some(etag), Some(if_match)) = (etag, headers.get(header::IF_MATCH)) {
+    if let Some(if_match) = headers.get(header::IF_MATCH) {
         if let Some(reply) = if_match_reply(if_match, etag, rep) {
             return Some(reply);
         }
@@ -454,21 +455,25 @@ fn precondition_reply(
         return Some(reply);
     }
 
-    match etag {
-        Some(etag) if headers.contains_key(header::IF_NONE_MATCH) => {
-            if_none_match_reply(headers, etag, is_get_or_head, rep)
-        }
-        _ if is_get_or_head => if_modified_since_reply(headers, rep),
-        _ => None,
+    if headers.contains_key(header::IF_NONE_MATCH) {
+        if_none_match_reply(headers, etag, is_get_or_head, rep)
+    } else if is_get_or_head {
+        if_modified_since_reply(headers, rep)
+    } else {
+        None
     }
 }
 
 /// Evaluates If-Match. Ferric only emits weak `ETags`, and If-Match uses
 /// strong comparison, so only `*` passes (RFC 9110 section 13.1.1).
-fn if_match_reply(if_match: &HeaderValue, etag: &str, rep: &Representation) -> Option<Reply> {
+fn if_match_reply(
+    if_match: &HeaderValue,
+    etag: Option<&str>,
+    rep: &Representation,
+) -> Option<Reply> {
     let header_map = || {
         build_etag_header_map(
-            Some(etag),
+            etag,
             Some(rep.vary.clone()),
             None,
             rep.cache_control.as_deref(),
@@ -520,7 +525,7 @@ fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Optio
 /// that the client may not be able to use for this request.
 fn if_none_match_reply(
     headers: &HeaderMap,
-    etag: &str,
+    etag: Option<&str>,
     is_get_or_head: bool,
     rep: &Representation,
 ) -> Option<Reply> {
@@ -529,7 +534,7 @@ fn if_none_match_reply(
     }
     if !is_get_or_head {
         let header_map = build_etag_header_map(
-            Some(etag),
+            etag,
             Some(rep.vary.clone()),
             None,
             rep.cache_control.as_deref(),
@@ -542,8 +547,11 @@ fn if_none_match_reply(
     }
     let builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .header(header::ETAG, weak_etag(etag))
         .header(header::VARY, rep.vary.clone());
+    let builder = match etag {
+        Some(etag) => builder.header(header::ETAG, weak_etag(etag)),
+        None => with_last_modified(builder, rep.modified),
+    };
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }

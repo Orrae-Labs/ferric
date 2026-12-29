@@ -327,3 +327,50 @@ fn a_range_request_selects_the_file_itself() {
         assert!(!served.headers.contains_key(header::CONTENT_ENCODING));
     }
 }
+
+// Requirement: `If-None-Match` and `If-Match` are evaluated without entity
+// tags too: no listed tag matches, `*` does (RFC 9110 sections 13.1.1 and
+// 13.1.2), and the date condition next to them is ignored (sections 13.1.3
+// and 13.1.4).
+#[test]
+fn tag_conditions_count_without_entity_tags() {
+    let site = Site::new(&[("etag", false), ("compressed", false)]);
+    let (current, old) = (http_date(MODIFIED_SECS), http_date(MODIFIED_SECS - 60));
+    for (method, headers, status) in [
+        (
+            "GET",
+            [
+                ("if-none-match", "\"abc\""),
+                ("if-modified-since", current.as_str()),
+            ],
+            200,
+        ),
+        (
+            "GET",
+            [("if-none-match", "*"), ("if-modified-since", &old)],
+            304,
+        ),
+        (
+            "POST",
+            [("if-none-match", "*"), ("if-modified-since", &old)],
+            412,
+        ),
+        (
+            "GET",
+            [("if-match", "\"abc\""), ("if-unmodified-since", &current)],
+            412,
+        ),
+        (
+            "GET",
+            [("if-match", "*"), ("if-unmodified-since", &old)],
+            200,
+        ),
+    ] {
+        let served = site.request(method, &headers);
+        assert_eq!(served.status, status, "{method} {headers:?}");
+        assert!(!served.headers.contains_key(header::ETAG));
+        if status == 304 {
+            assert_eq!(served.header(header::LAST_MODIFIED), Some(current.as_str()));
+        }
+    }
+}

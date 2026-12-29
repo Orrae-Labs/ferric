@@ -103,7 +103,7 @@ pub(crate) fn weak_etag(opaque: &str) -> String {
 }
 
 /// Whether the `If-None-Match` field lines name the representation whose
-/// opaque tag is `opaque`: a listed entity tag matches by weak comparison
+/// opaque tag is `opaque`, `None` when it has no tag: a listed entity tag matches by weak comparison
 /// (RFC 9110 sections 8.8.3.2 and 13.1.2), and `*` matches any current
 /// representation. The lines are parsed as one `#entity-tag` list with
 /// [`ferric_http::entity_tag`]; a field that is not a valid list matches
@@ -114,10 +114,10 @@ pub(crate) fn weak_etag(opaque: &str) -> String {
 )]
 pub(crate) fn if_none_match_lists<'a>(
     lines: impl IntoIterator<Item = &'a HeaderValue>,
-    opaque: &str,
+    opaque: Option<&str>,
 ) -> bool {
     match EntityTagCondition::parse_lines(lines) {
-        Ok(Some(condition)) => condition.matches_weak(Some(opaque.as_bytes())),
+        Ok(Some(condition)) => condition.matches_weak(opaque.map(str::as_bytes)),
         Ok(None) | Err(InvalidEntityTagList) => false,
     }
 }
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn if_none_match_lists_uses_weak_comparison_across_lines() {
-        let tag = "abc-precompress-dcb-00ff";
+        let tag = Some("abc-precompress-dcb-00ff");
         assert!(if_none_match_lists(
             &lines(&[b"W/\"abc-precompress-dcb-00ff\""]),
             tag
@@ -157,11 +157,14 @@ mod tests {
         assert!(!if_none_match_lists(&lines(&[b"W/\"abc\""]), tag));
         assert!(!if_none_match_lists(&lines(&[]), tag));
         assert!(if_none_match_lists(&lines(&[b"*"]), tag));
+        // Without a tag, only `*` names the representation.
+        assert!(if_none_match_lists(&lines(&[b"*"]), None));
+        assert!(!if_none_match_lists(&lines(&[b"\"\""]), None));
     }
 
     #[test]
     fn if_none_match_lists_ignores_an_invalid_field() {
-        let tag = "abc";
+        let tag = Some("abc");
         // Control: the valid line alone matches.
         assert!(if_none_match_lists(&lines(&[b"W/\"abc\""]), tag));
         for bad in [
