@@ -58,9 +58,7 @@ macro_rules! impl_socket {
             }
 
             fn reset_on_drop(&self) {
-                // Without it, the client sees a normal end.
-                let _best_effort =
-                    socket2::SockRef::from(self).set_linger(Some(std::time::Duration::ZERO));
+                ferric_core::tcp::reset_on_close(self);
             }
 
             fn has_unsent_data(&self) -> bool {
