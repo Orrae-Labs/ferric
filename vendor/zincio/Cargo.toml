@@ -53,6 +53,9 @@ io-uring = "0.6"
 [dev-dependencies]
 parking_lot = "0.12"
 
+[lints]
+workspace = true
+
 [features]
 default = [
     "fs",

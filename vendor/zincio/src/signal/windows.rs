@@ -139,6 +139,10 @@ mod tests {
     use std::time::Duration;
 
     #[cfg(feature = "time")]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn await_ctrl_c_with_timeout(
         fut: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {

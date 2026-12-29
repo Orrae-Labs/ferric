@@ -182,6 +182,7 @@ pub(crate) struct Scheduler {
 // future, and `spawn` stores none after that.
 #[expect(
     unsafe_code,
+    clippy::non_send_fields_in_send_ty,
     reason = "the wakers of a task are `Send`, and they hold the scheduler of its `!Send` future"
 )]
 unsafe impl Send for Scheduler {}
