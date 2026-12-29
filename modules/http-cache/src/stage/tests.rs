@@ -2988,3 +2988,32 @@ fn the_cache_status_of_the_upstream_is_kept() {
         }
     });
 }
+
+// Requirement: RFC 9111 section 5.2.1.5: with `no-store`, "a cache MUST NOT store
+// any part of either this request or any response to it."
+#[test]
+fn a_no_store_request_does_not_update_the_entry() {
+    for (cache_control, is_updated) in [("max-age=0", true), ("max-age=0, no-store", false)] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=300"), ("age", "9")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let update = [("x-updated", "yes")];
+            let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &update, "");
+            let mut ctx = cached_context("/page", &[("cache-control", cache_control)]);
+            let (_, response) = exchange_response(&stage, &mut ctx, not_modified).await;
+            // The client itself gets the new fields in both cases.
+            assert_eq!(response.headers()["x-updated"], "yes");
+            assert_eq!(response.body(), "page");
+
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let mut ctx = cached_context("/page", &[]);
+            let (_, hit) = exchange_response(&stage, &mut ctx, unused).await;
+            assert_eq!(hit.headers().contains_key("x-updated"), is_updated);
+            let age = if is_updated { "0" } else { "9" };
+            assert_eq!(hit.headers()["age"], age);
+        });
+    }
+}

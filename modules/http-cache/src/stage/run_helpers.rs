@@ -982,38 +982,67 @@ fn refreshed_headers(
         return Arc::clone(&cached_entry.headers);
     }
 
-    let ls_control = parse_litespeed_cache_control(not_modified);
-    // A 304 without `X-LiteSpeed-Cache-Control` leaves `no-vary` as it was.
-    let no_vary = !state.config.litespeed_override_cache_control
-        || ls_control.as_ref().is_none_or(|control| control.no_vary);
-    let ignores_ls_vary = !state.config.litespeed_override_cache_control
-        || ls_control.as_ref().is_some_and(|control| control.no_vary);
-    let ls_vary = if ignores_ls_vary {
-        crate::lscache::LiteSpeedVary::default()
+    let updated = UpdateTerms::read(state, not_modified);
+    // A response to a request with `no-store` must not be stored, not even its
+    // header fields (RFC 9111 section 5.2.1.5).
+    let stored = if state.request_policy.allow_store {
+        state
+            .store
+            .update_entry_headers_by_key(cache_key, updated.for_entry(state, validators))
     } else {
-        parse_litespeed_vary(not_modified)
+        None
     };
-    let vary_rule = build_vary_rule(not_modified, &state.config, &ls_vary, no_vary);
-    let mut fresh_headers = not_modified.clone();
-    strip_internal_headers(&mut fresh_headers);
-    state
-        .store
-        .update_entry_headers_by_key(
-            cache_key,
-            HeaderUpdate {
-                headers: fresh_headers.clone(),
-                vary: vary_rule.as_ref(),
-                ls_control: ls_control.as_ref(),
-                litespeed_override_cache_control: state.config.litespeed_override_cache_control,
-                request_time: state.request_time,
-                validators,
-            },
-        )
-        .unwrap_or_else(|| {
-            let mut merged_headers = (*cached_entry.headers).clone();
-            merge_revalidation_headers(&mut merged_headers, fresh_headers);
-            Arc::new(merged_headers)
-        })
+    stored.unwrap_or_else(|| {
+        let mut merged_headers = (*cached_entry.headers).clone();
+        merge_revalidation_headers(&mut merged_headers, updated.headers);
+        Arc::new(merged_headers)
+    })
+}
+
+/// What a response without content says about an entry.
+struct UpdateTerms {
+    headers: HeaderMap,
+    vary_rule: Option<VaryRule>,
+    ls_control: Option<LiteSpeedCacheControl>,
+}
+
+impl UpdateTerms {
+    fn read(state: &RequestState, headers: &HeaderMap) -> Self {
+        let ls_control = parse_litespeed_cache_control(headers);
+        // Without `X-LiteSpeed-Cache-Control`, `no-vary` stays as it was.
+        let no_vary = !state.config.litespeed_override_cache_control
+            || ls_control.as_ref().is_none_or(|control| control.no_vary);
+        let ignores_ls_vary = !state.config.litespeed_override_cache_control
+            || ls_control.as_ref().is_some_and(|control| control.no_vary);
+        let ls_vary = if ignores_ls_vary {
+            crate::lscache::LiteSpeedVary::default()
+        } else {
+            parse_litespeed_vary(headers)
+        };
+        let vary_rule = build_vary_rule(headers, &state.config, &ls_vary, no_vary);
+        let mut headers = headers.clone();
+        strip_internal_headers(&mut headers);
+        Self {
+            headers,
+            vary_rule,
+            ls_control,
+        }
+    }
+
+    fn for_entry<'a>(
+        &'a self,
+        state: &RequestState,
+        validators: Validators<'a>,
+    ) -> HeaderUpdate<'a> {
+        HeaderUpdate {
+            headers: self.headers.clone(),
+            vary: self.vary_rule.as_ref(),
+            ls_control: self.ls_control.as_ref(),
+            litespeed_override_cache_control: state.config.litespeed_override_cache_control,
+            request_time: state.request_time,
+            validators,
+        }
+    }
 }
 
 /// Serves a stored entry within its `stale-if-error` window in place of an
