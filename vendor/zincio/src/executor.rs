@@ -226,7 +226,10 @@ impl std::task::Wake for BlockOnNotify {
     }
 }
 
-struct CurrentRuntimeGuard;
+/// Makes a runtime the current one of the thread until it is dropped.
+struct CurrentRuntimeGuard {
+    previous: Option<Rc<RuntimeInner>>,
+}
 
 impl CurrentRuntimeGuard {
     /// Enter a runtime, making it available for spawning tasks.
@@ -234,28 +237,28 @@ impl CurrentRuntimeGuard {
     /// Panics if called while already inside a runtime.
     #[inline]
     fn enter(runtime_inner: Rc<RuntimeInner>) -> Self {
-        CURRENT_RUNTIME.with(|runtime| {
-            let mut runtime = runtime.borrow_mut();
-            assert!(
-                !runtime.is_some(),
-                "can't spawn a runtime inside another runtime"
-            );
+        assert!(
+            CURRENT_RUNTIME.with_borrow(Option::is_none),
+            "can't spawn a runtime inside another runtime"
+        );
+        Self::replace_current(runtime_inner)
+    }
 
-            *runtime = Some(runtime_inner);
-        });
-
-        Self
+    /// Enter a runtime, also inside another one, which is the current one again after this.
+    #[inline]
+    fn replace_current(runtime_inner: Rc<RuntimeInner>) -> Self {
+        Self {
+            previous: CURRENT_RUNTIME.replace(Some(runtime_inner)),
+        }
     }
 }
 
 impl Drop for CurrentRuntimeGuard {
-    /// Exit the runtime, clearing the current runtime reference.
+    /// Exit the runtime, and return to the one before it, if any.
     #[inline]
     fn drop(&mut self) {
-        CURRENT_RUNTIME.with(|runtime| {
-            let mut runtime = runtime.borrow_mut();
-            *runtime = None;
-        });
+        let left = CURRENT_RUNTIME.replace(self.previous.take());
+        drop(left);
     }
 }
 
@@ -701,8 +704,9 @@ impl Drop for Runtime {
         if let Some(zombie_reaper) = self.inner.zombie_reaper.borrow_mut().take() {
             zombie_reaper.close();
         }
-        // The code of the futures that are dropped here may use the runtime.
-        let _runtime_guard = CurrentRuntimeGuard::enter(Rc::clone(&self.inner));
+        // The code of the futures that are dropped here may use the runtime. A runtime can also go
+        // inside another one, for example with a future that owns it.
+        let _runtime_guard = CurrentRuntimeGuard::replace_current(Rc::clone(&self.inner));
         self.inner.scheduler.close();
     }
 }
@@ -754,6 +758,39 @@ mod tests {
 
         tx.send(()).unwrap();
         rt_thread.join().unwrap();
+    }
+
+    // Requirement: a runtime can go inside another one, also while tasks of it are left. Their code
+    // finds the runtime that they belong to, and the outer one goes on after that.
+    #[test]
+    fn a_runtime_can_be_dropped_inside_another_one() {
+        struct NotesRuntime(Rc<RefCell<Option<Rc<AnyDriver>>>>);
+
+        impl Drop for NotesRuntime {
+            fn drop(&mut self) {
+                self.0.replace(current_driver());
+            }
+        }
+
+        let inner = Runtime::new(AnyDriver::new_mock());
+        let inner_driver = Rc::clone(&inner.inner.driver);
+        let seen = Rc::new(RefCell::new(None));
+        let left = NotesRuntime(Rc::clone(&seen));
+        inner.spawn_detached(async move {
+            let _left = left;
+            std::future::pending::<()>().await;
+        });
+
+        let outer = Runtime::new(AnyDriver::new_mock());
+        let outer_driver = Rc::clone(&outer.inner.driver);
+        let value = outer.block_on(async move {
+            drop(inner);
+            assert!(Rc::ptr_eq(&current_driver().unwrap(), &outer_driver));
+            spawn(async { 7 }).await
+        });
+        assert_eq!(value, 7);
+        assert!(Rc::ptr_eq(seen.borrow().as_ref().unwrap(), &inner_driver));
+        assert!(current_driver().is_none());
     }
 
     // Requirement: a wake from another thread is never lost, neither for a task nor for the
