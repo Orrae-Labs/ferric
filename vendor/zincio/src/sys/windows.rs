@@ -145,7 +145,8 @@ pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
     // SAFETY: `data` is valid for writes.
     let started = unsafe { WSAStartup(VERSION_2_2, &raw mut data) };
     if started != 0 {
-        return Err(io::Error::last_os_error());
+        // Unlike other calls of Winsock, this one returns its error.
+        return Err(io::Error::from_raw_os_error(started));
     }
 
     // SAFETY: the call takes no pointer.
