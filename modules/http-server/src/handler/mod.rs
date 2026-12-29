@@ -1126,7 +1126,7 @@ async fn prepare_routing_path(
         return Err(Box::new(scope.reject_before_routing(400).await));
     }
 
-    // CONNECT requests use authority-form URI (RFC 7231 section 4.3.6).
+    // CONNECT requests use authority-form URI (RFC 9110 section 9.3.6, RFC 9112 section 3.2.3).
     // Skip path-based canonicalization; the forward proxy stage will handle
     // CONNECT, and the routing path "/" lets the config resolver find the
     // applicable configuration.

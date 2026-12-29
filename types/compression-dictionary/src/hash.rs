@@ -9,7 +9,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 /// Length of a SHA-256 digest in bytes.
 pub const HASH_LEN: usize = 32;
 
-/// Structured-field Byte Sequences use the standard base64 alphabet. RFC 8941
+/// Structured-field Byte Sequences use the standard base64 alphabet. RFC 9651
 /// section 4.2.7 says parsers should not fail when `=` padding is missing.
 const SF_BINARY: GeneralPurpose = GeneralPurpose::new(
     &base64::alphabet::STANDARD,
@@ -66,7 +66,7 @@ impl DictionaryHash {
 
     /// Parses an `Available-Dictionary` request header value.
     ///
-    /// Surrounding spaces are accepted, as RFC 8941 section 4.2 discards
+    /// Surrounding spaces are accepted, as RFC 9651 section 4.2 discards
     /// them. Anything else after the closing colon, including parameters,
     /// is refused: a client sends a bare Byte Sequence (RFC 9842 section
     /// 2.2), and refusing means the response falls back to a normal one.
@@ -131,7 +131,7 @@ const fn lowercase_hex_digit(character: u8) -> Result<u8, HexError> {
     }
 }
 
-/// RFC 8941 section 4.2 strips leading and trailing SP only, not every
+/// RFC 9651 section 4.2 strips leading and trailing SP only, not every
 /// ASCII whitespace byte.
 const fn trim_space(mut value: &[u8]) -> &[u8] {
     while let [b' ', rest @ ..] = value {
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn refuses_a_tab_around_the_value() {
-        // RFC 8941 section 4.2 discards SP only.
+        // RFC 9651 section 4.2 discards SP only.
         let tabbed = [b"\t".as_slice(), RFC_EXAMPLE].concat();
         assert_eq!(
             DictionaryHash::from_available_dictionary(&tabbed),
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn refuses_base64url() {
-        // `-` and `_` are base64url, not the standard alphabet RFC 8941 uses.
+        // `-` and `_` are base64url, not the standard alphabet RFC 9651 uses.
         assert_eq!(
             DictionaryHash::from_available_dictionary(
                 b":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4-:"
@@ -288,7 +288,7 @@ mod tests {
         }
         // Some flips land on another standard-alphabet character and give a
         // different, still valid, digest. The count comes from an
-        // independent check of the RFC 8941 rules (standard alphabet,
+        // independent check of the RFC 9651 rules (standard alphabet,
         // optional padding, zero trailing bits, 32 decoded bytes) over the
         // same 47 x 4 changes.
         assert_eq!(accepted_changes, 67);

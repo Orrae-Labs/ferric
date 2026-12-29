@@ -10,7 +10,7 @@ use std::fmt;
 )]
 pub(crate) enum RangeParseError {
     /// The syntax is invalid (e.g. missing `bytes=` prefix, non-numeric values).
-    /// Per RFC 7233 section 3.1, the server SHOULD treat this as if the header were absent.
+    /// The server treats this as if the header were absent (RFC 9110 section 14.2).
     InvalidSyntax,
     /// No range is inside the file (e.g. `bytes=5000-` for a shorter file),
     /// or one ends before it starts (e.g. `bytes=100-50`).

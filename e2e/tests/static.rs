@@ -621,7 +621,7 @@ async fn test_multipart_range_content() {
 async fn test_invalid_range_syntax_returns_200() {
     let ctx = StaticTestContext::new().await;
 
-    // Invalid range syntax should return 200 (treat as absent) per RFC 7233 section 3.1
+    // Invalid range syntax should return 200 (treat as absent) (RFC 9110 section 14.2)
     let response = ctx
         .client
         .get(format!("{}/basic.txt", ctx.base_url))
