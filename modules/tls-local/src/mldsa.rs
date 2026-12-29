@@ -44,7 +44,7 @@ impl MlDsaSigningKey {
     /// # Errors
     ///
     /// Fails on a PEM that is not PKCS#8, or on any key that is not ML-DSA at
-    /// `level`, such as the ECDSA P-256 keys that earlier releases generated.
+    /// `level`.
     pub(crate) fn from_pem(level: &MlDsaLevel, pem: &str) -> Result<Self, KeyLoadError> {
         let PrivateKeyDer::Pkcs8(pkcs8) =
             PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(|_| KeyLoadError::NotPkcs8)?
@@ -106,8 +106,8 @@ impl std::fmt::Display for KeyLoadError {
 
 impl std::error::Error for KeyLoadError {}
 
-/// True only for a `LEAF_LEVEL` key under a `CA_LEVEL` signature. Leaves from
-/// earlier releases (ECDSA, signed by an ECDSA CA) fail, so they are reissued.
+/// True only for a `LEAF_LEVEL` key under a `CA_LEVEL` signature, so that a
+/// certificate that got into the cache in another way does not weaken TLS.
 pub(crate) fn is_ml_dsa_leaf(certificate: &CertificateDer<'_>) -> bool {
     let Ok(certificate) = rasn::der::decode::<rasn_pkix::Certificate>(certificate) else {
         return false;

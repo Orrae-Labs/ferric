@@ -47,7 +47,7 @@ Ferric generates a local root CA on first use and caches the CA certificate in t
 
 Ferric generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferric regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferric detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
 
-Ferric regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. If the CA files exist but Ferric cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferric Local Root CA`.
+Ferric regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. It then logs a warning: remove the old `Ferric Local Root CA` from your trust store and import the new one. If the CA files exist but Ferric cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferric Local Root CA`.
 
 ## ML-DSA certificates
 
@@ -61,9 +61,6 @@ The local provider issues post-quantum certificates signed with ML-DSA (FIPS 204
 Together with the [post-quantum key exchange](/docs/configuration/security/tls), both the key exchange and the certificate signatures on local connections are post-quantum.
 
 A client must support ML-DSA certificate verification to connect. Clients built on rustls 0.23.49 or later with the aws-lc-rs provider verify them, and so do Ferric's own outbound connections. At the time of writing, browsers do not support ML-DSA certificates, so a browser fails the handshake even after you import the CA. Use a client that supports ML-DSA, or configure [manual certificates](/docs/use-cases/https/manual-tls) for browser testing.
-
-> [!note]
-> Earlier releases cached an ECDSA P-256 CA. On first use, Ferric replaces it and every cached leaf certificate with ML-DSA ones, and logs a warning. Remove the old `Ferric Local Root CA` from your trust store and import the new CA certificate.
 
 ## Cache location
 

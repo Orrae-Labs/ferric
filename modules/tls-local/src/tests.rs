@@ -115,24 +115,25 @@ fn test_local_tls_reuses_cached_ml_dsa_ca() {
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
 }
 
+// Requirement: a CA or leaf certificate in the cache that is not ML-DSA is not
+// used, although its key belongs to it.
 #[test]
-fn test_local_tls_replaces_legacy_ecdsa_cache() {
+fn test_local_tls_replaces_cached_ecdsa_certificates() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
 
-    // Cache contents as earlier releases wrote them: an ECDSA P-256 CA and leaf.
-    let legacy_ca_key = rcgen::KeyPair::generate().unwrap();
-    let mut legacy_ca_params = rcgen::CertificateParams::default();
-    legacy_ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let legacy_ca = legacy_ca_params.self_signed(&legacy_ca_key).unwrap();
+    let ecdsa_ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ecdsa_ca_params = rcgen::CertificateParams::default();
+    ecdsa_ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ecdsa_ca = ecdsa_ca_params.self_signed(&ecdsa_ca_key).unwrap();
     cache
-        .save_ca(&legacy_ca.pem(), &legacy_ca_key.serialize_pem())
+        .save_ca(&ecdsa_ca.pem(), &ecdsa_ca_key.serialize_pem())
         .unwrap();
-    let legacy_leaf_key = rcgen::KeyPair::generate().unwrap();
-    let issuer = rcgen::Issuer::from_params(&legacy_ca_params, &legacy_ca_key);
-    let legacy_leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+    let ecdsa_leaf_key = rcgen::KeyPair::generate().unwrap();
+    let issuer = rcgen::Issuer::from_params(&ecdsa_ca_params, &ecdsa_ca_key);
+    let ecdsa_leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
         .unwrap()
-        .signed_by(&legacy_leaf_key, &issuer)
+        .signed_by(&ecdsa_leaf_key, &issuer)
         .unwrap();
     let san_hash = crate::provision::compute_san_hash(&crate::provision::normalize_san_set(
         &localhost_filters(),
@@ -140,14 +141,14 @@ fn test_local_tls_replaces_legacy_ecdsa_cache() {
     cache
         .save_leaf(
             &san_hash,
-            &legacy_leaf.pem(),
-            &legacy_leaf_key.serialize_pem(),
+            &ecdsa_leaf.pem(),
+            &ecdsa_leaf_key.serialize_pem(),
         )
         .unwrap();
 
     let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
 
-    assert_ne!(cache.get_ca_cert().unwrap().unwrap(), legacy_ca.pem());
+    assert_ne!(cache.get_ca_cert().unwrap().unwrap(), ecdsa_ca.pem());
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
     let cached_leaf =
         <rustls_pki_types::CertificateDer<'_> as rustls_pki_types::pem::PemObject>::from_pem_slice(

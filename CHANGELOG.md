@@ -56,7 +56,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Local TLS
 
-- **ML-DSA certificates**: the `local` provider now signs its root CA with ML-DSA-87 and its leaf certificates with ML-DSA-65 (FIPS 204) instead of ECDSA P-256. A cached ECDSA CA and its leaf certificates are replaced on first use, with a warning; import the new CA into your trust store. Browsers cannot yet verify ML-DSA certificates, so browser connections to a host with a `local` certificate fail.
+- **ML-DSA certificates**: the `local` provider now signs its root CA with ML-DSA-87 and its leaf certificates with ML-DSA-65 (FIPS 204) instead of ECDSA P-256. Import the CA into the trust store of your clients. Browsers cannot yet verify ML-DSA certificates, so browser connections to a host with a `local` certificate fail.
 
 #### Configuration migration
 
