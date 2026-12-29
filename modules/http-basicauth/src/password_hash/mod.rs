@@ -5,7 +5,7 @@
 //! - Argon2: `$argon2id$v=<v>$m=<m>,t=<t>,p=<p>$<salt_b64>$<hash_b64>`
 //!   (also `$argon2i$` and `$argon2d$`)
 //! - PBKDF2: `$pbkdf2[-sha256|-sha384|-sha512]?$<iterations>$<salt_b64>$<derived_key_b64>`
-//! - PBKDF2 (legacy PHC parameter form):
+//! - PBKDF2 with the parameters of the PHC string format, as the `pbkdf2` crate writes them:
 //!   `$pbkdf2[-sha256|-sha512]?$i=<iterations>[,l=<length>]$<salt_b64>$<derived_key_b64>`
 //! - scrypt: `$scrypt$ln=<N_log>,r=<r>,p=<p>$<salt_b64>$<hash_b64>`
 //!
@@ -163,7 +163,7 @@ fn verify_pbkdf2(plain: &str, hash: &str) -> bool {
     };
 
     // The params segment is either a bare iteration count (e.g. `600000`)
-    // or the legacy PHC parameter form (e.g. `i=600000,l=32`).
+    // or the PHC parameter form (e.g. `i=600000,l=32`).
     let Some((iterations, expected_length)) = parse_pbkdf2_params(params) else {
         return false;
     };
@@ -198,7 +198,7 @@ fn pbkdf2_algorithm(ident: &str) -> Option<aws_lc_rs::pbkdf2::Algorithm> {
 
 /// Parse a PBKDF2 params segment.
 ///
-/// Accepts a bare iteration count (`600000`) or the legacy PHC parameter
+/// Accepts a bare iteration count (`600000`) or the PHC parameter
 /// form (`i=600000[,l=32]`). Returns the iteration count and, when the `l`
 /// parameter is present, the expected derived key length in bytes.
 #[inline]
@@ -455,10 +455,10 @@ mod tests {
     }
 
     #[test]
-    fn verifies_pbkdf2_legacy_phc_params() {
-        let legacy = "$pbkdf2-sha256$i=600000,l=32$\
+    fn verifies_pbkdf2_phc_params() {
+        let with_length = "$pbkdf2-sha256$i=600000,l=32$\
             q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=";
-        assert!(verify(PASSWORD, legacy));
+        assert!(verify(PASSWORD, with_length));
 
         let no_length = "$pbkdf2-sha256$i=600000$\
             q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=";
