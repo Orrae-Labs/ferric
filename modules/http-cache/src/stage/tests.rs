@@ -267,7 +267,7 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
             .iter()
             .filter_map(|event| {
                 if let Event::Metric(metric) = event {
-                    (metric.name == "ferron.cache.requests").then_some(metric)
+                    (metric.name == "ferric.cache.requests").then_some(metric)
                 } else {
                     None
                 }
@@ -279,7 +279,7 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
             "report must emit exactly one request metric for result `{result_label}`"
         );
         let is_labeled = request_metrics[0].attributes.iter().any(|(key, value)| {
-            *key == "ferron.cache.result"
+            *key == "ferric.cache.result"
                 && matches!(value, MetricAttributeValue::StaticStr(label) if *label == metric_label)
         });
         assert!(
@@ -304,14 +304,14 @@ fn stale_serve_is_logged_as_stale() {
     );
 
     let fields = custom_access_log_fields(&mut ctx);
-    match fields.get("ferron.cache.result") {
+    match fields.get("ferric.cache.result") {
         Some(CustomAccessLogField::String(value)) => assert_eq!(value, "stale"),
         Some(
             CustomAccessLogField::U64(_)
             | CustomAccessLogField::F64(_)
             | CustomAccessLogField::Bool(_),
-        ) => panic!("expected ferron.cache.result to be a String field"),
-        None => panic!("expected ferron.cache.result access-log field to be present"),
+        ) => panic!("expected ferric.cache.result to be a String field"),
+        None => panic!("expected ferric.cache.result access-log field to be present"),
     }
 }
 
@@ -331,7 +331,7 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
 
     let zone = CacheZoneId::Host("example.com".to_string());
 
-    // miss + detail: the reason must land on ferron.cache.requests.
+    // miss + detail: the reason must land on ferric.cache.requests.
     {
         let sink = Arc::new(CapturingSink::default());
         let mut ctx = test_context("/metric-reason-miss");
@@ -354,17 +354,17 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
             .iter()
             .find_map(|event| {
                 if let Event::Metric(metric) = event {
-                    (metric.name == "ferron.cache.requests").then_some(metric)
+                    (metric.name == "ferric.cache.requests").then_some(metric)
                 } else {
                     None
                 }
             })
             .expect("request metric must be emitted");
         let has_reason = metric.attributes.iter().any(|(key, value)| {
-            *key == "ferron.cache.reason"
+            *key == "ferric.cache.reason"
                 && matches!(value, MetricAttributeValue::String(v) if v == "not-cacheable")
         });
-        assert!(has_reason, "miss metric must carry ferron.cache.reason");
+        assert!(has_reason, "miss metric must carry ferric.cache.reason");
     }
 
     // hit: no reason attribute, even if detail happened to be set.
@@ -389,7 +389,7 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
             .iter()
             .find_map(|event| {
                 if let Event::Metric(metric) = event {
-                    (metric.name == "ferron.cache.requests").then_some(metric)
+                    (metric.name == "ferric.cache.requests").then_some(metric)
                 } else {
                     None
                 }
@@ -398,8 +398,8 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
         let has_reason = metric
             .attributes
             .iter()
-            .any(|(key, _)| *key == "ferron.cache.reason");
-        assert!(!has_reason, "hit metric must not carry ferron.cache.reason");
+            .any(|(key, _)| *key == "ferric.cache.reason");
+        assert!(!has_reason, "hit metric must not carry ferric.cache.reason");
     }
 }
 
@@ -422,15 +422,15 @@ fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
     );
 
     let fields = custom_access_log_fields(&mut ctx);
-    match fields.get("ferron.cache.detail") {
+    match fields.get("ferric.cache.detail") {
         Some(CustomAccessLogField::String(value)) => assert_eq!(value, "not-cacheable"),
-        Some(_) => panic!("expected ferron.cache.detail to be a String field"),
-        None => panic!("expected ferron.cache.detail access-log field to be present"),
+        Some(_) => panic!("expected ferric.cache.detail to be a String field"),
+        None => panic!("expected ferric.cache.detail access-log field to be present"),
     }
-    match fields.get("ferron.cache.bypass_reason") {
+    match fields.get("ferric.cache.bypass_reason") {
         Some(CustomAccessLogField::String(value)) => assert_eq!(value, "request-only-if-cached"),
-        Some(_) => panic!("expected ferron.cache.bypass_reason to be a String field"),
-        None => panic!("expected ferron.cache.bypass_reason access-log field to be present"),
+        Some(_) => panic!("expected ferric.cache.bypass_reason to be a String field"),
+        None => panic!("expected ferric.cache.bypass_reason access-log field to be present"),
     }
 }
 
@@ -451,8 +451,8 @@ fn report_omits_detail_and_bypass_reason_fields_when_absent() {
     );
 
     let fields = custom_access_log_fields(&mut ctx);
-    assert!(!fields.contains_key("ferron.cache.detail"));
-    assert!(!fields.contains_key("ferron.cache.bypass_reason"));
+    assert!(!fields.contains_key("ferric.cache.detail"));
+    assert!(!fields.contains_key("ferric.cache.bypass_reason"));
 }
 
 #[test]

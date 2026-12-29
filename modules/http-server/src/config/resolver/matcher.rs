@@ -156,7 +156,7 @@ impl CompiledMatcherExpr {
 /// Prefix of the variables that read the environment.
 const ENVIRONMENT_PREFIX: &str = "env.";
 
-/// The value of an environment variable, which stays the same while Ferron runs.
+/// The value of an environment variable, which stays the same while Ferric runs.
 fn environment_value(name: &str) -> Result<String, InvalidMatcher> {
     std::env::var(name)
         .ok()
@@ -537,16 +537,16 @@ mod tests {
     fn a_missing_environment_variable_is_refused() {
         for operator in ["==", "!=", "~", "!~", "in"] {
             let error = compile_condition(&format!(
-                r#"request.header.x_api_key {operator} "{{{{env.FERRON_TEST_UNSET}}}}""#
+                r#"request.header.x_api_key {operator} "{{{{env.FERRIC_TEST_UNSET}}}}""#
             ))
             .unwrap_err();
             assert_eq!(
                 error.to_string(),
-                "The environment variable 'FERRON_TEST_UNSET' is not set or empty, so a condition can't compare with it"
+                "The environment variable 'FERRIC_TEST_UNSET' is not set or empty, so a condition can't compare with it"
             );
         }
         // On the left, a missing variable has a meaning.
-        assert!(compile_condition(r#""{{env.FERRON_TEST_UNSET}}" == "production""#).is_ok());
+        assert!(compile_condition(r#""{{env.FERRIC_TEST_UNSET}}" == "production""#).is_ok());
     }
 
     // Requirement: a condition can compare with a variable on the right. Text

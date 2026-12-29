@@ -21,19 +21,19 @@ async fn test_error_page_custom_404() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
-    error_page 404 /var/www/ferron/custom/404.html
+    root "/var/www/ferric"
+    error_page 404 /var/www/ferric/custom/404.html
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -44,7 +44,7 @@ async fn test_error_page_custom_404() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("{ferron_addr}/nonexistent.html"))
+        .get(format!("{ferric_addr}/nonexistent.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -77,19 +77,19 @@ async fn test_error_page_normal_request_unaffected() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
-    error_page 404 /var/www/ferron/custom/404.html
+    root "/var/www/ferric"
+    error_page 404 /var/www/ferric/custom/404.html
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -100,7 +100,7 @@ async fn test_error_page_normal_request_unaffected() {
     let client = reqwest::Client::new();
 
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -132,19 +132,19 @@ async fn test_error_page_multiple_codes() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
-    error_page 400 403 404 410 /var/www/ferron/custom/40x.html
+    root "/var/www/ferric"
+    error_page 400 403 404 410 /var/www/ferric/custom/40x.html
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -157,7 +157,7 @@ async fn test_error_page_multiple_codes() {
     // The web root has no index file, so `/` is a 403.
     for (path, status) in [("/nonexistent.html", 404), ("/", 403)] {
         let response = client
-            .get(format!("{ferron_addr}{path}"))
+            .get(format!("{ferric_addr}{path}"))
             .send()
             .await
             .expect("Failed to send request");

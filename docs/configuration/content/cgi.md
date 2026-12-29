@@ -3,11 +3,11 @@ title: "Configuration: CGI support"
 description: "Run CGI scripts with per-extension interpreters, environment variables, and shebang detection."
 ---
 
-`cgi` runs external interpreter processes for scripts. Ferron matches scripts by a `cgi-bin` directory, by registered file extension, or by an interpreter mapping.
+`cgi` runs external interpreter processes for scripts. Ferric matches scripts by a `cgi-bin` directory, by registered file extension, or by an interpreter mapping.
 
 A named host does not inherit `cgi` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits `cgi` from its host.
 
-```ferron
+```ferric
 example.com {
     cgi {
         extension ".php"
@@ -30,7 +30,7 @@ example.com {
 | ---------------- | ---------- | ------------------------------------------------------------------ | ------- |
 | `extension`      | `<string>` | Treat this file extension as a CGI script. Repeatable.             | none    |
 
-```ferron
+```ferric
 example.com {
     cgi {
         extension ".php"
@@ -47,7 +47,7 @@ Files with these extensions are CGI scripts anywhere in the file tree. Unlike `c
 | ---------------- | -------------------------------------- | -------------------------------------------------------------- | ----------------- |
 | `interpreter`    | `<extension: string> <arg: string>...` | Map an extension to an interpreter command line. Repeatable.   | built-in defaults |
 
-```ferron
+```ferric
 example.com {
     cgi {
         interpreter ".php" php-cgi -c /etc/php/cgi.ini
@@ -58,13 +58,13 @@ example.com {
 }
 ```
 
-The first argument is the extension, with a leading dot. The other arguments form the command line. Ferron appends the file path as the final argument.
+The first argument is the extension, with a leading dot. The other arguments form the command line. Ferric appends the file path as the final argument.
 
 Pass `false` as the second argument to clear the interpreter list for that extension. The file must then run as a shebang script or as a native executable directly.
 
-On Unix, a file without a matching interpreter must have the executable permission bit set. Ferron also reads a shebang line such as `#!/usr/bin/env python3` and derives the interpreter from it.
+On Unix, a file without a matching interpreter must have the executable permission bit set. Ferric also reads a shebang line such as `#!/usr/bin/env python3` and derives the interpreter from it.
 
-On Windows, Ferron runs `.exe` files directly and uses `cmd /c` for `.bat` and `.cmd` files. Shebang parsing works the same as on Unix.
+On Windows, Ferric runs `.exe` files directly and uses `cmd /c` for `.bat` and `.cmd` files. Shebang parsing works the same as on Unix.
 
 ### `environment`
 
@@ -72,7 +72,7 @@ On Windows, Ferron runs `.exe` files directly and uses `cmd /c` for `.bat` and `
 | ---------------- | -------------------------------- | -------------------------------------------------------- | ------- |
 | `environment`    | `<name: string> <value: string>` | Set an environment variable for the interpreter. Repeatable. | none |
 
-```ferron
+```ferric
 example.com {
     cgi {
         environment APP_ENV "production"
@@ -82,31 +82,31 @@ example.com {
 }
 ```
 
-Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name. Ferron changes the name to uppercase, so a script can't get a variable such as `http_proxy` this way.
+Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name. Ferric changes the name to uppercase, so a script can't get a variable such as `http_proxy` this way.
 
-A script does not get the environment of the Ferron process, because that can hold secrets for the configuration. It gets only:
+A script does not get the environment of the Ferric process, because that can hold secrets for the configuration. It gets only:
 
 - `PATH`, `TZ` and the library path of the system, such as `LD_LIBRARY_PATH` or, on macOS, `DYLD_LIBRARY_PATH`. These are the same variables that Apache httpd passes on.
 - On Windows, also `SystemRoot`, `COMSPEC`, `PATHEXT` and `WINDIR`.
 - The [CGI variables](#environment-variables) and what you set with `environment`.
 
-To pass another variable of the Ferron process on, name it, as with `APP_SECRET` above. Scripts often need `HOME` or `LANG`.
+To pass another variable of the Ferric process on, name it, as with `APP_SECRET` above. Scripts often need `HOME` or `LANG`.
 
-Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. Ferron sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
+Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. Ferric sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
 
-Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
+Ferric also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
-Ferron sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferron returns `500 Internal Server Error`. If a script writes to stderr, Ferron logs a `WARN` message with the trimmed output.
+Ferric sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferric returns `500 Internal Server Error`. If a script writes to stderr, Ferric logs a `WARN` message with the trimmed output.
 
-Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
 
 ### `output_timeout`
 
 | Nested directive | Arguments                 | Description                                                      | Default                               |
 | ---------------- | ------------------------- | ---------------------------------------------------------------- | ------------------------------------- |
-| `output_timeout` | `<duration>` or `false`   | How long a script can go without output before Ferron stops it.  | The `timeout` of the request (`5m`)   |
+| `output_timeout` | `<duration>` or `false`   | How long a script can go without output before Ferric stops it.  | The `timeout` of the request (`5m`)   |
 
-```ferron
+```ferric
 example.com {
     cgi {
         output_timeout "30m"
@@ -116,7 +116,7 @@ example.com {
 
 The time starts again with each part of the response that the script sends, and with each part of the request body that it receives. A script can thus run for as long as it likes while it sends something from time to time. Output on stderr doesn't count.
 
-If the script has not sent its headers in time, the client gets `504 Gateway Timeout`. If it has, Ferron cuts the response off, so that the client can tell that it is incomplete. In both cases, Ferron logs a warning and stops the script in the same way as for [disconnected clients](#disconnected-clients).
+If the script has not sent its headers in time, the client gets `504 Gateway Timeout`. If it has, Ferric cuts the response off, so that the client can tell that it is incomplete. In both cases, Ferric logs a warning and stops the script in the same way as for [disconnected clients](#disconnected-clients).
 
 Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeout) of the request applies as well. Without `output_timeout`, it also sets the limit after the headers: with `timeout "30m"`, a script can go 30 minutes without output, and with `timeout false`, there is no limit. For a script that needs longer to answer, raise `timeout`. If you keep `timeout` short, set a longer `output_timeout` for scripts that pause for longer once they have started to answer.
 
@@ -126,9 +126,9 @@ Until the headers arrive, the [`timeout`](/docs/configuration/server/host#timeou
 
 | Nested directive | Arguments         | Description                                                                          | Default   |
 | ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
-| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferric accepts, in bytes.       | `1048576` |
 
-```ferron
+```ferric
 example.com {
     cgi {
         request_buffer 8388608
@@ -136,13 +136,13 @@ example.com {
 }
 ```
 
-CGI scripts need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+CGI scripts need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferric then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
 
-Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferric passes it on as it arrives.
 
 ## Default interpreters
 
-Ferron uses these interpreters when no `interpreter` directive matches.
+Ferric uses these interpreters when no `interpreter` directive matches.
 
 | Extension        | Default interpreter |
 | ---------------- | ------------------- |
@@ -159,7 +159,7 @@ Ferron uses these interpreters when no `interpreter` directive matches.
 
 ## Default index files
 
-With CGI enabled and no explicit `index` directive, Ferron checks `index.html`, `index.htm`, and `index.xhtml`, in that order.
+With CGI enabled and no explicit `index` directive, Ferric checks `index.html`, `index.htm`, and `index.xhtml`, in that order.
 
 Registering an extension also prepends an index file:
 
@@ -168,19 +168,19 @@ Registering an extension also prepends an index file:
 | `.cgi`               | `index.cgi`                 |
 | `.php`               | `index.php`                 |
 
-For example, with `extension ".php"`, the order becomes `index.php`, `index.html`, `index.htm`, `index.xhtml`. The injection applies only when you do not set an explicit `index` directive. With your own `index`, Ferron uses your list.
+For example, with `extension ".php"`, the order becomes `index.php`, `index.html`, `index.htm`, `index.xhtml`. The injection applies only when you do not set an explicit `index` directive. With your own `index`, Ferric uses your list.
 
 > [!important]
-> A CGI script must sit inside a `cgi-bin` directory or have an extension registered with `extension`. On Unix, a script with no matching `interpreter` must have the executable permission bit set (`chmod +x`). On Windows, shebang lines work for `.bat`, `.cmd`, and other script files. Ferron runs native `.exe` files directly.
+> A CGI script must sit inside a `cgi-bin` directory or have an extension registered with `extension`. On Unix, a script with no matching `interpreter` must have the executable permission bit set (`chmod +x`). On Windows, shebang lines work for `.bat`, `.cmd`, and other script files. Ferric runs native `.exe` files directly.
 
 ## Script matching
 
-Ferron treats a request as a CGI script when either condition holds:
+Ferric treats a request as a CGI script when either condition holds:
 
-1. The resolved path is inside a `cgi-bin` directory. Ferron matches the first path component after the document root, case-insensitively.
+1. The resolved path is inside a `cgi-bin` directory. Ferric matches the first path component after the document root, case-insensitively.
 2. The file extension is registered with `extension`.
 
-When Ferron finds a matching file, it looks for an interpreter in this order:
+When Ferric finds a matching file, it looks for an interpreter in this order:
 
 1. A custom `interpreter` directive for the extension.
 2. The built-in default interpreter for the extension.
@@ -191,11 +191,11 @@ Scripts receive `REMOTE_USER` and `AUTH_TYPE` only when used with `http-basicaut
 
 ## Environment variables
 
-Ferron sets these CGI environment variables automatically.
+Ferric sets these CGI environment variables automatically.
 
 | Variable          | Description                                                        |
 | ----------------- | ------------------------------------------------------------------ |
-| `SERVER_SOFTWARE` | Always `Ferron`.                                                   |
+| `SERVER_SOFTWARE` | Always `Ferric`.                                                   |
 | `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                              |
 | `SERVER_PORT`     | Server port.                                                       |
@@ -214,19 +214,19 @@ An `environment` directive overrides an automatically set variable with the same
 
 ## Disconnected clients
 
-When the client goes away before the response is complete, Ferron stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. Each script runs in its own process group, and the signals go to the whole group, so they also stop the processes that the script has started. On Windows, Ferron ends the process of the script at once, but not other processes that it has started. A script whose response is complete can go on running.
+When the client goes away before the response is complete, Ferric stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. Each script runs in its own process group, and the signals go to the whole group, so they also stop the processes that the script has started. On Windows, Ferric ends the process of the script at once, but not other processes that it has started. A script whose response is complete can go on running.
 
-The same happens when an upload breaks off, also for a script that has already sent its response but still reads its input. The processes of the script are stopped before their standard input ends, so they don't take a part of an upload for the whole. When Ferron itself is stopped, it first stops the scripts that still get an upload, which can take up to 3 seconds. Other scripts are left alone then.
+The same happens when an upload breaks off, also for a script that has already sent its response but still reads its input. The processes of the script are stopped before their standard input ends, so they don't take a part of an upload for the whole. When Ferric itself is stopped, it first stops the scripts that still get an upload, which can take up to 3 seconds. Other scripts are left alone then.
 
 In these cases, a process can still get the end of its standard input after a part of an upload:
 
 - It has left the process group, for example with `setsid`.
-- It runs on Windows and is not the script itself, or Ferron is stopped on Windows.
-- Ferron crashes or is ended with `SIGKILL`.
+- It runs on Windows and is not the script itself, or Ferric is stopped on Windows.
+- Ferric crashes or is ended with `SIGKILL`.
 
 A script for which this matters must compare the number of bytes that it got with `CONTENT_LENGTH`.
 
-How soon Ferron notices depends on the protocol:
+How soon Ferric notices depends on the protocol:
 
 - With HTTP/2, within about a second.
 - With HTTP/1.1, only after the script has sent about 16 KB more, or closes its output. A script that sends nothing more runs until its [`output_timeout`](#output_timeout), so choose a short one if clients can start scripts that take long.
@@ -235,7 +235,7 @@ To finish work regardless of the client, read the whole upload and complete the 
 
 ## Trace context injection
 
-When the request has a trace context, Ferron injects W3C Trace Context headers into the CGI request and maps them to CGI variables.
+When the request has a trace context, Ferric injects W3C Trace Context headers into the CGI request and maps them to CGI variables.
 
 | Header        | CGI environment variable |
 | ------------- | ------------------------ |
@@ -251,7 +251,7 @@ No per-module configuration is required. Trace context injection depends only on
 
 ### Logs
 
-Ferron logs a `WARN` message when a CGI script writes to stderr, whatever its response and exit status are. The message includes the trimmed stderr content, up to 64 KiB. It appears once the script and all processes that share its stderr have closed it.
+Ferric logs a `WARN` message when a CGI script writes to stderr, whatever its response and exit status are. The message includes the trimmed stderr content, up to 64 KiB. It appears once the script and all processes that share its stderr have closed it.
 
 | Event                | Level | Attributes                                                         |
 | -------------------- | ----- | ------------------------------------------------------------------ |
@@ -262,25 +262,25 @@ Ferron logs a `WARN` message when a CGI script writes to stderr, whatever its re
 
 | Metric                        | Type      | Attributes                                                    | Description                                             |
 | ----------------------------- | --------- | ------------------------------------------------------------- | ------------------------------------------------------- |
-| `ferron.cgi.requests`         | Counter   | none                                                          | CGI requests processed.                                 |
-| `ferron.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`, `timeout`), `ferron.cgi.exit_code` (not for `timeout`) | CGI requests that failed with a non-zero exit code or exceeded `output_timeout`. |
-| `ferron.cgi.process.duration` | Histogram | none                                                          | CGI process run time.                                   |
-| `ferron.cgi.stderr_errors`    | Counter   | none                                                          | CGI requests that wrote to stderr.                      |
+| `ferric.cgi.requests`         | Counter   | none                                                          | CGI requests processed.                                 |
+| `ferric.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`, `timeout`), `ferric.cgi.exit_code` (not for `timeout`) | CGI requests that failed with a non-zero exit code or exceeded `output_timeout`. |
+| `ferric.cgi.process.duration` | Histogram | none                                                          | CGI process run time.                                   |
+| `ferric.cgi.stderr_errors`    | Counter   | none                                                          | CGI requests that wrote to stderr.                      |
 
 ### Access log fields
 
 | Field                    | Type   | Description                  |
 | ------------------------ | ------ | ---------------------------- |
-| `ferron.cgi.script_path` | string | Path to the CGI script run.  |
-| `ferron.cgi.exit_code`   | int    | CGI process exit code.       |
+| `ferric.cgi.script_path` | string | Path to the CGI script run.  |
+| `ferric.cgi.exit_code`   | int    | CGI process exit code.       |
 
 ### Trace spans
 
-The CGI stage sets these attributes on its `ferron.stage.cgi` span.
+The CGI stage sets these attributes on its `ferric.stage.cgi` span.
 
 | Attribute                   | Type   | Description                                            |
 | --------------------------- | ------ | ------------------------------------------------------ |
 | `http.response.status_code` | int    | Status code returned by the CGI script.                |
-| `ferron.cgi.script_path`    | string | Path to the CGI script.                                |
-| `ferron.cgi.exit_code`      | int    | Exit code of the CGI process.                          |
+| `ferric.cgi.script_path`    | string | Path to the CGI script.                                |
+| `ferric.cgi.exit_code`      | int    | Exit code of the CGI process.                          |
 | `error.type`                | string | Error type on failure. Highlights the span in the trace UI. |

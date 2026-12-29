@@ -1,9 +1,9 @@
 ---
-title: Getting started with Ferron 3
-description: "Choose a static, reverse proxy, or mixed setup, then start from a minimal Ferron 3 configuration."
+title: Getting started with Ferric 3
+description: "Choose a static, reverse proxy, or mixed setup, then start from a minimal Ferric 3 configuration."
 ---
 
-Ferron serves files from disk, forwards requests to an application server, or does both in one host block.
+Ferric serves files from disk, forwards requests to an application server, or does both in one host block.
 
 ## Choose a setup
 
@@ -17,7 +17,7 @@ Ferron serves files from disk, forwards requests to an application server, or do
 
 ### Static files
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 }
@@ -25,7 +25,7 @@ example.com {
 
 ### Reverse proxy
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:3000
 }
@@ -33,7 +33,7 @@ example.com {
 
 ### Mixed
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -45,11 +45,11 @@ example.com {
 }
 ```
 
-Ferron strips the matched `location` prefix before the next stage runs. A request to `/api/users` reaches the backend as `/users`.
+Ferric strips the matched `location` prefix before the next stage runs. A request to `/api/users` reaches the backend as `/users`.
 
 ## Next steps
 
-1. Install Ferron with the guide for your platform:
+1. Install Ferric with the guide for your platform:
    - [Linux installer](/docs/installation/linux/installer)
    - [Debian/Ubuntu](/docs/installation/linux/debian-ubuntu)
    - [RHEL/Fedora](/docs/installation/linux/rhel-fedora)
@@ -61,10 +61,10 @@ Ferron strips the matched `location` prefix before the next stage runs. A reques
 
 2. Start with one of the configurations above.
 
-3. Validate the configuration before you reload or restart Ferron:
+3. Validate the configuration before you reload or restart Ferric:
 
    ```bash
-   ferron validate -c ferron.conf
+   ferric validate -c ferric.conf
    ```
 
 4. Continue with the guide for your setup:

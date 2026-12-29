@@ -357,7 +357,7 @@ pub(crate) fn read_ca_bundle(path: &str) -> Result<CaBundle, TlsFileError> {
         })?;
     if left_out > 0 {
         ferric_core::log_warn!(
-            "Ferron does not trust {left_out} certificates of the `ca` file `{path}`, because it cannot parse them"
+            "Ferric does not trust {left_out} certificates of the `ca` file `{path}`, because it cannot parse them"
         );
     }
     Ok(bundle)

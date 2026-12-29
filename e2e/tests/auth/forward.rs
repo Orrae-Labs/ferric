@@ -23,13 +23,13 @@ async fn create_auth_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -37,14 +37,14 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -52,7 +52,7 @@ async fn create_ferron_container(
 
 struct FAuthTestContext {
     _auth_backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _webroot_dir: tempfile::TempDir,
@@ -77,11 +77,11 @@ impl FAuthTestContext {
             .write_all(config.as_bytes())
             .unwrap();
 
-        let ferron = create_ferron_container(&network, webroot_dir.path(), config_file.path())
+        let ferric = create_ferric_container(&network, webroot_dir.path(), config_file.path())
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
@@ -90,7 +90,7 @@ impl FAuthTestContext {
 
         Self {
             _auth_backend: auth_backend,
-            _ferron: ferron,
+            _ferric: ferric,
             base_url,
             client,
             _webroot_dir: webroot_dir,
@@ -107,7 +107,7 @@ async fn test_fauth_success() {
 *:80 {
     auth_to http://auth-backend:9090/auth/ok
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -126,7 +126,7 @@ async fn test_fauth_success_post() {
 *:80 {
     auth_to http://auth-backend:9090/auth/ok-get
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -145,7 +145,7 @@ async fn test_fauth_failure_401() {
 *:80 {
     auth_to http://auth-backend:9090/auth/fail
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -164,7 +164,7 @@ async fn test_fauth_failure_403() {
 *:80 {
     auth_to http://auth-backend:9090/auth/forbidden
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -204,7 +204,7 @@ async fn test_fauth_failure_500() {
 *:80 {
     auth_to http://auth-backend:9090/auth/500
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -288,7 +288,7 @@ async fn test_fauth_request_header_add() {
         request_header +X-Custom-Header "added-value"
     }
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -309,7 +309,7 @@ async fn test_fauth_request_header_remove() {
         request_header -X-Sensitive-Header
     }
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -336,7 +336,7 @@ async fn test_fauth_request_header_replace() {
         request_header X-Replace-Me "replaced-value"
     }
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -371,18 +371,18 @@ async fn test_fauth_connection_refused() {
 *:80 {
     auth_to http://localhost:19999/auth/ok
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, webroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -399,7 +399,7 @@ async fn test_fauth_connection_refused() {
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -412,7 +412,7 @@ async fn test_fauth_nested_url_directive() {
         url http://auth-backend:9090/auth/ok
     }
 
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
@@ -431,12 +431,12 @@ async fn test_fauth_malformed_response() {
 *:80 {
     location /malformed {
         auth_to http://auth-backend:9090/auth/malformed
-        root "/var/www/ferron"
+        root "/var/www/ferric"
     }
 
     location /valid {
         auth_to http://auth-backend:9090/auth/ok
-        root "/var/www/ferron"
+        root "/var/www/ferric"
     }
 }
 "#,
@@ -474,7 +474,7 @@ async fn test_fauth_runs_before_cache() {
 
     cache
     file_cache_control "public, max-age=60"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )

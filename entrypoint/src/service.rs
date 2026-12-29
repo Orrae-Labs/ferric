@@ -17,12 +17,12 @@ use windows_service::{
     service_dispatcher,
 };
 
-const SERVICE_NAME: &str = "Ferron";
+const SERVICE_NAME: &str = "Ferric";
 
-const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
+const SERVICE_DISPLAY_NAME: &str = "Ferric web server";
 
 const SERVICE_DESCRIPTION: &str =
-    "Ferron is a fast, modern web server built for production debugging.";
+    "Ferric is a fast, modern web server built for production debugging.";
 
 /// What `run_service` hands to the service thread, which the dispatcher
 /// starts without a way to pass arguments.

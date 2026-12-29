@@ -59,7 +59,7 @@ RUN --mount=type=cache,sharing=locked,target=/tmp/cross_build_baseport_cached \
     echo "$BASE_PORT" > /tmp/cross_build_baseport
 
 # Set the working directory
-WORKDIR /usr/src/ferron
+WORKDIR /usr/src/ferric
 
 # Copy the source code
 COPY . .
@@ -67,20 +67,20 @@ COPY . .
 # Build the application and copy binaries to an accessible location
 RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     --mount=type=cache,sharing=private,target=/usr/local/cargo/registry \
-    --mount=type=cache,sharing=shared,target=/usr/src/ferron/target \
-    --mount=type=cache,sharing=shared,target=/usr/src/ferron/cross-build/sysroots/prepared \
+    --mount=type=cache,sharing=shared,target=/usr/src/ferric/target \
+    --mount=type=cache,sharing=shared,target=/usr/src/ferric/cross-build/sysroots/prepared \
     # Set target triple and path
     TARGET_TRIPLE="$(cat /tmp/target_triple)" && \
     TARGET_PATH="target/$TARGET_TRIPLE/release" && \
     # Prepare the sysroot with lockfile protection
-    flock -x /usr/src/ferron/cross-build/sysroots/prepared/prepare.lock \
+    flock -x /usr/src/ferric/cross-build/sysroots/prepared/prepare.lock \
     ./cross-build/sysroots/prepare-musl.sh $TARGET_TRIPLE && \
     # FIPS compliance check
     FIPS_ADD_ARG="" && \
     if [ "${FIPS}" == "1" ]; then \
     FIPS_ADD_ARG="--fips"; \
     fi && \
-    # Build Ferron binaries
+    # Build Ferric binaries
     # Check if PGO would be enabled based on target triple
     if [ "${NOPGO}" != "1" ] && ([ "$TARGET_TRIPLE" = "x86_64-unknown-linux-musl" ] \
     || [ "$TARGET_TRIPLE" = "aarch64-unknown-linux-musl" ]); then \
@@ -96,35 +96,35 @@ RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     ./cross-build/build.sh $TARGET_TRIPLE $FIPS_ADD_ARG; \
     fi && \
     # Copy executables out of the cache
-    mkdir .dist && cp $TARGET_PATH/ferron $TARGET_PATH/ferron-fmt $TARGET_PATH/ferron-passwd $TARGET_PATH/ferron-precompress $TARGET_PATH/ferron-kdl2ferron $TARGET_PATH/ferron-serve .dist
+    mkdir .dist && cp $TARGET_PATH/ferric $TARGET_PATH/ferric-fmt $TARGET_PATH/ferric-passwd $TARGET_PATH/ferric-precompress $TARGET_PATH/ferric-kdl2ferric $TARGET_PATH/ferric-serve .dist
 
 # Use a Distroless base image for the final image
 FROM gcr.io/distroless/static-debian13:nonroot
 
 # Copy the compiled binaries from the builder stage
-COPY --from=builder /usr/src/ferron/.dist /usr/local/bin
+COPY --from=builder /usr/src/ferric/.dist /usr/local/bin
 
 # Switch to "nobody" user to make commands like WORKDIR use the correct owner
 USER nobody
 
 # Create :
 # - an ACME cache directory
-# - a directory where Ferron logs are stored
+# - a directory where Ferric logs are stored
 # - a configuration directory
-WORKDIR /etc/ferron
-WORKDIR /etc/ferron/conf.d
-WORKDIR /var/cache/ferron-acme
-WORKDIR /var/log/ferron
+WORKDIR /etc/ferric
+WORKDIR /etc/ferric/conf.d
+WORKDIR /var/cache/ferric-acme
+WORKDIR /var/log/ferric
 
 # Copy the web server configuration
-COPY --chown=nobody configs/ferron.docker-entrypoint.conf /etc/ferron/ferron.conf
-COPY --chown=nobody configs/ferron.docker.conf /etc/ferron/conf.d/00-default.conf
+COPY --chown=nobody configs/ferric.docker-entrypoint.conf /etc/ferric/ferric.conf
+COPY --chown=nobody configs/ferric.docker.conf /etc/ferric/conf.d/00-default.conf
 
 # Copy the web root contents
-COPY --chown=nobody wwwroot /var/www/ferron/
+COPY --chown=nobody wwwroot /var/www/ferric/
 
 # Expose the port 80 (used for HTTP)
 EXPOSE 80
 
 # Set the command to run the binary
-CMD ["/usr/local/bin/ferron", "run", "-c", "/etc/ferron/ferron.conf"]
+CMD ["/usr/local/bin/ferric", "run", "-c", "/etc/ferric/ferric.conf"]

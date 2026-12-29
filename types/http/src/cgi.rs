@@ -11,7 +11,7 @@ use http_body_util::{BodyExt, Full};
 
 use crate::{HttpContext, HttpRequest, HttpResponse};
 
-/// The directive for the largest request body whose length Ferron finds out itself.
+/// The directive for the largest request body whose length Ferric finds out itself.
 const REQUEST_BUFFER: &str = "request_buffer";
 
 /// The value of `request_buffer` without one in the configuration.

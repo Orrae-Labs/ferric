@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::support::{Ferron, connect, free_port, tls_client};
+use super::support::{Ferric, connect, free_port, tls_client};
 use super::{GLOBAL, Lab};
 
 /// Much more than the buffers of a socket.
@@ -68,7 +68,7 @@ fn overlapping_downloads_of_one_file_are_whole() {
         config(&root, plain_port, ""),
         config(&root, tls_port, &tls).replace(GLOBAL, "")
     );
-    let _server = Ferron::start(lab.path(), "downloads", plain_port, &config);
+    let _server = Ferric::start(lab.path(), "downloads", plain_port, &config);
 
     let range = 1_000_003..SIZE - 1_000_003;
     for is_tls in [false, true] {
@@ -137,7 +137,7 @@ fn the_last_error_page_counts() {
         page("a"),
         page("c"),
     );
-    let _server = Ferron::start(lab.path(), "error-pages", port, &config);
+    let _server = Ferric::start(lab.path(), "error-pages", port, &config);
     for (path, body) in [("/", "b"), ("/inner", "c")] {
         let response = super::support::get_path(port, path).unwrap();
         assert_eq!(response.status, 404);

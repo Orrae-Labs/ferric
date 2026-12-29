@@ -11,7 +11,7 @@ For static file cache headers such as `file_cache_control` and `etag`, see [Stat
 
 ## `cache`
 
-```ferron
+```ferric
 {
     cache {
         max_entries 2048
@@ -46,11 +46,11 @@ The global `cache { ... }` block configures shared capacity and named zones. It 
 | `persist_interval` | `<string>` | Interval for writing queued mutations to disk. Minimum is `1s`.     | `30s`   |
 | `persist_private`  | `[<bool>]` | Also write private cache entries to disk.                           | `false` |
 
-A zone never holds more than `max_entries` responses. It can hold somewhat fewer, because Ferron splits a large zone into parts with a share of the limit each. With `max_entries 0`, the module stays loaded but stores no new entries. See [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
+A zone never holds more than `max_entries` responses. It can hold somewhat fewer, because Ferric splits a large zone into parts with a share of the limit each. With `max_entries 0`, the module stays loaded but stores no new entries. See [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
 
 ### Host cache block
 
-The host `cache { ... }` block enables caching for that host or `location` and tunes how Ferron stores responses.
+The host `cache { ... }` block enables caching for that host or `location` and tunes how Ferric stores responses.
 
 | Nested directive                   | Arguments                 | Description                                             | Default             |
 | ---------------------------------- | ------------------------- | ------------------------------------------------------- | ------------------- |
@@ -73,11 +73,11 @@ The host `cache { ... }` block enables caching for that host or `location` and t
 | `persist_interval`                 | `<string>`                | Interval for writing queued mutations to disk.          | `30s`               |
 | `persist_private`                  | `[<bool>]`                | Also write private cache entries to disk.               | `false`             |
 
-Responses larger than `max_response_size` are still served, but Ferron does not store them.
+Responses larger than `max_response_size` are still served, but Ferric does not store them.
 
-`purge_method` requires either HTTP basic authentication in the same scope or a matching `purge_allowed_ips` entry. Ferron returns `403 Forbidden` for an unauthenticated request from an IP that is not allowed. An IPv4-mapped IPv6 address or range in `purge_allowed_ips`, such as `::ffff:192.0.2.0/120`, counts as the IPv4 one, here `192.0.2.0/24`. `purge_allowed_ips` passes matching IPs and also passes requests that already authenticated with basic authentication.
+`purge_method` requires either HTTP basic authentication in the same scope or a matching `purge_allowed_ips` entry. Ferric returns `403 Forbidden` for an unauthenticated request from an IP that is not allowed. An IPv4-mapped IPv6 address or range in `purge_allowed_ips`, such as `::ffff:192.0.2.0/120`, counts as the IPv4 one, here `192.0.2.0/24`. `purge_allowed_ips` passes matching IPs and also passes requests that already authenticated with basic authentication.
 
-`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. A header that is absent, one that is empty and one with a non-ASCII value each get their own stored response. `vary_cookies` adds named cookies to the key. It needs at least one name, and a value that no cookie can have as its name, such as one with `=`, `;` or a space, is a configuration error. When a request repeats a cookie name, all its values are part of the key, in their order. PHP reads `logged.in`, `logged in` and `logged_in[x]` as `logged_in`, so when a request has a cookie that PHP would read as a vary cookie, Ferron doesn't store the response. A cookie listed in `vary_cookies` separates responses, but it does not identify a client, so it doesn't allow Ferron to store `private` responses (see [Public and private cache behavior](#public-and-private-cache-behavior)). Naming only the cookies that matter keeps high-entropy tracking or session cookies from fragmenting the cache.
+`vary` adds request headers to the cache key, on top of the standard `Vary` response headers from the origin. A header that is absent, one that is empty and one with a non-ASCII value each get their own stored response. `vary_cookies` adds named cookies to the key. It needs at least one name, and a value that no cookie can have as its name, such as one with `=`, `;` or a space, is a configuration error. When a request repeats a cookie name, all its values are part of the key, in their order. PHP reads `logged.in`, `logged in` and `logged_in[x]` as `logged_in`, so when a request has a cookie that PHP would read as a vary cookie, Ferric doesn't store the response. A cookie listed in `vary_cookies` separates responses, but it does not identify a client, so it doesn't allow Ferric to store `private` responses (see [Public and private cache behavior](#public-and-private-cache-behavior)). Naming only the cookies that matter keeps high-entropy tracking or session cookies from fragmenting the cache.
 
 `ignore` removes response headers from the stored copy only. The live response still includes them.
 
@@ -85,7 +85,7 @@ Responses larger than `max_response_size` are still served, but Ferron does not 
 
 You can specify `purge_allowed_ips`, `vary`, `vary_cookies`, and `ignore` more than once. `enable_stale_while_revalidate` and `enable_stale_if_error` are described in [Stale-while-revalidate](#stale-while-revalidate) and [Stale-if-error](#stale-if-error). Zone and persistence options are described in [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
 
-```ferron
+```ferric
 example.com {
     cache {
         max_response_size 2097152
@@ -99,7 +99,7 @@ example.com {
 ```
 
 > [!important]
-> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferron then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` and `Pragma: no-cache` still affect lookup, unless `ignore_request_cache_control` is enabled.
+> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferric then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` and `Pragma: no-cache` still affect lookup, unless `ignore_request_cache_control` is enabled.
 
 ### Boolean form
 
@@ -121,7 +121,7 @@ Caching is off by default. A named host inherits `cache` and its nested directiv
 | `shared_secret`     | `<string>` | Secret sent as `X-Purge-Secret` and verified on inbound propagated purges. | none     |
 | `node_id`           | `<string>` | Identifier for this edge in outbound webhook payloads.                  | `"unknown"` |
 
-```ferron
+```ferric
 example.com {
     cache {
         purge_method
@@ -137,7 +137,7 @@ example.com {
 
 `shared_secret` must not be empty. An empty or blank value is a configuration error.
 
-Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. The control plane does the broadcasting. See [Cache purge propagation](#cache-purge-propagation) for the protocol and loop prevention.
+Ferric only sends the outbound webhook and handles inbound `PURGE` broadcasts. The control plane does the broadcasting. See [Cache purge propagation](#cache-purge-propagation) for the protocol and loop prevention.
 
 > [!tip]
 > Use HTTPS for `control_plane_url` in production. The shared secret and purge payloads travel in the webhook.
@@ -149,29 +149,29 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Only `GET` and `HEAD` requests trigger cache lookups.
 - `HEAD` reuses cached `GET` representations and returns headers only.
 - Non-`GET` responses are not stored. They may still trigger LSCache-compatible purge headers.
-- Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferron can't tell what they vary on.
+- Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferric can't tell what they vary on.
 - Responses with `no-store` in `Cache-Control` are never stored.
-- Responses with `no-cache` in `Cache-Control` are not stored. A qualified `no-cache="X-Request-Id"` lets Ferron store the response without the listed fields, unless the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`. The stored body can't be served correctly without those, so Ferron then treats the directive as plain `no-cache`.
+- Responses with `no-cache` in `Cache-Control` are not stored. A qualified `no-cache="X-Request-Id"` lets Ferric store the response without the listed fields, unless the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`. The stored body can't be served correctly without those, so Ferric then treats the directive as plain `no-cache`.
 - Responses with status `206`, `304`, `412` or `416` are never stored, whatever their `Cache-Control` says. They answer the range or precondition of one request.
 - Requests with a `Range` header bypass the cache.
 - Built-in error responses generated after the main pipeline are not stored.
 - Responses that a [`handle_error`](/docs/configuration/routing/url-processing) block produces are not stored, and the block never gets a stored response, because it can have other access rules than the page it replaces.
-- A `304 Not Modified` that revalidates a stored response can also end its storage. When the updated headers say `no-store` or `no-cache`, or `private` for a public entry, or when `Vary` lists a header that it didn't list before, Ferron answers the request that caused the revalidation and drops the entry.
+- A `304 Not Modified` that revalidates a stored response can also end its storage. When the updated headers say `no-store` or `no-cache`, or `private` for a public entry, or when `Vary` lists a header that it didn't list before, Ferric answers the request that caused the revalidation and drops the entry.
 
 Stored responses never keep hop-by-hop fields: `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`, plus every field a `Connection` line names (RFC 9110 section 7.6.1). Every `Connection` line counts, and an element that is not a field name is skipped without hiding the others.
 
-When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
+When Ferric answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
 
 ### `Cache-Control` parsing
 
-Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
+Ferric reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 
 - Every `Cache-Control` line of a request or response counts, as if the lines were joined with commas.
 - A directive argument can be a token or a quoted string, so `max-age="60"` means `max-age=60`. Commas inside a quoted string do not start a new directive.
 - Directive names are case-insensitive. A malformed element, such as `max-age = 60` with spaces around `=`, is skipped, and the rest of the line is still read.
-- A quoted string that is never closed, as in `max-age=600, ext="x, private`, takes the rest of its line with it, so a directive after it can't be read. Ferron then doesn't store the response, since the unread part may have been `private` or `no-store`. On a request, it revalidates any stored response and doesn't store the new one.
+- A quoted string that is never closed, as in `max-age=600, ext="x, private`, takes the rest of its line with it, so a directive after it can't be read. Ferric then doesn't store the response, since the unread part may have been `private` or `no-store`. On a request, it revalidates any stored response and doesn't store the new one.
 - When a directive appears more than once, the first occurrence counts.
-- A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferron store a response to an authorized request.
+- A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferric store a response to an authorized request.
 - An `Expires` value that is not a valid HTTP date, such as `Expires: 0`, means that the response is already expired. `max-age` and `s-maxage` take precedence over `Expires`.
 - A `max-age` or `s-maxage` value that is not a whole number of seconds gives the response a lifetime of zero, so it is stale as soon as it is stored. Values over 2147483648 seconds are capped at that value.
 - `no-cache=X-Request-Id`, the token form, works like `no-cache="X-Request-Id"`. `Set-Cookie` is never stored anyway, and a public response with `Set-Cookie` is not stored at all (see [Public and private cache behavior](#public-and-private-cache-behavior)). `private="X-Request-Id"` is treated as plain `private`.
@@ -183,11 +183,11 @@ A zone decides which hosts share one physical cache store. There are three zone 
 
 - Global zone: when a global `cache { max_entries N }` block exists without explicit `zone` blocks, all hosts share that store by default.
 - Named zone: defined at global scope with `zone name { max_entries N }`. Several hosts can join the same zone.
-- Per-host zone: the hostname gets its own store. Ferron uses this when no global zone exists and the host does not set `zone`.
+- Per-host zone: the hostname gets its own store. Ferric uses this when no global zone exists and the host does not set `zone`.
 
 Global zone example. Both hosts share the 4096-entry store.
 
-```ferron
+```ferric
 {
     cache {
         max_entries 4096
@@ -205,7 +205,7 @@ www.example.com {
 
 Named zone example. Both hosts use the 8192-entry `shared_assets` store.
 
-```ferron
+```ferric
 {
     cache {
         max_entries 4096
@@ -230,7 +230,7 @@ www.example.com {
 
 To opt a host out of the global zone, give it a unique `zone` name or set `max_entries` in its host block:
 
-```ferron
+```ferric
 {
     cache {
         max_entries 4096
@@ -254,7 +254,7 @@ Cache keys include the full URL, so `https://example.com/page` and `https://www.
 
 - The scheme, `http` or `https`.
 - The lowercased `Host` header with its port. A `Host` header that differs in case or has a trailing dot doesn't fragment the cache.
-- The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries. With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), this is the port that Ferron listens on, not the one in the PROXY header.
+- The port of the listener that got the request, or that it was a Unix socket. HTTP/1.1, HTTP/2 and HTTP/3 on one port share entries. With [`protocol_proxy`](/docs/configuration/server/host#protocol_proxy), this is the port that Ferric listens on, not the one in the PROXY header.
 - Which host blocks, `location` blocks, and `if` and `if_not` blocks matched. Local IP addresses share entries unless a host block names one of them.
 - The client certificate, on a host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls). See [Client certificates](#client-certificates).
 - The absolute URL of a request to a forward proxy.
@@ -275,22 +275,22 @@ The key holds which blocks matched, but not these:
 Zone resolution order:
 
 1. Named zone: the host sets `zone name`. Capacity comes from the global `zone name { max_entries N }` block.
-2. Host `max_entries`: the host sets `max_entries` without `zone`. Ferron creates an implicit per-host zone with that capacity, which overrides the global zone.
+2. Host `max_entries`: the host sets `max_entries` without `zone`. Ferric creates an implicit per-host zone with that capacity, which overrides the global zone.
 3. Global zone: the host sets no `zone` or `max_entries`, and a global `cache { max_entries N }` block exists without explicit `zone` blocks. The host shares the global store.
-4. Per-host zone: none of the above apply. Ferron uses the hostname as the zone ID, with capacity from the host or global `max_entries`.
+4. Per-host zone: none of the above apply. Ferric uses the hostname as the zone ID, with capacity from the host or global `max_entries`.
 
 ### Disk persistence
 
 `persist` writes cache mutations to disk as a durability mirror. The in-memory cache remains the only lookup path. A full process restart restores the cache from disk. A SIGHUP config reload does not touch the on-disk cache.
 
-Ferron stores each zone under `<persist dir>/<zone>`. The global zone uses `@global`, named zones use `zone@` and the zone name, and per-host zones use the hostname. Characters other than lower-case letters, digits, `.`, `-` and `_` are written as `%` and two hexadecimal digits per byte. A name longer than 200 bytes is shortened and ends with `@` and its hash. Two files make up the store:
+Ferric stores each zone under `<persist dir>/<zone>`. The global zone uses `@global`, named zones use `zone@` and the zone name, and per-host zones use the hostname. Characters other than lower-case letters, digits, `.`, `-` and `_` are written as `%` and two hexadecimal digits per byte. A name longer than 200 bytes is shortened and ends with `@` and its hash. Two files make up the store:
 
 - `journal` holds recent mutations: entries stored and entries deleted.
-- `snapshot` holds a compact dump of all entries. Ferron rebuilds it periodically.
+- `snapshot` holds a compact dump of all entries. Ferric rebuilds it periodically.
 
-Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferron replays the snapshot and then the journal.
+Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferric replays the snapshot and then the journal.
 
-Each stored entry records which version of the cache rules admitted it and built its key. When an upgrade makes those rules stricter or changes the key, Ferron drops the entries that older rules wrote, because it can't re-check them. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+Each stored entry records which version of the cache rules admitted it and built its key. When an upgrade makes those rules stricter or changes the key, Ferric drops the entries that older rules wrote, because it can't re-check them. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferric with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
 
 Settings apply per zone in this order:
 
@@ -298,24 +298,24 @@ Settings apply per zone in this order:
 2. The named `zone` block, for a named zone.
 3. The global `cache` block, for the global zone.
 
-On Unix, Ferron creates the files with mode `0600` and missing directories with mode `0700`, so that other local users can't read cached responses. It leaves the permissions of an existing directory unchanged. A snapshot that an earlier release wrote can be readable by everyone until the next compaction replaces it.
+On Unix, Ferric creates the files with mode `0600` and missing directories with mode `0700`, so that other local users can't read cached responses. It leaves the permissions of an existing directory unchanged. A snapshot that an earlier release wrote can be readable by everyone until the next compaction replaces it.
 
-By default Ferron persists public entries only. Set `persist_private` to persist private entries too. `ferron doctor` warns when you enable it, because private responses can contain personal data. Deletions such as `PURGE` persist regardless of `persist_private`, so a deleted private entry stays deleted after a restart.
+By default Ferric persists public entries only. Set `persist_private` to persist private entries too. `ferric doctor` warns when you enable it, because private responses can contain personal data. Deletions such as `PURGE` persist regardless of `persist_private`, so a deleted private entry stays deleted after a restart.
 
 > [!important]
-> The on-disk format is machine-specific. Do not share a persistence directory between Ferron instances. One process writes to a directory at a time.
+> The on-disk format is machine-specific. Do not share a persistence directory between Ferric instances. One process writes to a directory at a time.
 
 Example with a persistent named zone:
 
-```ferron
+```ferric
 {
     cache {
         max_entries 4096
-        persist /var/cache/ferron
+        persist /var/cache/ferric
         persist_interval "10s"
         zone shared_assets {
             max_entries 8192
-            persist /var/cache/ferron-shared
+            persist /var/cache/ferric-shared
         }
     }
 }
@@ -327,24 +327,24 @@ example.com {
 }
 ```
 
-`example.com` restores from `/var/cache/ferron-shared` after a restart. Hosts on the global zone restore from `/var/cache/ferron`.
+`example.com` restores from `/var/cache/ferric-shared` after a restart. Hosts on the global zone restore from `/var/cache/ferric`.
 
 ### PURGE method cache invalidation
 
-With `purge_method`, Ferron accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private, for all client certificates. Later requests fetch fresh content.
+With `purge_method`, Ferric accepts `PURGE` for cache invalidation. A `PURGE` request to a URL removes all cached entries for that URL, both public and private, for all client certificates. Later requests fetch fresh content.
 
 Use the URL that clients request. The entries for it are also removed when a `location` or `rewrite` changed the path before the response was stored. `X-LiteSpeed-Purge: url=...` works in the same way.
 
-PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. It doesn't matter which `if` blocks the `PURGE` request matches. When the request carries no host, Ferron uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferron returns `400 Bad Request` and purges nothing.
+PURGE is scoped to the requesting host. In a shared zone, a `PURGE` from one host only removes that host's entries. Scheme and port don't count: a `PURGE` for `example.com` through the HTTP listener also removes the entries that the HTTPS listener and other ports stored for `example.com` in the same zone. It doesn't matter which `if` blocks the `PURGE` request matches. When the request carries no host, Ferric uses the name of the matched host block, or purges the path for every host in the zone if that block has no name. When `Host` differs from the host in an absolute request target, Ferric returns `400 Bad Request` and purges nothing.
 
 A PURGE request must authenticate in one of two ways:
 
 - HTTP basic authentication, with the `basic_auth` block in the same scope as `cache`.
 - A source IP in `purge_allowed_ips`.
 
-Basic auth is scoped. Credentials that authenticate a user on one host do not authorize a `PURGE` on another host without a `basic_auth` block. If neither condition holds, Ferron returns `403 Forbidden`.
+Basic auth is scoped. Credentials that authenticate a user on one host do not authorize a `PURGE` on another host without a `basic_auth` block. If neither condition holds, Ferric returns `403 Forbidden`.
 
-```ferron
+```ferric
 example.com {
     cache {
         purge_method
@@ -353,7 +353,7 @@ example.com {
 }
 ```
 
-```ferron
+```ferric
 example.com {
     cache {
         purge_method
@@ -373,12 +373,12 @@ Host: example.com
 
 ### Public and private cache behavior
 
-- Ferron does not store public responses that contain `Set-Cookie`.
-- Ferron partitions private responses by client identity. An identity is an authenticated user or a session cookie that Ferron recognizes: `phpsessid`, `frontend`, `xf_session`, `lsc_private` or `wp_woocommerce_session_*`, with a value of at least 16 characters. The names are case-insensitive.
+- Ferric does not store public responses that contain `Set-Cookie`.
+- Ferric partitions private responses by client identity. An identity is an authenticated user or a session cookie that Ferric recognizes: `phpsessid`, `frontend`, `xf_session`, `lsc_private` or `wp_woocommerce_session_*`, with a value of at least 16 characters. The names are case-insensitive.
 - A cookie named in `vary_cookies` or `X-LiteSpeed-Vary`, an automatic `_lscache_vary` cookie, and the client IP address are not identities, because several users can have the same value, such as `logged_in=1`. They still separate stored responses of clients that have an identity.
 - A private response with no client identity is served uncached and not stored. Clients behind the same public IP do not share private data.
 - The private cache key holds at most 8 session cookies, with values of at most 256 characters. A request over these limits has no client identity, so its private responses are not stored.
-- Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
+- Ferric stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
 - The same rule applies when reading the cache. A request with `Authorization` gets a stored public response only when that response has `must-revalidate`, `public` or `s-maxage`, even when a request without `Authorization` stored it. Otherwise the request goes to the origin and the stored response stays for other requests. A `304 Not Modified` that revalidates an entry can grant or remove this permission.
 
 With forwarded authentication (`auth_to`), the authentication backend checks each request before the cache lookup, but the user it authenticated is not a client identity for the cache. See [Use with the HTTP cache](/docs/configuration/security/forwarded-auth#use-with-the-http-cache) for responses that depend on the user.
@@ -396,7 +396,7 @@ On a host with [`client_auth`](/docs/configuration/security/tls#client-certifica
 
 ### Stale-while-revalidate
 
-When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferron keeps serving the cached entry after `max-age` expires. Concurrent requests behave differently:
+When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferric keeps serving the cached entry after `max-age` expires. Concurrent requests behave differently:
 
 - Leader request: the first request that finds the expired entry revalidates synchronously with the upstream. The fresh response replaces the cache entry.
 - Follower requests: requests that arrive while the leader revalidates get the stale cached response immediately.
@@ -404,7 +404,7 @@ When an upstream response has the `stale-while-revalidate` directive in `Cache-C
 One request still contacts the upstream for fresh content. No background task runs, and followers do not wait.
 
 > [!note]
-> Ferron 3 has no internal route invocation mechanism, so background revalidation is not supported. `stale-while-revalidate` always uses a synchronous upstream request for the leader.
+> Ferric 3 has no internal route invocation mechanism, so background revalidation is not supported. `stale-while-revalidate` always uses a synchronous upstream request for the leader.
 
 The stale window comes from the origin `Cache-Control` header:
 
@@ -414,17 +414,17 @@ Cache-Control: public, max-age=60, stale-while-revalidate=3600
 
 This caches the response for 60 seconds and allows stale serving for up to 3600 seconds after expiry.
 
-When Ferron serves a stale response this way, `Cache-Status` includes `detail=stale-while-revalidate`:
+When Ferric serves a stale response this way, `Cache-Status` includes `detail=stale-while-revalidate`:
 
 ```http
-Cache-Status: FerronCache; hit; detail=stale-while-revalidate,public; age=120
+Cache-Status: FerricCache; hit; detail=stale-while-revalidate,public; age=120
 ```
 
-Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. With either directive, Ferron treats the entry as fresh or a miss. It revalidates or returns a miss instead of serving stale content.
+Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. With either directive, Ferric treats the entry as fresh or a miss. It revalidates or returns a miss instead of serving stale content.
 
 ### Stale-if-error
 
-When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferron can serve the stale copy when revalidation fails with a 5xx error:
+When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferric can serve the stale copy when revalidation fails with a 5xx error:
 
 ```http
 Cache-Control: public, max-age=300, stale-if-error=3600
@@ -433,15 +433,15 @@ Cache-Control: public, max-age=300, stale-if-error=3600
 This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry.
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
-2. Ferron contacts the upstream and gets a 5xx status code.
-3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferron serves it with a `Cache-Status` header containing `detail=stale-if-error`.
-4. If no stale entry exists or the window has passed, Ferron returns the 5xx error to the client.
+2. Ferric contacts the upstream and gets a 5xx status code.
+3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferric serves it with a `Cache-Status` header containing `detail=stale-if-error`.
+4. If no stale entry exists or the window has passed, Ferric returns the 5xx error to the client.
 
 This keeps previously cached content available during transient backend failures.
 
 ### LSCache-compatible response headers
 
-Ferron reads these response headers from upstream applications and origin handlers:
+Ferric reads these response headers from upstream applications and origin handlers:
 
 | Header                      | Description                                                          | Notes                                                                                                                       |
 | --------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -449,14 +449,14 @@ Ferron reads these response headers from upstream applications and origin handle
 | `X-LiteSpeed-Vary`          | Adds LSCache vary dimensions.                                        | Supports `cookie=<name>` and `value=<name>`. `no-vary` disables all cookie vary dimensions for the response.                  |
 | `X-LiteSpeed-Tag`           | Tags cached responses for later purge.                               | On private responses, `public:` prefixes stay public tags.                                                                   |
 | `X-LiteSpeed-Purge`         | Purges cached responses by tag, URL, or wildcard.                    | A `stale` marker expires entries in place, so they keep serving stale while revalidating. A plain miss applies when no stale window exists. `private` operations remove only the entries of the client that made the request. They match nothing when the request has no username and no private cookie. |
-| `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferron converts it to `Set-Cookie` before sending the response.                                                              |
-| `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferron sets this header itself when enabled and ignores origin values.                                                       |
+| `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferric converts it to `Set-Cookie` before sending the response.                                                              |
+| `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferric sets this header itself when enabled and ignores origin values.                                                       |
 
 `X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`. As in LiteSpeed, directive names are case-insensitive. `max-age` and `s-maxage` take a whole number of seconds, optionally quoted, and other values are ignored. `no-vary` takes no argument: `no-vary=0` and other forms with a value are ignored, so the vary cookies stay in the cache key. The LiteSpeed headers are plain comma-separated lists, with `;` between the parts of `X-LiteSpeed-Purge`. An element that is not valid UTF-8 is skipped on its own. With `litespeed_override_cache_control`, the override applies only when `X-LiteSpeed-Cache-Control` holds a directive that sets scope, storage or lifetime: `public`, `private`, `shared`, `no-cache`, `no-store`, `max-age` or `s-maxage`. Otherwise the standard rules, including `private` and `no-store`, still apply.
 
 `X-LiteSpeed-Vary: value=<name>` varies on the request variable `<name>`, resolved per request and empty when unset. Populate it with `set_var`, which runs before cache lookup:
 
-```ferron
+```ferric
 *:80 {
   set_var request.header.user_agent r"Mobile|Android" device_class {
     value mobile
@@ -469,21 +469,21 @@ Ferron reads these response headers from upstream applications and origin handle
 }
 ```
 
-With the upstream sending `X-LiteSpeed-Vary: value=device_class`, mobile clients share one variant and other clients share the default variant. As in LiteSpeed, only one value dimension is supported and the last `value=` wins. Keep values low-entropy, such as a device class or country. Ferron normalizes them, truncates them past 256 characters, and includes them in the key once declared. `ignore` affects only the stored representation. The live response still includes those headers unless another module removes them.
+With the upstream sending `X-LiteSpeed-Vary: value=device_class`, mobile clients share one variant and other clients share the default variant. As in LiteSpeed, only one value dimension is supported and the last `value=` wins. Keep values low-entropy, such as a device class or country. Ferric normalizes them, truncates them past 256 characters, and includes them in the key once declared. `ignore` affects only the stored representation. The live response still includes those headers unless another module removes them.
 
 ### Automatic vary cookies
 
-With `litespeed_override_cache_control`, Ferron adds request cookies whose names start with `_lscache_vary` to the cache key. The `_litespeed_vary` prefix is an alias. A request without these cookies uses a blank vary string. A request with `_lscache_vary=Alabama` gets a different entry than one with `_lscache_vary=California`.
+With `litespeed_override_cache_control`, Ferric adds request cookies whose names start with `_lscache_vary` to the cache key. The `_litespeed_vary` prefix is an alias. A request without these cookies uses a blank vary string. A request with `_lscache_vary=Alabama` gets a different entry than one with `_lscache_vary=California`.
 
 > [!note]
-> `X-LiteSpeed-Cache-Control: no-vary` disables this behavior. Ferron then ignores all vary cookies for that response, including the automatic ones.
+> `X-LiteSpeed-Cache-Control: no-vary` disables this behavior. Ferric then ignores all vary cookies for that response, including the automatic ones.
 
 ### Cache purge propagation
 
-With `purge_propagation`, Ferron takes part in multi-instance invalidation through an external control plane:
+With `purge_propagation`, Ferric takes part in multi-instance invalidation through an external control plane:
 
 1. A local purge occurs, from a `PURGE` request or an `X-LiteSpeed-Purge` response header from the upstream.
-2. Ferron sends an HTTP `POST` to `control_plane_url` with a JSON body that contains the purged path and the originating node ID.
+2. Ferric sends an HTTP `POST` to `control_plane_url` with a JSON body that contains the purged path and the originating node ID.
 3. The control plane sends `PURGE` requests to all other registered edges, excluding the origin.
 4. Each edge receives a `PURGE` with `X-Purge-Source: propagation`, verifies the shared secret, and purges locally without re-propagating.
 
@@ -514,7 +514,7 @@ Connect to the address of the edge, and send the hostname of the site as `Host`,
 
 An edge returns `403 Forbidden` when `X-Purge-Secret` does not match `purge_propagation.shared_secret`. The comparison is constant-time. An edge also rejects a propagation claim when no secret is configured. A client therefore cannot mark its own purge as propagated to skip the normal `PURGE` authorization.
 
-Ferron uses two mechanisms to prevent purge loops:
+Ferric uses two mechanisms to prevent purge loops:
 
 - The `X-Purge-Source: propagation` header. When an edge sees this header, it purges locally and does not forward the request to the control plane. A matching `X-Purge-Secret` is also required.
 - Origin exclusion. The control plane removes the originating node, identified by the `origin` field, from its broadcast list. The origin does not receive its own purge back.
@@ -526,7 +526,7 @@ The external control plane must:
 3. Keep a list of registered edge instance URLs.
 4. Send `PURGE` requests to all registered edges except the origin, with `X-Purge-Source: propagation` and `X-Purge-Secret: <shared_secret>`.
 
-Ferron does not include a control plane. Implement one with any HTTP framework, or use an existing cache coordination service.
+Ferric does not include a control plane. Implement one with any HTTP framework, or use an existing cache coordination service.
 
 ## Observability
 
@@ -534,28 +534,28 @@ Ferron does not include a control plane. Implement one with any HTTP framework, 
 
 | Metric                                     | Type    | Attributes                                                                                                  | Description                                                                  |
 | ------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `ferron.cache.requests`                    | Counter | `ferron.cache.zone`, `ferron.cache.result`, `ferron.cache.scope`, `ferron.cache.reason` (miss/bypass only)   | Cache hits, misses, bypasses, and revalidations.                             |
-| `ferron.cache.entries`                     | Gauge   | `ferron.cache.zone`                                                                                         | Current number of cached entries.                                            |
-| `ferron.cache.stores`                      | Counter | `ferron.cache.zone`, `ferron.cache.scope`, `http.response.status_code`                                      | Responses stored in the cache.                                               |
-| `ferron.cache.evictions`                   | Counter | `ferron.cache.zone`, `ferron.cache.reason` (`expired` or `size`)                                            | Entries evicted from the cache.                                              |
-| `ferron.cache.purges`                      | Counter | `ferron.cache.zone`, `ferron.cache.scope`                                                                   | Entries purged through LSCache controls.                                     |
-| `ferron.cache.zero_purge`                  | Counter | `ferron.cache.zone`, `ferron.cache.scope`                                                                   | Purge requests that matched no entries.                                      |
-| `ferron.cache.coalesced_requests`          | Counter | none                                                                                                        | Requests intercepted by singleflight deduplication.                          |
-| `ferron.cache.singleflight_active_locks`   | Gauge   | none                                                                                                        | Active in-flight upstream fetches coordinated by singleflight.               |
-| `ferron.cache.persistence_errors`          | Counter | `ferron.cache.zone`                                                                                         | Persistence failures: a journal flush failure or a snapshot compaction failure. |
-| `ferron.cache.persistence_dropped_records` | Counter | `ferron.cache.zone`                                                                                         | Journal records dropped because the zone write queue exceeded capacity.      |
-| `ferron.cache.persistence_active`          | Gauge   | `ferron.cache.zone`                                                                                         | `0` after a journal flush failure. Not emitted while the zone is healthy.    |
+| `ferric.cache.requests`                    | Counter | `ferric.cache.zone`, `ferric.cache.result`, `ferric.cache.scope`, `ferric.cache.reason` (miss/bypass only)   | Cache hits, misses, bypasses, and revalidations.                             |
+| `ferric.cache.entries`                     | Gauge   | `ferric.cache.zone`                                                                                         | Current number of cached entries.                                            |
+| `ferric.cache.stores`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`, `http.response.status_code`                                      | Responses stored in the cache.                                               |
+| `ferric.cache.evictions`                   | Counter | `ferric.cache.zone`, `ferric.cache.reason` (`expired` or `size`)                                            | Entries evicted from the cache.                                              |
+| `ferric.cache.purges`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`                                                                   | Entries purged through LSCache controls.                                     |
+| `ferric.cache.zero_purge`                  | Counter | `ferric.cache.zone`, `ferric.cache.scope`                                                                   | Purge requests that matched no entries.                                      |
+| `ferric.cache.coalesced_requests`          | Counter | none                                                                                                        | Requests intercepted by singleflight deduplication.                          |
+| `ferric.cache.singleflight_active_locks`   | Gauge   | none                                                                                                        | Active in-flight upstream fetches coordinated by singleflight.               |
+| `ferric.cache.persistence_errors`          | Counter | `ferric.cache.zone`                                                                                         | Persistence failures: a journal flush failure or a snapshot compaction failure. |
+| `ferric.cache.persistence_dropped_records` | Counter | `ferric.cache.zone`                                                                                         | Journal records dropped because the zone write queue exceeded capacity.      |
+| `ferric.cache.persistence_active`          | Gauge   | `ferric.cache.zone`                                                                                         | `0` after a journal flush failure. Not emitted while the zone is healthy.    |
 
-`ferron.cache.zone` is `global` for the shared global zone, the zone name for named zones, and the hostname for per-host zones.
+`ferric.cache.zone` is `global` for the shared global zone, the zone name for named zones, and the hostname for per-host zones.
 
 Persistence runs on a background task, so its metrics follow the writer schedule rather than per-request events. The structured logs below also show persistence health. `persist_interval` controls how often the journal is written and sets the trade-off between write amplification and data loss on a crash.
 
 ### Logs
 
-- `DEBUG`: Ferron skips storing a response because the body exceeds `cache.max_response_size`.
-- `DEBUG`: Ferron purges through `X-LiteSpeed-Purge`.
-- `DEBUG`: Ferron purges through the `PURGE` method.
-- `DEBUG`: Ferron performs an LSCache stale purge. Entries stay stored and serve stale until revalidated.
+- `DEBUG`: Ferric skips storing a response because the body exceeds `cache.max_response_size`.
+- `DEBUG`: Ferric purges through `X-LiteSpeed-Purge`.
+- `DEBUG`: Ferric purges through the `PURGE` method.
+- `DEBUG`: Ferric performs an LSCache stale purge. Entries stay stored and serve stale until revalidated.
 - `WARN`: outbound purge propagation to the control plane fails.
 
 ### Structured logs
@@ -566,48 +566,48 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | Cache purged via LSCache controls                                  | DEBUG | `cache.purged.count` (purged entries)                                                |
 | Cache purged via the PURGE method                                  | DEBUG | `cache.purged.count` (purged entries)                                                |
 | LSCache stale purge                                                | DEBUG | none                                                                                 |
-| Cache entries evicted                                              | DEBUG | `eviction.reason` (string), `eviction.count` (integer), `ferron.cache.zone` (string)  |
-| Cache entries restored from disk at startup                       | DEBUG | `ferron.cache.zone` (string)                                                         |
-| Truncated tail in persistence files, treated as a clean stop       | DEBUG | `ferron.cache.zone` (string)                                                         |
-| Snapshot compaction completed                                      | DEBUG | `ferron.cache.zone` (string)                                                         |
-| Could not read the persistence files on disk                       | WARN  | `ferron.cache.zone` (string)                                                         |
-| Corrupted record in the persistence files, replay stopped          | WARN  | `ferron.cache.zone` (string)                                                         |
-| Cache persistence journal flush failed                             | WARN  | `ferron.cache.zone` (string), `error` (string)                                       |
-| Snapshot compaction failed                                         | WARN  | `ferron.cache.zone` (string)                                                         |
-| Journal records dropped because the queue exceeded capacity        | WARN  | `ferron.cache.zone` (string), `cache.dropped.count` (integer)                        |
+| Cache entries evicted                                              | DEBUG | `eviction.reason` (string), `eviction.count` (integer), `ferric.cache.zone` (string)  |
+| Cache entries restored from disk at startup                       | DEBUG | `ferric.cache.zone` (string)                                                         |
+| Truncated tail in persistence files, treated as a clean stop       | DEBUG | `ferric.cache.zone` (string)                                                         |
+| Snapshot compaction completed                                      | DEBUG | `ferric.cache.zone` (string)                                                         |
+| Could not read the persistence files on disk                       | WARN  | `ferric.cache.zone` (string)                                                         |
+| Corrupted record in the persistence files, replay stopped          | WARN  | `ferric.cache.zone` (string)                                                         |
+| Cache persistence journal flush failed                             | WARN  | `ferric.cache.zone` (string), `error` (string)                                       |
+| Snapshot compaction failed                                         | WARN  | `ferric.cache.zone` (string)                                                         |
+| Journal records dropped because the queue exceeded capacity        | WARN  | `ferric.cache.zone` (string), `cache.dropped.count` (integer)                        |
 
 ### Access log fields
 
 | Field                                    | Type   | Description                                                                                                                  |
 | ---------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ferron.cache.result`                    | string | Lookup outcome: `hit`, `miss`, `bypass`, `stale`, `revalidate`, `purge`, or `purge_rejected`.                                 |
-| `ferron.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
-| `ferron.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, the SHA-256 of the client certificate as `i=<16 hex chars>` if there is one, and `t=<origin>` for an absolute request target. |
-| `ferron.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
-| `ferron.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
-| `ferron.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |
-| `ferron.cache.coalesce_wait_duration_ms` | float  | Milliseconds the follower waited for the leader. `0` for leaders and requests that did not coalesce.                          |
+| `ferric.cache.result`                    | string | Lookup outcome: `hit`, `miss`, `bypass`, `stale`, `revalidate`, `purge`, or `purge_rejected`.                                 |
+| `ferric.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
+| `ferric.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, the SHA-256 of the client certificate as `i=<16 hex chars>` if there is one, and `t=<origin>` for an absolute request target. |
+| `ferric.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
+| `ferric.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
+| `ferric.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |
+| `ferric.cache.coalesce_wait_duration_ms` | float  | Milliseconds the follower waited for the leader. `0` for leaders and requests that did not coalesce.                          |
 
 ### Trace spans
 
-The cache stage sets these attributes on its `ferron.stage.cache` span.
+The cache stage sets these attributes on its `ferric.stage.cache` span.
 
 | Attribute                            | Type   | Description                                                                          |
 | ------------------------------------ | ------ | ------------------------------------------------------------------------------------ |
-| `ferron.cache.result`                | string | Lookup result: `hit`, `miss`, `bypass`, `revalidate`, `stale`, or `purge`.            |
-| `ferron.cache.zone`                  | string | Cache zone that served the request.                                                  |
-| `ferron.cache.scope`                 | string | Cache scope (`public` or `private`), when available.                                 |
-| `ferron.cache.detail`                | string | Extra detail about the cache decision, such as a bypass or skip reason.               |
-| `ferron.cache.key.uri`               | string | Request URI path and query. Helps debug hit-rate loss from high-cardinality metadata. |
-| `ferron.cache.key.method`            | string | HTTP method of the request.                                                          |
-| `ferron.cache.key.evaluated_cookies` | string | Semicolon-separated cookie names used in the vary rule, when available.              |
+| `ferric.cache.result`                | string | Lookup result: `hit`, `miss`, `bypass`, `revalidate`, `stale`, or `purge`.            |
+| `ferric.cache.zone`                  | string | Cache zone that served the request.                                                  |
+| `ferric.cache.scope`                 | string | Cache scope (`public` or `private`), when available.                                 |
+| `ferric.cache.detail`                | string | Extra detail about the cache decision, such as a bypass or skip reason.               |
+| `ferric.cache.key.uri`               | string | Request URI path and query. Helps debug hit-rate loss from high-cardinality metadata. |
+| `ferric.cache.key.method`            | string | HTTP method of the request.                                                          |
+| `ferric.cache.key.evaluated_cookies` | string | Semicolon-separated cookie names used in the vary rule, when available.              |
 
 ## Best practices
 
-`ferron doctor` reports these checks for directives on this page.
+`ferric doctor` reports these checks for directives on this page.
 
 - `litespeed_override_cache_control`: LiteSpeed cache headers override standard HTTP cache policy. Enable only for applications that need LiteSpeed-compatible semantics.
-- `ignore_request_cache_control`: Ferron ignores request cache control and uses the configured policy.
+- `ignore_request_cache_control`: Ferric ignores request cache control and uses the configured policy.
 - `purge_method` without access control: cache purging without `purge_allowed_ips` or `basic_auth` in the same scope allows unauthenticated invalidation.
 - `purge_allowed_ips` with a wildcard: allowing every source address for purges risks abuse. Restrict it to trusted operators or internal networks.
 - `control_plane_url` without `shared_secret`: any source can trigger purges across all edge instances.

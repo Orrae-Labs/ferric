@@ -30,12 +30,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/%")
@@ -43,10 +43,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -79,11 +79,11 @@ async fn test_same_upstream_retry_default_succeeds() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -99,7 +99,7 @@ async fn test_same_upstream_retry_default_succeeds() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "backend");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -129,11 +129,11 @@ async fn test_same_upstream_retry_disabled_fails() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -147,7 +147,7 @@ async fn test_same_upstream_retry_disabled_fails() {
 
     assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -177,11 +177,11 @@ async fn test_same_upstream_retry_two_recovers() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -196,7 +196,7 @@ async fn test_same_upstream_retry_two_recovers() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "backend");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 /// POST (non-idempotent) must not be retried on the same upstream.
@@ -227,11 +227,11 @@ async fn test_same_upstream_retry_non_idempotent_no_retry() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -255,5 +255,5 @@ async fn test_same_upstream_retry_non_idempotent_no_retry() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "backend");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

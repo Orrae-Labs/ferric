@@ -1,7 +1,7 @@
-//! The entry point for the Ferron web server.
+//! The entry point for the Ferric web server.
 //!
-//! Custom Ferron binaries use that to start the web server.
-//! The default Ferron binary calls it like this:
+//! Custom Ferric binaries use that to start the web server.
+//! The default Ferric binary calls it like this:
 //!
 //! ```rust,ignore
 //! fn main() {
@@ -437,7 +437,7 @@ fn resolve_config_adapter(
     config: &ConfigSource,
     registry: &mut ConfigAdapterRegistry,
 ) -> Result<ResolvedAdapter, EntrypointError> {
-    let path = config.path.as_deref().unwrap_or("./ferron.conf");
+    let path = config.path.as_deref().unwrap_or("./ferric.conf");
 
     let adapter_name = config.adapter.as_deref().or_else(|| {
         let extension = std::path::Path::new(path).extension()?.to_str()?;
@@ -540,7 +540,7 @@ fn push_unused_directive_diagnostics(
 /// silently get the settings of another block.
 ///
 /// A module knows the directives that its validators use, and those that it registers for
-/// `ferron directives`, which may have no effect in a global block.
+/// `ferric directives`, which may have no effect in a global block.
 fn unknown_global_directives(
     loaders: &mut [Box<dyn ModuleLoader>],
     config: &ServerConfigurationBlock,
@@ -567,7 +567,7 @@ fn unknown_global_directives(
             message: format!(
                 "No module of this server knows the directive `{name}`. If it is a host of a host \
                  block, separate the hosts with commas: `{name}, example.com {{ ... }}`. If it is \
-                 a directive, check its spelling, and whether this build of Ferron has its module"
+                 a directive, check its spelling, and whether this build of Ferric has its module"
             ),
             span: entry.span.clone().or_else(|| config.span.clone()),
             scope: None,
@@ -838,9 +838,9 @@ pub(crate) fn run(
 /// Which diagnostics a configuration check reports.
 #[derive(Clone, Copy)]
 enum Check {
-    /// Everything except advisory diagnostics (`ferron validate`).
+    /// Everything except advisory diagnostics (`ferric validate`).
     Validate,
-    /// Every diagnostic (`ferron doctor`).
+    /// Every diagnostic (`ferric doctor`).
     Doctor,
 }
 
@@ -1176,7 +1176,7 @@ fn load_modules(
 }
 
 fn print_version() {
-    println!("Ferron {}", build::PKG_VERSION);
+    println!("Ferric {}", build::PKG_VERSION);
     println!("  Compiled on: {}", build::BUILD_TIME);
     println!("  Git commit: {}", build::COMMIT_HASH);
     println!("  Build target: {}", build::BUILD_TARGET);
@@ -1336,11 +1336,11 @@ mod tests {
     }
 
     #[test]
-    fn default_path_is_ferron_conf() {
+    fn default_path_is_ferric_conf() {
         let mut registry = registry(JSON_AND_CONF);
         let resolved = resolve_config_adapter(&source(None, None, None), &mut registry).unwrap();
         assert_eq!(resolved.adapter.file_extensions(), ["conf"]);
-        assert_eq!(resolved.params, file_param("./ferron.conf"));
+        assert_eq!(resolved.params, file_param("./ferric.conf"));
     }
 
     #[test]
@@ -1405,11 +1405,11 @@ mod tests {
     #[test]
     fn daemon_already_running_names_the_pid_file() {
         let error = EntrypointError::DaemonAlreadyRunning {
-            pid_file: "/run/ferron.pid".to_string(),
+            pid_file: "/run/ferric.pid".to_string(),
         };
         assert_eq!(
             error.to_string(),
-            "Daemon is already running (PID file exists: /run/ferron.pid)"
+            "Daemon is already running (PID file exists: /run/ferric.pid)"
         );
     }
 

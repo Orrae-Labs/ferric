@@ -19,19 +19,19 @@ description: "Reverse proxy, load balancing, upstream backends, header manipulat
 | `srv`                      | `<name: string>`   | Dynamic upstream resolved from DNS SRV records. Nested directives: `dns_servers`, `limit`, `idle_timeout`.                                                                                                                            | none         |
 | `algorithm`                | `<algorithm>`      | Load balancing strategy: `random`, `round_robin`, `least_conn`, `two_random`, `p2c_ewma`. Supports nested directives under `p2c_ewma` to configure the EWMA parameters.                                                               | `two_random` |
 | `circuit_breaker`          | `[bool: boolean]`  | Request-time circuit breaking per backend. Transport failures always count. Upstream `5xx` responses count with `record_5xx`. Slow responses count with `latency_threshold`. Nested directives are below.                             | `true`       |
-| `retry_connection`         | `[bool: boolean]`  | Retry on a connection or HTTP request failure, if Ferron has not sent the request body yet and another backend is available.                                                                                                          | `true`       |
-| `retry_budget`             | `[bool: boolean]`  | Token-bucket retry budget that limits retries to a share of steady-state traffic. Successful requests replenish the pool. When the budget runs out, Ferron refuses the retry and returns `503 Service Unavailable`.                   | `false`      |
-| `max_retries_per_upstream` | `<count: integer>` | Retries of the same upstream on a transport or connection failure before failover through `retry_connection`. Only replayable requests are retried: idempotent methods with a buffered body that Ferron has not sent.                 | `1`          |
+| `retry_connection`         | `[bool: boolean]`  | Retry on a connection or HTTP request failure, if Ferric has not sent the request body yet and another backend is available.                                                                                                          | `true`       |
+| `retry_budget`             | `[bool: boolean]`  | Token-bucket retry budget that limits retries to a share of steady-state traffic. Successful requests replenish the pool. When the budget runs out, Ferric refuses the retry and returns `503 Service Unavailable`.                   | `false`      |
+| `max_retries_per_upstream` | `<count: integer>` | Retries of the same upstream on a transport or connection failure before failover through `retry_connection`. Only replayable requests are retried: idempotent methods with a buffered body that Ferric has not sent.                 | `1`          |
 | `retry_interval`           | `<duration>`       | Delay between same-upstream retries, plus up to 25% jitter. Masks brief backend restarts such as Docker Compose recreates or Apache graceful reloads. `"0s"` retries immediately.                                                     | `"0.2s"`     |
-| `metrics_resolved_ip`      | `[bool: boolean]`  | Include `ferron.proxy.backend_resolved_ip` in proxy metrics and access logs. `false` identifies backends by configured URL and optional Unix socket path, which keeps cardinality low. `true` gives each resolved IP its own label.   | `false`      |
+| `metrics_resolved_ip`      | `[bool: boolean]`  | Include `ferric.proxy.backend_resolved_ip` in proxy metrics and access logs. `false` identifies backends by configured URL and optional Unix socket path, which keeps cardinality low. `true` gives each resolved IP its own label.   | `false`      |
 
-Every backend-scoped proxy metric also carries `ferron.proxy.dns_status`: `resolved`, `logical_dns`, or `static`. The value set is fixed, so it does not raise cardinality like the resolved address does. Ferron reports it regardless of `metrics_resolved_ip`.
+Every backend-scoped proxy metric also carries `ferric.proxy.dns_status`: `resolved`, `logical_dns`, or `static`. The value set is fixed, so it does not raise cardinality like the resolved address does. Ferric reports it regardless of `metrics_resolved_ip`.
 
 `max_retries_per_upstream` retries only requests it can replay. Each retry consumes a `retry_budget` token when the budget is enabled. Set it to `0` to disable same-upstream retries and fail over immediately.
 
-An HTTP/2 backend that refuses a stream with `REFUSED_STREAM` has done nothing with the request. Ferron can then send it again whatever its method, unless a part of its body was already sent. If the refused stream was on a pooled connection, the next attempt uses a new connection and does not count as a retry.
+An HTTP/2 backend that refuses a stream with `REFUSED_STREAM` has done nothing with the request. Ferric can then send it again whatever its method, unless a part of its body was already sent. If the refused stream was on a pooled connection, the next attempt uses a new connection and does not count as a retry.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
@@ -53,27 +53,27 @@ example.com {
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
 | `max_fails`            | `<count: integer>`   | Transport failures, and `5xx` responses when `record_5xx` is enabled, within the rolling `window` needed to open the circuit.                                                                                                              | 5        |
 | `window`               | `<duration: string>` | Rolling window for counting breaker failures.                                                                                                                                                                                              | `30s`    |
-| `open_duration`        | `<duration: string>` | How long the circuit stays open before Ferron sends a half-open trial request.                                                                                                                                                             | `5s`     |
+| `open_duration`        | `<duration: string>` | How long the circuit stays open before Ferric sends a half-open trial request.                                                                                                                                                             | `5s`     |
 | `consecutive_passes`   | `<count: integer>`   | Successful half-open trial requests required to close the circuit.                                                                                                                                                                         | 1        |
 | `record_5xx`           | `[bool: boolean]`    | Count upstream `5xx` responses toward tripping the circuit. Transport failures always count.                                                                                                                                               | `false`  |
 | `latency_threshold`    | `<duration>`         | Response time threshold. Slower responses count as failures toward tripping the circuit, alongside transport failures and optional `5xx` responses. Use duration strings such as `"0.1s"` or `"0.5s"`.                                     | disabled |
-| `flapping_transitions` | `<count: integer>`   | State transitions within `flapping_window` that mark an upstream as flapping. When flapping, Ferron suppresses individual transition logs and emits one warning. `0` disables flapping detection.                                          | 3        |
+| `flapping_transitions` | `<count: integer>`   | State transitions within `flapping_window` that mark an upstream as flapping. When flapping, Ferric suppresses individual transition logs and emits one warning. `0` disables flapping detection.                                          | 3        |
 | `flapping_window`      | `<duration: string>` | Time window for counting state transitions for flapping detection.                                                                                                                                                                         | `10s`    |
 | `slow_start`           | `<duration: string>` | Slow-start window after a backend recovers from half-open to closed. During slow-start, the load balancer applies a decaying virtual connection penalty to prevent a thundering herd. The backend appears busier than it is. `0` disables. | `0`      |
 
 Hosts that name the same backend share its connections, its circuit breaker and its health only if they also set the same `ca`, `no_verification`, `http2`, `http2_only` and `proxy_header`, and the same directives inside `upstream` or `srv`. A wrong `ca` or a failing `active_check` of one host does not stop requests of a host with other settings. This state survives a reload for settings that stay the same, except the result of the active checks, which start again.
 
-If the URL of a backend contains a request variable, clients decide how many backends there are. Ferron then forgets backends that no request used for a minute, once it knows more than 1024. It keeps those that have recent failures or active connections. It also keeps those with an open or half-open circuit, until no request has come for 10 minutes after the end of `open_duration`.
+If the URL of a backend contains a request variable, clients decide how many backends there are. Ferric then forgets backends that no request used for a minute, once it knows more than 1024. It keeps those that have recent failures or active connections. It also keeps those with an open or half-open circuit, until no request has come for 10 minutes after the end of `open_duration`.
 
 ### Retry budget nested directives
 
 | Nested directive | Arguments          | Description                                                                                                                             | Default     |
 | ---------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `max_retry_rate` | `<rate: float>`    | Maximum retry rate as a share of total requests, from 0.0 to 1.0. When exceeded, Ferron refuses retries with `503 Service Unavailable`. | `0.1` (10%) |
+| `max_retry_rate` | `<rate: float>`    | Maximum retry rate as a share of total requests, from 0.0 to 1.0. When exceeded, Ferric refuses retries with `503 Service Unavailable`. | `0.1` (10%) |
 | `max_tokens`     | `<count: integer>` | Maximum tokens in the bucket (burst capacity). Controls how many retries can happen in a short burst before the rate limit applies.     | `10`        |
 | `refill_rate`    | `<rate: float>`    | Tokens added per second. Higher values let retries recover faster after sustained traffic.                                              | `2.0`       |
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -94,7 +94,7 @@ example.com {
 
 The upstream URL supports [interpolation syntax](/docs/configuration/fundamentals/conditionals#built-in-variables) for dynamic values. Do not use user-controlled request headers in upstream URLs, such as `request.header.host`, `request.header.x_forwarded_host`, or `request.header.x_forwarded_proto`. An attacker can craft requests that redirect the proxy to internal services.
 
-```ferron
+```ferric
 example.com {
     # DANGEROUS: attacker can set X-Forwarded-Host to 169.254.169.254 or any internal host
     proxy "http://{{request.header.x_forwarded_host}}:8080"
@@ -103,16 +103,16 @@ example.com {
 
 `request.host` comes from the TLS/SNI matcher, not from the client, so it is safe to interpolate:
 
-```ferron
+```ferric
 example.com {
-    # Safe: Ferron resolves request.host via its TLS/SNI matcher, not user-controlled
+    # Safe: Ferric resolves request.host via its TLS/SNI matcher, not user-controlled
     proxy "http://{{request.host}}:8080"
 }
 ```
 
-Ferron preserves the incoming `Host` header by default. To set it explicitly, for example after other header rules, use the raw header variable:
+Ferric preserves the incoming `Host` header by default. To set it explicitly, for example after other header rules, use the raw header variable:
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:8080 {
         request_header Host "{{request.header.host}}"
@@ -120,7 +120,7 @@ example.com {
 }
 ```
 
-`request.header.host` is the raw client header. It is unsafe in upstream URLs (SSRF), but correct when a shared-hosting backend distinguishes domains by `Host`. Use `request.host`, the Ferron matched server name, when you need the server-controlled value.
+`request.header.host` is the raw client header. It is unsafe in upstream URLs (SSRF), but correct when a shared-hosting backend distinguishes domains by `Host`. Use `request.host`, the Ferric matched server name, when you need the server-controlled value.
 
 ### Apache and Host-based virtual hosts
 
@@ -131,10 +131,10 @@ Multiple domains can share one Apache backend IP, with Apache selecting the vhos
 - Set `idle_timeout` at or below Apache `KeepAliveTimeout`, often `5s`.
 - Point `active_check.uri` at a real per-vhost path. The default probe can hit the Apache default vhost instead of your domain.
 - For `https` backends, TLS SNI uses the upstream URL host, not the client `Host`. Use per-vhost upstream hostnames when Apache uses SNI-based vhosts.
-- Tolerate graceful reloads. Apache closes idle keepalives. A request that Ferron had not sent by then goes out on a new connection. One that was already on its way can return `502`, unless its method is idempotent and Ferron can retry it.
-- To tell a stale-pool `502` from a real outage, check `ferron.proxy.connection_reused=true` with `retry_count>0` and `ferron.proxy.circuit.state` in metrics or logs.
+- Tolerate graceful reloads. Apache closes idle keepalives. A request that Ferric had not sent by then goes out on a new connection. One that was already on its way can return `502`, unless its method is idempotent and Ferric can retry it.
+- To tell a stale-pool `502` from a real outage, check `ferric.proxy.connection_reused=true` with `retry_count>0` and `ferric.proxy.circuit.state` in metrics or logs.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://192.0.2.10:80 {
@@ -163,7 +163,7 @@ example.com {
 
 `upstream` defines a static backend server.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080 {
@@ -178,21 +178,21 @@ example.com {
 | Nested directive     | Arguments           | Description                                                                                                                                                 | Default   |
 | -------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `limit`              | `<number>`          | Maximum concurrent connections to this upstream for each worker thread.                                                                                                            | unlimited |
-| `idle_timeout`       | `<duration>`        | Keep-alive idle timeout. Ferron evicts connections idle longer than this from the pool.                                                                     | `60s`     |
+| `idle_timeout`       | `<duration>`        | Keep-alive idle timeout. Ferric evicts connections idle longer than this from the pool.                                                                     | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Has to be longer than zero. Set to `false` to disable.                                                                                       | `2s`      |
 | `unix`               | `<path>`            | Connect through a Unix domain socket instead of TCP. The URL scheme is still required.                                                                      | TCP       |
 | `weight`             | `<number>`          | Weight for weighted load balancing. Higher values receive more requests. Supported by all algorithms and by session affinity.                               | 1         |
-| `priority`           | `<number>`          | Priority for tiered failover. Lower values are higher priority. When the highest-priority tier has no available backends, Ferron tries the next tier. Range: 0 to 65535.       | 0         |
+| `priority`           | `<number>`          | Priority for tiered failover. Lower values are higher priority. When the highest-priority tier has no available backends, Ferric tries the next tier. Range: 0 to 65535.       | 0         |
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to the upstream for mTLS. Use together with `key`.                                                    | disabled  |
 | `key`                | `<path: string>`    | PEM file with the client private key for mTLS. Use together with `cert`.                                                                                    | disabled  |
-| `logical_dns`        | `[bool: boolean]`   | Use the system's logical DNS resolution instead of strict A/AAAA resolution. Ferron passes the upstream URL through as-is without per-IP backend splitting. | `false`   |
-| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs for strict A/AAAA resolution. Uses Hickory's default resolvers if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferron skips empty entries, but refuses a value with only commas.                                                     | system    |
+| `logical_dns`        | `[bool: boolean]`   | Use the system's logical DNS resolution instead of strict A/AAAA resolution. Ferric passes the upstream URL through as-is without per-IP backend splitting. | `false`   |
+| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs for strict A/AAAA resolution. Uses Hickory's default resolvers if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferric skips empty entries, but refuses a value with only commas.                                                     | system    |
 
 ### `srv`
 
-`srv` defines a dynamic upstream that Ferron resolves from DNS SRV records.
+`srv` defines a dynamic upstream that Ferric resolves from DNS SRV records.
 
-```ferron
+```ferric
 example.com {
     proxy {
         srv _http._tcp.example.com {
@@ -204,16 +204,16 @@ example.com {
 }
 ```
 
-A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferron connect to the resolved backends over TLS and check their certificates against the hostnames in the SRV record. For every other service name, Ferron uses plain HTTP, and `cert` is a configuration error.
+A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferric connect to the resolved backends over TLS and check their certificates against the hostnames in the SRV record. For every other service name, Ferric uses plain HTTP, and `cert` is a configuration error.
 
 | Nested directive     | Arguments           | Description                                                                                                                                                            | Default   |
 | -------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferron skips empty entries, but refuses a value with only commas.                                                                                                     | system    |
+| `dns_servers`        | `<string>`          | Comma-separated DNS server IPs. Uses the system resolver if empty. An entry that is not an IP address, or that has a port, is a configuration error. Ferric skips empty entries, but refuses a value with only commas.                                                                                                     | system    |
 | `limit`              | `<number>`          | Maximum concurrent connections per resolved backend for each worker thread.                                                                                                                   | unlimited |
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout per resolved backend.                                                                                                                          | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to connect, and before that to wait for a free connection if a limit is reached. Has to be longer than zero. Set to `false` to disable.                                                                                                  | `2s`      |
 | `weight`             | `<number>`          | Multiplier for DNS SRV weights. Effective weight is `dns_weight × config_weight`. `1` uses the DNS weights as-is. Supported by all algorithms and by session affinity. | 1         |
-| `priority`           | `<number>`          | Additive offset for DNS SRV priorities. Effective priority is `dns_priority + offset`. Ferron tries lower values first. Range: 0 to 65535.                                                | 0         |
+| `priority`           | `<number>`          | Additive offset for DNS SRV priorities. Effective priority is `dns_priority + offset`. Ferric tries lower values first. Range: 0 to 65535.                                                | 0         |
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to resolved backends for mTLS. Use together with `key`.                                                          | disabled  |
 | `key`                | `<path: string>`    | PEM file with the client private key for mTLS. Use together with `cert`.                                                                                               | disabled  |
 
@@ -240,7 +240,7 @@ A name that starts with `_https.`, such as `_https._tcp.example.com`, makes Ferr
 
 ### Weighted round robin
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080 {
@@ -266,16 +266,16 @@ Session affinity (sticky sessions) sends the same client to the same backend. Us
 
 ### Cookie affinity
 
-Reads and sets a cookie to track which backend receives a client's requests. With no cookie present, Ferron selects a backend and sets a cookie on the response.
+Reads and sets a cookie to track which backend receives a client's requests. With no cookie present, Ferric selects a backend and sets a cookie on the response.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
         upstream http://localhost:8081
 
         affinity cookie {
-            name ferron_sticky
+            name ferric_sticky
             ttl "24h"
             path "/"
             httponly
@@ -289,7 +289,7 @@ example.com {
 
 | Nested directive | Arguments    | Description                                                               | Default                  |
 | ---------------- | ------------ | ------------------------------------------------------------------------- | ------------------------ |
-| `name`           | `<string>`   | Cookie name. Printable ASCII, without spaces, `=`, `;`, and `,`.    | `ferron_sticky`          |
+| `name`           | `<string>`   | Cookie name. Printable ASCII, without spaces, `=`, `;`, and `,`.    | `ferric_sticky`          |
 | `ttl`            | `<duration>` | Cookie time-to-live.                                                      | Session (browser closes) |
 | `path`           | `<string>`   | Cookie path. Printable ASCII, without `;`.                                | `/`                      |
 | `domain`         | `<string>`   | Cookie domain. `""` is the current domain. Write a name that is not ASCII in its `xn--` form.         | Current domain           |
@@ -297,15 +297,15 @@ example.com {
 | `httponly`       | `[bool]`     | Prevent JavaScript access to the cookie.                                  | `true`                   |
 | `samesite`       | `<mode>`     | SameSite attribute: `strict`, `lax`, or `none`. `none` requires `secure`. | `lax`                    |
 
-The values of `name`, `ttl`, `path`, `domain`, and `samesite` cannot have variables such as `{{env.NAME}}`. Browsers accept a cookie with the name prefix `__Secure-` or `__Host-` only with `secure`, and one with `__Host-` only with the path `/` and without a domain. Ferron refuses other combinations when the configuration loads.
+The values of `name`, `ttl`, `path`, `domain`, and `samesite` cannot have variables such as `{{env.NAME}}`. Browsers accept a cookie with the name prefix `__Secure-` or `__Host-` only with `secure`, and one with `__Host-` only with the path `/` and without a domain. Ferric refuses other combinations when the configuration loads.
 
 > [!important]
 > With HTTP caching (caching reverse proxy), set the cache `vary_cookies` setting to the same cookie name configured in the `proxy` block. Otherwise cookie-based affinity does not work correctly.
 >
-> ```ferron
+> ```ferric
 > example.com {
 >     cache {
->         vary_cookies ferron_sticky
+>         vary_cookies ferric_sticky
 >     }
 > }
 > ```
@@ -314,7 +314,7 @@ The values of `name`, `ttl`, `path`, `domain`, and `samesite` cannot have variab
 
 Routes by a request header value using consistent hashing.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
@@ -330,7 +330,7 @@ example.com {
 > [!important]
 > With HTTP caching, set the cache `vary` setting to the same header name configured in the `proxy` block. Otherwise header-based affinity does not work correctly.
 >
-> ```ferron
+> ```ferric
 > example.com {
 >     cache {
 >         vary X-Backend-Id
@@ -342,7 +342,7 @@ example.com {
 
 Routes by the client IP address using consistent hashing. The same IP routes to the same backend while that backend is healthy.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
@@ -360,7 +360,7 @@ example.com {
 
 Routes by a hashed variable value. Supports any built-in variable or request header.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
@@ -380,14 +380,14 @@ example.com {
 - With several [`priority` tiers](#priority-based-failover), the key selects among the backends of the tier in use. If a tier has no available backend, clients stick to a backend of the next tier, and return when the earlier tier is available again.
 - With `retry_connection` enabled, a request that fails on its backend is retried on the backend that the client gets while its own is unavailable. The same applies if the backend has no free connection because of `limit`.
 - Cookie affinity sets the cookie on the first request when no valid cookie is present.
-- Ferron uses the affinity key with a consistent hash ring for deterministic routing. If the URL or the `unix` path of an upstream, or the name in `srv`, contains a request variable such as `{{request.host}}`, it uses rendezvous hashing instead. That needs no ring for each value, and also keeps a client on its backend.
+- Ferric uses the affinity key with a consistent hash ring for deterministic routing. If the URL or the `unix` path of an upstream, or the name in `srv`, contains a request variable such as `{{request.host}}`, it uses rendezvous hashing instead. That needs no ring for each value, and also keeps a client on its backend.
 - When backends are added or removed, for example by a DNS change, only the clients of a removed backend and a share of the others for each new backend move. The order of the addresses in a DNS answer does not matter.
 
 ## Priority-based failover
 
-Backends can carry numeric priorities for tiered failover. Lower values are higher priority. When every backend in the highest-priority tier is unavailable, Ferron uses the next tier. A backend is unavailable if it is unhealthy, has an open circuit, or was already tried.
+Backends can carry numeric priorities for tiered failover. Lower values are higher priority. When every backend in the highest-priority tier is unavailable, Ferric uses the next tier. A backend is unavailable if it is unhealthy, has an open circuit, or was already tried.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://primary:8080 {
@@ -403,11 +403,11 @@ example.com {
 }
 ```
 
-Ferron tries the primary tier first, then the secondary tier, and so on. Within a tier, the load balancing algorithm selects the backend, or the client's key with [session affinity](#session-affinity). Priority chooses the tier. Weight distributes requests within a tier.
+Ferric tries the primary tier first, then the secondary tier, and so on. Within a tier, the load balancing algorithm selects the backend, or the client's key with [session affinity](#session-affinity). Priority chooses the tier. Weight distributes requests within a tier.
 
 For `srv` upstreams, `priority` is an additive offset to DNS SRV priorities. Effective priority is `dns_priority + offset`. If DNS returns priorities 10 and 20, `priority 5` shifts them to 15 and 25.
 
-```ferron
+```ferric
 example.com {
     proxy {
         srv _http._tcp.example.com {
@@ -419,11 +419,11 @@ example.com {
 
 ## Strict DNS resolution
 
-When an `upstream` URL contains a hostname instead of an IP literal or `localhost`, Ferron resolves A and AAAA records with Hickory DNS. Each resolved IP becomes a separate backend. This enables per-IP load balancing, circuit breaking, and health checking.
+When an `upstream` URL contains a hostname instead of an IP literal or `localhost`, Ferric resolves A and AAAA records with Hickory DNS. Each resolved IP becomes a separate backend. This enables per-IP load balancing, circuit breaking, and health checking.
 
-For example, if `http://myapp.example.com:8080` resolves to three IPs, Ferron creates three backends, one per IP. Ferron keeps the original hostname for TLS SNI and the HTTP `Host` header. Circuit breaker state and active health check state are tracked per address.
+For example, if `http://myapp.example.com:8080` resolves to three IPs, Ferric creates three backends, one per IP. Ferric keeps the original hostname for TLS SNI and the HTTP `Host` header. Circuit breaker state and active health check state are tracked per address.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://myapp.example.com:8080 {
@@ -435,25 +435,25 @@ example.com {
 
 ### DNS caching
 
-Ferron keeps the answers for `upstream` hostnames and `srv` names for the TTL that the DNS server gives. After that, the next request starts a new lookup, and all requests for that name share it.
+Ferric keeps the answers for `upstream` hostnames and `srv` names for the TTL that the DNS server gives. After that, the next request starts a new lookup, and all requests for that name share it.
 
 | Result of the new lookup                              | Effect                                                                                                                              |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Records                                               | Ferron uses them from now on.                                                                                                       |
-| The name does not exist or has no records             | Requests get a `502 Bad Gateway`. Ferron looks the name up again after 5 seconds at the earliest.                                   |
-| No usable answer, such as a timeout or a server error | Ferron keeps the last known records for up to 24 hours after their TTL, and tries again every 30 seconds. It logs a warning. Without known records, requests get a `502 Bad Gateway`, and the next lookup follows after 5 seconds at the earliest. |
+| Records                                               | Ferric uses them from now on.                                                                                                       |
+| The name does not exist or has no records             | Requests get a `502 Bad Gateway`. Ferric looks the name up again after 5 seconds at the earliest.                                   |
+| No usable answer, such as a timeout or a server error | Ferric keeps the last known records for up to 24 hours after their TTL, and tries again every 30 seconds. It logs a warning. Without known records, requests get a `502 Bad Gateway`, and the next lookup follows after 5 seconds at the earliest. |
 
-For one hostname, Ferron asks for A and AAAA records, and also tries the search domains of `/etc/resolv.conf` if the name does not end with a dot. The name counts as gone only if the DNS server says so to all of these questions. If only the A or only the AAAA lookup fails, Ferron uses the new records of the other one together with the last known records of the failed one.
+For one hostname, Ferric asks for A and AAAA records, and also tries the search domains of `/etc/resolv.conf` if the name does not end with a dot. The name counts as gone only if the DNS server says so to all of these questions. If only the A or only the AAAA lookup fails, Ferric uses the new records of the other one together with the last known records of the failed one.
 
-A slow DNS server delays requests by at most 1.8 seconds if Ferron still has the last known records. The lookup goes on in the background.
+A slow DNS server delays requests by at most 1.8 seconds if Ferric still has the last known records. The lookup goes on in the background.
 
-An old address can belong to another service by the time Ferron uses it. If that matters to you, use `https://` upstreams: Ferron then checks the certificate of the backend on every new connection.
+An old address can belong to another service by the time Ferric uses it. If that matters to you, use `https://` upstreams: Ferric then checks the certificate of the backend on every new connection.
 
 ### Opting out with `logical_dns`
 
-Set `logical_dns true` to disable strict A/AAAA resolution. Ferron passes the upstream URL through as-is, and the system resolver handles address selection. Use it when the upstream uses DNS for logical routing, for example geographic steering. You get one logical backend instead of one backend per IP.
+Set `logical_dns true` to disable strict A/AAAA resolution. Ferric passes the upstream URL through as-is, and the system resolver handles address selection. Use it when the upstream uses DNS for logical routing, for example geographic steering. You get one logical backend instead of one backend per IP.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://myapp.example.com:8080 {
@@ -464,7 +464,7 @@ example.com {
 ```
 
 > [!important]
-> For ephemeral network addresses, for example when you use Ferron as a Kubernetes ingress controller, define upstreams with DNS hostnames such as `http://my-service.default.svc.cluster.local:8080`. Do not use individual Pod IPs as upstream URLs. DNS hostnames stay stable across restarts and scaling, and Pod IPs change often. Do not rely on per-IP metric dimensions (`metrics_resolved_ip true`). They can cause cardinality explosion in time-series databases, which degrades observability and increases storage cost.
+> For ephemeral network addresses, for example when you use Ferric as a Kubernetes ingress controller, define upstreams with DNS hostnames such as `http://my-service.default.svc.cluster.local:8080`. Do not use individual Pod IPs as upstream URLs. DNS hostnames stay stable across restarts and scaling, and Pod IPs change often. Do not rely on per-IP metric dimensions (`metrics_resolved_ip true`). They can cause cardinality explosion in time-series databases, which degrades observability and increases storage cost.
 
 ## Forwarding headers
 
@@ -472,40 +472,40 @@ The reverse proxy manages these headers automatically:
 
 | Header                 | Behavior                                                                                                                                                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `X-Forwarded-For` | Set to the client IP, which replaces the value of the request. When the client IP is itself a `trusted_proxy`, Ferron appends it to the existing chain instead. |
+| `X-Forwarded-For` | Set to the client IP, which replaces the value of the request. When the client IP is itself a `trusted_proxy`, Ferric appends it to the existing chain instead. |
 | `X-Forwarded-Proto`    | Always set to the incoming request scheme (`http` or `https`), without regard to an `X-Forwarded-Proto` header in the request.                                                                                                |
 | `X-Real-IP`            | Always set to the client IP.                                                                                                                                        |
-| `Forwarded` (RFC 7239) | Set to a single element (`for=...;proto=...;by=...`), or appended under the same condition as `X-Forwarded-For`. Ferron quotes IPv6 addresses per RFC 7239. |
+| `Forwarded` (RFC 7239) | Set to a single element (`for=...;proto=...;by=...`), or appended under the same condition as `X-Forwarded-For`. Ferric quotes IPv6 addresses per RFC 7239. |
 
-The client IP is the address of the connecting peer, or the one that [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers) finds. Ferron sends no client address for connections on a `unix` listener.
+The client IP is the address of the connecting peer, or the one that [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers) finds. Ferric sends no client address for connections on a `unix` listener.
 
 ## Trace context injection
 
-When a trace context exists, the reverse proxy injects W3C Trace Context headers into the upstream request. This enables distributed tracing across Ferron and your backend services.
+When a trace context exists, the reverse proxy injects W3C Trace Context headers into the upstream request. This enables distributed tracing across Ferric and your backend services.
 
 | Header        | Behavior                                                                                                |
 | ------------- | ------------------------------------------------------------------------------------------------------- |
 | `traceparent` | Always injected when a trace context is present. Format: `00-{trace_id}-{span_id}-{flags}`.             |
-| `tracestate`  | Injected only if the incoming request or Ferron's trace context carries a non-empty `tracestate` value. |
-| `baggage`     | Injected only if the incoming request or Ferron's trace context carries non-empty `baggage` values.     |
+| `tracestate`  | Injected only if the incoming request or Ferric's trace context carries a non-empty `tracestate` value. |
+| `baggage`     | Injected only if the incoming request or Ferric's trace context carries non-empty `baggage` values.     |
 
-Injection happens after Ferron applies all `request_header` transformations:
+Injection happens after Ferric applies all `request_header` transformations:
 
 - `request_header +traceparent "..."` adds a custom value.
 - `request_header -traceparent` removes the injected header to suppress propagation.
 - `headers_to_remove` cannot remove injected headers because injection happens last.
 
 > [!info]
-> By default, Ferron discards incoming `traceparent` headers. Ferron creates trace context when `http { trace { generate true } }` (the default) is active and trace sinks are configured. To trust incoming trace context, enable `trust_request true` inside the `trace` block. See [Tracing configuration](/docs/configuration/observability/tracing) for details.
+> By default, Ferric discards incoming `traceparent` headers. Ferric creates trace context when `http { trace { generate true } }` (the default) is active and trace sinks are configured. To trust incoming trace context, enable `trust_request true` inside the `trace` block. See [Tracing configuration](/docs/configuration/observability/tracing) for details.
 
 ## Connection pooling
 
-Ferron keeps a keep-alive connection pool for upstream backends:
+Ferric keeps a keep-alive connection pool for upstream backends:
 
-- Connection reuse: Ferron reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same. A configuration reload retires all pooled connections.
-- Idle eviction: Ferron evicts connections idle longer than `idle_timeout`.
-- HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests. When as many streams are open on it as the backend allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), or 1,024 if the backend allows more, Ferron opens another connection. Open tunnels count too.
-- Slow clients: Ferron reads only a part of a response ahead of a client that doesn't read it. This is at most 512 KiB from an HTTP/2 backend, and a few pieces of up to 64 KiB from an HTTP/1.1 backend. Such clients don't stop other responses on a shared HTTP/2 connection. An HTTP/2 backend gets at most 512 KiB of one response through in each round trip: at most about 200 Mbit/s with a latency of 20 ms. For faster downloads from distant backends, use HTTP/1.1. These limits can't be changed.
+- Connection reuse: Ferric reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same. A configuration reload retires all pooled connections.
+- Idle eviction: Ferric evicts connections idle longer than `idle_timeout`.
+- HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests. When as many streams are open on it as the backend allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), or 1,024 if the backend allows more, Ferric opens another connection. Open tunnels count too.
+- Slow clients: Ferric reads only a part of a response ahead of a client that doesn't read it. This is at most 512 KiB from an HTTP/2 backend, and a few pieces of up to 64 KiB from an HTTP/1.1 backend. Such clients don't stop other responses on a shared HTTP/2 connection. An HTTP/2 backend gets at most 512 KiB of one response through in each round trip: at most about 200 Mbit/s with a latency of 20 ms. For faster downloads from distant backends, use HTTP/1.1. These limits can't be changed.
 
 > [!tip]
 > If you get 502 errors from backends, verify that the `upstream` URLs are reachable and check the circuit breaker settings (`max_fails`).
@@ -514,16 +514,16 @@ Ferron keeps a keep-alive connection pool for upstream backends:
 
 `proxy_concurrent_conns` sets the global maximum number of concurrent TCP connections in the keep-alive pool across all upstream backends. Unix socket connections are always unbounded. The limit must be at least 1. If you remove the directive, the next reload restores the default.
 
-Ferron divides the limit evenly among the CPU threads and rounds up, so one thread can reach its share before the server reaches the limit. Idle connections count toward the limit, but they don't keep a request waiting: Ferron closes an idle connection to make room, a closed or expired one first, and else the least recently used one. A request waits only while other requests use every connection that the limit allows.
+Ferric divides the limit evenly among the CPU threads and rounds up, so one thread can reach its share before the server reaches the limit. Idle connections count toward the limit, but they don't keep a request waiting: Ferric closes an idle connection to make room, a closed or expired one first, and else the least recently used one. A request waits only while other requests use every connection that the limit allows.
 
-The `limit` of an upstream applies to each worker thread on its own. Ferron runs one worker thread per CPU, or per core listed in [`cpu_affinity`](/docs/configuration/server/core-directives), so with `limit 100` on 4 CPUs, the backend can get up to 400 connections at once. Each open tunnel, such as a WebSocket, takes one of these connections until it ends, so set the limits higher than the number of tunnels that you expect. To protect a backend that takes a fixed number of connections, divide that number by the number of worker threads.
+The `limit` of an upstream applies to each worker thread on its own. Ferric runs one worker thread per CPU, or per core listed in [`cpu_affinity`](/docs/configuration/server/core-directives), so with `limit 100` on 4 CPUs, the backend can get up to 400 connections at once. Each open tunnel, such as a WebSocket, takes one of these connections until it ends, so set the limits higher than the number of tunnels that you expect. To protect a backend that takes a fixed number of connections, divide that number by the number of worker threads.
 
-A request waits for a free connection for at most the `connection_timeout` of the upstream, whether `proxy_concurrent_conns` or the `limit` of the upstream is reached. Ferron then tries another backend if `retry_connection` allows it, and otherwise returns `503 Service Unavailable` and logs an error with the `error.type` `no_free_connection`. This doesn't count as a failure of the backend for the circuit breaker. If you use `limit` to queue requests for a slow backend, raise `connection_timeout` to the longest acceptable wait. With `connection_timeout false`, only the [`timeout`](/docs/configuration/server/host) of the request ends the wait.
+A request waits for a free connection for at most the `connection_timeout` of the upstream, whether `proxy_concurrent_conns` or the `limit` of the upstream is reached. Ferric then tries another backend if `retry_connection` allows it, and otherwise returns `503 Service Unavailable` and logs an error with the `error.type` `no_free_connection`. This doesn't count as a failure of the backend for the circuit breaker. If you use `limit` to queue requests for a slow backend, raise `connection_timeout` to the longest acceptable wait. With `connection_timeout false`, only the [`timeout`](/docs/configuration/server/host) of the request ends the wait.
 
 > [!note]
 > Host isolation: a named host does not inherit `proxy_concurrent_conns` from the wildcard `*` host. It inherits from global defaults. Default: `16384`.
 
-```ferron
+```ferric
 {
     proxy_concurrent_conns 10000
 }
@@ -543,7 +543,7 @@ example.com {
 | `tunnel_timeout` | `<duration>` or `false` | How long a tunnel, such as a WebSocket, stays open without a byte in either direction. It has to be longer than zero. `false` turns this limit off. | `1h` |
 | `http2`            | `[bool: boolean]` | Enable HTTP/2 for upstream connections.                                                                                                      | `false` |
 | `http2_only`       | `[bool: boolean]` | Use only HTTP/2 for upstream connections.                                                                                                    | `false` |
-| `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferron error pages. To use the HTTP/1.x connection again, Ferron reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferron passes the upstream body and headers through unchanged. | `false` |
+| `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferric error pages. To use the HTTP/1.x connection again, Ferric reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferric passes the upstream body and headers through unchanged. | `false` |
 
 ### TLS
 
@@ -555,46 +555,46 @@ example.com {
 > [!warning]
 > Use `no_verification true` only in testing or trusted internal networks. For trusted internal networks, prefer `ca` with a CA bundle path.
 
-`ca` replaces the default roots. With it, Ferron trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferron checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferron cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration.
+`ca` replaces the default roots. With it, Ferric trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferric checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferric cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration.
 
-Without `ca`, Ferron reads the system certificates once per configuration load. It logs a warning for those that it cannot load, and uses the others. Reload the configuration after you change them.
+Without `ca`, Ferric reads the system certificates once per configuration load. It logs a warning for those that it cannot load, and uses the others. Reload the configuration after you change them.
 
-HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferron offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
+HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferric offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
 
-Ferron resumes TLS sessions, so that most new connections to a backend need a shorter handshake. A resumed session does not check the certificate of the backend again. For new connections, Ferron therefore makes a full handshake with each backend at least once an hour, and after each configuration reload. A connection that is already open stays in use, also after the certificate has expired.
+Ferric resumes TLS sessions, so that most new connections to a backend need a shorter handshake. A resumed session does not check the certificate of the backend again. For new connections, Ferric therefore makes a full handshake with each backend at least once an hour, and after each configuration reload. A connection that is already open stays in use, also after the certificate has expired.
 
-Connections share sessions only if they present the same client certificate, trust the same `ca`, and use the same `no_verification` and `http2` settings. The backend decides whether sessions can be resumed. A Ferron host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) doesn't allow it, so that it checks the client certificate on each connection.
+Connections share sessions only if they present the same client certificate, trust the same `ca`, and use the same `no_verification` and `http2` settings. The backend decides whether sessions can be resumed. A Ferric host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) doesn't allow it, so that it checks the client certificate on each connection.
 
 ### Client certificate authentication (mTLS)
 
 To authenticate to an HTTPS upstream, present a client certificate with `cert` and `key` on the upstream:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream https://backend.internal:443 {
-            cert /etc/ferron/client-cert.pem
-            key /etc/ferron/client-key.pem
+            cert /etc/ferric/client-cert.pem
+            key /etc/ferric/client-key.pem
         }
     }
 }
 ```
 
-Ferron requires both `cert` and `key`. Both files must be PEM-encoded. A credential that Ferron cannot use is a configuration error, and Ferron never connects without the certificate instead. This covers a missing or unreadable file, a file without a certificate or key, an unsupported key type, and a key that does not belong to the certificate. Startup fails, and a reload keeps the old configuration. `cert` on an upstream whose URL does not start with `https://`, such as `http://backend` or `backend:8443`, is an error too. If the URL depends on the request or on a variable, such a request gets a `502 Bad Gateway`.
+Ferric requires both `cert` and `key`. Both files must be PEM-encoded. A credential that Ferric cannot use is a configuration error, and Ferric never connects without the certificate instead. This covers a missing or unreadable file, a file without a certificate or key, an unsupported key type, and a key that does not belong to the certificate. Startup fails, and a reload keeps the old configuration. `cert` on an upstream whose URL does not start with `https://`, such as `http://backend` or `backend:8443`, is an error too. If the URL depends on the request or on a variable, such a request gets a `502 Bad Gateway`.
 
-`ferron validate` checks files that exist, and `ferron doctor` also reports missing ones. If a path contains a request variable such as `{{request.host}}`, Ferron checks the files when a request needs them, and keeps the 1024 that requests used last. It reads others again when a request needs them. A request whose files cannot be used gets a `502 Bad Gateway`.
+`ferric validate` checks files that exist, and `ferric doctor` also reports missing ones. If a path contains a request variable such as `{{request.host}}`, Ferric checks the files when a request needs them, and keeps the 1024 that requests used last. It reads others again when a request needs them. A request whose files cannot be used gets a `502 Bad Gateway`.
 
 If the backend refuses the certificate, the client gets a `502 Bad Gateway`. The error log names the upstream and the TLS alert, such as `CertificateRequired`, `UnknownCA`, or `CertificateExpired`. In TLS 1.3 the refusal arrives after the handshake, so the log can show a closed connection instead if the backend resets it first.
 
-Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferron keeps the credentials in memory, so replacing the files alone has no effect.
+Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferric keeps the credentials in memory, so replacing the files alone has no effect.
 
-To rotate a certificate, replace both files and then [reload the configuration](/docs/configuration/server/core-directives). New requests use the new files. Ferron does not reuse connections from before the reload: requests in progress finish on them, and each worker thread closes its idle ones when it handles its next proxied request. This also applies to `ca`.
+To rotate a certificate, replace both files and then [reload the configuration](/docs/configuration/server/core-directives). New requests use the new files. Ferric does not reuse connections from before the reload: requests in progress finish on them, and each worker thread closes its idle ones when it handles its next proxied request. This also applies to `ca`.
 
 ### PROXY protocol
 
-`proxy_header` prepends an HAProxy PROXY protocol header to upstream connections. Supported versions are `v1` and `v2`. Default: disabled. When the client and local addresses are in different address families, Ferron sends the IPv4 address as an IPv4-mapped IPv6 address. An IPv4-mapped IPv6 address on both sides is sent as IPv4.
+`proxy_header` prepends an HAProxy PROXY protocol header to upstream connections. Supported versions are `v1` and `v2`. Default: disabled. When the client and local addresses are in different address families, Ferric sends the IPv4 address as an IPv4-mapped IPv6 address. An IPv4-mapped IPv6 address on both sides is sent as IPv4.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:8080
@@ -605,29 +605,29 @@ example.com {
 
 ### Request headers
 
-Ferron does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferron removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferron ignores `Host`, `Content-Length`, `Transfer-Encoding`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.
+Ferric does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferric removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferric ignores `Host`, `Content-Length`, `Transfer-Encoding`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.
 
 > [!warning]
-> If a proxy other than Ferron is in front of Ferron, it must not pass on the `Connection` header of its client. Otherwise a client can name any other header that this proxy adds, such as one with a user name, and Ferron removes it.
+> If a proxy other than Ferric is in front of Ferric, it must not pass on the `Connection` header of its client. Otherwise a client can name any other header that this proxy adds, such as one with a user name, and Ferric removes it.
 
-Ferron forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferron would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
+Ferric forwards an upgrade to any protocol except another version of HTTP, such as `h2c`. The rules of Ferric would not apply to requests inside such a connection. The request itself goes to the backend without `Upgrade` and `HTTP2-Settings`. To use HTTP/2 to a backend, set `http2` or `http2_only`.
 
 Upgrades, such as WebSocket, work between all versions that the client and the backend can use:
 
 | Client   | How the client asks                                                                                            | HTTP/1.1 backend                                                                | HTTP/2 backend              |
 | -------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
 | HTTP/1.1 | `Connection: upgrade`                                                                                          | Passed on                                                                       | Extended CONNECT (RFC 8441) |
-| HTTP/2   | Extended CONNECT, if [`h2_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | `Connection: upgrade`, with a `Sec-WebSocket-Key` from Ferron for WebSocket     | Extended CONNECT            |
-| HTTP/3   | Not supported. Ferron answers with `501`                                                                       | -                                                                               | -                           |
+| HTTP/2   | Extended CONNECT, if [`h2_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | `Connection: upgrade`, with a `Sec-WebSocket-Key` from Ferric for WebSocket     | Extended CONNECT            |
+| HTTP/3   | Not supported. Ferric answers with `501`                                                                       | -                                                                               | -                           |
 
-- An HTTP/2 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If the backend does not announce it, Ferron opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades over HTTP/2. This does not count as a failure of the backend.
-- Only the reverse proxy opens such a tunnel. If another module answers an extended CONNECT with a success, such as with a static file, the client gets `501`, and Ferron logs a warning.
-- An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferron computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
+- An HTTP/2 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If the backend does not announce it, Ferric opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades over HTTP/2. This does not count as a failure of the backend.
+- Only the reverse proxy opens such a tunnel. If another module answers an extended CONNECT with a success, such as with a static file, the client gets `501`, and Ferric logs a warning.
+- An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferric computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
 - An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 connection. The `timeout` of the `http` block and a reload do not end it.
-- Ferron ends a tunnel after `tunnel_timeout` without a byte in either direction. Once the client or the backend has ended its side, 60 seconds without a byte in the other direction are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`. A tunnel that is one stream of an HTTP/2 connection counts by its own bytes. If your application can be silent for longer, let it send pings, such as those of WebSocket.
-- Ferron also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. While sent data is not acknowledged, the retransmission timeout of the system applies instead. OpenBSD uses its system-wide times instead.
+- Ferric ends a tunnel after `tunnel_timeout` without a byte in either direction. Once the client or the backend has ended its side, 60 seconds without a byte in the other direction are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`. A tunnel that is one stream of an HTTP/2 connection counts by its own bytes. If your application can be silent for longer, let it send pings, such as those of WebSocket.
+- Ferric also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. While sent data is not acknowledged, the retransmission timeout of the system applies instead. OpenBSD uses its system-wide times instead.
 
-`request_header` changes request headers before Ferron forwards the request. It supports three forms:
+`request_header` changes request headers before Ferric forwards the request. It supports three forms:
 
 | Form                           | Effect                                                    |
 | ------------------------------ | --------------------------------------------------------- |
@@ -635,9 +635,9 @@ Upgrades, such as WebSocket, work between all versions that the client and the b
 | `request_header -Name`         | Remove all instances of the header.                       |
 | `request_header Name "value"`  | Replace the header. Removes existing values and sets one. |
 
-Many backends, such as CGI and WSGI applications, cannot tell `X-User` from `X_User` or `X.User`. If you replace or remove a header, Ferron also drops client headers whose name differs only in characters that are not letters or digits. The same applies to `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Real-IP`. To remove only one spelling, name it: `request_header -X_User` removes `X_User` and keeps `X-User`. Ferron forwards other headers with such characters.
+Many backends, such as CGI and WSGI applications, cannot tell `X-User` from `X_User` or `X.User`. If you replace or remove a header, Ferric also drops client headers whose name differs only in characters that are not letters or digits. The same applies to `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Real-IP`. To remove only one spelling, name it: `request_header -X_User` removes `X_User` and keeps `X-User`. Ferric forwards other headers with such characters.
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:8080 {
         request_header +X-Custom-Header value
@@ -651,31 +651,31 @@ example.com {
 
 ### Circuit breaking
 
-Circuit breaking is passive health checking. Ferron records request-time failures per backend without background probes, then temporarily ejects unstable backends from the load balancer. Transport failures include TCP connect errors and TLS errors.
+Circuit breaking is passive health checking. Ferric records request-time failures per backend without background probes, then temporarily ejects unstable backends from the load balancer. Transport failures include TCP connect errors and TLS errors.
 
-1. Ferron counts transport failures and, optionally, upstream `5xx` responses per backend in a rolling window.
-2. When the backend reaches `max_fails` failures within `window`, Ferron opens the circuit and stops selecting that backend.
-3. After `open_duration`, Ferron allows one half-open trial request.
-4. When the trial succeeds, Ferron closes the circuit after `consecutive_passes` successful half-open requests.
-5. When the half-open trial fails, Ferron reopens the circuit immediately.
+1. Ferric counts transport failures and, optionally, upstream `5xx` responses per backend in a rolling window.
+2. When the backend reaches `max_fails` failures within `window`, Ferric opens the circuit and stops selecting that backend.
+3. After `open_duration`, Ferric allows one half-open trial request.
+4. When the trial succeeds, Ferric closes the circuit after `consecutive_passes` successful half-open requests.
+5. When the half-open trial fails, Ferric reopens the circuit immediately.
 6. When the half-open trial has no result after `open_duration` (at least one second), the next request becomes the trial. The earlier one still counts if it succeeds before the circuit opens or closes, so a slow backend can recover. If it fails, the circuit stays half-open, but the count of `consecutive_passes` starts again.
 
-A result counts only in the state that Ferron sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
+A result counts only in the state that Ferric sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
 
-A request that fails on a reused connection does not count either, because a healthy backend may close an idle connection at any time. If Ferron had not sent the request yet, or an HTTP/2 backend refused the stream, Ferron sends it on a new connection, whatever its method. If that connection fails too, the failure counts. Ferron never repeats a request with a non-idempotent method, such as `POST`, if the backend might have received it.
+A request that fails on a reused connection does not count either, because a healthy backend may close an idle connection at any time. If Ferric had not sent the request yet, or an HTTP/2 backend refused the stream, Ferric sends it on a new connection, whatever its method. If that connection fails too, the failure counts. Ferric never repeats a request with a non-idempotent method, such as `POST`, if the backend might have received it.
 
-A request that fails because of the client, for example because the client breaks off an upload, does not count, and Ferron does not retry it. The client gets a `400 Bad Request` if it still listens.
+A request that fails because of the client, for example because the client breaks off an upload, does not count, and Ferric does not retry it. The client gets a `400 Bad Request` if it still listens.
 
 By default, only transport failures count. Set `record_5xx true` to count upstream `5xx` responses. Set `latency_threshold` to count slow responses.
 
-`latency_threshold` and the `p2c_ewma` algorithm use the time from the end of the request to the response headers. The time that a client takes to send its body or to read the response does not count. If a backend answers before the client has sent the whole body, Ferron records no latency for the request. With `latency_threshold`, a half-open trial then has no result, unless `record_5xx` makes it a failure, and the next request becomes the trial.
+`latency_threshold` and the `p2c_ewma` algorithm use the time from the end of the request to the response headers. The time that a client takes to send its body or to read the response does not count. If a backend answers before the client has sent the whole body, Ferric records no latency for the request. With `latency_threshold`, a half-open trial then has no result, unless `record_5xx` makes it a failure, and the next request becomes the trial.
 
 Circuit breaking does not retry upstream `5xx` responses. It only changes which backends are eligible for future requests.
 
 > [!note]
 > Half-open recovery allows one trial request at a time. If recovery is too aggressive for your workload, increase `open_duration` or `consecutive_passes`. Circuit breaking and active health checks work together, and either can make a backend temporarily ineligible.
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -700,7 +700,7 @@ example.com {
 
 Active health checks probe backend health on a schedule, independent of incoming traffic. They detect backend failures before client requests reach the failed backend.
 
-For an upstream with `unix`, probes connect to the socket. Otherwise, Ferron probes each resolved address separately and tracks health per address, so one unreachable address does not remove the other addresses behind the same hostname. A probe connects to the address it reports on, but keeps the hostname in the `Host` header and the TLS server name. An upstream that routes by `Host` or requires a matching certificate still answers correctly.
+For an upstream with `unix`, probes connect to the socket. Otherwise, Ferric probes each resolved address separately and tracks health per address, so one unreachable address does not remove the other addresses behind the same hostname. A probe connects to the address it reports on, but keeps the hostname in the `Host` header and the TLS server name. An upstream that routes by `Host` or requires a matching certificate still answers correctly.
 
 Configure active health checks per upstream with an `active_check` block.
 
@@ -717,11 +717,11 @@ Configure active health checks per upstream with an `active_check` block.
 | `expect_status`           | `<status: string>`    | Expected status codes for a successful probe: `2xx`, `3xx`, `2xx,3xx`, specific codes such as `200,204`, or ranges such as `200-299`. | `2xx,3xx` |
 | `response_time_threshold` | `<duration: string>`  | Optional response time threshold. A slower probe marks the upstream unhealthy.                                                        | disabled  |
 | `body_match`              | `<substring: string>` | Optional substring to match in the first 1 MiB of the response body. GET only.                                                                           | disabled  |
-| `consecutive_fails`       | `<count: integer>`    | Consecutive failures before Ferron marks the upstream unhealthy.                                                                      | 2         |
-| `consecutive_passes`      | `<count: integer>`    | Consecutive successes before Ferron marks a recovering upstream healthy.                                                              | 2         |
+| `consecutive_fails`       | `<count: integer>`    | Consecutive failures before Ferric marks the upstream unhealthy.                                                                      | 2         |
+| `consecutive_passes`      | `<count: integer>`    | Consecutive successes before Ferric marks a recovering upstream healthy.                                                              | 2         |
 | `no_verification`         | `[bool: boolean]`     | Skip TLS certificate checks for HTTPS probes.                                                                                         | `false`   |
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000 {
@@ -752,9 +752,9 @@ Hosts whose `proxy` blocks have the same upstream with the same settings share i
 > [!tip]
 > The `no_verification` setting of the `proxy` block does not apply to probes. If the certificate of a backend cannot be checked, set it in `active_check` too, or better, set `ca`, which applies to both.
 >
-> Probes connect the way requests do. They use the `unix` socket, the client certificate, `ca`, `http2` and `http2_only` of the upstream. With `proxy_header`, they send a PROXY protocol header that names Ferron itself as the client.
+> Probes connect the way requests do. They use the `unix` socket, the client certificate, `ca`, `http2` and `http2_only` of the upstream. With `proxy_header`, they send a PROXY protocol header that names Ferric itself as the client.
 >
-> Make sure the probe endpoint is reachable on all backends and keep probes lightweight. Use HEAD requests when you do not need the response body. If Ferron marks upstreams unhealthy incorrectly, check the logs and verify `expect_status`.
+> Make sure the probe endpoint is reachable on all backends and keep probes lightweight. Use HEAD requests when you do not need the response body. If Ferric marks upstreams unhealthy incorrectly, check the logs and verify `expect_status`.
 
 ## Retry budgets
 
@@ -762,13 +762,13 @@ The retry budget is a token bucket shared across all requests for one proxy conf
 
 1. The bucket starts full with `max_tokens` tokens.
 2. Each successful request deposits one token, up to capacity. Retry capacity therefore tracks steady-state traffic.
-3. Each retry consumes one token. This includes same-upstream retries (`max_retries_per_upstream`) and cross-backend failovers (`retry_connection`). If the bucket is empty, Ferron refuses the retry and returns `503 Service Unavailable` with a `Retry-After` header.
-4. Ferron refills tokens lazily based on elapsed time and `refill_rate`.
+3. Each retry consumes one token. This includes same-upstream retries (`max_retries_per_upstream`) and cross-backend failovers (`retry_connection`). If the bucket is empty, Ferric refuses the retry and returns `503 Service Unavailable` with a `Retry-After` header.
+4. Ferric refills tokens lazily based on elapsed time and `refill_rate`.
 
 The budget caps retry amplification when several backends fail at once. With `max_retry_rate 0.1` and three backends where two fail, at most about 10% of total traffic becomes retries. The remaining healthy backend is not overwhelmed.
 
 > [!note]
-> Ferron scopes the retry budget per proxy config block, so different hosts or locations can have independent budgets. The budget limits the count of retries, not their timing. It adds no delay. For delay-based retry control, use `retry_interval` for same-upstream waits and circuit breakers with `open_duration`.
+> Ferric scopes the retry budget per proxy config block, so different hosts or locations can have independent budgets. The budget limits the count of retries, not their timing. It adds no delay. For delay-based retry control, use `retry_interval` for same-upstream waits and circuit breakers with `open_duration`.
 
 > [!tip]
 > Start with the defaults (`max_retry_rate 0.1`, `max_tokens 10`, `refill_rate 2.0`). Increase `max_retry_rate` only if the budget rejects legitimate transient failures. Increase `max_tokens` for bursty traffic that needs more retry headroom.
@@ -777,61 +777,61 @@ The budget caps retry amplification when several backends fail at once. With `ma
 
 ### Metrics
 
-In the table, `backend` is the backend URL or Unix socket path. `ip` is the resolved IP address, present when `metrics_resolved_ip` is `true`. `dns` is `ferron.proxy.dns_status`. Metrics marked `worker` also carry a thread identifier.
+In the table, `backend` is the backend URL or Unix socket path. `ip` is the resolved IP address, present when `metrics_resolved_ip` is `true`. `dns` is `ferric.proxy.dns_status`. Metrics marked `worker` also carry a thread identifier.
 
 | Metric                                         | Type      | Attributes                                                                                    | Description                                                                                                                                                               |
 | ---------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ferron.proxy.backends.selected`               | Counter   | `backend`, `ip`, `dns`                                                                        | Backends selected during load balancing                                                                                                                                   |
-| `ferron.proxy.backends.selected_per_request`   | Counter   | `backend`, `ip`, `dns`                                                                        | Backends selected per request, including retries                                                                                                                          |
-| `ferron.proxy.backends.unhealthy`              | Counter   | `backend`, `ip`, `dns`, `ferron.proxy.health_check_type` (`active` or `circuit_breaker`)      | Backends marked unhealthy                                                                                                                                                 |
-| `ferron.proxy.requests`                        | Counter   | `backend`, `ip`, `dns`, `ferron.proxy.connection_reused`, `http.response.status_code`         | Completed upstream proxy requests                                                                                                                                         |
-| `ferron.proxy.tls_handshake_failures`          | Counter   | `backend`                                                                                     | TLS handshake failures with upstream backends                                                                                                                             |
-| `ferron.proxy.pool.waits`                      | Counter   | `backend`                                                                                     | Times the pool ran out of connections and a request had to wait                                                                                                           |
-| `ferron.proxy.pool.wait_time`                  | Histogram | `backend`                                                                                     | Wait time for a pooled connection. Buckets: 1ms, 5ms, 10ms, 50ms, 100ms, 500ms, 1s, 5s                                                                                    |
-| `ferron.proxy.lb.active_connections`           | Gauge     | `backend`                                                                                     | Active tracked connections for the selected backend                                                                                                                       |
-| `ferron.proxy.lb.ewma_latency`                 | Gauge     | `backend`                                                                                     | Current EWMA response latency (`p2c_ewma` algorithm)                                                                                                                      |
-| `ferron.proxy.lb.warmup_state`                 | Gauge     | `backend`                                                                                     | Whether the selected backend is in EWMA warm-up (1) or settled (0)                                                                                                        |
-| `ferron.proxy.lb.score`                        | Gauge     | `backend`, `ip`                                                                               | Combined load-balancer score for the selected backend. Lower is more preferred. Emitted for `two_random` and `p2c_ewma`.                                                  |
-| `ferron.proxy.backends.excluded`               | Counter   | `backend`, `ip`, `dns`, `ferron.proxy.reason` (`circuit_open`, `already_tried`, `overloaded`) | Backend excluded from selection                                                                                                                                           |
-| `ferron.proxy.retry.count`                     | Counter   | `backend`, `http.request.method`, `ferron.proxy.method_idempotent`                            | Retry attempts for a request, including same-upstream and cross-backend retries                                                                                           |
-| `ferron.proxy.same_upstream_retry.count`       | Counter   | `backend`, `http.request.method`, `ferron.proxy.method_idempotent`                            | Same-upstream retries on a transport failure before another backend. Incremented together with `ferron.proxy.retry.count`. Use it to tell transient blips from failovers. |
-| `ferron.proxy.retry.final`                     | Gauge     | `backend`, `http.request.method`, `ferron.proxy.method_idempotent`                            | Whether the final retry attempt succeeded (`1`) or failed (`0`)                                                                                                           |
-| `ferron.proxy.retry.budget_exhausted`          | Counter   | `backend`                                                                                     | Requests where Ferron refused a retry because the retry budget ran out                                                                                                    |
-| `ferron.proxy.retry.budget_tokens_available`   | Gauge     | `backend`                                                                                     | Current available retry budget tokens                                                                                                                                     |
-| `ferron.proxy.pool.hit`                        | Counter   | `backend`                                                                                     | Pooled connection reused successfully                                                                                                                                     |
-| `ferron.proxy.pool.miss`                       | Counter   | `backend`                                                                                     | No pooled connection available, so Ferron established a new connection                                                                                                    |
-| `ferron.proxy.pool.idle`                       | Gauge     | `backend`, `worker`                                                                           | Current idle connections in the pool. Ferron stops reporting a backend without connections after a last `0`.                                                                                                                                      |
-| `ferron.proxy.pool.outstanding`                | Gauge     | `backend`, `worker`                                                                           | Current in-use connections in the pool                                                                                                                                    |
-| `ferron.proxy.pool.local_limit`                | Gauge     | `backend`                                                                                     | Current local connection limit for the reverse proxy, for backends that have connections                                                                                                                      |
-| `ferron.proxy.pool.global_limit`               | Gauge     | none                                                                                          | Current global connection limit for the reverse proxy                                                                                                                     |
-| `ferron.proxy.connect.latency`                 | Histogram | `backend`                                                                                     | Time to establish a TCP or TLS connection to the backend                                                                                                                  |
-| `ferron.proxy.ttfb`                            | Histogram | `backend`                                                                                     | Time to first response byte from the backend                                                                                                                              |
-| `ferron.proxy.upstream.duration`               | Histogram | `backend`                                                                                     | Upstream request-response time                                                                                                                                            |
-| `ferron.proxy.health.success`                  | Counter   | `backend`, `ip`, `dns`                                                                        | Health check probe succeeded                                                                                                                                              |
-| `ferron.proxy.health.failure`                  | Counter   | `backend`, `ip`, `dns`                                                                        | Health check probe failed                                                                                                                                                 |
-| `ferron.proxy.health.partial_success`          | Gauge     | `backend`, `ip`, `dns`                                                                        | Partial health probe success. When one upstream has several socket addresses and `metrics_resolved_ip` is disabled, the value is the success percentage from 0.0 to 1.0.  |
-| `ferron.proxy.health.duration`                 | Histogram | `backend`, `ip`, `dns`                                                                        | Health check probe duration                                                                                                                                               |
-| `ferron.proxy.circuit.state`                   | Gauge     | `backend`, `ip`, `dns`                                                                        | Circuit breaker state: `0` closed, `1` open, `2` half-open. With multiple addresses, Ferron uses the best state (closed, then half-open, then open).                      |
-| `ferron.proxy.circuit.partial_state`           | Gauge     | `backend`, `ip`, `dns`, `ferron.proxy.upstream.circuit_state` (`closed`, `open`, `half_open`) | Number of circuit breakers in each state for each backend address                                                                                                         |
-| `ferron.proxy.circuit.open_total`              | Gauge     | `backend`, `ip`, `dns`                                                                        | `1` when the backend circuit is open, `0` otherwise. Sum it across backends to count open circuits.                                                                       |
-| `ferron.proxy.circuit.flapping`                | Gauge     | `backend`, `ip`, `dns`                                                                        | `1` when the backend is flapping, `0` when stable. With multiple addresses, Ferron uses the worst state.                                                                  |
-| `ferron.proxy.circuit.half_open_timeouts`      | Counter   | `backend`, `ip`, `dns`                                                                        | Half-open trial requests abandoned before the upstream answered, because the client cancelled, or the pipeline `timeout` or `open_duration` elapsed                                                           |
-| `ferron.proxy.failures`                        | Counter   | `http.response.status_code`, `error.type`                                                     | Proxy failures that returned an error before a backend response                                                                                                           |
-| `ferron.proxy.dns.cache_hit`                   | Counter   | none                                                                                          | DNS cache hits for strict DNS and SRV lookups                                                                                                                             |
-| `ferron.proxy.dns.cache_miss`                  | Counter   | none                                                                                          | DNS cache misses or expiries for strict DNS and SRV lookups                                                                                                               |
-| `ferron.proxy.dns.cache_ttl_remaining_seconds` | Gauge     | `aggregation` (`min`, `max`, `avg`)                                                           | Remaining TTL across all DNS cache entries, aggregated                                                                                                                    |
-| `ferron.proxy.dns.cache_entries`               | Gauge     | none                                                                                          | Active DNS cache entries                                                                                                                                                  |
-| `ferron.proxy.upstream.response_truncated`     | Counter   | `backend`                                                                                     | Upstream responses that ended before the declared Content-Length                                                                                                          |
+| `ferric.proxy.backends.selected`               | Counter   | `backend`, `ip`, `dns`                                                                        | Backends selected during load balancing                                                                                                                                   |
+| `ferric.proxy.backends.selected_per_request`   | Counter   | `backend`, `ip`, `dns`                                                                        | Backends selected per request, including retries                                                                                                                          |
+| `ferric.proxy.backends.unhealthy`              | Counter   | `backend`, `ip`, `dns`, `ferric.proxy.health_check_type` (`active` or `circuit_breaker`)      | Backends marked unhealthy                                                                                                                                                 |
+| `ferric.proxy.requests`                        | Counter   | `backend`, `ip`, `dns`, `ferric.proxy.connection_reused`, `http.response.status_code`         | Completed upstream proxy requests                                                                                                                                         |
+| `ferric.proxy.tls_handshake_failures`          | Counter   | `backend`                                                                                     | TLS handshake failures with upstream backends                                                                                                                             |
+| `ferric.proxy.pool.waits`                      | Counter   | `backend`                                                                                     | Times the pool ran out of connections and a request had to wait                                                                                                           |
+| `ferric.proxy.pool.wait_time`                  | Histogram | `backend`                                                                                     | Wait time for a pooled connection. Buckets: 1ms, 5ms, 10ms, 50ms, 100ms, 500ms, 1s, 5s                                                                                    |
+| `ferric.proxy.lb.active_connections`           | Gauge     | `backend`                                                                                     | Active tracked connections for the selected backend                                                                                                                       |
+| `ferric.proxy.lb.ewma_latency`                 | Gauge     | `backend`                                                                                     | Current EWMA response latency (`p2c_ewma` algorithm)                                                                                                                      |
+| `ferric.proxy.lb.warmup_state`                 | Gauge     | `backend`                                                                                     | Whether the selected backend is in EWMA warm-up (1) or settled (0)                                                                                                        |
+| `ferric.proxy.lb.score`                        | Gauge     | `backend`, `ip`                                                                               | Combined load-balancer score for the selected backend. Lower is more preferred. Emitted for `two_random` and `p2c_ewma`.                                                  |
+| `ferric.proxy.backends.excluded`               | Counter   | `backend`, `ip`, `dns`, `ferric.proxy.reason` (`circuit_open`, `already_tried`, `overloaded`) | Backend excluded from selection                                                                                                                                           |
+| `ferric.proxy.retry.count`                     | Counter   | `backend`, `http.request.method`, `ferric.proxy.method_idempotent`                            | Retry attempts for a request, including same-upstream and cross-backend retries                                                                                           |
+| `ferric.proxy.same_upstream_retry.count`       | Counter   | `backend`, `http.request.method`, `ferric.proxy.method_idempotent`                            | Same-upstream retries on a transport failure before another backend. Incremented together with `ferric.proxy.retry.count`. Use it to tell transient blips from failovers. |
+| `ferric.proxy.retry.final`                     | Gauge     | `backend`, `http.request.method`, `ferric.proxy.method_idempotent`                            | Whether the final retry attempt succeeded (`1`) or failed (`0`)                                                                                                           |
+| `ferric.proxy.retry.budget_exhausted`          | Counter   | `backend`                                                                                     | Requests where Ferric refused a retry because the retry budget ran out                                                                                                    |
+| `ferric.proxy.retry.budget_tokens_available`   | Gauge     | `backend`                                                                                     | Current available retry budget tokens                                                                                                                                     |
+| `ferric.proxy.pool.hit`                        | Counter   | `backend`                                                                                     | Pooled connection reused successfully                                                                                                                                     |
+| `ferric.proxy.pool.miss`                       | Counter   | `backend`                                                                                     | No pooled connection available, so Ferric established a new connection                                                                                                    |
+| `ferric.proxy.pool.idle`                       | Gauge     | `backend`, `worker`                                                                           | Current idle connections in the pool. Ferric stops reporting a backend without connections after a last `0`.                                                                                                                                      |
+| `ferric.proxy.pool.outstanding`                | Gauge     | `backend`, `worker`                                                                           | Current in-use connections in the pool                                                                                                                                    |
+| `ferric.proxy.pool.local_limit`                | Gauge     | `backend`                                                                                     | Current local connection limit for the reverse proxy, for backends that have connections                                                                                                                      |
+| `ferric.proxy.pool.global_limit`               | Gauge     | none                                                                                          | Current global connection limit for the reverse proxy                                                                                                                     |
+| `ferric.proxy.connect.latency`                 | Histogram | `backend`                                                                                     | Time to establish a TCP or TLS connection to the backend                                                                                                                  |
+| `ferric.proxy.ttfb`                            | Histogram | `backend`                                                                                     | Time to first response byte from the backend                                                                                                                              |
+| `ferric.proxy.upstream.duration`               | Histogram | `backend`                                                                                     | Upstream request-response time                                                                                                                                            |
+| `ferric.proxy.health.success`                  | Counter   | `backend`, `ip`, `dns`                                                                        | Health check probe succeeded                                                                                                                                              |
+| `ferric.proxy.health.failure`                  | Counter   | `backend`, `ip`, `dns`                                                                        | Health check probe failed                                                                                                                                                 |
+| `ferric.proxy.health.partial_success`          | Gauge     | `backend`, `ip`, `dns`                                                                        | Partial health probe success. When one upstream has several socket addresses and `metrics_resolved_ip` is disabled, the value is the success percentage from 0.0 to 1.0.  |
+| `ferric.proxy.health.duration`                 | Histogram | `backend`, `ip`, `dns`                                                                        | Health check probe duration                                                                                                                                               |
+| `ferric.proxy.circuit.state`                   | Gauge     | `backend`, `ip`, `dns`                                                                        | Circuit breaker state: `0` closed, `1` open, `2` half-open. With multiple addresses, Ferric uses the best state (closed, then half-open, then open).                      |
+| `ferric.proxy.circuit.partial_state`           | Gauge     | `backend`, `ip`, `dns`, `ferric.proxy.upstream.circuit_state` (`closed`, `open`, `half_open`) | Number of circuit breakers in each state for each backend address                                                                                                         |
+| `ferric.proxy.circuit.open_total`              | Gauge     | `backend`, `ip`, `dns`                                                                        | `1` when the backend circuit is open, `0` otherwise. Sum it across backends to count open circuits.                                                                       |
+| `ferric.proxy.circuit.flapping`                | Gauge     | `backend`, `ip`, `dns`                                                                        | `1` when the backend is flapping, `0` when stable. With multiple addresses, Ferric uses the worst state.                                                                  |
+| `ferric.proxy.circuit.half_open_timeouts`      | Counter   | `backend`, `ip`, `dns`                                                                        | Half-open trial requests abandoned before the upstream answered, because the client cancelled, or the pipeline `timeout` or `open_duration` elapsed                                                           |
+| `ferric.proxy.failures`                        | Counter   | `http.response.status_code`, `error.type`                                                     | Proxy failures that returned an error before a backend response                                                                                                           |
+| `ferric.proxy.dns.cache_hit`                   | Counter   | none                                                                                          | DNS cache hits for strict DNS and SRV lookups                                                                                                                             |
+| `ferric.proxy.dns.cache_miss`                  | Counter   | none                                                                                          | DNS cache misses or expiries for strict DNS and SRV lookups                                                                                                               |
+| `ferric.proxy.dns.cache_ttl_remaining_seconds` | Gauge     | `aggregation` (`min`, `max`, `avg`)                                                           | Remaining TTL across all DNS cache entries, aggregated                                                                                                                    |
+| `ferric.proxy.dns.cache_entries`               | Gauge     | none                                                                                          | Active DNS cache entries                                                                                                                                                  |
+| `ferric.proxy.upstream.response_truncated`     | Counter   | `backend`                                                                                     | Upstream responses that ended before the declared Content-Length                                                                                                          |
 
 > [!note]
-> The connection pool and DNS result cache are process wide. Ferron reports `ferron.proxy.pool.*` and `ferron.proxy.dns.cache_*` once for the whole server, and only to an observability backend configured in the global block. A provider configured inside a host block receives that host's per-request proxy metrics, active health check probe metrics, and circuit breaker metrics, but not the process-wide pool and DNS cache metrics.
+> The connection pool and DNS result cache are process wide. Ferric reports `ferric.proxy.pool.*` and `ferric.proxy.dns.cache_*` once for the whole server, and only to an observability backend configured in the global block. A provider configured inside a host block receives that host's per-request proxy metrics, active health check probe metrics, and circuit breaker metrics, but not the process-wide pool and DNS cache metrics.
 
 ### Logs
 
-- `ERROR`: Ferron logs a proxy setup error during parsing, or a proxy execution error such as a connection or transport failure.
+- `ERROR`: Ferric logs a proxy setup error during parsing, or a proxy execution error such as a connection or transport failure.
 - `WARN`: active health checks marked an upstream unhealthy.
 - `INFO`: an upstream recovered after consecutive successful probes.
-- `DEBUG`: Ferron initialized a health check loop for an upstream.
+- `DEBUG`: Ferric initialized a health check loop for an upstream.
 
 ### Structured logs
 
@@ -839,18 +839,18 @@ In the table, `backend` is the backend URL or Unix socket path. `ip` is the reso
 | ------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reverse proxy config error                              | ERROR | `error.message` (string): setup error details                                                                                                                                                                                                        |
 | Reverse proxy: `<error type>`                           | ERROR | `error.type` (string): error type classification, `error.message` (string): error details                                                                                                                                                            |
-| Upstream marked unhealthy                               | WARN  | `upstream.address` (string): backend server URL, `ferron.proxy.backend_url` (string): backend server URL, `ferron.proxy.backend_unix_path` (string): backend server Unix path, `ferron.proxy.backend_resolved_ip` (string): resolved backend address |
-| Upstream recovered                                      | INFO  | `upstream.address` (string): backend server URL, `ferron.proxy.backend_url` (string): backend server URL, `ferron.proxy.backend_unix_path` (string): backend server Unix path, `ferron.proxy.backend_resolved_ip` (string): resolved backend address |
-| Initializing health check                               | DEBUG | `ferron.proxy.health.address` (string): backend identifier, `ferron.proxy.health.method` (string): HTTP method, `ferron.proxy.health.uri` (string): health check URI                                                                                 |
+| Upstream marked unhealthy                               | WARN  | `upstream.address` (string): backend server URL, `ferric.proxy.backend_url` (string): backend server URL, `ferric.proxy.backend_unix_path` (string): backend server Unix path, `ferric.proxy.backend_resolved_ip` (string): resolved backend address |
+| Upstream recovered                                      | INFO  | `upstream.address` (string): backend server URL, `ferric.proxy.backend_url` (string): backend server URL, `ferric.proxy.backend_unix_path` (string): backend server Unix path, `ferric.proxy.backend_resolved_ip` (string): resolved backend address |
+| Initializing health check                               | DEBUG | `ferric.proxy.health.address` (string): backend identifier, `ferric.proxy.health.method` (string): HTTP method, `ferric.proxy.health.uri` (string): health check URI                                                                                 |
 | Upstream circuit opened                                 | WARN  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream circuit closed                                 | INFO  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream circuit reopened after half-open trial failure | WARN  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream half-open trial timed out                      | WARN  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream flapping                                       | WARN  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
 | Upstream flapping resolved                              | INFO  | `upstream.address` (string): backend server URL                                                                                                                                                                                                      |
-| Upstream circuit transitioned to half-open              | INFO  | `upstream.address` (string): backend server URL, `ferron.proxy.circuit.open_duration_ms`: open duration in milliseconds                                                                                                                              |
-| Reverse proxy: closed a silent tunnel | INFO | `ferron.proxy.backend_url` (string): backend server URL, `ferron.proxy.backend_unix_path` (string): backend server Unix path |
-| Upstream response truncated                             | WARN  | `ferron.proxy.backend_url` (string): backend server URL, `upstream.bytes_received` (int): bytes received, `upstream.content_length` (int): expected Content-Length                                                                                   |
+| Upstream circuit transitioned to half-open              | INFO  | `upstream.address` (string): backend server URL, `ferric.proxy.circuit.open_duration_ms`: open duration in milliseconds                                                                                                                              |
+| Reverse proxy: closed a silent tunnel | INFO | `ferric.proxy.backend_url` (string): backend server URL, `ferric.proxy.backend_unix_path` (string): backend server Unix path |
+| Upstream response truncated                             | WARN  | `ferric.proxy.backend_url` (string): backend server URL, `upstream.bytes_received` (int): bytes received, `upstream.content_length` (int): expected Content-Length                                                                                   |
 
 ### Access log fields
 
@@ -858,37 +858,37 @@ The reverse proxy module adds these fields to the HTTP access log line:
 
 | Field                                    | Type   | Description                                                             |
 | ---------------------------------------- | ------ | ----------------------------------------------------------------------- |
-| `ferron.proxy.backend_url`               | string | Backend URL that served the proxied request.                            |
-| `ferron.proxy.backend_resolved_ip`       | string | Resolved IP address of the backend (strict DNS only).                   |
-| `ferron.proxy.backend_unix_path`         | string | Unix socket path of the backend, if applicable.                         |
-| `ferron.proxy.connection_reused`         | bool   | Whether the module reused a pooled connection.                          |
-| `ferron.proxy.retry_count`               | int    | Number of retry attempts (0 if none). Includes same-upstream retries.   |
-| `ferron.proxy.same_upstream_retry_count` | int    | Number of same-upstream retries (0 if none).                            |
-| `ferron.proxy.circuit_breaker_state`     | string | Circuit breaker state of the backend: `closed`, `open`, or `half_open`. |
+| `ferric.proxy.backend_url`               | string | Backend URL that served the proxied request.                            |
+| `ferric.proxy.backend_resolved_ip`       | string | Resolved IP address of the backend (strict DNS only).                   |
+| `ferric.proxy.backend_unix_path`         | string | Unix socket path of the backend, if applicable.                         |
+| `ferric.proxy.connection_reused`         | bool   | Whether the module reused a pooled connection.                          |
+| `ferric.proxy.retry_count`               | int    | Number of retry attempts (0 if none). Includes same-upstream retries.   |
+| `ferric.proxy.same_upstream_retry_count` | int    | Number of same-upstream retries (0 if none).                            |
+| `ferric.proxy.circuit_breaker_state`     | string | Circuit breaker state of the backend: `closed`, `open`, or `half_open`. |
 
 ### Trace spans
 
-The reverse proxy stage sets these attributes on its `ferron.stage.reverse_proxy` span:
+The reverse proxy stage sets these attributes on its `ferric.stage.reverse_proxy` span:
 
 | Attribute                                    | Type   | Description                                                                                                                   |
 | -------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `http.response.status_code`                  | int    | HTTP status code returned by the upstream backend.                                                                            |
 | `error.type`                                 | string | Error type on failure, for example `connection_refused` or `timeout`, for trace UI highlighting.                              |
-| `ferron.proxy.backend_url`                   | string | URL of the upstream backend selected for the request.                                                                         |
-| `ferron.proxy.backend_unix_path`             | string | Unix socket path of the backend, when using Unix sockets.                                                                     |
-| `ferron.proxy.connection_reused`             | bool   | Whether the module reused the connection from the pool.                                                                       |
-| `ferron.proxy.retry_count`                   | int    | Retry attempts during the request, including same-upstream retries.                                                           |
-| `ferron.proxy.same_upstream_retry_count`     | int    | Same-upstream retries during the request.                                                                                     |
-| `ferron.proxy.upstream.circuit_state`        | string | Circuit breaker state of the selected backend: `closed`, `open`, or `half_open`.                                              |
-| `ferron.proxy.upstream.is_flapping`          | bool   | Whether the selected backend is flapping (its circuit breaker states oscillate quickly).                                      |
-| `ferron.proxy.upstream.slow_start`           | bool   | Whether the selected backend is in slow-start after a circuit breaker recovery. Present only when `slow_start` is configured. |
-| `ferron.proxy.upstream.health_status`        | string | Active health check status of the selected backend: `healthy` or `unhealthy`. Present only when health checks are configured. |
-| `ferron.proxy.upstream.consecutive_failures` | int    | Consecutive health check failures for the selected backend. Present only when health checks are configured.                   |
-| `ferron.proxy.upstream.active_connections`   | int    | Approximate active connections to the selected backend at routing time.                                                       |
+| `ferric.proxy.backend_url`                   | string | URL of the upstream backend selected for the request.                                                                         |
+| `ferric.proxy.backend_unix_path`             | string | Unix socket path of the backend, when using Unix sockets.                                                                     |
+| `ferric.proxy.connection_reused`             | bool   | Whether the module reused the connection from the pool.                                                                       |
+| `ferric.proxy.retry_count`                   | int    | Retry attempts during the request, including same-upstream retries.                                                           |
+| `ferric.proxy.same_upstream_retry_count`     | int    | Same-upstream retries during the request.                                                                                     |
+| `ferric.proxy.upstream.circuit_state`        | string | Circuit breaker state of the selected backend: `closed`, `open`, or `half_open`.                                              |
+| `ferric.proxy.upstream.is_flapping`          | bool   | Whether the selected backend is flapping (its circuit breaker states oscillate quickly).                                      |
+| `ferric.proxy.upstream.slow_start`           | bool   | Whether the selected backend is in slow-start after a circuit breaker recovery. Present only when `slow_start` is configured. |
+| `ferric.proxy.upstream.health_status`        | string | Active health check status of the selected backend: `healthy` or `unhealthy`. Present only when health checks are configured. |
+| `ferric.proxy.upstream.consecutive_failures` | int    | Consecutive health check failures for the selected backend. Present only when health checks are configured.                   |
+| `ferric.proxy.upstream.active_connections`   | int    | Approximate active connections to the selected backend at routing time.                                                       |
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice checks for directives on this page.
+`ferric doctor` reports the following best-practice checks for directives on this page.
 
 ### TLS verification
 

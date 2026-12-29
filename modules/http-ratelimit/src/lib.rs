@@ -1,4 +1,4 @@
-//! HTTP rate limiting module for Ferron.
+//! HTTP rate limiting module for Ferric.
 //!
 //! Provides the `rate_limit` directive for request rate control using token bucket
 //! algorithms with configurable keys (IP, URI, custom headers).

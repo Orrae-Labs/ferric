@@ -3,7 +3,7 @@ use std::io::Write;
 use testcontainers::core::ContainerPort;
 
 use super::{
-    create_ferron_container, create_otlp_container, create_test_files, find_metric, poll_received,
+    create_ferric_container, create_otlp_container, create_test_files, find_metric, poll_received,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -16,7 +16,7 @@ async fn test_otlp_grpc_exported() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-grpc"
@@ -43,11 +43,11 @@ async fn test_otlp_grpc_exported() {
 
     let network = "e2e-test-otlp-grpc";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -68,16 +68,16 @@ async fn test_otlp_grpc_exported() {
     poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())
-            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "ferron.request"))
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "ferric.request"))
             && json
                 .get("logs")
                 .and_then(|logs| logs.as_array())
-                .is_some_and(|logs| logs.iter().any(|log| log["scope"] == "ferron.access"))
-            && find_metric(json, "ferron.http.server.request_count").is_some()
+                .is_some_and(|logs| logs.iter().any(|log| log["scope"] == "ferric.access"))
+            && find_metric(json, "ferric.http.server.request_count").is_some()
     })
     .await
     .expect("OTLP collector did not receive gRPC exports");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

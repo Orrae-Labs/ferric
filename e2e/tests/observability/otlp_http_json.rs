@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use super::{create_ferron_container, create_otlp_container, create_test_files, poll_received};
+use super::{create_ferric_container, create_otlp_container, create_test_files, poll_received};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_otlp_http_json_exported() {
@@ -14,7 +14,7 @@ async fn test_otlp_http_json_exported() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-json"
@@ -34,11 +34,11 @@ async fn test_otlp_http_json_exported() {
 
     let network = "e2e-test-otlp-json";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -59,7 +59,7 @@ async fn test_otlp_http_json_exported() {
     let payload = poll_received(&client, &received_url, |json| {
         json.get("spans")
             .and_then(|spans| spans.as_array())
-            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "ferron.request"))
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "ferric.request"))
     })
     .await
     .expect("OTLP collector did not receive the JSON export");
@@ -67,8 +67,8 @@ async fn test_otlp_http_json_exported() {
     let spans = payload["spans"].as_array().unwrap();
     let span = spans
         .iter()
-        .find(|span| span["name"] == "ferron.request")
-        .expect("expected a JSON-transported ferron.request span");
+        .find(|span| span["name"] == "ferric.request")
+        .expect("expected a JSON-transported ferric.request span");
     // The OTLP JSON encoding emits IDs as hex strings, not base64.
     let trace_id = span["trace_id"].as_str().unwrap();
     assert!(
@@ -77,6 +77,6 @@ async fn test_otlp_http_json_exported() {
     );
     assert!(span["json"].as_bool().unwrap_or(false));
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

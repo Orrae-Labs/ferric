@@ -106,13 +106,13 @@ async fn test_unix_absolute() {
     )
     .unwrap();
 
-    let container_socket_path = "/tmp/unix/ferron.sock";
+    let container_socket_path = "/tmp/unix/ferric.sock";
     let config_content = format!(
         r#"{{
   unix "{container_socket_path}"
 }}
 *:80 {{
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
     );
@@ -121,24 +121,24 @@ async fn test_unix_absolute() {
         .write_all(config_content.as_bytes())
         .unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    // cannot use "wait", since the spawned Ferron daemon is grandchild (not child)
+    let ferric_image = common::build_ferric_image().await.unwrap();
+    // cannot use "wait", since the spawned Ferric daemon is grandchild (not child)
     // of initial shell
-    let container = ferron_image
+    let container = ferric_image
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_cmd(vec![
             "/bin/sh",
             "-c",
-            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
-while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
+            "ferric daemon -c /etc/ferric.conf --pid-file /tmp/ferric.pid; sleep 1; \
+while kill -0 $(cat /tmp/ferric.pid) 2>/dev/null; do sleep 1; done",
         ])
         .start()
         .await
@@ -184,14 +184,14 @@ async fn test_unix_relative() {
     .unwrap();
 
     // Unix socket relative path would be resolved against server's working
-    // directory (/var/log/ferron in Dockerfile.test)
+    // directory (/var/log/ferric in Dockerfile.test)
     //
-    // So it would be /var/log/ferron/ferron.sock
+    // So it would be /var/log/ferric/ferric.sock
     let config_content = r#"{
-  unix "ferron.sock"
+  unix "ferric.sock"
 }
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#;
     config_file
@@ -199,28 +199,28 @@ async fn test_unix_relative() {
         .write_all(config_content.as_bytes())
         .unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container = ferron_image
+    let ferric_image = common::build_ferric_image().await.unwrap();
+    let container = ferric_image
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_cmd(vec![
             "/bin/sh",
             "-c",
-            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
-while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
+            "ferric daemon -c /etc/ferric.conf --pid-file /tmp/ferric.pid; sleep 1; \
+while kill -0 $(cat /tmp/ferric.pid) 2>/dev/null; do sleep 1; done",
         ])
         .start()
         .await
         .unwrap();
 
-    let container_socket_path = "/var/log/ferron/ferron.sock";
+    let container_socket_path = "/var/log/ferric/ferric.sock";
     wait_for_socket_in_container(&container, container_socket_path).await;
 
     // curl resolves --unix-socket relative to its CWD, but we use absolute inside
@@ -250,10 +250,10 @@ async fn test_unix_tcp_disabled() {
     common::write_file(webroot_dir.path().join("index.html"), b"unix disables tcp").unwrap();
 
     let config_content = r#"{
-  unix "/tmp/unix/ferron.sock"
+  unix "/tmp/unix/ferric.sock"
 }
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#;
     config_file
@@ -261,28 +261,28 @@ async fn test_unix_tcp_disabled() {
         .write_all(config_content.as_bytes())
         .unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container = ferron_image
+    let ferric_image = common::build_ferric_image().await.unwrap();
+    let container = ferric_image
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_cmd(vec![
             "/bin/sh",
             "-c",
-            "ferron daemon -c /etc/ferron.conf --pid-file /tmp/ferron.pid; sleep 1; \
-while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
+            "ferric daemon -c /etc/ferric.conf --pid-file /tmp/ferric.pid; sleep 1; \
+while kill -0 $(cat /tmp/ferric.pid) 2>/dev/null; do sleep 1; done",
         ])
         .start()
         .await
         .unwrap();
 
-    let container_socket_path = "/tmp/unix/ferron.sock";
+    let container_socket_path = "/tmp/unix/ferric.sock";
     wait_for_socket_in_container(&container, container_socket_path).await;
 
     // Unix should work

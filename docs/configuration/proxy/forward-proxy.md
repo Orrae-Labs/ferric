@@ -3,7 +3,7 @@ title: "Configuration: forward proxy"
 description: "Forward proxy, CONNECT tunneling, and IP and domain access control directives."
 ---
 
-Ferron can act as an HTTP forward proxy. Clients send requests to Ferron, and Ferron connects to the external destination. Ferron supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding. Clients can't use CONNECT over HTTP/3, which Ferron answers with `501`.
+Ferric can act as an HTTP forward proxy. Clients send requests to Ferric, and Ferric connects to the external destination. Ferric supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding. Clients can't use CONNECT over HTTP/3, which Ferric answers with `501`.
 
 ## `forward_proxy`
 
@@ -12,7 +12,7 @@ Ferron can act as an HTTP forward proxy. Clients send requests to Ferron, and Fe
 > [!note]
 > Host isolation: a named host does not inherit `forward_proxy` from the wildcard `*` host. It inherits from global defaults. A `location` block inherits it from its own host.
 
-```ferron
+```ferric
 proxy.example.com {
     forward_proxy {
         allow_domains "example.com" "*.example.com"
@@ -30,12 +30,12 @@ proxy.example.com {
 | `allow_domains`  | `<string>...`    | Allowed destination domains. Supports `*` wildcards. An empty list denies all domains.     | none (deny all)                                            |
 | `allow_ports`    | `<int>...`       | Allowed destination ports.                                                                 | `80`, `443`                                                |
 | `deny_ips`       | `<CIDR>...`      | Denied destination IP ranges, checked after DNS resolution.                                | Addresses that are not public (below) |
-| `connect_method` | `<bool>` or bare | Enable HTTP CONNECT tunneling. When disabled, Ferron rejects CONNECT requests with 403.    | `true`                                                     |
+| `connect_method` | `<bool>` or bare | Enable HTTP CONNECT tunneling. When disabled, Ferric rejects CONNECT requests with 403.    | `true`                                                     |
 | `http_version`   | `1.0` or `1.1`   | HTTP version for upstream connections.                                                     | `1.1`                                                      |
 
 ### Default denied IP ranges
 
-When `deny_ips` is absent, Ferron denies these ranges:
+When `deny_ips` is absent, Ferric denies these ranges:
 
 | Range                                               | Description                     |
 | --------------------------------------------------- | ------------------------------- |
@@ -71,28 +71,28 @@ The deny list, built-in or your own, also applies to the IPv4 address inside an 
 
 The forward proxy denies by default:
 
-- Domains: if `allow_domains` is empty, Ferron denies every destination domain.
-- Ports: Ferron permits only the ports in `allow_ports`, which defaults to 80 and 443.
-- IPs: after DNS resolution, Ferron checks the final IP against the deny list.
+- Domains: if `allow_domains` is empty, Ferric denies every destination domain.
+- Ports: Ferric permits only the ports in `allow_ports`, which defaults to 80 and 443.
+- IPs: after DNS resolution, Ferric checks the final IP against the deny list.
 
-DNS resolution happens at connect time. Ferron checks the resolved IP against the deny list to prevent DNS rebinding attacks.
+DNS resolution happens at connect time. Ferric checks the resolved IP against the deny list to prevent DNS rebinding attacks.
 
 ## Request handling
 
 ### CONNECT tunneling
 
-When a client sends an HTTP CONNECT request, Ferron:
+When a client sends an HTTP CONNECT request, Ferric:
 
 1. Validates the destination against the domain, port, and IP ACLs.
 2. Establishes a TCP connection to the target.
 3. Returns `200 Connection Established` to the client.
 4. Forwards raw TCP data in both directions between client and target.
 
-Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferron logs a warning.
+Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 
 ### HTTP forwarding
 
-When a client sends an HTTP request with an absolute URI, Ferron:
+When a client sends an HTTP request with an absolute URI, Ferric:
 
 1. Validates the destination against the ACLs.
 2. Connects to the target host.
@@ -101,19 +101,19 @@ When a client sends an HTTP request with an absolute URI, Ferron:
 5. Forwards the request over HTTP/1.1.
 6. Returns the upstream response to the client.
 
-Ferron supports only the `http` scheme. It rejects `https` requests with 400.
+Ferric supports only the `http` scheme. It rejects `https` requests with 400.
 
 ### Authentication
 
-`basic_auth` protects the proxy like any other host. It reads the credentials from the `Authorization` header, so Ferron removes that header before it forwards an HTTP request that `basic_auth` accepted. Such a request can't carry other `Authorization` credentials for the origin; use a CONNECT tunnel when the origin needs its own. Ferron always removes `Proxy-Authorization`.
+`basic_auth` protects the proxy like any other host. It reads the credentials from the `Authorization` header, so Ferric removes that header before it forwards an HTTP request that `basic_auth` accepted. Such a request can't carry other `Authorization` credentials for the origin; use a CONNECT tunnel when the origin needs its own. Ferric always removes `Proxy-Authorization`.
 
-With `auth_to`, Ferron can't tell which header held the credentials and forwards `Authorization`. Have the authentication backend use `Proxy-Authorization` instead.
+With `auth_to`, Ferric can't tell which header held the credentials and forwards `Authorization`. Have the authentication backend use `Proxy-Authorization` instead.
 
 ## Examples
 
 ### Allow specific destinations
 
-```ferron
+```ferric
 proxy.example.com {
     forward_proxy {
         allow_domains "example.com" "*.example.com" "api.service.internal"
@@ -124,7 +124,7 @@ proxy.example.com {
 
 ### Disable CONNECT tunneling
 
-```ferron
+```ferric
 proxy.example.com {
     forward_proxy {
         allow_domains example.com
@@ -135,7 +135,7 @@ proxy.example.com {
 ```
 
 > [!note]
-> For HTTPS forwarding, clients must use CONNECT tunneling. Ferron does not support direct `https://` URLs in HTTP requests.
+> For HTTPS forwarding, clients must use CONNECT tunneling. Ferric does not support direct `https://` URLs in HTTP requests.
 
 ## Observability
 
@@ -143,13 +143,13 @@ proxy.example.com {
 
 | Metric                          | Type    | Attributes                                                                                                                                              | Description                                |
 | ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `ferron.forward_proxy.requests` | Counter | `ferron.forward_proxy.mode` (`"connect"` or `"request"`), `ferron.forward_proxy.result` (outcome), `http.response.status_code`, `error.type` (optional) | Forward proxy requests by mode and outcome |
+| `ferric.forward_proxy.requests` | Counter | `ferric.forward_proxy.mode` (`"connect"` or `"request"`), `ferric.forward_proxy.result` (outcome), `http.response.status_code`, `error.type` (optional) | Forward proxy requests by mode and outcome |
 
 ### Logs
 
-- `ERROR`: Ferron logs a CONNECT upgrade that produces no upgrade future. It also logs a failed backend TCP connection, a failed HTTP/1 handshake, or a failed request to the backend. The message includes the target address and error details.
-- `WARN`: Ferron logs an ACL denial by port or domain, a disabled CONNECT method, a malformed request, or an unsupported scheme. It also logs a failure to set TCP_NODELAY, a DNS resolution failure, or a CONNECT tunnel error.
-- `INFO`: Ferron logs a CONNECT tunnel that closes normally. The message includes byte counts for each direction.
+- `ERROR`: Ferric logs a CONNECT upgrade that produces no upgrade future. It also logs a failed backend TCP connection, a failed HTTP/1 handshake, or a failed request to the backend. The message includes the target address and error details.
+- `WARN`: Ferric logs an ACL denial by port or domain, a disabled CONNECT method, a malformed request, or an unsupported scheme. It also logs a failure to set TCP_NODELAY, a DNS resolution failure, or a CONNECT tunnel error.
+- `INFO`: Ferric logs a CONNECT tunnel that closes normally. The message includes byte counts for each direction.
 
 ### Structured logs
 
@@ -177,22 +177,22 @@ The forward proxy module adds one field to the HTTP access log line:
 
 | Field                | Type   | Description                                                   |
 | -------------------- | ------ | ------------------------------------------------------------- |
-| `ferron.fproxy.mode` | string | Forward proxy mode: `tunnel` (CONNECT) or `proxy` (standard). |
+| `ferric.fproxy.mode` | string | Forward proxy mode: `tunnel` (CONNECT) or `proxy` (standard). |
 
 ### Trace spans
 
-The forward proxy stage sets these attributes on its `ferron.stage.forward_proxy` span:
+The forward proxy stage sets these attributes on its `ferric.stage.forward_proxy` span:
 
 | Attribute                   | Type   | Description                                            |
 | --------------------------- | ------ | ------------------------------------------------------ |
-| `ferron.fproxy.mode`        | string | Proxy mode: `tunnel` (CONNECT) or `proxy` (standard).  |
-| `ferron.fproxy.upstream`    | string | The upstream host and port.                            |
+| `ferric.fproxy.mode`        | string | Proxy mode: `tunnel` (CONNECT) or `proxy` (standard).  |
+| `ferric.fproxy.upstream`    | string | The upstream host and port.                            |
 | `http.response.status_code` | int    | HTTP status code returned to the client.               |
 | `error.type`                | string | Error type on failure, for trace UI highlighting.      |
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice checks for directives on this page.
+`ferric doctor` reports the following best-practice checks for directives on this page.
 
 - `allow_domains "*"`: allowing any public domain defeats the purpose of a forward proxy. Restrict destinations to what your clients need.
 - Custom `deny_ips` without loopback and metadata ranges: overriding the default deny list without `127.0.0.0/8`, `::1`, and `169.254.169.254/32` can expose internal services through the proxy.

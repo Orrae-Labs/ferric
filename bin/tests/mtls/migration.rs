@@ -1,4 +1,4 @@
-//! Client certificates in configurations that `ferron-kdl2ferron` has converted.
+//! Client certificates in configurations that `ferric-kdl2ferric` has converted.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -6,9 +6,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ferron_kdl2ferron::{Conversion, convert_file};
+use ferric_kdl2ferric::{Conversion, convert_file};
 
-use crate::support::{Ca, Ferron, Identity, connect, exchange, free_port, get_tls};
+use crate::support::{Ca, Ferric, Identity, connect, exchange, free_port, get_tls};
 use crate::{GLOBAL, Lab};
 
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
@@ -17,11 +17,11 @@ fn convert(lab: &Lab, kdl: &str) -> Conversion {
     convert_file(&path).unwrap()
 }
 
-/// Fails unless `ferron validate` accepts `config`.
+/// Fails unless `ferric validate` accepts `config`.
 fn assert_valid(lab: &Lab, config: &str) {
     let path = lab.path().join("converted.conf");
     std::fs::write(&path, config).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferron"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
         .args(["validate", "--config"])
         .arg(&path)
         .output()
@@ -69,7 +69,7 @@ fn client_certificates_are_required_after_a_migration() {
         assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
         assert_valid(&lab, &converted.config);
         let config = format!("{GLOBAL}\n{}", converted.config);
-        let _ferron = Ferron::start(lab.path(), &format!("converted-{case}"), port, &config);
+        let _ferric = Ferric::start(lab.path(), &format!("converted-{case}"), port, &config);
         let status = |identity| {
             let response = get_tls(port, &lab.ca.roots(), identity, "localhost", &[]);
             response.ok().map(|response| response.status)
@@ -137,7 +137,7 @@ fn hosts_on_other_ports_keep_tls_after_a_migration() {
             assert_valid(&lab, &config);
             let config = format!("{GLOBAL}\n{config}");
             let name = format!("port-{case}-{is_required}");
-            let _ferron = Ferron::start(lab.path(), &name, port, &config);
+            let _ferric = Ferric::start(lab.path(), &name, port, &config);
             let status = |identity| {
                 let response = get_tls(port, &lab.ca.roots(), identity, "localhost", &[]);
                 response.ok().map(|response| response.status)
@@ -193,7 +193,7 @@ fn automatic_tls_asks_for_client_certificates_after_a_migration() {
     let Conversion { config, warnings } = convert(&lab, &kdl);
     assert_valid(&lab, &config);
     assert!(warnings.is_empty(), "{warnings:?}");
-    // Without a setting for client certificates, this host has none in Ferron 3.
+    // Without a setting for client certificates, this host has none in Ferric 3.
     let host = config.split_once("app.test").unwrap().1;
     assert!(
         host.contains("provider \"acme\"") && host.contains("client_auth true"),
@@ -281,7 +281,7 @@ fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) 
     let (http, https) = (free_port(), free_port());
     let ports = format!("{{\ndefault_http_port {http}\ndefault_https_port {https}\n}}");
     let config = format!("{GLOBAL}\n{ports}\n{config}");
-    let _ferron = Ferron::start(lab.path(), &format!("access-{port}"), port, &config);
+    let _ferric = Ferric::start(lab.path(), &format!("access-{port}"), port, &config);
     for (target, login, expected) in requests {
         let login = login.map_or_else(String::new, |login| format!("{login}\r\n"));
         let request =
@@ -321,7 +321,7 @@ fn only_the_listed_users_can_log_in_after_a_migration() {
         "{warnings:?}"
     );
 
-    // Ferron 3 adds up the users of nested blocks.
+    // Ferric 3 adds up the users of nested blocks.
     let nested = "localhost:PORT {\nstatus 401\nALICE\nBOB\nlocation \"/a\" {\nstatus 401 users=\"alice\"\n}\n}\n";
     let warnings = check_requests(&lab, nested, &[("/a", None, 401), ("/a", ALICE, 404)]);
     let expected =
@@ -339,7 +339,7 @@ fn only_the_listed_users_can_log_in_after_a_migration() {
 }
 
 // Requirement: a warning names each `status` that needs a login in only one of Ferron 2 and
-// Ferron 3.
+// Ferric 3.
 #[test]
 fn a_status_on_the_other_side_of_the_login_after_a_migration_is_reported() {
     let lab = Lab::new();
@@ -348,12 +348,12 @@ fn a_status_on_the_other_side_of_the_login_after_a_migration_is_reported() {
         (
             "status 401\nstatus 302 url=\"/x\" location=\"/\"",
             302,
-            "Ferron 3 answers with `status 302` before it asks for the login",
+            "Ferric 3 answers with `status 302` before it asks for the login",
         ),
         (
             "status 200 url=\"/x\"\nstatus 401",
             401,
-            "Ferron 3 asks for the login of `status 401` before it answers with `status 200`",
+            "Ferric 3 asks for the login of `status 401` before it answers with `status 200`",
         ),
     ] {
         let kdl = format!("localhost:PORT {{\nALICE\n{statuses}\n}}\n");
@@ -416,7 +416,7 @@ fn logins_for_some_paths_stay_so_after_a_migration() {
 }
 
 // Requirement: the address lists of a `status 403` keep their effect after a
-// migration, and a warning names each list that Ferron 3 cannot have.
+// migration, and a warning names each list that Ferric 3 cannot have.
 #[test]
 fn address_lists_of_a_status_work_after_a_migration() {
     let lab = Lab::new();
@@ -509,18 +509,18 @@ fn a_forward_proxy_that_is_off_stays_off_after_a_migration() {
     assert_eq!(config.trim_end(), "app.test {\n    forward_proxy false\n}");
 }
 
-// Requirement: a condition that Ferron 3 cannot have does not hold for requests
+// Requirement: a condition that Ferric 3 cannot have does not hold for requests
 // for which it did not hold in Ferron 2, and a warning names it.
 #[test]
 fn unsupported_conditions_never_hold_after_a_migration() {
     let lab = Lab::new();
-    for subcondition in ["is_rego \"package ferron\"", "is_unknown \"x\""] {
+    for subcondition in ["is_rego \"package ferric\"", "is_unknown \"x\""] {
         let kdl = format!(
             "localhost:PORT {{\ncondition \"C\" {{\nis_equal \"{{method}}\" \"GET\"\n{subcondition}\n}}\nif \"C\" {{\nstatus 200\n}}\nif_not \"C\" {{\nstatus 404\n}}\n}}\n"
         );
         let warnings = check_requests(&lab, &kdl, &[("/", None, 404)]);
         assert!(
-            warnings[0].starts_with("The condition `C` never holds in Ferron 3"),
+            warnings[0].starts_with("The condition `C` never holds in Ferric 3"),
             "{warnings:?}"
         );
     }
@@ -618,7 +618,7 @@ fn comments_stay_on_one_line_in_a_migration() {
 
 // Requirement: a name that would be read as something else is an error.
 #[test]
-fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
+fn names_that_ferric_3_cannot_have_are_an_error_in_a_migration() {
     let lab = Lab::new();
     let input = lab.path().join("ferron.kdl");
     for name in [
@@ -627,7 +627,7 @@ fn names_that_ferron_3_cannot_have_are_an_error_in_a_migration() {
         "a;b",
         "a{",
         "",
-        // Ferron 3 would read another name, or none.
+        // Ferric 3 would read another name, or none.
         "-x",
         "/a",
         "//x",
@@ -714,7 +714,7 @@ fn address_lists_of_every_host_apply_to_named_hosts_after_a_migration() {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
-    // Ferron 3 adds up the lists of `globals` and of a host.
+    // Ferric 3 adds up the lists of `globals` and of a host.
     let kdl = "globals {\nallow \"127.0.0.1\"\n}\n* {\nallow \"192.0.2.1\"\n}\nlocalhost:PORT {\nstatus 200\n}\n";
     let warnings = check_requests(&lab, kdl, &[("/", None, 200)]);
     assert!(
@@ -1141,7 +1141,7 @@ fn blocks_for_the_same_host_are_one_block_in_a_migration() {
 }
 
 // Requirement: a warning names the blocks and the directives if Ferron 2 used one
-// block for a request and Ferron 3 uses several that differ about access.
+// block for a request and Ferric 3 uses several that differ about access.
 #[test]
 fn overlapping_blocks_are_reported_in_a_migration() {
     let lab = Lab::new();
@@ -1240,7 +1240,7 @@ fn address_conditions_do_not_trust_the_client_after_a_migration() {
     let kdl = "app.test {\ntrust_x_forwarded_for\nlocation \"/a\" remove_base=#true {\ntrust_x_forwarded_for #false\n}\n}\n";
     let warnings = convert(&lab, kdl).warnings;
     assert!(
-        warnings[0].starts_with("Ferron 3 refuses the `client_ip_from_header`"),
+        warnings[0].starts_with("Ferric 3 refuses the `client_ip_from_header`"),
         "{warnings:?}"
     );
 }
@@ -1374,7 +1374,7 @@ fn only_the_longest_location_counts_after_a_migration() {
     let kdl = "app.test {\nlocation \"/a\" remove_base=#true {\ncgi\n}\nlocation \"/a/b\" {\nroot \"/a\"\n}\n}\n";
     let warnings = convert(&lab, kdl).warnings;
     assert!(
-        warnings[0].starts_with("Ferron 3 removes `/a` from the URL"),
+        warnings[0].starts_with("Ferric 3 removes `/a` from the URL"),
         "{warnings:?}"
     );
 }

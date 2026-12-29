@@ -3,7 +3,7 @@ title: "Configuration: JSON error responses"
 description: "Return structured JSON bodies for 4xx and 5xx errors instead of HTML pages."
 ---
 
-`json_errors` makes Ferron return JSON error bodies. This suits APIs where clients expect machine-readable errors.
+`json_errors` makes Ferric return JSON error bodies. This suits APIs where clients expect machine-readable errors.
 
 ## `json_errors`
 
@@ -15,7 +15,7 @@ description: "Return structured JSON bodies for 4xx and 5xx errors instead of HT
 | `type_uri`   | `<string>`                | URI for the RFC 9457 `type` field. `{status}` becomes the status code.   | `"about:blank"` |
 | `trace_id`   | `<bool>`                  | Include the request trace ID in the response, when available.            | `true`          |
 
-```ferron
+```ferric
 example.com {
     json_errors {
         type_uri "https://api.example.com/errors/{status}"
@@ -41,7 +41,7 @@ With the default `type_uri`, the `type` field is `about:blank`.
 
 ### Simple format
 
-```ferron
+```ferric
 example.com {
     json_errors {
         format simple
@@ -64,7 +64,7 @@ With `format "simple"`, responses use `Content-Type: application/json` and a sma
 
 Use `location` blocks to enable JSON errors only for API paths:
 
-```ferron
+```ferric
 example.com {
     location /api {
         json_errors {
@@ -78,7 +78,7 @@ example.com {
 
 ## Interaction with error pages
 
-The JSON error stage runs before the `error_page` stage, which serves custom HTML error pages. JSON errors therefore take precedence over file-based `error_page` pages. With JSON errors enabled, Ferron does not reach the built-in HTML fallback.
+The JSON error stage runs before the `error_page` stage, which serves custom HTML error pages. JSON errors therefore take precedence over file-based `error_page` pages. With JSON errors enabled, Ferric does not reach the built-in HTML fallback.
 
 To use HTML and JSON errors on different paths, separate them with `location` blocks.
 
@@ -86,9 +86,9 @@ To use HTML and JSON errors on different paths, separate them with `location` bl
 
 ### Trace spans
 
-The stage sets these attributes on its `ferron.stage.json_error` span.
+The stage sets these attributes on its `ferric.stage.json_error` span.
 
 | Attribute                       | Type   | Description                               |
 | ------------------------------- | ------ | ----------------------------------------- |
-| `ferron.json_error.format`      | string | Output format (`problem` or `simple`).    |
-| `ferron.json_error.status_code` | i64    | HTTP status code of the error response.   |
+| `ferric.json_error.format`      | string | Output format (`problem` or `simple`).    |
+| `ferric.json_error.status_code` | i64    | HTTP status code of the error response.   |

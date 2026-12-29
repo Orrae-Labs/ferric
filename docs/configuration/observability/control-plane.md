@@ -9,8 +9,8 @@ The `control_plane` block embeds metadata and static OpenTelemetry span links fr
 
 | Sub-block    | Arguments       | Adds                                                      |
 | ------------ | --------------- | --------------------------------------------------------- |
-| `metadata`   | `<key> <value>` | `ferron.control_plane.*` attributes on observability data |
-| `span_links` | none            | Static links on every `ferron.request` span               |
+| `metadata`   | `<key> <value>` | `ferric.control_plane.*` attributes on observability data |
+| `span_links` | none            | Static links on every `ferric.request` span               |
 
 ### Metadata injection
 
@@ -18,12 +18,12 @@ Metadata keys appear on every signal:
 
 | Signal             | Form                                                      |
 | ------------------ | --------------------------------------------------------- |
-| OTLP traces        | `ferron.control_plane.<key>` on the `ferron.request` span |
-| OTLP logs          | `ferron.control_plane.<key>` on log records               |
-| OTLP metrics       | `ferron.control_plane.<key>` on metric data points        |
-| Access logs        | `ferron.control_plane.<key>` on access log records        |
+| OTLP traces        | `ferric.control_plane.<key>` on the `ferric.request` span |
+| OTLP logs          | `ferric.control_plane.<key>` on log records               |
+| OTLP metrics       | `ferric.control_plane.<key>` on metric data points        |
+| Access logs        | `ferric.control_plane.<key>` on access log records        |
 | Console/file logs  | `[key=value]` prefix on log lines                         |
-| Prometheus metrics | `ferron_control_plane_<key>` constant label               |
+| Prometheus metrics | `ferric_control_plane_<key>` constant label               |
 
 ### Span links
 
@@ -49,13 +49,13 @@ For example, `attributes { relationship triggers }`.
 The most specific block replaces the others. Metadata and span links are not merged across levels.
 
 > [!tip]
-> Most Ferron directives merge or inherit values across levels. `control_plane` does not.
+> Most Ferric directives merge or inherit values across levels. `control_plane` does not.
 
 ## Variable interpolation
 
 Metadata values support `{{variable}}` interpolation with request variables:
 
-```ferron
+```ferric
 {
     control_plane {
         metadata {
@@ -69,24 +69,24 @@ Metadata values support `{{variable}}` interpolation with request variables:
 
 ### Global metadata
 
-```ferron
+```ferric
 {
     control_plane {
         metadata {
             cluster production-us-east-1
-            controller ferron-ingress
+            controller ferric-ingress
         }
     }
 }
 
 *:80 {
-    root /var/www/ferron
+    root /var/www/ferric
 }
 ```
 
 ### Per-host metadata with span links
 
-```ferron
+```ferric
 {
     control_plane {
         metadata {
@@ -119,7 +119,7 @@ api.example.com:80 {
 
 A Kubernetes ingress controller writes the configuration from the `Ingress` resource:
 
-```ferron
+```ferric
 {
     control_plane {
         metadata {
@@ -150,9 +150,9 @@ A Kubernetes ingress controller writes the configuration from the `Ingress` reso
 
 Use the metadata and links to:
 
-- Find all requests for an ingress with `ferron.control_plane.ingress_name`.
+- Find all requests for an ingress with `ferric.control_plane.ingress_name`.
 - Join traces with control plane events by the span link trace ID.
-- Compare clusters by filtering metrics on `ferron.control_plane.cluster`.
+- Compare clusters by filtering metrics on `ferric.control_plane.cluster`.
 
 ### Signal output
 
@@ -160,9 +160,9 @@ With metadata `{ org_id acme team platform }`:
 
 | Signal                  | Appearance                                  |
 | ----------------------- | ------------------------------------------- |
-| OTLP trace attribute    | `ferron.control_plane.org_id: "acme"`       |
+| OTLP trace attribute    | `ferric.control_plane.org_id: "acme"`       |
 | Console log             | `[org_id=acme] [team=platform] request ...` |
-| Prometheus metric label | `ferron_control_plane_org_id{...}`          |
+| Prometheus metric label | `ferric_control_plane_org_id{...}`          |
 
 ## See also
 

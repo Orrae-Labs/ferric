@@ -67,7 +67,7 @@ pub(super) fn annotate_response_headers(
             }
             headers.insert(
                 CACHE_STATUS_HEADER,
-                HeaderValue::from_static("FerronCache; fwd=hit; detail=revalidated"),
+                HeaderValue::from_static("FerricCache; fwd=hit; detail=revalidated"),
             );
         }
         CacheHeaderState::Miss { stored, detail } => {
@@ -75,7 +75,7 @@ pub(super) fn annotate_response_headers(
                 headers.insert(&LS_CACHE, HeaderValue::from_static("miss"));
             }
             let mut value = String::with_capacity(40 + detail.len());
-            value.push_str("FerronCache; fwd=miss; stored=");
+            value.push_str("FerricCache; fwd=miss; stored=");
             value.push_str(if stored { "true" } else { "false" });
             value.push_str("; detail=");
             value.push_str(detail);
@@ -88,7 +88,7 @@ pub(super) fn annotate_response_headers(
                 headers.insert(&LS_CACHE, HeaderValue::from_static("bypass"));
             }
             let mut value = String::with_capacity(32 + detail.len());
-            value.push_str("FerronCache; fwd=bypass; detail=");
+            value.push_str("FerricCache; fwd=bypass; detail=");
             value.push_str(detail);
             if let Ok(value) = HeaderValue::from_str(&value) {
                 headers.insert(CACHE_STATUS_HEADER, value);
@@ -117,7 +117,7 @@ fn annotate_hit(
     }
     headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
     let mut value = String::with_capacity(48 + detail_prefix.len() + scope.as_str().len());
-    value.push_str("FerronCache; hit; detail=");
+    value.push_str("FerricCache; hit; detail=");
     value.push_str(detail_prefix);
     value.push_str(scope.as_str());
     value.push_str("; age=");

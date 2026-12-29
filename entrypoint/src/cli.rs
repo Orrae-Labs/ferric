@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "ferron")]
+#[command(name = "ferric")]
 #[command(about = "A fast, modern web server built for production debugging", long_about = None)]
 #[expect(
     clippy::redundant_pub_crate,

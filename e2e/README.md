@@ -1,10 +1,10 @@
-# Ferron E2E test suite
+# Ferric E2E test suite
 
-This directory contains the end-to-end test suite for the Ferron web server, written in Rust. It uses [Testcontainers](https://testcontainers.com/) to spin up Ferron and helper services (like backends or databases) in Docker containers and verifies their behavior using standard Rust testing tools.
+This directory contains the end-to-end test suite for the Ferric web server, written in Rust. It uses [Testcontainers](https://testcontainers.com/) to spin up Ferric and helper services (like backends or databases) in Docker containers and verifies their behavior using standard Rust testing tools.
 
 ## Prerequisites
 
-- **Docker**: the tests rely on Docker to run Ferron and auxiliary services. Make sure the Docker daemon is running and accessible by the user running the tests.
+- **Docker**: the tests rely on Docker to run Ferric and auxiliary services. Make sure the Docker daemon is running and accessible by the user running the tests.
 - **Rust**: you need a standard Rust toolchain installed (Cargo).
 - **`protoc`**: the tests use the `prost-build` crate to generate Rust code from Protocol Buffers definitions. Make sure `protoc` is installed and available in your `PATH`.
 
@@ -22,15 +22,15 @@ To run a specific test file (e.g., `acme`):
 cargo test --test acme
 ```
 
-## Rebuilding the Ferron test image
+## Rebuilding the Ferric test image
 
-The test suite automatically builds a Docker image for Ferron (`e2e-test-ferron`) from the local source code. However, if the image is not rebuilt, the tests will use already-built images, which might not reflect the latest changes.
+The test suite automatically builds a Docker image for Ferric (`e2e-test-ferric`) from the local source code. However, if the image is not rebuilt, the tests will use already-built images, which might not reflect the latest changes.
 
-To force a rebuild of the web server Docker image (e.g., after modifying Ferron's source code), you need to remove the existing containers and the image. On Linux hosts, you can run:
+To force a rebuild of the web server Docker image (e.g., after modifying Ferric's source code), you need to remove the existing containers and the image. On Linux hosts, you can run:
 
 ```bash
-docker rm -f $(docker ps -a --filter ancestor=e2e-test-ferron -q)
-docker image rm e2e-test-ferron
+docker rm -f $(docker ps -a --filter ancestor=e2e-test-ferric -q)
+docker image rm e2e-test-ferric
 ```
 
 The next time you run `cargo test`, the image will be rebuilt.
@@ -50,4 +50,4 @@ To add a new test suite:
     path = "tests/my_new_feature.rs"
     ```
 
-3.  Implement your tests using `testcontainers` to spawn Ferron and `reqwest` (or other clients) to verify behavior. See existing tests like `tests/static.rs` or `tests/rproxy.rs` for examples of setting up the environment and writing configuration files dynamically.
+3.  Implement your tests using `testcontainers` to spawn Ferric and `reqwest` (or other clients) to verify behavior. See existing tests like `tests/static.rs` or `tests/rproxy.rs` for examples of setting up the environment and writing configuration files dynamically.

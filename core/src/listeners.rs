@@ -1,4 +1,4 @@
-//! The ports that Ferron itself listens on.
+//! The ports that Ferric itself listens on.
 //!
 //! A reload binds the ports that are new before it applies anything, so that a
 //! port that cannot be bound refuses the reload. A port can also move from one
@@ -35,10 +35,10 @@ struct Holders {
 static HELD_PORTS: LazyLock<Mutex<HashMap<u16, Holders>>> = LazyLock::new(Mutex::default);
 
 /// Locked while a port is bound and its [`HeldPort`] is created, so that no
-/// module sees a port of Ferron in use without the mark.
+/// module sees a port of Ferric in use without the mark.
 static BINDING: Mutex<()> = Mutex::new(());
 
-/// Marks a port as one that Ferron listens on, until it is dropped.
+/// Marks a port as one that Ferric listens on, until it is dropped.
 ///
 /// Drop it after the socket.
 #[derive(Debug)]
@@ -61,7 +61,7 @@ impl Drop for HeldPort {
     }
 }
 
-/// Whether Ferron listens on `port`, or did a moment ago.
+/// Whether Ferric listens on `port`, or did a moment ago.
 fn is_held(port: u16) -> bool {
     let mut ports = HELD_PORTS.lock();
     ports.retain(|_, holders| {
@@ -73,7 +73,7 @@ fn is_held(port: u16) -> bool {
     ports.contains_key(&port)
 }
 
-/// Runs `bind` for `port`, and returns `None` if another listener of Ferron
+/// Runs `bind` for `port`, and returns `None` if another listener of Ferric
 /// has the port. Use [`bind_when_released`] once that one was told to end.
 /// `bind` creates the [`HeldPort`] as well.
 ///
@@ -91,7 +91,7 @@ pub fn try_bind<T>(port: u16, bind: impl FnOnce() -> io::Result<T>) -> io::Resul
     }
 }
 
-/// Runs `bind` for `port` until the previous listener of Ferron on that port has
+/// Runs `bind` for `port` until the previous listener of Ferric on that port has
 /// ended, for at most 5 seconds.
 ///
 /// # Errors
@@ -112,7 +112,7 @@ pub async fn bind_when_released<T>(
     bind()
 }
 
-/// Listens on the TCP port of `address` once the previous listener of Ferron on
+/// Listens on the TCP port of `address` once the previous listener of Ferric on
 /// that port has ended. Drop the [`HeldPort`] after the listener.
 ///
 /// Returns `None` once `replaced` is cancelled, so that a configuration that
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_port_that_ferron_releases_is_bound() {
+    async fn a_port_that_ferric_releases_is_bound() {
         let (old, port, bind) = listener();
         let held = HeldPort::new(port);
         assert!(try_bind(port, &bind).unwrap().is_none());
@@ -175,7 +175,7 @@ mod tests {
     // Requirement: a listener that starts at the same time is told apart from
     // another program too. This depends on timing, so it takes many rounds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_port_that_ferron_takes_at_the_same_time_is_held() {
+    async fn a_port_that_ferric_takes_at_the_same_time_is_held() {
         for _ in 0..1000 {
             let (free_port, port, bind) = listener();
             let address = free_port.local_addr().unwrap();

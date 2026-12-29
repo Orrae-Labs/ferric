@@ -1,13 +1,13 @@
 ---
 title: "Configuration: StatsD metrics"
-description: "Send Ferron metrics to a StatsD server over UDP, with optional DogStatsD extensions."
+description: "Send Ferric metrics to a StatsD server over UDP, with optional DogStatsD extensions."
 ---
 
-The `observability-statsd` module sends Ferron metrics to a StatsD server over UDP. It supports the [StatsD protocol](https://github.com/statsd/statsd) and optional [DogStatsD extensions](https://docs.datadoghq.com/developers/dogstatsd/), which you enable with `datadog`.
+The `observability-statsd` module sends Ferric metrics to a StatsD server over UDP. It supports the [StatsD protocol](https://github.com/statsd/statsd) and optional [DogStatsD extensions](https://docs.datadoghq.com/developers/dogstatsd/), which you enable with `datadog`.
 
 ## Directives
 
-```ferron
+```ferric
 example.com {
     observability {
         provider statsd
@@ -28,27 +28,27 @@ example.com {
 | `datadog`  | `<bool>`     | Enable DogStatsD extensions: metric tags and the histogram type.        | `false`       |
 | `baggage`  | `{ ... }`    | Promote W3C Baggage keys into DogStatsD tags.                           | none          |
 
-Ferron sends each metric as a separate UDP datagram and does not wait for acknowledgments. A missing or slow StatsD server does not slow down Ferron.
+Ferric sends each metric as a separate UDP datagram and does not wait for acknowledgments. A missing or slow StatsD server does not slow down Ferric.
 
-After a configuration reload, Ferron sends the metrics collected so far to their server. After that, it sends metrics only to the servers in the new configuration. Requests that are still running at the reload are counted if their server is one of them, and not counted otherwise.
+After a configuration reload, Ferric sends the metrics collected so far to their server. After that, it sends metrics only to the servers in the new configuration. Requests that are still running at the reload are counted if their server is one of them, and not counted otherwise.
 
 > [!note]
 > UDP is a best-effort protocol. An unreachable StatsD server drops metric datagrams silently. Monitor the StatsD server health separately.
 
 ## Metric name prefixes
 
-`prefix` prepends a namespace and a `.` to every metric name. This separates services that share one StatsD server. With `prefix myapp`, the metric `ferron.http.server.request_count` becomes `myapp.ferron.http.server.request_count`.
+`prefix` prepends a namespace and a `.` to every metric name. This separates services that share one StatsD server. With `prefix myapp`, the metric `ferric.http.server.request_count` becomes `myapp.ferric.http.server.request_count`.
 
-Without `prefix`, the module sends metric names unchanged. Ferron metric names already start with `ferron.`, so you usually do not need a prefix.
+Without `prefix`, the module sends metric names unchanged. Ferric metric names already start with `ferric.`, so you usually do not need a prefix.
 
 > [!note]
 > The prefix must not contain the StatsD reserved characters `:`, `|`, `#`, or `@`.
 
 ## Metric type mapping
 
-Ferron maps its OpenTelemetry-style metric events to StatsD types:
+Ferric maps its OpenTelemetry-style metric events to StatsD types:
 
-| Ferron metric type | StatsD type | Value semantics                   |
+| Ferric metric type | StatsD type | Value semantics                   |
 | ------------------ | ----------- | --------------------------------- |
 | `Counter`          | `c`         | Increment delta                   |
 | `Gauge`            | `g`         | Absolute value                    |
@@ -63,7 +63,7 @@ With `datadog true`, histograms use the DogStatsD histogram type `h` instead of 
 
 `datadog true` enables two extensions:
 
-- Metric tags. The module renders metric attributes as DogStatsD tags, for example `|#ferron.host:localhost,http.response.status_code:200`. Control plane metadata keys use the `ferron_control_plane_` prefix.
+- Metric tags. The module renders metric attributes as DogStatsD tags, for example `|#ferric.host:localhost,http.response.status_code:200`. Control plane metadata keys use the `ferric_control_plane_` prefix.
 - Histogram metric type. Histograms use the DogStatsD type `h`.
 
 Tag values are sanitized for DogStatsD syntax. The reserved characters `,`, `#`, `:`, and `|` become `?`, which prevents a client from adding tags or other datagram fields.
@@ -74,7 +74,7 @@ Without `datadog`, the module adds no tags and sends all histograms as `ms` time
 
 The `baggage` sub-directive promotes W3C Baggage keys into DogStatsD tags. Use it to add request-scoped context, such as tenant IDs or user roles, without custom instrumentation. Promoted keys are emitted only when `datadog` is enabled, because vanilla StatsD has no tag syntax.
 
-```ferron
+```ferric
 example.com {
     observability {
         provider statsd
@@ -103,7 +103,7 @@ Each `key` entry configures one baggage key:
 
 ## Example
 
-```ferron
+```ferric
 example.com {
     observability {
         provider statsd
@@ -114,9 +114,9 @@ example.com {
 }
 ```
 
-This configuration sends metrics such as `web.ferron.http.server.request_count:1|c` to `statsd.internal.example.com:8125`.
+This configuration sends metrics such as `web.ferric.http.server.request_count:1|c` to `statsd.internal.example.com:8125`.
 
 ## See also
 
-- [Metrics](/docs/configuration/observability/metrics): metrics that Ferron emits
+- [Metrics](/docs/configuration/observability/metrics): metrics that Ferric emits
 - [DogStatsD extensions](https://docs.datadoghq.com/developers/dogstatsd/): tag and histogram syntax

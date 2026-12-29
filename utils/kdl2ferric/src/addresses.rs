@@ -1,4 +1,4 @@
-//! Lists of client addresses in conditions. Ferron 3 can only compare the text of
+//! Lists of client addresses in conditions. Ferric 3 can only compare the text of
 //! an address there, so the list becomes a regular expression.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -16,7 +16,7 @@ pub(crate) enum Addresses {
     Pattern(String),
 }
 
-/// An entry that Ferron 3 cannot have in a condition.
+/// An entry that Ferric 3 cannot have in a condition.
 #[derive(Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -68,11 +68,11 @@ impl Addresses {
 pub(crate) enum RangeNote {
     None,
     /// Ferron 2 compared IPv4 clients with an IPv6 range.
-    UnusedInFerron2,
+    UnusedInFerric2,
 }
 
 /// The form of an address or range that clients have: an IPv4 one without
-/// `::ffff:`. Ferron 3 refuses text that is neither, so it stays as it is.
+/// `::ffff:`. Ferric 3 refuses text that is neither, so it stays as it is.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -84,7 +84,7 @@ pub(crate) fn canonical_address(text: &str) -> (String, RangeNote) {
     if let Some((IpAddr::V6(address), length)) = range(text)
         && let (Some(address), Some(length)) = (address.to_ipv4_mapped(), length.checked_sub(96))
     {
-        return (format!("{address}/{length}"), RangeNote::UnusedInFerron2);
+        return (format!("{address}/{length}"), RangeNote::UnusedInFerric2);
     }
     (text.to_owned(), RangeNote::None)
 }

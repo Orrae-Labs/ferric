@@ -80,6 +80,11 @@
     "category": true
   },
   {
+    "href": "/docs/migration/from-ferron-3",
+    "target": "_self",
+    "label": "From Ferron 3"
+  },
+  {
     "href": "/docs/migration/from-v2",
     "target": "_self",
     "label": "From Ferron 2"
@@ -247,9 +252,9 @@
     "sub": true
   },
   {
-    "href": "/docs/use-cases/operations/ferron-serve",
+    "href": "/docs/use-cases/operations/ferric-serve",
     "target": "_self",
-    "label": "'ferron-serve' command",
+    "label": "'ferric-serve' command",
     "sub": true
   },
   {

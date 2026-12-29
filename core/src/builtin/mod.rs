@@ -76,7 +76,7 @@ fn register_runtime_directives(registry: &mut crate::directives::DirectiveRegist
                 name: "io_uring",
                 usage: "io_uring [bool]",
                 description: "This directive specifies whether `io_uring` is enabled for the \
-                primary runtime when available. If initialization fails, Ferron falls back to \
+                primary runtime when available. If initialization fails, Ferric falls back to \
                 epoll and logs a warning. Default: disabled",
                 applicable_protocols: None,
                 global_only: true,
@@ -233,7 +233,7 @@ fn register_tcp_directives(registry: &mut crate::directives::DirectiveRegistry) 
                 description: "This directive specifies whether Multipath TCP (MPTCP) is \
                 enabled for the listener. MPTCP allows a single TCP connection to use multiple \
                 network interfaces simultaneously, improving throughput and resilience. When \
-                enabled, Ferron attempts to create an MPTCP socket; if the kernel does not \
+                enabled, Ferric attempts to create an MPTCP socket; if the kernel does not \
                 support MPTCP or it is disabled, a warning is logged and the listener falls \
                 back to standard TCP. Default: disabled",
                 applicable_protocols: None,
@@ -320,7 +320,7 @@ fn register_control_plane_directives(registry: &mut crate::directives::Directive
                 name: "metadata",
                 usage: "metadata { <key> <value> ... }",
                 description: "This sub-block holds arbitrary key-value pairs injected as \
-                `ferron.control_plane.*` attributes on all observability signals.",
+                `ferric.control_plane.*` attributes on all observability signals.",
                 applicable_protocols: None,
                 global_only: false,
                 subblock_link: None,
@@ -332,7 +332,7 @@ fn register_control_plane_directives(registry: &mut crate::directives::Directive
                 name: "span_links",
                 usage: "span_links { trace_id ...; span_id ...; ... }",
                 description: "This sub-block defines static OpenTelemetry span links \
-                attached to every `ferron.request` span, creating causal connections to \
+                attached to every `ferric.request` span, creating causal connections to \
                 control plane traces.",
                 applicable_protocols: None,
                 global_only: false,

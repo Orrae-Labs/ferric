@@ -1,19 +1,19 @@
-# NixOS module for Ferron.
+# NixOS module for Ferric.
 #
-# Importable as `inputs.ferron.nixosModules.default` (see flake.nix):
+# Importable as `inputs.ferric.nixosModules.default` (see flake.nix):
 #
-#   inputs.ferron.url = "github:ferronweb/ferron/3.x"; # release branch
-#   modules = [ inputs.ferron.nixosModules.default ];
+#   inputs.ferric.url = "github:ferronweb/ferron/3.x"; # release branch
+#   modules = [ inputs.ferric.nixosModules.default ];
 #
-#   services.ferron = {
+#   services.ferric = {
 #     enable = true; # prebuilt release binaries by default
 #     hosts."*:80" = {
-#       root = "/var/www/ferron";
+#       root = "/var/www/ferric";
 #       spaFallback = true;
 #     };
 #   };
 #
-# This module uses typed Nix options, which generate ferron.conf text,
+# This module uses typed Nix options, which generate ferric.conf text,
 # with custom configuration via `config` and `extraConfig`.
 {
   config,
@@ -23,7 +23,7 @@
 }:
 
 let
-  cfg = config.services.ferron;
+  cfg = config.services.ferric;
 
   indent4 = s: "    " + builtins.replaceStrings [ "\n" ] [ "\n    " ] s;
 
@@ -97,7 +97,7 @@ let
     }
   '';
 
-  generatedConf = pkgs.writeText "ferron.conf" ''
+  generatedConf = pkgs.writeText "ferric.conf" ''
     {
     ${cfg.globalConfig}
     }
@@ -110,17 +110,17 @@ let
   confFile = if cfg.configFile != null then cfg.configFile else generatedConf;
 in
 {
-  options.services.ferron = {
-    enable = lib.mkEnableOption "Ferron web server";
+  options.services.ferric = {
+    enable = lib.mkEnableOption "Ferric web server";
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.ferron-bin;
-      defaultText = lib.literalExpression "pkgs.ferron-bin";
+      default = pkgs.ferric-bin;
+      defaultText = lib.literalExpression "pkgs.ferric-bin";
       description = ''
-        Ferron package to run. Defaults to the prebuilt release binaries
+        Ferric package to run. Defaults to the prebuilt release binaries
         (fast install, PGO-optimized); use
-        `inputs.ferron.packages.''${system}.ferron` for the source build
+        `inputs.ferric.packages.''${system}.ferric` for the source build
         instead (unpublished revs, forks, arches without published
         archives). Works out of the box when the flake overlay is applied;
         otherwise set explicitly.
@@ -129,31 +129,31 @@ in
 
     user = lib.mkOption {
       type = lib.types.str;
-      default = "ferron";
+      default = "ferric";
       description = "System user the service runs as.";
     };
 
     group = lib.mkOption {
       type = lib.types.str;
-      default = "ferron";
+      default = "ferric";
       description = "System group the service runs as.";
     };
 
     globalConfig = lib.mkOption {
       type = lib.types.lines;
       default = ''
-        log /var/log/ferron/access.log {
+        log /var/log/ferric/access.log {
             access_log_rotate_size 10485760
             access_log_rotate_keep 7
         }
-        error_log /var/log/ferron/error.log {
+        error_log /var/log/ferric/error.log {
             error_log_rotate_size 10485760
             error_log_rotate_keep 7
         }
       '';
       description = ''
         Inner content of the global `{ ... }` block (see
-        configs/ferron.pkgunix.conf and
+        configs/ferric.pkgunix.conf and
         docs/configuration/fundamentals/syntax.md).
       '';
     };
@@ -195,7 +195,7 @@ in
             ];
             description = ''
               Directory index files (`index <name>...`). Null keeps
-              Ferron's default (`index.html index.htm index.xhtml`).
+              Ferric's default (`index.html index.htm index.xhtml`).
             '';
           };
 
@@ -256,7 +256,7 @@ in
             example = false;
             description = ''
               Renders `https_redirect true|false`. Null omits it
-              (Ferron redirects to HTTPS by default when TLS is enabled).
+              (Ferric redirects to HTTPS by default when TLS is enabled).
             '';
           };
 
@@ -380,14 +380,14 @@ in
       default = { };
       example = {
         "example.com" = {
-          root = "/var/www/ferron";
+          root = "/var/www/ferric";
           spaFallback = true;
         };
       };
       description = ''
         Host blocks keyed by selector (`*:80`, `example.com`, ...).
         Typed options (`root`, `proxy`, `tls`, ...) render first, then
-        `config` verbatim — so any ferron.conf directive works without
+        `config` verbatim — so any ferric.conf directive works without
         waiting for typed-option coverage.
         Unless `configFile` is set, a default `*:80` vhost serving the
         package web root is always present; set `hosts."*:80".config`
@@ -399,7 +399,7 @@ in
       type = lib.types.lines;
       default = "";
       description = ''
-        Raw ferron.conf text appended after the generated blocks
+        Raw ferric.conf text appended after the generated blocks
         (matchers, snippets, includes). Escape hatch for anything the
         structured options do not cover yet.
       '';
@@ -433,21 +433,21 @@ in
     # keys take precedence per-option. Skipped for `configFile` overrides
     # (which ignore generated hosts entirely, and should not force a
     # package build for the web root path).
-    services.ferron.hosts."*:80".config = lib.mkIf (cfg.configFile == null) (
-      lib.mkDefault "root ${cfg.package}/share/ferron/wwwroot"
+    services.ferric.hosts."*:80".config = lib.mkIf (cfg.configFile == null) (
+      lib.mkDefault "root ${cfg.package}/share/ferric/wwwroot"
     );
 
-    users.users = lib.mkIf (cfg.user == "ferron") {
-      ferron = {
+    users.users = lib.mkIf (cfg.user == "ferric") {
+      ferric = {
         isSystemUser = true;
         group = cfg.group;
-        home = "/var/lib/ferron";
-        description = "Ferron web server";
+        home = "/var/lib/ferric";
+        description = "Ferric web server";
       };
     };
 
-    users.groups = lib.mkIf (cfg.group == "ferron") {
-      ferron = { };
+    users.groups = lib.mkIf (cfg.group == "ferric") {
+      ferric = { };
     };
 
     networking.firewall = lib.mkIf cfg.openFirewall {
@@ -457,8 +457,8 @@ in
       ];
     };
 
-    systemd.services.ferron = {
-      description = "Ferron web server";
+    systemd.services.ferric = {
+      description = "Ferric web server";
       after = [ "network.target" ];
       wantedBy = [ "multi-user.target" ];
 
@@ -477,14 +477,14 @@ in
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         Restart = "on-failure";
 
-        # NixOS-native state handling: /run/ferron, /var/lib/ferron,
-        # /var/log/ferron are managed by systemd.
-        RuntimeDirectory = "ferron";
-        StateDirectory = "ferron";
-        LogsDirectory = "ferron";
+        # NixOS-native state handling: /run/ferric, /var/lib/ferric,
+        # /var/log/ferric are managed by systemd.
+        RuntimeDirectory = "ferric";
+        StateDirectory = "ferric";
+        LogsDirectory = "ferric";
 
         # Allow binding :80/:443 without running as root
-        # (same as packaging/deb|rpm/ferron.service).
+        # (same as packaging/deb|rpm/ferric.service).
         AmbientCapabilities = "CAP_NET_BIND_SERVICE";
       };
     };

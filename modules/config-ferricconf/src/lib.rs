@@ -82,7 +82,7 @@ impl ConfigurationAdapter for FerricConfConfigurationAdapter {
 
     #[inline]
     fn file_extensions(&self) -> &'static [&'static str] {
-        &["conf", "ferron"]
+        &["conf", "ferric"]
     }
 }
 

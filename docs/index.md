@@ -1,11 +1,11 @@
 ---
-title: Ferron 3 documentation
-description: "Installation guides, first steps, troubleshooting, configuration reference, and feature guides for Ferron 3."
+title: Ferric 3 documentation
+description: "Installation guides, first steps, troubleshooting, configuration reference, and feature guides for Ferric 3."
 ---
 
-Ferron 3 is a configurable web server for static sites, reverse proxying, TLS, and more.
+Ferric 3 is a configurable web server for static sites, reverse proxying, TLS, and more.
 
-## Install Ferron
+## Install Ferric
 
 Choose the guide for your platform:
 
@@ -21,7 +21,7 @@ Choose the guide for your platform:
 ## First steps
 
 1. Read [Getting started](/docs/getting-started) to choose static serving, reverse proxying, or a mixed setup.
-2. Validate the configuration before you reload or restart Ferron.
+2. Validate the configuration before you reload or restart Ferric.
 3. Use [Troubleshooting](/docs/troubleshooting) if the server does not start or the site does not respond.
 
 ## Common tasks

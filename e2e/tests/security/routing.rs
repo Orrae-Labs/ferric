@@ -20,7 +20,7 @@ async fn test_routing_bypass() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     location /private {
         status 403
     }
@@ -38,7 +38,7 @@ async fn test_routing_bypass() {
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -124,7 +124,7 @@ async fn test_wildcard_proxy_does_not_leak_into_named_host() {
 }
 
 isolated.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -134,8 +134,8 @@ isolated.example.com:80 {
 
     common::write_file(webroot_dir.path().join("index.html"), b"static content").unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container: ContainerAsync<GenericImage> = ferron_image
+    let ferric_image = common::build_ferric_image().await.unwrap();
+    let container: ContainerAsync<GenericImage> = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -145,11 +145,11 @@ isolated.example.com:80 {
         .with_network(network)
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -185,7 +185,7 @@ isolated.example.com:80 {
     container.stop().await.unwrap();
 }
 
-/// Starts Ferron with `config` and a file for each path in `files`, whose
+/// Starts Ferric with `config` and a file for each path in `files`, whose
 /// content is its path. Returns the container and its base URL.
 async fn start_with_files(
     config: &str,
@@ -214,7 +214,7 @@ async fn start_with_files(
         .write_all(config.as_bytes())
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -245,7 +245,7 @@ match any_get {
 
 *:80 {
     location /a {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         location /admin {
             status 403
         }
@@ -285,7 +285,7 @@ async fn test_error_handler_does_not_strip_the_location_twice() {
     let (container, base, _files) = start_with_files(
         r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     location /a {
         handle_error 404 {
             header +X-Error-Handler yes

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Reads and writes the `ferron.conf` configuration files of Ferron.
+//! Reads and writes the `ferric.conf` configuration files of Ferric.
 //!
 //! ```rust
 //! use std::str::FromStr;

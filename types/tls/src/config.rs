@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// Supported TLS cipher suites.
 ///
-/// Only TLS 1.3 suites are listed: Ferron negotiates TLS 1.3 only, because
+/// Only TLS 1.3 suites are listed: Ferric negotiates TLS 1.3 only, because
 /// the post-quantum key exchange groups exist only in TLS 1.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsCipherSuite {
@@ -74,7 +74,7 @@ impl TlsKxGroup {
 /// Supported TLS protocol versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsVersion {
-    /// TLS 1.3, the only version Ferron negotiates.
+    /// TLS 1.3, the only version Ferric negotiates.
     Tls13,
 }
 
@@ -101,7 +101,7 @@ pub struct TlsCryptoConfig {
     pub max_version: Option<TlsVersion>,
 }
 
-/// A TLS setting outside the post-quantum, TLS 1.3 only set of Ferron.
+/// A TLS setting outside the post-quantum, TLS 1.3 only set of Ferric.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsupportedTlsCrypto {
     KxGroup(String),
@@ -121,17 +121,17 @@ impl std::fmt::Display for UnsupportedTlsCrypto {
         match self {
             Self::KxGroup(curve) => write!(
                 f,
-                "`ecdh_curve {curve}` is not allowed: Ferron uses post-quantum key exchange only. \
+                "`ecdh_curve {curve}` is not allowed: Ferric uses post-quantum key exchange only. \
                  Use x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, mlkem768 or mlkem1024"
             ),
             Self::CipherSuite(suite) => write!(
                 f,
-                "`cipher_suite {suite}` is not allowed: Ferron negotiates TLS 1.3 only. \
+                "`cipher_suite {suite}` is not allowed: Ferric negotiates TLS 1.3 only. \
                  Use TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 or TLS_CHACHA20_POLY1305_SHA256"
             ),
             Self::Version { directive, version } => write!(
                 f,
-                "`{directive} {version}` is not allowed: Ferron negotiates TLS 1.3 only, \
+                "`{directive} {version}` is not allowed: Ferric negotiates TLS 1.3 only, \
                  because post-quantum key exchange needs TLS 1.3"
             ),
             Self::NotOneValue { directive } => write!(
@@ -582,7 +582,7 @@ impl std::fmt::Display for UnusableSystemRoots {
 
 impl std::error::Error for UnusableSystemRoots {}
 
-/// The certificate authorities that Ferron trusts as a client when the operator
+/// The certificate authorities that Ferric trusts as a client when the operator
 /// names none: those of the operating system, or Mozilla's if it has no store.
 ///
 /// Certificates of the operating system that cannot be used are left out and
@@ -1194,8 +1194,8 @@ mod client_auth_config_tests {
             ),
             (vec![text("/a.pem"), text("")], UnusableClientAuth::EmptyCa),
             (
-                vec![variable("env.FERRON_TEST_UNSET_CA")],
-                UnusableClientAuth::CaWithUnsetVariable("env.FERRON_TEST_UNSET_CA".to_owned()),
+                vec![variable("env.FERRIC_TEST_UNSET_CA")],
+                UnusableClientAuth::CaWithUnsetVariable("env.FERRIC_TEST_UNSET_CA".to_owned()),
             ),
             (
                 vec![variable("request.host")],

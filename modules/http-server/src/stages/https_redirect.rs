@@ -145,11 +145,11 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             })?;
         ctx.res = Some(HttpResponse::Custom(response));
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.http.server.redirects",
+            name: "ferric.http.server.redirects",
             attributes: vec![
                 ("http.response.status_code", MetricAttributeValue::I64(308)),
                 (
-                    "ferron.http.redirect.reason",
+                    "ferric.http.redirect.reason",
                     MetricAttributeValue::StaticStr("https_redirect"),
                 ),
             ],
@@ -160,7 +160,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         }));
 
         ctx.get_span_attributes().insert(
-            "ferron.redirect.target",
+            "ferric.redirect.target",
             TraceAttributeValue::String(https_url),
         );
 

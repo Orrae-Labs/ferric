@@ -300,21 +300,21 @@ fn init_provider(
 
     let scrape_duration = Histogram::new(histogram::exponential_buckets(0.001, 2.0, 14));
     registry.register(
-        "ferron_prometheus_scrape_duration_seconds",
+        "ferric_prometheus_scrape_duration_seconds",
         "Duration of Prometheus scrape requests in seconds",
         scrape_duration.clone(),
     );
 
     let scrape_total = Counter::default();
     registry.register(
-        "ferron_prometheus_scrape",
+        "ferric_prometheus_scrape",
         "Total number of Prometheus scrape requests",
         scrape_total.clone(),
     );
 
     let scrape_errors = Counter::default();
     registry.register(
-        "ferron_prometheus_scrape_errors",
+        "ferric_prometheus_scrape_errors",
         "Total number of failed Prometheus scrape requests",
         scrape_errors.clone(),
     );
@@ -495,7 +495,7 @@ fn build_labels(
 
     if let Some(metadata) = control_plane_metadata {
         for (key, value) in metadata.iter() {
-            let attr_key = format!("ferron_control_plane_{key}");
+            let attr_key = format!("ferric_control_plane_{key}");
             attrs.push((attr_key, value.clone()));
         }
     }

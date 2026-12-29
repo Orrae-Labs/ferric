@@ -170,7 +170,7 @@ pub(crate) enum HealthPhase {
     },
     Unhealthy {
         // FIXME: a pass does not restart this count, so the span attribute
-        // `ferron.proxy.upstream.consecutive_failures` also counts failures
+        // `ferric.proxy.upstream.consecutive_failures` also counts failures
         // from before a pass while the upstream is unhealthy.
         fails: u64,
         consecutive_passes: u64,

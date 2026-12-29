@@ -26,7 +26,7 @@ pub struct SpanLinkConfig {
 /// ingress controller) to embed arbitrary key-value pairs and static OpenTelemetry
 /// span links in the server configuration. Metadata values are automatically
 /// included as attributes on all observability signals (traces, logs, metrics,
-/// access logs) under the `ferron.control_plane.*` namespace. Span links
+/// access logs) under the `ferric.control_plane.*` namespace. Span links
 /// establish causal relationships between control plane events and data plane
 /// traces.
 ///

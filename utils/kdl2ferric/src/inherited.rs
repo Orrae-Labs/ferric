@@ -1,5 +1,5 @@
 //! Features that Ferron 2 sets with several directives, each of which a block gets
-//! from the nearest block that has it. Ferron 3 has one directive for all of them,
+//! from the nearest block that has it. Ferric 3 has one directive for all of them,
 //! and uses the nearest one as a whole.
 
 use std::collections::HashMap;
@@ -32,9 +32,9 @@ const TRUST_X_FORWARDED_FOR: &str = "trust_x_forwarded_for";
 pub(crate) struct Inherited {
     /// The directives that count in Ferron 2, by name.
     nearest: HashMap<&'static str, Vec<Node<'static>>>,
-    /// Whether an outer block has an `auth_to` in Ferron 3.
+    /// Whether an outer block has an `auth_to` in Ferric 3.
     has_auth_to: bool,
-    /// Whether an outer block has CGI on in Ferron 3.
+    /// Whether an outer block has CGI on in Ferric 3.
     has_cgi: bool,
     /// Whether an outer block reads the client address from `X-Forwarded-For`.
     has_client_ip_from_header: bool,
@@ -62,7 +62,7 @@ impl Inherited {
         if self.take(&ADDRESS_LISTS, nodes) && self.allows_nobody() {
             diagnostics.report(
                 "`allow #null` together with a `block` refused every client in Ferron 2. In \
-                 Ferron 3, only the addresses in `block` are refused.",
+                 Ferric 3, only the addresses in `block` are refused.",
             );
         }
         if self.take(&AUTH_TO, nodes) {
@@ -234,12 +234,12 @@ impl Inherited {
         }
         if self.next_block == NextBlock::PartOfHost {
             diagnostics.report(
-                "Ferron 3 refuses the `client_ip_from_header` that `trust_x_forwarded_for` in a \
+                "Ferric 3 refuses the `client_ip_from_header` that `trust_x_forwarded_for` in a \
                  `location`, `if` or `if_not` block became. It can only be for a whole host. Move it \
                  there, or remove it, and review the address lists of the host.",
             );
         }
-        // Without a `trusted_proxy`, Ferron 3 ignores the header.
+        // Without a `trusted_proxy`, Ferric 3 ignores the header.
         let block = is_on.then(|| {
             let mut block = empty_block();
             let everyone = vec![string("0.0.0.0/0"), string("::/0")];

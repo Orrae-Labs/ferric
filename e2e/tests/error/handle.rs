@@ -12,7 +12,7 @@ async fn test_handle_error_redirect_on_404() {
         config_file.path(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 
     handle_error 404 {
         status 302 {
@@ -24,11 +24,11 @@ async fn test_handle_error_redirect_on_404() {
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -42,7 +42,7 @@ async fn test_handle_error_redirect_on_404() {
         .unwrap();
 
     let response = client
-        .get(format!("{ferron_addr}/nonexistent.html"))
+        .get(format!("{ferric_addr}/nonexistent.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -71,7 +71,7 @@ async fn test_handle_error_catch_all() {
         config_file.path(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 
     handle_error {
         status 302 {
@@ -83,11 +83,11 @@ async fn test_handle_error_catch_all() {
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -103,7 +103,7 @@ async fn test_handle_error_catch_all() {
     // A missing file is a 404. The web root has no index file, so `/` is a 403.
     for path in ["/nonexistent.html", "/"] {
         let response = client
-            .get(format!("{ferron_addr}{path}"))
+            .get(format!("{ferric_addr}{path}"))
             .send()
             .await
             .expect("Failed to send request");
@@ -138,7 +138,7 @@ async fn test_handle_error_normal_requests_unaffected() {
         config_file.path(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 
     handle_error 404 {
         status 302 {
@@ -150,11 +150,11 @@ async fn test_handle_error_normal_requests_unaffected() {
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -164,7 +164,7 @@ async fn test_handle_error_normal_requests_unaffected() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");

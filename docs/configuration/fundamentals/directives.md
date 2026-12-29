@@ -1,12 +1,12 @@
 ---
 title: "Configuration directives"
-description: "Listing available directives with the ferron directives command."
+description: "Listing available directives with the ferric directives command."
 ---
 
-The `ferron directives` command prints every configuration directive that the loaded modules register, as a JSON document. It does not validate a configuration file. It only reports the directive schema that the running binary knows.
+The `ferric directives` command prints every configuration directive that the loaded modules register, as a JSON document. It does not validate a configuration file. It only reports the directive schema that the running binary knows.
 
 ```bash
-ferron directives
+ferric directives
 ```
 
 > [!tip]
@@ -40,16 +40,16 @@ The JSON output is an object whose keys are directive sections, which group rela
 | `description`          | `string`           | A short description of the directive.                                                                                                                                 |
 | `applicable_protocols` | `string[] \| null` | The protocols this directive can appear in (for example `["http"]`). `null` means the directive is valid globally or in all protocol contexts.                         |
 | `global_only`          | `bool`             | If `true`, the directive can only appear at the top level of the configuration file (outside any host block).                                                          |
-| `subblock_link`        | `string \| null`   | When non-null, the directive has child directives registered under this subblock name. Ferron groups the child directives under a separate section with the same name. |
+| `subblock_link`        | `string \| null`   | When non-null, the directive has child directives registered under this subblock name. Ferric groups the child directives under a separate section with the same name. |
 
 ## Sections
 
-Sections group directives that belong to the same logical area. For example, `http_proxy` contains reverse-proxy directives, while `http_proxy_upstream` contains per-upstream-server directives. Ferron prefixes section names with `custom_` for module-contributed directives, or leaves them as `default` for core directives.
+Sections group directives that belong to the same logical area. For example, `http_proxy` contains reverse-proxy directives, while `http_proxy_upstream` contains per-upstream-server directives. Ferric prefixes section names with `custom_` for module-contributed directives, or leaves them as `default` for core directives.
 
 ## Example
 
 ```bash
-ferron directives | jq '.default'
+ferric directives | jq '.default'
 ```
 
 ```json
@@ -71,6 +71,6 @@ ferron directives | jq '.default'
 
 ## See also
 
-- [Configuration validation](/docs/configuration/fundamentals/validation): `ferron validate` for checking a configuration file
-- [Configuration doctor](/docs/configuration/fundamentals/doctor): `ferron doctor` for best-practice checks
+- [Configuration validation](/docs/configuration/fundamentals/validation): `ferric validate` for checking a configuration file
+- [Configuration doctor](/docs/configuration/fundamentals/doctor): `ferric doctor` for best-practice checks
 - [Syntax and file structure](/docs/configuration/fundamentals/syntax)

@@ -16,18 +16,18 @@ async fn test_header_add_custom() {
             br#"
 *:80 {
     header +X-Test "hello"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -37,7 +37,7 @@ async fn test_header_add_custom() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -71,18 +71,18 @@ async fn test_header_add_then_remove() {
 *:80 {
     header +X-Temp "temp-value"
     header -X-Temp
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -92,7 +92,7 @@ async fn test_header_add_then_remove() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -120,19 +120,19 @@ async fn test_header_replace() {
         .write_all(
             br#"
 *:80 {
-    header X-Powered-By "Ferron Test"
-    root "/var/www/ferron"
+    header X-Powered-By "Ferric Test"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -142,7 +142,7 @@ async fn test_header_replace() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -154,7 +154,7 @@ async fn test_header_replace() {
             .headers()
             .get("x-powered-by")
             .map(reqwest::header::HeaderValue::as_bytes),
-        Some(&b"Ferron Test"[..]),
-        "Expected X-Powered-By: Ferron Test in response headers"
+        Some(&b"Ferric Test"[..]),
+        "Expected X-Powered-By: Ferric Test in response headers"
     );
 }

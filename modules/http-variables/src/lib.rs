@@ -1,4 +1,4 @@
-//! HTTP variables module for Ferron.
+//! HTTP variables module for Ferric.
 //!
 //! Provides the `set_var` directive for setting interpolation variables based
 //! on request conditions, and the `log_field` directive for mapping variables
@@ -139,7 +139,7 @@ impl Stage<HttpContext> for VariablesStage {
             ctx.variables.insert(name, value);
         }
         ctx.get_span_attributes().insert(
-            "ferron.variables.set",
+            "ferric.variables.set",
             TraceAttributeValue::I64(i64::try_from(set_count).unwrap_or(i64::MAX)),
         );
         Ok(StageOutcome::Continue)

@@ -9,7 +9,7 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
         && ferric_core::logging::init_stdio_logger(ferric_core::logging::LogLevel::Error).is_err()
     {
         eprintln!(
-            "Ferron web server just crashed (failed to init the logger): {} (at {})",
+            "Ferric web server just crashed (failed to init the logger): {} (at {})",
             payload.unwrap_or("<unknown crash>"),
             panic_info
                 .location()
@@ -19,14 +19,14 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     }
 
     ferric_core::log_error!(
-        "Ferron web server just crashed (!): {} (at {})",
+        "Ferric web server just crashed (!): {} (at {})",
         payload.unwrap_or("<unknown crash>"),
         panic_info
             .location()
             .unwrap_or(std::panic::Location::caller())
     );
 
-    ferric_core::log_error!("Ferron version: {}", crate::build::PKG_VERSION);
+    ferric_core::log_error!("Ferric version: {}", crate::build::PKG_VERSION);
     ferric_core::log_error!("Build target: {}", crate::build::BUILD_TARGET);
 
     ferric_core::log_error!(

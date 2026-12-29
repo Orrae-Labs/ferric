@@ -341,7 +341,7 @@ impl HttpCacheStage {
             ),
             "Cache entries restored from disk at startup",
             vec![(
-                "ferron.cache.zone",
+                "ferric.cache.zone",
                 ferric_observability::LogAttributeValue::String(label.to_string()),
             )],
         );
@@ -354,7 +354,7 @@ impl HttpCacheStage {
                 ),
                 "Cache entries stored under an older cache policy were dropped at startup",
                 vec![(
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     ferric_observability::LogAttributeValue::String(label.to_string()),
                 )],
             );
@@ -367,7 +367,7 @@ impl HttpCacheStage {
                     format!("cache persistence: could not read on-disk state for `{label}`"),
                     "Could not read the persistence files on disk",
                     vec![(
-                        "ferron.cache.zone",
+                        "ferric.cache.zone",
                         ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );
@@ -380,7 +380,7 @@ impl HttpCacheStage {
                     ),
                     "Corrupted record in the persistence files; replay stopped",
                     vec![(
-                        "ferron.cache.zone",
+                        "ferric.cache.zone",
                         ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );
@@ -393,7 +393,7 @@ impl HttpCacheStage {
                     ),
                     "Truncated tail in the persistence files, treated as a clean stop",
                     vec![(
-                        "ferron.cache.zone",
+                        "ferric.cache.zone",
                         ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );

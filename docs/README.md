@@ -1,6 +1,6 @@
-# Ferron 3 documentation
+# Ferric 3 documentation
 
-User-facing documentation for Ferron 3. Synced to the documentation website on pushes to `3.x`.
+User-facing documentation for Ferric 3. Synced to the documentation website on pushes to `3.x`.
 
 ## Style guide
 
@@ -21,13 +21,13 @@ Sentence case. Use `##` for top-level section headings, `###` for subsections. N
 
 ### Code blocks
 
-Use ` ```ferron ` for configuration examples. Use ` ```bash ` or ` ```sh ` for shell commands. Use ` ```text ` for plain output.
+Use ` ```ferric ` for configuration examples. Use ` ```bash ` or ` ```sh ` for shell commands. Use ` ```text ` for plain output.
 
-Config files use `.conf` or `.ferron` extensions.
+Config files use `.conf` or `.ferric` extensions.
 
 ### Configuration style
 
-Write `.conf` examples in idiomatic Ferron 3 style:
+Write `.conf` examples in idiomatic Ferric 3 style:
 
 - **No semicolons**: end directives with newlines, not semicolons.
 - **4-space indentation**: use 4 spaces at each nesting level.
@@ -38,13 +38,13 @@ Write `.conf` examples in idiomatic Ferron 3 style:
 
 Configuration examples would have directives always wrapped in a host or global block of some sort (no directives at top-level), except `include`. Also, `include` directives would depend on another configuration files, which would cause documentation test setup to fail.
 
-Write Ferron configuration examples to be simple, if possible, to show the intended configuration. For detailed explanations, you can optionally use longer configuration files or comments (though not necessarily ones restating the same information).
+Write Ferric configuration examples to be simple, if possible, to show the intended configuration. For detailed explanations, you can optionally use longer configuration files or comments (though not necessarily ones restating the same information).
 
 ### Invalid configuration examples
 
 Prefix the first line with `# INVALID` followed by a brief explanation:
 
-```ferron
+```ferric
 # INVALID: bogus TLS provider
 example.com {
     tls {
@@ -87,7 +87,7 @@ See [Reverse proxying](/docs/use-cases/traffic/reverse-proxy).
 - **No emojis** unless the content explicitly calls for them.
 - **Linters are guidance**: do not let `woke` or other terminology linters override clarity or consistency.
 - **STE rules for docs prose**: Apply these Simplified Technical English rules to all documentation (headings, paragraphs, list items, callout text, **not** code blocks, inline code, directive names, or URLs):
-  - **Active voice**: "Ferron reads the file", not "the file is read by the parser". Use "Ferron" or "the server" as the subject when the actor is the software.
+  - **Active voice**: "Ferric reads the file", not "the file is read by the parser". Use "Ferric" or "the server" as the subject when the actor is the software.
   - **No contractions**: Write "do not", "cannot", "will not", "it is".
   - **Sentence length**: Max 20 words for instructions, max 25 for descriptive sentences. Split longer sentences.
   - **No semicolons**: Use a period and split into two sentences.
@@ -120,11 +120,11 @@ See [Reverse proxying](/docs/use-cases/traffic/reverse-proxy).
 Run these commands from the repository root after you change configuration docs:
 
 ```bash
-cargo run -p ferron -- validate -c ferron.conf
+cargo run -p ferric -- validate -c ferric.conf
 cargo run --manifest-path doctest/Cargo.toml
 ```
 
-Ferron validates the sample config. The doctest setup runs doc examples against the built binary.
+Ferric validates the sample config. The doctest setup runs doc examples against the built binary.
 
 ## Sidebar
 

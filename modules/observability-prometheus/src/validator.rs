@@ -258,7 +258,7 @@ mod tests {
         for args in [
             vec![],
             vec![ServerConfigurationValue::String(String::new(), None)],
-            vec![variable("env.FERRON_TEST_UNSET_TOKEN")],
+            vec![variable("env.FERRIC_TEST_UNSET_TOKEN")],
         ] {
             let config = block("endpoint_auth_token", args);
             let error = validate(&config).unwrap_err();

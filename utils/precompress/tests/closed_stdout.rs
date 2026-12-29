@@ -1,4 +1,4 @@
-//! `ferron-precompress` with standard output closed, as when its output is
+//! `ferric-precompress` with standard output closed, as when its output is
 //! piped to `head`. Covers `--check` reports and the progress line printed
 //! before each asset is compressed.
 
@@ -26,7 +26,7 @@ fn write_versions_without_deltas(directory: &Path) -> TestResult {
 }
 
 fn check(directory: &Path, stdout: Stdio) -> TestResult<std::process::Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+    Ok(Command::new(env!("CARGO_BIN_EXE_ferric-precompress"))
         .args(["--check", "."])
         .current_dir(directory)
         .stdout(stdout)
@@ -99,7 +99,7 @@ fn assets_are_compressed_when_stdout_is_closed() {
     // Closing the only reader makes every write to the pipe fail with
     // `BrokenPipe` (Rust ignores SIGPIPE).
     drop(reader);
-    let output = Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric-precompress"))
         .arg(assets.path())
         .stdout(Stdio::from(writer))
         .output()
@@ -124,7 +124,7 @@ fn progress_is_printed_when_stdout_is_open() {
     let assets = tempfile::tempdir().unwrap();
     std::fs::write(assets.path().join("app.js"), "console.log('hello');\n").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric-precompress"))
         .arg(assets.path())
         .output()
         .unwrap();

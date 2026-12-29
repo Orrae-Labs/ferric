@@ -70,7 +70,7 @@ pub(super) enum ResolutionError {
 }
 
 impl ResolutionError {
-    /// The `ferron.file_resolve.outcome` value for the span and the access log.
+    /// The `ferric.file_resolve.outcome` value for the span and the access log.
     const fn outcome(&self) -> &'static str {
         match self {
             Self::Forbidden { .. } => "forbidden",
@@ -254,11 +254,11 @@ pub(super) async fn execute_http_file_pipeline(
                     None,
                     vec![
                         (
-                            "ferron.file_resolve.outcome",
+                            "ferric.file_resolve.outcome",
                             TraceAttributeValue::StaticStr("resolved"),
                         ),
                         (
-                            "ferron.file_resolve.resolved_path",
+                            "ferric.file_resolve.resolved_path",
                             TraceAttributeValue::String(
                                 resolved_file.file_path.to_string_lossy().into_owned(),
                             ),
@@ -292,7 +292,7 @@ pub(super) async fn execute_http_file_pipeline(
                     ctx,
                     None,
                     vec![(
-                        "ferron.file_resolve.outcome",
+                        "ferric.file_resolve.outcome",
                         TraceAttributeValue::StaticStr("not_found"),
                     )],
                 );
@@ -315,25 +315,25 @@ pub(super) async fn execute_http_file_pipeline(
     }
 }
 
-/// End attributes of the `ferron.pipeline.file_resolve` span for a failed
+/// End attributes of the `ferric.pipeline.file_resolve` span for a failed
 /// resolution.
 fn resolution_error_span_attributes(
     error: &ResolutionError,
 ) -> Vec<(&'static str, TraceAttributeValue)> {
     let mut attrs = vec![(
-        "ferron.file_resolve.outcome",
+        "ferric.file_resolve.outcome",
         TraceAttributeValue::StaticStr(error.outcome()),
     )];
     if let Some(candidate) = error.last_candidate_path() {
         attrs.push((
-            "ferron.file_resolve.last_candidate_path",
+            "ferric.file_resolve.last_candidate_path",
             TraceAttributeValue::String(candidate.to_string()),
         ));
     }
     attrs
 }
 
-/// An open `ferron.pipeline.file_resolve` span.
+/// An open `ferric.pipeline.file_resolve` span.
 struct FileResolveSpan {
     key: String,
     control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -350,17 +350,17 @@ impl FileResolveSpan {
         let key = super::observability::next_span_key("file_resolve");
         ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
             key: Cow::Owned(key.clone()),
-            name: Cow::Borrowed("ferron.pipeline.file_resolve"),
+            name: Cow::Borrowed("ferric.pipeline.file_resolve"),
             parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
             trace_context: None,
             builder_attributes: vec![],
             attributes: vec![
                 (
-                    "ferron.file_resolve.request_path",
+                    "ferric.file_resolve.request_path",
                     TraceAttributeValue::String(request_path.to_string()),
                 ),
                 (
-                    "ferron.file_resolve.root_path",
+                    "ferric.file_resolve.root_path",
                     TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
                 ),
             ],
@@ -381,7 +381,7 @@ impl FileResolveSpan {
     ) {
         ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(self.key),
-            name: Cow::Borrowed("ferron.pipeline.file_resolve"),
+            name: Cow::Borrowed("ferric.pipeline.file_resolve"),
             error,
             attributes,
             control_plane_metadata: self.control_plane_metadata,
@@ -478,11 +478,11 @@ fn redirect_to_trailing_slash(
     };
     ctx.res = Some(HttpResponse::Custom(response));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.http.server.redirects",
+        name: "ferric.http.server.redirects",
         attributes: vec![
             ("http.response.status_code", MetricAttributeValue::I64(301)),
             (
-                "ferron.http.redirect.reason",
+                "ferric.http.redirect.reason",
                 MetricAttributeValue::StaticStr("trailing_slash"),
             ),
         ],
@@ -502,20 +502,20 @@ fn inject_resolution_error_fields(
 ) {
     let fields = custom_access_log_fields(ctx);
     fields.insert(
-        "ferron.file_resolve.request_path".into(),
+        "ferric.file_resolve.request_path".into(),
         CustomAccessLogField::String(request_path.to_string()),
     );
     fields.insert(
-        "ferron.file_resolve.root_path".into(),
+        "ferric.file_resolve.root_path".into(),
         CustomAccessLogField::String(root_path.to_string_lossy().into_owned()),
     );
     fields.insert(
-        "ferron.file_resolve.outcome".into(),
+        "ferric.file_resolve.outcome".into(),
         CustomAccessLogField::String(error.outcome().into()),
     );
     if let Some(candidate) = error.last_candidate_path() {
         fields.insert(
-            "ferron.file_resolve.last_candidate_path".into(),
+            "ferric.file_resolve.last_candidate_path".into(),
             CustomAccessLogField::String(candidate.to_string()),
         );
     }

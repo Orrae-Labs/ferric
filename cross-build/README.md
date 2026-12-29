@@ -1,4 +1,4 @@
-# Ferron cross-compilation build system
+# Ferric cross-compilation build system
 
 Cross-compilation build files for Linux targets, runnable on Linux hosts of any distro.
 
@@ -160,7 +160,7 @@ The sysroot is created at `cross-build/sysroots/musl-<arch>/` and contains:
 
 ### Output
 
-Binaries (such as `ferron` or `ferron-passwd`) are placed in `target/<target>/release`.
+Binaries (such as `ferric` or `ferric-passwd`) are placed in `target/<target>/release`.
 
 ## Profile-Guided Optimization (PGO)
 

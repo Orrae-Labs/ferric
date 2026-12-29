@@ -1,4 +1,4 @@
-//! `ferron-precompress` run with arguments that list one file more than
+//! `ferric-precompress` run with arguments that list one file more than
 //! once.
 
 use std::process::Command;
@@ -13,11 +13,11 @@ fn each_file_is_compressed_once_when_arguments_overlap() {
     std::fs::write(dist.join("other.js"), &page).expect("write");
 
     // `dist dist/app.js dist/./app.js`: the directory already lists app.js.
-    let output = Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric-precompress"))
         .current_dir(directory.path())
         .args(["dist", "dist/app.js", "dist/./app.js"])
         .output()
-        .expect("run ferron-precompress");
+        .expect("run ferric-precompress");
     assert!(output.status.success(), "{output:?}");
 
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");

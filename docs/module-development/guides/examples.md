@@ -1,21 +1,21 @@
 ---
 title: "Example modules"
-description: "Runnable Ferron 3 module examples that cover each extension point, with links to the example repository."
+description: "Runnable Ferric 3 module examples that cover each extension point, with links to the example repository."
 ---
 
-The Ferron team maintains a repository of runnable example modules. Each crate is small (about 150 lines), has inline comments, and covers one extension point.
+The Ferric team maintains a repository of runnable example modules. Each crate is small (about 150 lines), has inline comments, and covers one extension point.
 
 ## Repository
 
 - GitHub: `https://github.com/ferronweb/ferron3-example-modules`
-- Branch: `main`. The examples fetch upstream Ferron from `https://github.com/ferronweb/ferron` branch `3.x`.
+- Branch: `main`. The examples fetch upstream Ferric from `https://github.com/ferronweb/ferron` branch `3.x`.
 - Workspace: `members = ["modules/*"]` and `exclude = ["e2e", "fixture"]`.
 
 Clone and build:
 
 ```bash
 git clone https://github.com/ferronweb/ferron3-example-modules
-cd ferron3-example-modules
+cd ferric3-example-modules
 cargo build --workspace
 cargo test --workspace
 ```
@@ -24,25 +24,25 @@ cargo test --workspace
 
 | Crate                         | Extension point                    | Config                              |
 | ----------------------------- | ---------------------------------- | ----------------------------------- |
-| `ferron-http-header-append`   | `Stage<HttpContext>`               | `example_header <value>`            |
-| `ferron-http-hello`           | `Stage<HttpContext>` short-circuit | `hello_path`, `hello_message`       |
-| `ferron-echo-server`          | `Module` + `Runtime`               | `echo_server { listen <addr> }`     |
-| `ferron-observability-memory` | `Provider<ObservabilityContext>`   | `observability { provider memory }` |
-| `ferron-tls-selfsigned`       | `Provider<TlsContext>`             | `tls { provider selfsigned }`       |
-| `ferron-dns-memory`           | `Provider<DnsContext>`             | `dns { provider memory }`           |
-| `ferron-config-toml`          | `ConfigurationAdapter`             | `--config-adapter toml`             |
-| `ferron-logformat-csv`        | `Provider<LogFormatterContext>`    | `format csv`                        |
+| `ferric-http-header-append`   | `Stage<HttpContext>`               | `example_header <value>`            |
+| `ferric-http-hello`           | `Stage<HttpContext>` short-circuit | `hello_path`, `hello_message`       |
+| `ferric-echo-server`          | `Module` + `Runtime`               | `echo_server { listen <addr> }`     |
+| `ferric-observability-memory` | `Provider<ObservabilityContext>`   | `observability { provider memory }` |
+| `ferric-tls-selfsigned`       | `Provider<TlsContext>`             | `tls { provider selfsigned }`       |
+| `ferric-dns-memory`           | `Provider<DnsContext>`             | `dns { provider memory }`           |
+| `ferric-config-toml`          | `ConfigurationAdapter`             | `--config-adapter toml`             |
+| `ferric-logformat-csv`        | `Provider<LogFormatterContext>`    | `format csv`                        |
 
-Each `src/lib.rs` starts with a doc comment that shows the `ferron` config block, explains the flow, and points to the related Ferron source file.
+Each `src/lib.rs` starts with a doc comment that shows the `ferric` config block, explains the flow, and points to the related Ferric source file.
 
 ## Fixture binary
 
-`fixture/` builds a Ferron binary that wires all examples plus the default profile:
+`fixture/` builds a Ferric binary that wires all examples plus the default profile:
 
 ```bash
-cargo run -p ferron-example-fixture -- run -c configs/ferron.conf
-cargo run -p ferron-example-fixture -- validate -c configs/ferron.conf
-cargo run -p ferron-example-fixture -- directives | jq .
+cargo run -p ferric-example-fixture -- run -c configs/ferric.conf
+cargo run -p ferric-example-fixture -- validate -c configs/ferric.conf
+cargo run -p ferric-example-fixture -- directives | jq .
 ```
 
 The fixture `Cargo.toml` depends on `ferric-entrypoint` through git:
@@ -55,10 +55,10 @@ When the example repository lives inside the upstream checkout for local develop
 
 ## End-to-end tests
 
-`e2e/` sends real HTTP requests to Ferron in Docker through `testcontainers`:
+`e2e/` sends real HTTP requests to Ferric in Docker through `testcontainers`:
 
 ```bash
-docker build -f e2e/Dockerfile.test -t e2e-test-ferron-example:latest .
+docker build -f e2e/Dockerfile.test -t e2e-test-ferric-example:latest .
 cd e2e && cargo test
 ```
 
@@ -70,7 +70,7 @@ See `e2e/Dockerfile.test` and `e2e/tests/` for the pattern. The tests are `#[ign
 2. Rename the package and the `name()` strings.
 3. Adjust the directive and validator.
 4. Add the crate to your custom binary. See [Creating a module](/docs/module-development/guides/creating-a-module).
-5. Run `ferron validate`, `ferron directives`, and the unit tests.
+5. Run `ferric validate`, `ferric directives`, and the unit tests.
 
 > [!tip]
-> Start with `ferron-http-header-append` or `ferron-http-hello`. They are the shortest examples and cover validation, directives, and stage ordering.
+> Start with `ferric-http-header-append` or `ferric-http-hello`. They are the shortest examples and cover validation, directives, and stage ordering.

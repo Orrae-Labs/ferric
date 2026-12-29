@@ -591,16 +591,19 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "hyper",
  "nix",
  "rand",
  "rasn",
  "rasn-pkix",
  "rustc-hash",
  "rustls-pki-types",
+ "tokio",
  "typemap_rev",
  "urlencoding",
  "windows",
  "zincio",
+ "zincio-hyper",
 ]
 
 [[package]]
@@ -694,6 +697,7 @@ dependencies = [
  "redis",
  "rustc-hash",
  "tokio",
+ "typemap_rev",
  "zincio",
 ]
 

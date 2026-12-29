@@ -656,7 +656,7 @@ fn reject_only_if_cached(ctx: &mut HttpContext, fwd: Forward<'_>) {
     let mut headers = HeaderMap::new();
     headers.insert(
         CACHE_STATUS_HEADER,
-        HeaderValue::from_static("FerronCache; fwd=bypass; detail=request-only-if-cached"),
+        HeaderValue::from_static("FerricCache; fwd=bypass; detail=request-only-if-cached"),
     );
     ctx.res = Some(HttpResponse::BuiltinError(
         StatusCode::GATEWAY_TIMEOUT.as_u16(),

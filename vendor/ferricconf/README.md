@@ -1,10 +1,10 @@
 # `ferricconf`
 
-A Rust library for parsing `ferron.conf` configuration files — a domain-specific language for [Ferron web server](https://ferron.sh) configurations.
+A Rust library for parsing `ferric.conf` configuration files — a domain-specific language for [Ferric web server](https://ferron.sh) configurations.
 
 ## Overview
 
-This crate provides a reference implementation of the `ferron.conf` format, including:
+This crate provides a reference implementation of the `ferric.conf` format, including:
 
 - **Lexer** — Tokenizes configuration files with support for comments, strings, numbers, booleans, and interpolation
 - **Parser** — Builds an AST from tokens with full error reporting
@@ -38,13 +38,13 @@ let config = Config::from_str(input)?;
 
 ## Configuration format
 
-The `ferron.conf` format supports five statement types:
+The `ferric.conf` format supports five statement types:
 
 ### 1. Directives
 
 Key-value pairs with optional nested blocks:
 
-```ferron
+```ferric
 server_name example.com
 max_connections 1000
 enabled true
@@ -55,7 +55,7 @@ cert "{{env.TLS_CERT}}"
 
 Configuration scoped to specific hosts (top-level only):
 
-```ferron
+```ferric
 # Simple hostname
 example.com {
     root /var/www/example
@@ -90,7 +90,7 @@ example.com, www.example.com {
 
 Global configuration applied to all hosts (top-level only):
 
-```ferron
+```ferric
 {
     runtime {
         io_uring true
@@ -110,7 +110,7 @@ Global configuration applied to all hosts (top-level only):
 
 Reusable configuration fragments:
 
-```ferron
+```ferric
 snippet tls_defaults {
     tls {
         provider "acme"
@@ -128,7 +128,7 @@ snippet tls_defaults {
 
 Conditional logic based on request attributes:
 
-```ferron
+```ferric
 match api_request {
     request.uri.path ~ "/api"
     request.method in "GET,POST"
@@ -143,7 +143,7 @@ Supported operators: `==`, `!=`, `~` (regex), `!~` (negated regex), `in`
 
 ### Comments
 
-```ferron
+```ferric
 # This is a comment
 server_name example.com  # inline comment
 ```
@@ -179,11 +179,11 @@ for statement in &config.statements {
 
 ## Syntax highlighting
 
-A TextMate grammar is provided in `ferron.tmLanguage.json` for editor syntax highlighting. Copy it to your editor's grammar directory or use it with tools like [`bat`](https://github.com/sharkdp/bat) or [`syntect`](https://github.com/trishume/syntect).
+A TextMate grammar is provided in `ferric.tmLanguage.json` for editor syntax highlighting. Copy it to your editor's grammar directory or use it with tools like [`bat`](https://github.com/sharkdp/bat) or [`syntect`](https://github.com/trishume/syntect).
 
 ## Example configuration
 
-```ferron
+```ferric
 # Global defaults
 {
     runtime {
@@ -303,7 +303,7 @@ example.com {
 
 # Protocol-specific configuration
 http * {
-    header X-Powered-By "Ferron"
+    header X-Powered-By "Ferric"
 }
 
 # TCP service

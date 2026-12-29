@@ -1,11 +1,11 @@
-//! What a CGI program gets from Ferron.
+//! What a CGI program gets from Ferric.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::support::{Ferron, connect, free_port, get_path, get_unix};
+use crate::support::{Ferric, connect, free_port, get_path, get_unix};
 use crate::{ECHO, GLOBAL, Lab};
 
 /// Lists its open files. `ls` opens the directory itself.
@@ -22,7 +22,7 @@ fn add_program(root: &Path, name: &str, script: &str) {
 }
 
 // Requirement: a CGI program has only its own input and outputs. A socket that it held would stay
-// open after Ferron has closed it, and it could use the listeners, connections and logs.
+// open after Ferric has closed it, and it could use the listeners, connections and logs.
 #[test]
 fn a_cgi_program_inherits_no_files() {
     for io_uring in [true, false] {
@@ -32,7 +32,7 @@ fn a_cgi_program_inherits_no_files() {
         std::fs::write(root.join("large.bin"), vec![b'x'; 4 << 20]).unwrap();
 
         let socket = lab.path().join("backend.sock");
-        let _unix_backend = Ferron::start_unix(
+        let _unix_backend = Ferric::start_unix(
             lab.path(),
             "unix",
             &socket,
@@ -42,7 +42,7 @@ fn a_cgi_program_inherits_no_files() {
             ),
         );
         let backend_port = free_port();
-        let _tcp_backend = Ferron::start(
+        let _tcp_backend = Ferric::start(
             lab.path(),
             "tcp",
             backend_port,
@@ -59,7 +59,7 @@ fn a_cgi_program_inherits_no_files() {
             lab.path().join("access.log").display(),
             socket.display(),
         );
-        let ferron = Ferron::start(lab.path(), "edge", port, &config);
+        let ferric = Ferric::start(lab.path(), "edge", port, &config);
         assert!(get_unix(&socket, "localhost").is_ok());
 
         let is_done = &AtomicBool::new(false);
@@ -91,7 +91,7 @@ fn a_cgi_program_inherits_no_files() {
                 assert!(
                     files.len() == 3 && files.iter().enumerate().all(is_expected),
                     "io_uring {io_uring}: {list}\n{}",
-                    ferron.log()
+                    ferric.log()
                 );
             }
         });
@@ -120,13 +120,13 @@ fn a_wrong_length_does_not_reach_the_next_response() {
             format!("#!/bin/sh\nprintf 'Content-Type: text/plain\\n{fields}\\n\\nhello world'\n");
         add_program(&root, name, &script);
     }
-    let _ferron = Ferron::start(lab.path(), "edge", port, &config);
+    let _ferric = Ferric::start(lab.path(), "edge", port, &config);
     let exchange = |method: &str, name: &str| {
         let mut stream = connect(port).unwrap();
         let request = format!("{method} /cgi-bin/{name} HTTP/1.1\r\nHost: a\r\n\r\n{NEXT}");
         stream.write_all(request.as_bytes()).unwrap();
         let mut text = String::new();
-        // Ferron can reset the connection, because it does not read the rest.
+        // Ferric can reset the connection, because it does not read the rest.
         let _reset = stream.read_to_string(&mut text);
         text
     };

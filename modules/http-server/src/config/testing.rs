@@ -6,7 +6,7 @@ use ferric_core::config::{
 };
 use ferric_core::loader::ModuleLoader;
 
-/// Parses `config` with the `ferricconf` adapter, as Ferron does on startup.
+/// Parses `config` with the `ferricconf` adapter, as Ferric does on startup.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

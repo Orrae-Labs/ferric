@@ -1,4 +1,4 @@
-//! Forward proxy module for Ferron.
+//! Forward proxy module for Ferric.
 //!
 //! Provides pipeline stages for forward proxying with:
 //! - HTTP CONNECT tunneling (for HTTPS/WebSocket)
@@ -260,11 +260,11 @@ impl Stage<HttpContext> for ForwardProxyStage {
         match proxy::execute_forward_proxy(ctx, &config).await {
             proxy::ForwardProxyResult::Handled(mode) => {
                 ctx.get_span_attributes().insert(
-                    "ferron.fproxy.mode",
+                    "ferric.fproxy.mode",
                     TraceAttributeValue::StaticStr(mode.span_name()),
                 );
                 custom_access_log_fields(ctx).insert(
-                    "ferron.fproxy.mode".into(),
+                    "ferric.fproxy.mode".into(),
                     CustomAccessLogField::String(mode.span_name().into()),
                 );
                 record_response_status(ctx);

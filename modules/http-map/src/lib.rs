@@ -1,4 +1,4 @@
-//! HTTP map module for Ferron.
+//! HTTP map module for Ferric.
 //!
 //! Provides the `map` directive for creating variables whose values depend
 //! on values of other variables.
@@ -104,10 +104,10 @@ impl Stage<HttpContext> for MapStage {
         for (name, value) in mappings {
             ctx.variables.insert(name.clone(), value);
             ctx.get_span_attributes()
-                .insert("ferron.map.variable", TraceAttributeValue::String(name));
+                .insert("ferric.map.variable", TraceAttributeValue::String(name));
         }
         ctx.get_span_attributes()
-            .insert("ferron.map.edited", TraceAttributeValue::Bool(edited));
+            .insert("ferric.map.edited", TraceAttributeValue::Bool(edited));
         Ok(StageOutcome::Continue)
     }
 }

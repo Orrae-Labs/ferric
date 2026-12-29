@@ -15,7 +15,7 @@ use super::context::{
 };
 use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 
-/// The span flags field carries the W3C trace flags in its low 8 bits. Ferron
+/// The span flags field carries the W3C trace flags in its low 8 bits. Ferric
 /// decides sampling in [`TraceSampler`] before a span reaches this converter, so
 /// a span that arrives here was sampled; the per-event value below still
 /// reflects the decision that was actually made.
@@ -142,7 +142,7 @@ fn start_span(
     if let Some(metadata) = control_plane_metadata {
         for (attr_key, value) in metadata.iter() {
             attrs.push(kv(
-                format!("ferron.control_plane.{attr_key}"),
+                format!("ferric.control_plane.{attr_key}"),
                 any_string(value),
             ));
         }
@@ -160,7 +160,7 @@ fn start_span(
     // FIXME: the span kind is inferred from a name that http-server hard-codes
     // at its emit sites; renaming that span silently turns server spans into
     // internal spans. `TraceEvent::StartSpan` should carry the kind.
-    let kind = if name == "ferron.request" {
+    let kind = if name == "ferric.request" {
         i32::from(span::SpanKind::Server)
     } else {
         i32::from(span::SpanKind::Internal)

@@ -994,7 +994,7 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         registry,
         "protocol_proxy",
         "protocol_proxy [bool]",
-        "This directive specifies whether PROXY protocol v1/v2 parsing is enabled for incoming TCP connections. When enabled, Ferron reads the PROXY protocol header before processing the HTTP request. Read from the global `http` block or from a host block without a hostname. Default: disabled",
+        "This directive specifies whether PROXY protocol v1/v2 parsing is enabled for incoming TCP connections. When enabled, Ferric reads the PROXY protocol header before processing the HTTP request. Read from the global `http` block or from a host block without a hostname. Default: disabled",
         false,
         None,
         http,
@@ -1003,7 +1003,7 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         registry,
         "trusted_proxy",
         "trusted_proxy <ip-or-cidr>...",
-        "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers and X-Forwarded-Proto. List every proxy between the client and Ferron. Repeatable — each occurrence adds one entry.",
+        "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers and X-Forwarded-Proto. List every proxy between the client and Ferric. Repeatable — each occurrence adds one entry.",
         false,
         None,
         DirectiveSubblock::custom("client_ip"),
@@ -1090,7 +1090,7 @@ fn register_http_server_h2_h3_directives(
         registry,
         "h3_enable_connect_protocol",
         "h3_enable_connect_protocol [bool]",
-        "This directive has no effect for now, because Ferron does not support tunnels over HTTP/3.",
+        "This directive has no effect for now, because Ferric does not support tunnels over HTTP/3.",
         false,
         None,
         http,
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(values_at(&hosts, "root", "/"), ["/lower", "/upper"]);
     }
 
-    // Requirement: `ferron validate` tells when the access rules of a block have no effect because
+    // Requirement: `ferric validate` tells when the access rules of a block have no effect because
     // another block for the same host and port replaces them.
     #[test]
     fn replaced_blocks_of_settings_are_reported() {

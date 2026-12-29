@@ -28,12 +28,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8889))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -42,10 +42,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -53,7 +53,7 @@ async fn create_ferron_container(
 
 struct KeepaliveTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     base_url: String,
     metrics_url: String,
     client: reqwest::Client,
@@ -72,16 +72,16 @@ impl KeepaliveTestContext {
 
         config_file.as_file_mut().write_all(config).unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path())
+        let ferric = create_ferric_container(&network, config_file.path())
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
-        let metrics_port = ferron
+        let metrics_port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(8889))
             .await
             .unwrap();
@@ -92,7 +92,7 @@ impl KeepaliveTestContext {
 
         Self {
             _backend: backend,
-            _ferron: ferron,
+            _ferric: ferric,
             base_url,
             metrics_url,
             client,
@@ -124,7 +124,7 @@ impl KeepaliveTestContext {
 fn proxied_request_count(metrics_body: &str) -> f64 {
     metrics_body
         .lines()
-        .filter(|line| line.starts_with("ferron_proxy_requests_total{"))
+        .filter(|line| line.starts_with("ferric_proxy_requests_total{"))
         .map(|line| {
             line.split_once("} ")
                 .and_then(|(_, sample)| sample.split_whitespace().next()?.parse::<f64>().ok())
@@ -168,8 +168,8 @@ async fn test_keepalive_reuses_connection() {
     assert_eq!(resp2.status(), 200);
 
     ctx.wait_for_metrics(|body| {
-        body.contains("ferron_proxy_requests")
-            && body.contains("ferron_proxy_connection_reused=\"1\"")
+        body.contains("ferric_proxy_requests")
+            && body.contains("ferric_proxy_connection_reused=\"1\"")
     })
     .await
     .expect("Connection was not reused according to metrics");
@@ -215,13 +215,13 @@ async fn test_keepalive_disabled_creates_separate_connections() {
         .expect("Metrics did not count both proxied requests");
 
     assert!(
-        metrics_body.contains("ferron_proxy_connection_reused=\"0\""),
+        metrics_body.contains("ferric_proxy_connection_reused=\"0\""),
         "Expected requests over unpooled connections. Metrics:\n{metrics_body}"
     );
 
     let reused_count = metrics_body
         .lines()
-        .filter(|line| line.contains("ferron_proxy_connection_reused=\"1\""))
+        .filter(|line| line.contains("ferric_proxy_connection_reused=\"1\""))
         .count();
 
     assert_eq!(

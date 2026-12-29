@@ -107,8 +107,8 @@ fn double_value(value: &AnyValue) -> Option<f64> {
 fn correlation_context_tracks_active_spans() {
     let mut ctx = CorrelationContext::new();
     let event = TraceEvent::StartSpan {
-        key: Cow::Borrowed("ferron.request_handler"),
-        name: Cow::Borrowed("ferron.request_handler"),
+        key: Cow::Borrowed("ferric.request_handler"),
+        name: Cow::Borrowed("ferric.request_handler"),
         parent: None,
         trace_context: Some(EventTraceContext {
             trace_id: "0".repeat(32).parse().unwrap(),
@@ -125,7 +125,7 @@ fn correlation_context_tracks_active_spans() {
     convert_trace_event(&event, &mut ctx, &[], None, now());
 
     let span = ctx
-        .get_span("ferron.request_handler")
+        .get_span("ferric.request_handler")
         .expect("should have active span");
     assert_eq!(span.trace_id.len(), 16);
     assert_eq!(span.span_id.len(), 8);
@@ -195,11 +195,11 @@ fn start_span_stores_span_with_attributes() {
 }
 
 #[test]
-fn start_span_ferron_request_uses_server_kind() {
+fn start_span_ferric_request_uses_server_kind() {
     let mut correlation = CorrelationContext::new();
     let event = TraceEvent::StartSpan {
-        key: Cow::Borrowed("ferron.request"),
-        name: Cow::Borrowed("ferron.request"),
+        key: Cow::Borrowed("ferric.request"),
+        name: Cow::Borrowed("ferric.request"),
         parent: None,
         trace_context: None,
         builder_attributes: vec![],
@@ -209,7 +209,7 @@ fn start_span_ferron_request_uses_server_kind() {
     };
     convert_trace_event(&event, &mut correlation, &[], None, now());
 
-    let span = correlation.get_span("ferron.request").unwrap();
+    let span = correlation.get_span("ferric.request").unwrap();
     assert_eq!(span.kind, i32::from(span::SpanKind::Server));
 }
 
@@ -218,7 +218,7 @@ fn start_span_carries_tracestate_for_extrapolation() {
     let mut correlation = CorrelationContext::new();
     let event = TraceEvent::StartSpan {
         key: Cow::Borrowed("test.span"),
-        name: Cow::Borrowed("ferron.request"),
+        name: Cow::Borrowed("ferric.request"),
         parent: None,
         trace_context: Some(EventTraceContext {
             trace_id: TRACE_ID_HEX.parse().unwrap(),
@@ -246,7 +246,7 @@ fn start_span_flags_follow_the_sampling_decision() {
         let mut correlation = CorrelationContext::new();
         let event = TraceEvent::StartSpan {
             key: Cow::Borrowed("test.span"),
-            name: Cow::Borrowed("ferron.request"),
+            name: Cow::Borrowed("ferric.request"),
             parent: None,
             trace_context: Some(EventTraceContext {
                 trace_id: TRACE_ID_HEX.parse().unwrap(),
@@ -276,7 +276,7 @@ fn start_span_without_tracestate_leaves_trace_state_empty() {
     let mut correlation = CorrelationContext::new();
     let event = TraceEvent::StartSpan {
         key: Cow::Borrowed("test.span"),
-        name: Cow::Borrowed("ferron.request"),
+        name: Cow::Borrowed("ferric.request"),
         parent: None,
         trace_context: Some(EventTraceContext {
             trace_id: TRACE_ID_HEX.parse().unwrap(),
@@ -412,7 +412,7 @@ fn start_span_promotes_baggage_per_signal() {
         },
         BaggageKeyPromotion {
             baggage_key: "user.role".to_string(),
-            attribute_name: Some("ferron.user_role".to_string()),
+            attribute_name: Some("ferric.user_role".to_string()),
             signals: SignalSet::LOGS,
             max_distinct: None,
         },
@@ -442,7 +442,7 @@ fn start_span_promotes_baggage_per_signal() {
         "acme"
     );
     // Promoted only to logs, not traces.
-    assert!(find_attr(&span.attributes, "ferron.user_role").is_none());
+    assert!(find_attr(&span.attributes, "ferric.user_role").is_none());
     // Not a configured promotion.
     assert!(find_attr(&span.attributes, "other").is_none());
 }
@@ -519,10 +519,10 @@ fn start_span_includes_control_plane_metadata() {
 
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(
-        str_value(find_attr(&span.attributes, "ferron.control_plane.tenant").unwrap()).unwrap(),
+        str_value(find_attr(&span.attributes, "ferric.control_plane.tenant").unwrap()).unwrap(),
         "acme"
     );
-    assert!(find_attr(&span.attributes, "ferron.control_plane.region").is_none());
+    assert!(find_attr(&span.attributes, "ferric.control_plane.region").is_none());
 
     // Provider-level metadata applies when the event carries none.
     let mut correlation = CorrelationContext::new();
@@ -539,7 +539,7 @@ fn start_span_includes_control_plane_metadata() {
     );
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(
-        str_value(find_attr(&span.attributes, "ferron.control_plane.region").unwrap()).unwrap(),
+        str_value(find_attr(&span.attributes, "ferric.control_plane.region").unwrap()).unwrap(),
         "eu"
     );
 }
@@ -815,7 +815,7 @@ fn build_log_record_skips_all_zero_trace_context() {
 fn build_log_record_promotes_baggage() {
     let promotions = vec![BaggageKeyPromotion {
         baggage_key: "tenant.id".to_string(),
-        attribute_name: Some("ferron.tenant".to_string()),
+        attribute_name: Some("ferric.tenant".to_string()),
         signals: SignalSet::ALL,
         max_distinct: None,
     }];
@@ -835,7 +835,7 @@ fn build_log_record_promotes_baggage() {
     };
     let record = build_log_record(&event, &promotions, LogStyle::Legacy, now());
     assert_eq!(
-        str_value(find_attr(&record.attributes, "ferron.tenant").unwrap()).unwrap(),
+        str_value(find_attr(&record.attributes, "ferric.tenant").unwrap()).unwrap(),
         "acme"
     );
 }
@@ -899,10 +899,10 @@ fn build_access_log_record_prefers_event_control_plane_metadata() {
         now(),
     );
     assert_eq!(
-        str_value(find_attr(&record.attributes, "ferron.control_plane.tenant").unwrap()).unwrap(),
+        str_value(find_attr(&record.attributes, "ferric.control_plane.tenant").unwrap()).unwrap(),
         "acme"
     );
-    assert!(find_attr(&record.attributes, "ferron.control_plane.region").is_none());
+    assert!(find_attr(&record.attributes, "ferric.control_plane.region").is_none());
 
     // Provider-level metadata applies when the event carries none.
     let record = build_access_log_record(
@@ -915,7 +915,7 @@ fn build_access_log_record_prefers_event_control_plane_metadata() {
         now(),
     );
     assert_eq!(
-        str_value(find_attr(&record.attributes, "ferron.control_plane.region").unwrap()).unwrap(),
+        str_value(find_attr(&record.attributes, "ferric.control_plane.region").unwrap()).unwrap(),
         "eu"
     );
 }
@@ -1011,7 +1011,7 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     visitor.field_f64("duration_secs", 0.123);
     visitor.field_string("header_user_agent", "Mozilla/5.0");
     // Fields only the legacy line format uses; they are dropped, not mapped
-    // to `ferron.custom.*`.
+    // to `ferric.custom.*`.
     visitor.field_string("timestamp", "01/Jan/2026:00:00:00 +0000");
     visitor.field_string("trace_id", &"0".repeat(32));
     // The canonical addresses are the sources of `client.address` and
@@ -1036,10 +1036,10 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     assert!(attrs.contains("http.server.request.duration"));
     assert!(attrs.contains("http.request.header.user_agent"));
     for key in [
-        "ferron.custom.timestamp",
-        "ferron.custom.trace_id",
-        "ferron.custom.client_ip",
-        "ferron.custom.server_ip",
+        "ferric.custom.timestamp",
+        "ferric.custom.trace_id",
+        "ferric.custom.client_ip",
+        "ferric.custom.server_ip",
     ] {
         assert!(!attrs.contains(key), "key {key} should be dropped");
     }
@@ -1168,7 +1168,7 @@ fn cache_key_distinguishes_tls_verification() {
         native_histograms: None,
     };
     let config = |no_verify: bool| OtlpBackendConfig {
-        service_name: "ferron".to_string(),
+        service_name: "ferric".to_string(),
         no_verify,
         logs: Some(signal()),
         metrics: Some(signal()),
@@ -1258,7 +1258,7 @@ fn cache_key_distinguishes_tls_verification() {
 #[test]
 fn cache_key_distinguishes_backend_wide_settings() {
     let config = || crate::config::OtlpBackendConfig {
-        service_name: "ferron".to_string(),
+        service_name: "ferric".to_string(),
         no_verify: false,
         logs: None,
         metrics: None,
@@ -1300,7 +1300,7 @@ fn log_style_parses_known_names_in_any_case() {
 #[test]
 fn events_keep_the_metadata_of_their_own_host() {
     let config = crate::config::OtlpBackendConfig {
-        service_name: "ferron".to_string(),
+        service_name: "ferric".to_string(),
         no_verify: false,
         logs: None,
         metrics: None,
@@ -1340,7 +1340,7 @@ fn events_keep_the_metadata_of_their_own_host() {
             &mut entries,
         );
         let span = entries.trace.correlation.get_span(tenant).unwrap();
-        let attribute = find_attr(&span.attributes, "ferron.control_plane.tenant").unwrap();
+        let attribute = find_attr(&span.attributes, "ferric.control_plane.tenant").unwrap();
         assert_eq!(str_value(attribute).unwrap(), tenant);
     }
 }

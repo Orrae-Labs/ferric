@@ -12,7 +12,7 @@ A named matcher applies configuration selectively, based on request properties. 
 
 Declare a named matcher with `match <name> { ... }`. Inside a host block, reference it with `if <name> { ... }` or `if_not <name> { ... }`.
 
-```ferron
+```ferric
 match curl_client {
     request.header.user_agent ~ r"curl"
 }
@@ -26,7 +26,7 @@ example.com {
 
 Match a language:
 
-```ferron
+```ferric
 match english_language {
     "en" in "{{request.header.accept_language}}"
 }
@@ -63,7 +63,7 @@ Operators available inside `match` blocks:
 > All expressions inside one `match` block must pass (AND semantics).
 
 > [!note]
-> Ferron compiles regex patterns when it loads the configuration. If the matcher of an `if` or `if_not` block contains a pattern that does not compile, validation, startup and reload fail with an error that names the matcher.
+> Ferric compiles regex patterns when it loads the configuration. If the matcher of an `if` or `if_not` block contains a pattern that does not compile, validation, startup and reload fail with an error that names the matcher.
 >
 > A pattern taken from a variable compiles during the request. If the variable is unset or its value does not compile, the condition can't be evaluated and is not met, for `!~` as well as for `~`. See [Guard content with a matcher](#guard-content-with-a-matcher).
 
@@ -71,15 +71,15 @@ Operators available inside `match` blocks:
 
 On the left of an operator, write a variable by its name: `request.host`. On the right, write it as a quoted placeholder that is the whole value:
 
-```ferron
+```ferric
 match same_origin {
     request.header.x_requested_host == "{{request.host}}"
 }
 ```
 
-Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferron logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here.
+Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferric logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here.
 
-`"{{env.NAME}}"` reads an environment variable. On the right side, it must be set and not empty, because the condition can never work otherwise. Validation, startup and reload fail if it isn't. Run `ferron validate` with the same environment as the server.
+`"{{env.NAME}}"` reads an environment variable. On the right side, it must be set and not empty, because the condition can never work otherwise. Validation, startup and reload fail if it isn't. Run `ferric validate` with the same environment as the server.
 
 ### Missing values
 
@@ -99,7 +99,7 @@ A variable on the right side that is empty counts as missing, for example `"{{au
 
 To protect content, describe what is allowed with `==`, `in` or `~`, and refuse everything else with `if_not`. These operators are not met when a value is missing, so the request is then denied:
 
-```ferron
+```ferric
 match allowed_network {
     remote.ip ~ r"^10\."
 }
@@ -113,7 +113,7 @@ example.com {
 
 The same works for a secret in a header:
 
-```ferron
+```ferric
 match authorized {
     request.header.x_api_key == "{{env.API_KEY}}"
 }
@@ -125,7 +125,7 @@ example.com {
 }
 ```
 
-Don't describe what is allowed with `!=` or `!~`: they are met when the client leaves the value out. With `if` and a matcher for what is denied, a missing value can let the request through as well. Don't take a pattern from a value that the client chooses, such as a request header. Ferron logs a warning for each `!~` with a pattern from a variable.
+Don't describe what is allowed with `!=` or `!~`: they are met when the client leaves the value out. With `if` and a matcher for what is denied, a missing value can let the request through as well. Don't take a pattern from a value that the client chooses, such as a request header. Ferric logs a warning for each `!~` with a pattern from a variable.
 
 ## Built-in variables
 
@@ -153,15 +153,15 @@ The HTTP resolver exposes these variables in `match` blocks and interpolation (`
 | `trace.spanid`              | Span ID, if available                                                                     |
 | `mtls.cn`                   | [Common name of the client certificate](#client-certificate-name), or empty string        |
 
-Ferron normalizes header names by lowercasing them and converting `_` to `-`. For example, `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
+Ferric normalizes header names by lowercasing them and converting `_` to `-`. For example, `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
 
 ### Client certificate name
 
-`mtls.cn` is the common name (CN) in the subject of the certificate that the client presented on this connection. It is only set for hosts with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), and only after Ferron verified the certificate. If the subject has several common names, `mtls.cn` is the last one, which is the most specific.
+`mtls.cn` is the common name (CN) in the subject of the certificate that the client presented on this connection. It is only set for hosts with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), and only after Ferric verified the certificate. If the subject has several common names, `mtls.cn` is the last one, which is the most specific.
 
 `mtls.cn` is an empty string when the client has no certificate, for example with `client_auth_required false`, when the subject has no common name, and when the name has control characters such as line breaks. Clients can't set it with a header.
 
-```ferron
+```ferric
 match operator {
     mtls.cn == "operator"
 }
@@ -171,7 +171,7 @@ To pass the name to a backend, see [Pass the client's identity to a backend](/do
 
 ### Client IP behind a proxy
 
-With [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), `remote.ip` is the address that the trusted proxy reports, in conditions as well as in interpolated strings. Ferron finds it before it evaluates `if` and `if_not`. The directive is therefore not allowed in `if`, `if_not` and `handle_error` blocks, or in a block nested in them.
+With [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), `remote.ip` is the address that the trusted proxy reports, in conditions as well as in interpolated strings. Ferric finds it before it evaluates `if` and `if_not`. The directive is therefore not allowed in `if`, `if_not` and `handle_error` blocks, or in a block nested in them.
 
 ### IP canonicalization
 
@@ -183,7 +183,7 @@ Interpolated strings use the `{{name}}` syntax:
 
 - `{{env.NAME}}` reads the `NAME` environment variable.
 - Other interpolation variables depend on the consumer of that directive.
-- If Ferron cannot resolve a variable, it keeps the placeholder as `{{name}}`.
+- If Ferric cannot resolve a variable, it keeps the placeholder as `{{name}}`.
 
 For startup-only TLS settings such as `cert` and `key`, the bundled `manual` TLS provider relies on plain strings or `env.*` interpolation.
 

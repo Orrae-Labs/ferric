@@ -1,34 +1,35 @@
 ---
-title: "Migrating from Ferron 2 to Ferron 3"
-description: "Step-by-step guide for migrating a Ferron 2 KDL config to Ferron 3, including the migration tool, rollback, and verification checklist."
+title: "Migrating from Ferron 2 to Ferric 3"
+description: "Step-by-step guide for migrating a Ferron 2 KDL config to Ferric 3, including the migration tool, rollback, and verification checklist."
 ---
 
-Ferron 2 uses the `.kdl` configuration format. The migration below moves a Ferron 2 configuration to the Ferron 3 `.conf` format.
+Ferron 2 uses the `.kdl` configuration format. The migration below moves a Ferron 2 configuration to the Ferric 3 `.conf` format.
 
-Ferron 3 uses a new configuration format, updated observability, and a more explicit routing model. Most Ferron 2 configs need only a few manual changes. The safest path keeps the original Ferron 2 config unchanged. Generate the new Ferron 3 config beside it, and validate it before switching traffic.
+Ferric 3 uses a new configuration format, updated observability, and a more explicit routing model. Most Ferron 2 configs need only a few manual changes. The safest path keeps the original Ferron 2 config unchanged. Generate the new Ferric 3 config beside it, and validate it before switching traffic.
 
 ## Quick summary
 
-Upgrading from Ferron 2 to Ferron 3 takes five steps:
+Upgrading from Ferron 2 to Ferric 3 takes five steps:
 
 1. Back up the Ferron 2 configuration and note the current service/package state
-2. Replace the Ferron 2 installation with Ferron 3
+2. Replace the Ferron 2 installation with Ferric 3
 3. Run the migration tool into a new output file
 4. Review and validate the generated config
-5. Switch Ferron 3 into service only after validation succeeds
+5. Switch Ferric 3 into service only after validation succeeds
 
 ```bash
-# Replace Ferron 2 with Ferron 3
-apt remove ferron && apt install ferron3
+# Replace Ferron 2 with Ferric 3
+sudo apt remove ferron
+sudo apt install ./ferric3_<version>_amd64.deb
 
 # Migrate your config into a new file
-ferron-kdl2ferron ferron.kdl ferron.conf.new
+ferric-kdl2ferric ferron.kdl ferric.conf.new
 
 # Validate the result
-ferron validate ferron.conf.new
+ferric validate ferric.conf.new
 
 # Start the server
-ferron run -c ferron.conf.new
+ferric run -c ferric.conf.new
 ```
 
 Most setups work with minimal changes. Read on for the details.
@@ -38,41 +39,41 @@ Most setups work with minimal changes. Read on for the details.
 Before you change anything, keep a copy of the working Ferron 2 config and, if possible, the current service/package state.
 
 1. Copy `ferron.kdl` to a backup file such as `ferron.kdl.bak`.
-2. Convert the config into a separate file such as `ferron.conf.new`.
+2. Convert the config into a separate file such as `ferric.conf.new`.
 3. Validate the new config before replacing any live config path.
 4. Compare the generated file with the backup if you want to review the exact changes.
-5. Keep the old Ferron 2 config until Ferron 3 has served traffic successfully.
+5. Keep the old Ferron 2 config until Ferric 3 has served traffic successfully.
 
-## Replacing Ferron 2 with Ferron 3
+## Replacing Ferron 2 with Ferric 3
 
 Replace Ferron 2 before migrating the configuration. Use the path that matches how you installed it.
 
 ### Docker
 
-If you installed Ferron 2 via an official Docker image, change `2` in the tag to `3`. For example, `ferronserver/ferron:2-alpine` becomes `ferronserver/ferron:3-alpine`.
+If you installed Ferron 2 via an official Docker image, build a Ferric image and use it in place of `ferronserver/ferron`. See [Installation via Docker](/docs/installation/docker).
 
 ### Windows installer
 
-Back up `ferron.kdl` first, then run the Ferron 2 uninstaller as an administrator. After that, install Ferron 3 from the [downloads page](/download).
+Back up `ferron.kdl` first, then run the Ferron 2 uninstaller as an administrator. After that, install Ferric 3. See [Installation via Windows installer](/docs/installation/windows).
 
 ### Debian package
 
 ```bash
 sudo apt remove ferron
-sudo apt install ferron3
+sudo apt install ./ferric3_<version>_amd64.deb
 ```
 
 ### RPM package
 
 ```bash
 sudo yum remove ferron
-sudo yum install ferron3
+sudo yum install ./ferric3-<version>.x86_64.rpm
 ```
 
 ### Linux installer script
 
 ```bash
-sudo systemctl disable ferron # If using systemd
+sudo systemctl disable --now ferron # If using systemd
 #sudo update-rc.d remove ferron # If not using systemd
 
 # Remove Ferron 2 files
@@ -81,30 +82,30 @@ sudo rm -rf /usr/sbin/ferron /usr/sbin/ferron-passwd /usr/sbin/ferron-yaml2kdl /
 # Remove old Ferron user
 sudo userdel ferron
 
-# Install Ferron 3
-sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
+# Install Ferric 3
+sudo FERRIC_ARCHIVE_PATH=/tmp/ferric-<version>-x86_64-unknown-linux-gnu.tar.gz ./dist/install.sh
 ```
 
 ### Rolling back to Ferron 2
 
-If you need to roll back, stop Ferron 3 and restore the Ferron 2 config backup. Reinstall Ferron 2 using the original install method before starting the old service again.
+If you need to roll back, stop Ferric 3 and restore the Ferron 2 config backup. Reinstall Ferron 2 using the original install method before starting the old service again.
 
-- **Docker**: switch the image tag back from `:3` to `:2`.
-- **Windows installer**: uninstall Ferron 3, reinstall Ferron 2, then restore `ferron.kdl`.
-- **Debian/RPM**: remove `ferron3`, reinstall the Ferron 2 package you used before, then copy back the old config.
-- **Linux installer script**: remove the Ferron 3 files. Reinstall Ferron 2 from the previous script or package, then restore the old config and service setup.
+- **Docker**: use the image `ferronserver/ferron:2` again.
+- **Windows installer**: uninstall Ferric 3, reinstall Ferron 2, then restore `ferron.kdl`.
+- **Debian/RPM**: remove `ferric3`, reinstall the Ferron 2 package you used before, then copy back the old config.
+- **Linux installer script**: remove the Ferric 3 files. Reinstall Ferron 2 from the previous script or package, then restore the old config and service setup.
 
 ## Using the migration tool
 
-Ferron 3 includes a migration tool that converts Ferron 2 `.kdl` configuration files to Ferron 3 `.conf` format.
+Ferric 3 includes a migration tool that converts Ferron 2 `.kdl` configuration files to Ferric 3 `.conf` format.
 
 ### Basic usage
 
 ```bash
-ferron-kdl2ferron input.kdl output.conf
+ferric-kdl2ferric input.kdl output.conf
 ```
 
-This reads `input.kdl` and writes the converted Ferron 3 configuration to `output.conf`.
+This reads `input.kdl` and writes the converted Ferric 3 configuration to `output.conf`.
 
 ### What the migration tool does
 
@@ -120,12 +121,12 @@ The tool handles these conversions automatically:
 - `location` blocks, into `location` blocks (without `remove_base`)
 - `proxy` directives, into `proxy { upstream ... }` blocks
 - `proxy_request_header`, into `request_header` with `+`/`-` prefix
-- `user` with `status 401` or `forward_proxy_auth`, into `basic_auth { users { ... } }` with only the users that the directive accepts. The tool warns about a `status` that comes before this login, or after it, in Ferron 3 only
+- `user` with `status 401` or `forward_proxy_auth`, into `basic_auth { users { ... } }` with only the users that the directive accepts. The tool warns about a `status` that comes before this login, or after it, in Ferric 3 only
 - `auth_to`, `auth_to_copy` and `auth_to_no_verification`, into one `auth_to`, also in the named hosts that got it from `*`
 - `status 403` with `allowed` or `not_allowed`, into `allow` or `block`
 - `limit`, into `rate_limit`
 - `status <code>`, into `status <code>`, with a block only when the Ferron 2 directive had `url`, `regex`, `body` or `location` options
-- `block` / `allow`, kept, and copied from `*` into the named hosts, which do not get them from `*` in Ferron 3
+- `block` / `allow`, kept, and copied from `*` into the named hosts, which do not get them from `*` in Ferric 3
 - `snippet` / `use`, expanded: the content of the snippet is written where it was used
 - `include`, expanded: the content of the files is written into the one output file
 
@@ -133,21 +134,21 @@ The tool handles these conversions automatically:
 
 The migration tool gives you a starting point, not a perfect conversion. Keep these limitations in mind:
 
-1. **`location`**: Ferron 2 used only the longest `location` for a request, and Ferron 3 also uses the settings of shorter ones. Ferron 3 also always removes the path of a `location` from the URL. The tool generates `match` and `if` blocks to keep the behavior of Ferron 2: for a `location` without `remove_base=#true`, and around the settings of a `location` if there are longer ones.
+1. **`location`**: Ferron 2 used only the longest `location` for a request, and Ferric 3 also uses the settings of shorter ones. Ferric 3 also always removes the path of a `location` from the URL. The tool generates `match` and `if` blocks to keep the behavior of Ferron 2: for a `location` without `remove_base=#true`, and around the settings of a `location` if there are longer ones.
 2. **Match names**: generated `match` block names can be verbose. Rename them for clarity.
 3. **Complex `log_format`**: custom log format strings may need a manual review of the placeholder names.
 4. **`fcgi_php`**: the directive stays the same but may need adjustment for the FastCGI setup.
-5. **Logins and address lists**: Ferron 3 adds up the users of nested `basic_auth` blocks and the addresses of nested `allow` directives, and it looks at `status` in a fixed order: denials and redirects come before the login, a success or a `body` after it. It also has no login that is only for the forward proxy. If this changes who gets access, the tool prints a warning that names the directive, and writes it as a `TODO` comment. Named hosts do not get these settings from `*` in Ferron 3, so the tool copies them into each host, together with `cgi`, `directory_listing`, `forward_proxy` and `trust_x_forwarded_for`.
-6. **Overlapping blocks**: if several `if` or `if_not` blocks, or one of them and a `location`, are for a request, Ferron 2 used only one of them, and Ferron 3 uses all. The tool prints a warning if their settings differ. Check which settings these requests need.
-7. **Address conditions with `trust_x_forwarded_for`**: Ferron 3 then only knows the address in the header. A condition about the address of the connection never holds after the conversion, and the block that uses it refuses all requests with `block "0.0.0.0/0" "::/0"`. Replace the condition, then remove this `block`.
-8. **Names**: the names of users, conditions and hosts must be readable without quotes in Ferron 3. For others, such as the user name `alice@example.com`, the tool prints an error and writes nothing. Change them in the Ferron 2 configuration first.
+5. **Logins and address lists**: Ferric 3 adds up the users of nested `basic_auth` blocks and the addresses of nested `allow` directives, and it looks at `status` in a fixed order: denials and redirects come before the login, a success or a `body` after it. It also has no login that is only for the forward proxy. If this changes who gets access, the tool prints a warning that names the directive, and writes it as a `TODO` comment. Named hosts do not get these settings from `*` in Ferric 3, so the tool copies them into each host, together with `cgi`, `directory_listing`, `forward_proxy` and `trust_x_forwarded_for`.
+6. **Overlapping blocks**: if several `if` or `if_not` blocks, or one of them and a `location`, are for a request, Ferron 2 used only one of them, and Ferric 3 uses all. The tool prints a warning if their settings differ. Check which settings these requests need.
+7. **Address conditions with `trust_x_forwarded_for`**: Ferric 3 then only knows the address in the header. A condition about the address of the connection never holds after the conversion, and the block that uses it refuses all requests with `block "0.0.0.0/0" "::/0"`. Replace the condition, then remove this `block`.
+8. **Names**: the names of users, conditions and hosts must be readable without quotes in Ferric 3. For others, such as the user name `alice@example.com`, the tool prints an error and writes nothing. Change them in the Ferron 2 configuration first.
 9. **Rego subconditions**: Rego-based conditions are not migrated. A condition with one, or with an unknown subcondition, never holds after the conversion: its `if` blocks are not used, and its `if_not` blocks always are. The tool prints a warning. Rewrite the condition with standard match expressions.
 
 ## What has changed
 
 ### Configuration format
 
-| Ferron 2                            | Ferron 3                             |
+| Ferron 2                            | Ferric 3                             |
 | ----------------------------------- | ------------------------------------ |
 | `.kdl` files                        | `.conf` files                        |
 | `#true`, `#false`, `#null` booleans | `true`, `false`                      |
@@ -156,7 +157,7 @@ The migration tool gives you a starting point, not a perfect conversion. Keep th
 
 ### Global block
 
-In Ferron 2 you used `globals` for global settings. In Ferron 3, use a bare block:
+In Ferron 2 you used `globals` for global settings. In Ferric 3, use a bare block:
 
 ```kdl
 // Ferron 2
@@ -166,8 +167,8 @@ globals {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 {
     http {
         timeout "5m"
@@ -181,7 +182,7 @@ globals {
 
 ### `location` behavior
 
-In Ferron 2, `location` blocks used a `remove_base` property to control whether Ferron stripped the matched prefix from the URL. In Ferron 3, the base path is always automatically removed. There is no `remove_base` property.
+In Ferron 2, `location` blocks used a `remove_base` property to control whether the server stripped the matched prefix from the URL. In Ferric 3, the base path is always automatically removed. There is no `remove_base` property.
 
 ```kdl
 // Ferron 2
@@ -196,8 +197,8 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3 - `remove_base` is no longer needed
+```ferric
+# Ferric 3 - `remove_base` is no longer needed
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -209,11 +210,11 @@ example.com {
 }
 ```
 
-If you had `remove_base=#false` in Ferron 2 (keeping the base path), you need to handle this differently in Ferron 3. The matched prefix is always stripped. To preserve the path, you would need to use URL rewriting or adjust your backend accordingly.
+If you had `remove_base=#false` in Ferron 2 (keeping the base path), you need to handle this differently in Ferric 3. The matched prefix is always stripped. To preserve the path, you would need to use URL rewriting or adjust your backend accordingly.
 
 ### Conditionals: `condition` into `match`
 
-Ferron 2 used `condition` to define named checks and `if`/`if_not` to apply them. Ferron 3 uses `match` for the same purpose, but with a different syntax for subconditions:
+Ferron 2 used `condition` to define named checks and `if`/`if_not` to apply them. Ferric 3 uses `match` for the same purpose, but with a different syntax for subconditions:
 
 ```kdl
 // Ferron 2
@@ -232,8 +233,8 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3 - use `match` with expression syntax
+```ferric
+# Ferric 3 - use `match` with expression syntax
 match api_request {
     request.uri.path ~ "/api"
 }
@@ -256,14 +257,14 @@ Key differences:
 - Placeholders like `{path}` become variables like `request.uri.path`
 - `is_language` becomes the `in` operator on `request.header.accept_language`
 - `is_equal` / `is_not_equal` / `is_regex` / `is_not_regex` become `==`, `!=`, `~`, `!~`
-- `is_remote_ip` / `is_forwarded_for` become `remote.ip ==` comparisons. The migration tool writes regular expressions, which also cover CIDR ranges. Without an `X-Forwarded-For` header, Ferron 2 compared the address of the client for `is_forwarded_for`, and Ferron 3 does not
+- `is_remote_ip` / `is_forwarded_for` become `remote.ip ==` comparisons. The migration tool writes regular expressions, which also cover CIDR ranges. Without an `X-Forwarded-For` header, Ferron 2 compared the address of the client for `is_forwarded_for`, and Ferric 3 does not
 - Rego subconditions are no longer supported. Use standard match expressions instead
 
 ### Placeholders in match blocks
 
-Ferron 2 used `{placeholder}` syntax throughout. Ferron 3 uses `request.*` variables in `match` blocks and `{{env.VAR}}` for environment variables:
+Ferron 2 used `{placeholder}` syntax throughout. Ferric 3 uses `request.*` variables in `match` blocks and `{{env.VAR}}` for environment variables:
 
-| Ferron 2 placeholder | Ferron 3 variable     |
+| Ferron 2 placeholder | Ferric 3 variable     |
 | -------------------- | --------------------- |
 | `{path}`             | `request.uri.path`    |
 | `{path_and_query}`   | `request.uri`         |
@@ -278,7 +279,7 @@ Ferron 2 used `{placeholder}` syntax throughout. Ferron 3 uses `request.*` varia
 
 ### TLS / ACME
 
-Ferron restructured the TLS configuration. In Ferron 2, `auto_tls` and `auto_tls_contact` were separate directives. In Ferron 3, you configure everything inside a `tls` block:
+Ferric restructured the TLS configuration. In Ferron 2, `auto_tls` and `auto_tls_contact` were separate directives. In Ferric 3, you configure everything inside a `tls` block:
 
 ```kdl
 // Ferron 2
@@ -289,8 +290,8 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     tls {
         provider acme
@@ -300,17 +301,17 @@ example.com {
 }
 ```
 
-For manual TLS, Ferron 2 used `tls cert key` while Ferron 3 uses:
+For manual TLS, Ferron 2 used `tls cert key` while Ferric 3 uses:
 
-```ferron
+```ferric
 example.com {
     tls /path/to/cert.pem /path/to/key.pem
 }
 ```
 
-Ferron 2 asked for client certificates on the whole server, with `tls_client_certificate` in `globals` or `*`. In Ferron 3, this is a setting of the `tls` block that has the certificate of a host:
+Ferron 2 asked for client certificates on the whole server, with `tls_client_certificate` in `globals` or `*`. In Ferric 3, this is a setting of the `tls` block that has the certificate of a host:
 
-```ferron
+```ferric
 example.com {
     tls /path/to/cert.pem /path/to/key.pem {
         client_auth
@@ -319,13 +320,13 @@ example.com {
 }
 ```
 
-The migration tool writes these settings into every host that has a `tls` block or gets its certificate automatically. If a host has no `tls` block that they can go into, the tool prints a warning and writes a `TODO` comment, because Ferron 3 doesn't ask for client certificates there.
+The migration tool writes these settings into every host that has a `tls` block or gets its certificate automatically. If a host has no `tls` block that they can go into, the tool prints a warning and writes a `TODO` comment, because Ferric 3 doesn't ask for client certificates there.
 
-In Ferron 3, a `tls` block in `*` covers only the hosts on the default ports. In Ferron 2, it also covered hosts such as `example.com:8443`. The migration tool copies the block into such hosts, so that they keep using TLS. If the hosts of one block had different certificates, each group gets a block of its own.
+In Ferric 3, a `tls` block in `*` covers only the hosts on the default ports. In Ferron 2, it also covered hosts such as `example.com:8443`. The migration tool copies the block into such hosts, so that they keep using TLS. If the hosts of one block had different certificates, each group gets a block of its own.
 
 ### Observability / logging
 
-Ferron 2 had separate `log`, `error_log`, `otlp_logs`, and `log_format` directives. Ferron 3 consolidates these under the `observability` block:
+Ferron 2 had separate `log`, `error_log`, `otlp_logs`, and `log_format` directives. Ferric 3 consolidates these under the `observability` block:
 
 ```kdl
 // Ferron 2
@@ -338,14 +339,14 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     observability {
         provider file
 
-        access_log /var/log/ferron/access.log
-        error_log /var/log/ferron/error.log
+        access_log /var/log/ferric/access.log
+        error_log /var/log/ferric/error.log
         format json
         fields timestamp status
     }
@@ -354,7 +355,7 @@ example.com {
 
 For console logging:
 
-```ferron
+```ferric
 example.com {
     console_log {
         format json
@@ -364,7 +365,7 @@ example.com {
 
 For OTLP (OpenTelemetry) export:
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
@@ -376,11 +377,11 @@ example.com {
 }
 ```
 
-Ferron 3 also introduces a `log_style modern` directive in the OTLP observability block, enabled by default (unlike the previous `log_style legacy` behavior). See [OTLP observability](/docs/configuration/observability/otlp#log-style) for the field mapping.
+Ferric 3 also introduces a `log_style modern` directive in the OTLP observability block, enabled by default (unlike the previous `log_style legacy` behavior). See [OTLP observability](/docs/configuration/observability/otlp#log-style) for the field mapping.
 
 ### Reverse proxying
 
-The `proxy` directive syntax changed slightly. In Ferron 2, you specified backends as positional arguments. In Ferron 3, upstreams use the `upstream` directive inside a `proxy` block:
+The `proxy` directive syntax changed slightly. In Ferron 2, you specified backends as positional arguments. In Ferric 3, upstreams use the `upstream` directive inside a `proxy` block:
 
 ```kdl
 // Ferron 2
@@ -392,8 +393,8 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -418,8 +419,8 @@ example.com {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     header +X-Frame-Options DENY
     header -X-Powered-By
@@ -433,11 +434,11 @@ example.com {
 }
 ```
 
-Note: In Ferron 3, `+` prefix adds a header, `-` prefix removes a header, and bare names replace.
+Note: In Ferric 3, `+` prefix adds a header, `-` prefix removes a header, and bare names replace.
 
 ### Include syntax
 
-Ferron 2 used `include "/path/to/*.kdl"`. Ferron 3 uses `include "/path/to/*.conf"`:
+Ferron 2 used `include "/path/to/*.kdl"`. Ferric 3 uses `include "/path/to/*.conf"`:
 
 ```kdl
 // Ferron 2
@@ -448,9 +449,9 @@ Ferron 2 used `include "/path/to/*.kdl"`. Ferron 3 uses `include "/path/to/*.con
 }
 ```
 
-```ferron
-# Ferron 3
-#include "/etc/ferron/conf.d/**/*.conf"
+```ferric
+# Ferric 3
+#include "/etc/ferric/conf.d/**/*.conf"
 
 {
     console_log
@@ -459,17 +460,17 @@ Ferron 2 used `include "/path/to/*.kdl"`. Ferron 3 uses `include "/path/to/*.con
 
 ### Static file serving
 
-Ferron 2 followed symlinks in webroots by default. Ferron 3 does not. Set `disable_symlinks false` in a host block to restore the old behavior.
+Ferron 2 followed symlinks in webroots by default. Ferric 3 does not. Set `disable_symlinks false` in a host block to restore the old behavior.
 
 ## Known pitfalls
 
 ### `location` always removes the base path
 
-In Ferron 2, `location "/api" remove_base=#false` kept `/api` in the forwarded URL. In Ferron 3, the base path is always stripped. If your backend expects the full path, adjust the backend URL or use a rewrite rule.
+In Ferron 2, `location "/api" remove_base=#false` kept `/api` in the forwarded URL. In Ferric 3, the base path is always stripped. If your backend expects the full path, adjust the backend URL or use a rewrite rule.
 
 For example, `location "/api" { proxy "http://backend" }` with `remove_base=#false` becomes:
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://backend/api
@@ -477,15 +478,15 @@ example.com {
 }
 ```
 
-Ferron strips the `/api` prefix from the request URL before proxying. The backend still receives `/api` from the proxy URL.
+Ferric strips the `/api` prefix from the request URL before proxying. The backend still receives `/api` from the proxy URL.
 
 ### Backtracking regular expressions
 
-In Ferron 3, backtracking regex patterns (which could be used with Ferron 2) are no longer supported. If you were using syntax such as `(?= ...)`, `(?! ...)`, `(?<= ...)`, `(?<! ...)`, or `\1`, you need to rewrite the regexes.
+In Ferric 3, backtracking regex patterns (which could be used with Ferron 2) are no longer supported. If you were using syntax such as `(?= ...)`, `(?! ...)`, `(?<= ...)`, `(?<! ...)`, or `\1`, you need to rewrite the regexes.
 
 ### Handler execution order
 
-Ferron 3 processes directives in a more defined order:
+Ferric 3 processes directives in a more defined order:
 
 1. Global block configuration
 2. Host block selection (by hostname/IP)
@@ -496,9 +497,9 @@ This is similar to Ferron 2, but the exact ordering of inherited directives may 
 
 ### ACME challenge type
 
-Ferron 2 defaulted to TLS-ALPN-01. Ferron 3 defaults to HTTP-01. If you rely on TLS-ALPN-01, specify it explicitly:
+Ferron 2 defaulted to TLS-ALPN-01. Ferric 3 defaults to HTTP-01. If you rely on TLS-ALPN-01, specify it explicitly:
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -510,13 +511,13 @@ example.com {
 
 ### Header name normalization
 
-In Ferron 3 `match` blocks, header names use lowercase letters and `-` instead of `_`. So `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
+In Ferric 3 `match` blocks, header names use lowercase letters and `-` instead of `_`. So `request.header.x_forwarded_for` reads the `x-forwarded-for` header.
 
 ### Duration strings
 
-Ferron 2 used `duration 30000` syntax. Ferron 3 accepts bare duration strings:
+Ferron 2 used `duration 30000` syntax. Ferric 3 accepts bare duration strings:
 
-```ferron
+```ferric
 {
     http {
         timeout 30           # Plain number = seconds
@@ -529,14 +530,14 @@ Ferron 2 used `duration 30000` syntax. Ferron 3 accepts bare duration strings:
 
 The most common pitfall mixes the old `condition`/`if`/`if_not` syntax with the new `match`/`if`/`if_not` syntax. These are not interchangeable. They are two entirely different systems.
 
-In Ferron 2, `condition` blocks used subconditions like `is_equal`, `is_not_equal`, `is_regex`, `is_not_regex`, `is_remote_ip`, `is_forwarded_for`, and `is_language`. In Ferron 3, `match` blocks replace these with expression operators (`==`, `!=`, `~`, `!~`, `in`).
+In Ferron 2, `condition` blocks used subconditions like `is_equal`, `is_not_equal`, `is_regex`, `is_not_regex`, `is_remote_ip`, `is_forwarded_for`, and `is_language`. In Ferric 3, `match` blocks replace these with expression operators (`==`, `!=`, `~`, `!~`, `in`).
 
-If you accidentally use a Ferron 2 `condition` block in a Ferron 3 configuration, the server will fail to parse it. Similarly, when a Ferron 2 `if`/`if_not` names an old `condition`, the two systems do not connect. This happens even if a `match` block has a similar name. The `if`/`if_not` will reference the old condition name, not the new `match` block.
+If you accidentally use a Ferron 2 `condition` block in a Ferric 3 configuration, the server will fail to parse it. Similarly, when a Ferron 2 `if`/`if_not` names an old `condition`, the two systems do not connect. This happens even if a `match` block has a similar name. The `if`/`if_not` will reference the old condition name, not the new `match` block.
 
 **Example of the pitfall. This will not** work:
 
-```ferron
-# INVALID: mixing condition (Ferron 2) with if (Ferron 3)
+```ferric
+# INVALID: mixing condition (Ferron 2) with if (Ferric 3)
 condition "IS_API" {
     is_regex "{path}" "^/api(/|$)"   # Ferron 2 syntax - ignored
 }
@@ -550,8 +551,8 @@ example.com {
 
 **Correct approach**. Use `match` throughout:
 
-```ferron
-# VALID: all Ferron 3
+```ferric
+# VALID: all Ferric 3
 match api_request {
     request.uri.path ~ "/api"
 }
@@ -565,21 +566,21 @@ example.com {
 
 ### Placeholders in conditionals
 
-Even if you migrate `condition` into `match`, you must also migrate the placeholder syntax used inside subconditions. Ferron 2 used `{path}`, `{client_ip}`, `{header:name}` and so on inside `condition` blocks. Ferron 3 uses `request.uri.path`, `remote.ip`, `request.header.name` and so on inside `match` blocks.
+Even if you migrate `condition` into `match`, you must also migrate the placeholder syntax used inside subconditions. Ferron 2 used `{path}`, `{client_ip}`, `{header:name}` and so on inside `condition` blocks. Ferric 3 uses `request.uri.path`, `remote.ip`, `request.header.name` and so on inside `match` blocks.
 
 **Example of the pitfall. This will not** work:
 
-```ferron
+```ferric
 # INVALID: match block using Ferron 2 placeholders
 match api_request {
     request.uri.path ~ "{path}"   # "{path}" is a Ferron 2 placeholder - ignored
 }
 ```
 
-**Correct approach**. Use Ferron 3 variables:
+**Correct approach**. Use Ferric 3 variables:
 
-```ferron
-# VALID: match block using Ferron 3 variables
+```ferric
+# VALID: match block using Ferric 3 variables
 match api_request {
     request.uri.path ~ "/api"
 }
@@ -589,7 +590,7 @@ match api_request {
 
 Before switching to production:
 
-- Run `ferron validate ferron.conf`: no errors
+- Run `ferric validate ferric.conf`: no errors
 - Test routes behave as expected (proxy, static files, rewrites)
 - TLS works (if enabled): check certificate issuance and renewal
 - Logs show no errors or warnings on startup
@@ -599,4 +600,4 @@ Before switching to production:
 - Observability (logging, OTLP) sends data correctly
 
 > [!important]
-> If `ferron validate` reports errors, address them before deploying to production.
+> If `ferric validate` reports errors, address them before deploying to production.

@@ -30,7 +30,7 @@ pub(super) struct Backend<'a> {
     pub(super) url: &'a str,
     pub(super) keepalive: bool,
     pub(super) local_limit: Option<usize>,
-    /// Script path recorded as `ferron.fcgi.script_filename` on success (file mode only).
+    /// Script path recorded as `ferric.fcgi.script_filename` on success (file mode only).
     pub(super) script_filename: Option<String>,
 }
 
@@ -310,14 +310,14 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
         trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
     http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.fcgi.failures",
+        name: "ferric.fcgi.failures",
         attributes: vec![
             (
                 "error.type",
                 MetricAttributeValue::StaticStr("service_unavailable"),
             ),
             (
-                "ferron.fcgi.backend_url",
+                "ferric.fcgi.backend_url",
                 MetricAttributeValue::String(backend_url.to_string()),
             ),
         ],
@@ -336,11 +336,11 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
     http.get_span_attributes()
         .insert("http.response.status_code", TraceAttributeValue::I64(503));
     http.get_span_attributes().insert(
-        "ferron.fcgi.backend_url",
+        "ferric.fcgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),
     );
     custom_access_log_fields(http).insert(
-        "ferron.fcgi.backend_url".into(),
+        "ferric.fcgi.backend_url".into(),
         CustomAccessLogField::String(backend_url.to_string()),
     );
 }
@@ -366,7 +366,7 @@ where
                 trace_context: None,
             }));
             events.emit(Event::Metric(MetricEvent {
-                name: "ferron.fcgi.stderr_errors",
+                name: "ferric.fcgi.stderr_errors",
                 attributes: vec![],
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{error}"),
@@ -388,9 +388,9 @@ fn record_success(
     script_filename: Option<String>,
 ) {
     http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.fcgi.upstream.duration",
+        name: "ferric.fcgi.upstream.duration",
         attributes: vec![(
-            "ferron.fcgi.backend_url",
+            "ferric.fcgi.backend_url",
             MetricAttributeValue::String(backend_url.to_string()),
         )],
         measurement: Measurement::Histogram {
@@ -402,7 +402,7 @@ fn record_success(
         trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
     http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.fcgi.requests",
+        name: "ferric.fcgi.requests",
         attributes: vec![],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
@@ -415,23 +415,23 @@ fn record_success(
         TraceAttributeValue::I64(i64::from(status_code)),
     );
     http.get_span_attributes().insert(
-        "ferron.fcgi.backend_url",
+        "ferric.fcgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),
     );
     if let Some(script_filename) = &script_filename {
         http.get_span_attributes().insert(
-            "ferron.fcgi.script_filename",
+            "ferric.fcgi.script_filename",
             TraceAttributeValue::String(script_filename.clone()),
         );
     }
     let log_fields = custom_access_log_fields(http);
     log_fields.insert(
-        "ferron.fcgi.backend_url".into(),
+        "ferric.fcgi.backend_url".into(),
         CustomAccessLogField::String(backend_url.to_string()),
     );
     if let Some(script_filename) = script_filename {
         log_fields.insert(
-            "ferron.fcgi.script_filename".into(),
+            "ferric.fcgi.script_filename".into(),
             CustomAccessLogField::String(script_filename),
         );
     }
@@ -581,7 +581,7 @@ mod tests {
             let variables = sent(route, &[("host", "a.example.com:8080")]);
             assert!(variables.contains("SERVER_NAMEa.example.com"));
             assert!(!variables.contains("SERVER_NAMEa.example.com:8080"));
-            assert!(variables.contains("SERVER_SOFTWAREFerron"));
+            assert!(variables.contains("SERVER_SOFTWAREFerric"));
         }
     }
 

@@ -1,53 +1,53 @@
 # shellcheck shell=sh
 
 step_install_binaries() {
-    if [ "$FERRON_INSTALL_METHOD" != "archive" ]; then
+    if [ "$FERRIC_INSTALL_METHOD" != "archive" ]; then
         step_skip "package manager handles binary installation"
         return 0
     fi
 
-    FERRON_EXTRACT_DIR=$(mktemp -d /tmp/ferron-install.XXXXXX)
-    log_write "extraction directory: $FERRON_EXTRACT_DIR"
+    FERRIC_EXTRACT_DIR=$(mktemp -d /tmp/ferric-install.XXXXXX)
+    log_write "extraction directory: $FERRIC_EXTRACT_DIR"
 
-    log_write "extracting archive $FERRON_ARCHIVE_PATH"
-    if ! tar -xzf "$FERRON_ARCHIVE_PATH" -C "$FERRON_EXTRACT_DIR"; then
+    log_write "extracting archive $FERRIC_ARCHIVE_PATH"
+    if ! tar -xzf "$FERRIC_ARCHIVE_PATH" -C "$FERRIC_EXTRACT_DIR"; then
         log_write "error: failed to extract archive"
-        rm -rf "$FERRON_EXTRACT_DIR"
+        rm -rf "$FERRIC_EXTRACT_DIR"
         return 1
     fi
 
-    _expected_binaries="ferron ferron-fmt ferron-kdl2ferron ferron-passwd ferron-precompress ferron-serve"
+    _expected_binaries="ferric ferric-fmt ferric-kdl2ferric ferric-passwd ferric-precompress ferric-serve"
     for _bin in $_expected_binaries; do
-        if [ ! -f "$FERRON_EXTRACT_DIR/$_bin" ]; then
+        if [ ! -f "$FERRIC_EXTRACT_DIR/$_bin" ]; then
             log_write "warning: binary $_bin not found in archive, skipping"
         fi
     done
 
     # If updating, back up existing binaries so we can restore on failure.
-    if [ "$FERRON_INSTALL_MODE" = "update" ]; then
-        FERRON_BACKUP_DIR=$(mktemp -d /tmp/ferron-backup.XXXXXX)
-        log_write "backup directory: $FERRON_BACKUP_DIR"
+    if [ "$FERRIC_INSTALL_MODE" = "update" ]; then
+        FERRIC_BACKUP_DIR=$(mktemp -d /tmp/ferric-backup.XXXXXX)
+        log_write "backup directory: $FERRIC_BACKUP_DIR"
         for _bin in $_expected_binaries; do
             if [ -f "/usr/sbin/$_bin" ]; then
-                cp "/usr/sbin/$_bin" "$FERRON_BACKUP_DIR/"
+                cp "/usr/sbin/$_bin" "$FERRIC_BACKUP_DIR/"
                 log_write "backed up /usr/sbin/$_bin"
             fi
         done
     fi
 
     for _bin in $_expected_binaries; do
-        _src="$FERRON_EXTRACT_DIR/$_bin"
+        _src="$FERRIC_EXTRACT_DIR/$_bin"
         [ -f "$_src" ] || continue
 
         log_write "installing /usr/sbin/$_bin"
         if ! cp "$_src" "/usr/sbin/$_bin"; then
             log_write "error: failed to install /usr/sbin/$_bin"
             # Restore backup if update mode.
-            if [ "$FERRON_INSTALL_MODE" = "update" ] && [ -f "$FERRON_BACKUP_DIR/$_bin" ]; then
+            if [ "$FERRIC_INSTALL_MODE" = "update" ] && [ -f "$FERRIC_BACKUP_DIR/$_bin" ]; then
                 log_write "restoring backup /usr/sbin/$_bin"
-                cp "$FERRON_BACKUP_DIR/$_bin" "/usr/sbin/$_bin"
+                cp "$FERRIC_BACKUP_DIR/$_bin" "/usr/sbin/$_bin"
             fi
-            rm -rf "$FERRON_EXTRACT_DIR" "$FERRON_BACKUP_DIR"
+            rm -rf "$FERRIC_EXTRACT_DIR" "$FERRIC_BACKUP_DIR"
             return 1
         fi
         chmod 0755 "/usr/sbin/$_bin"
@@ -55,8 +55,8 @@ step_install_binaries() {
     done
 }
 
-if [ "$FERRON_INSTALL_MODE" = "uninstall" ]; then
+if [ "$FERRIC_INSTALL_MODE" = "uninstall" ]; then
     : # not applicable in uninstall mode
-elif [ "$FERRON_INSTALL_METHOD" = "archive" ]; then
+elif [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
     run_step "Installing binaries" step_install_binaries
 fi

@@ -1,29 +1,29 @@
 ---
 title: "Naming conventions"
-description: "Ferron 3 naming conventions for directives, crates, and modules."
+description: "Ferric 3 naming conventions for directives, crates, and modules."
 ---
 
 Consistent names keep configuration, code, and docs aligned.
 
 ## Crate names
 
-Crates use kebab-case with a Ferron prefix:
+Crates use kebab-case with a Ferric prefix:
 
 | Kind               | Pattern                          | Example                                            |
 | ------------------ | -------------------------------- | -------------------------------------------------- |
-| HTTP stage         | `ferron-http-<feature>`          | `ferric-http-rewrite`, `ferron-http-header-append` |
-| Custom server      | `ferron-<name>-server`           | `ferron-echo-server`                               |
-| Observability sink | `ferron-observability-<backend>` | `ferric-observability-otlp`                        |
-| TLS provider       | `ferron-tls-<provider>`          | `ferric-tls-acme`                                  |
-| DNS provider       | `ferron-dns-<provider>`          | `ferron-dns-cloudflare`                            |
-| Config adapter     | `ferron-config-<format>`         | `ferron-config-toml`                               |
-| Log formatter      | `ferron-logformat-<format>`      | `ferric-logformat-json`                            |
+| HTTP stage         | `ferric-http-<feature>`          | `ferric-http-rewrite`, `ferric-http-header-append` |
+| Custom server      | `ferric-<name>-server`           | `ferric-echo-server`                               |
+| Observability sink | `ferric-observability-<backend>` | `ferric-observability-otlp`                        |
+| TLS provider       | `ferric-tls-<provider>`          | `ferric-tls-acme`                                  |
+| DNS provider       | `ferric-dns-<provider>`          | `ferric-dns-cloudflare`                            |
+| Config adapter     | `ferric-config-<format>`         | `ferric-config-toml`                               |
+| Log formatter      | `ferric-logformat-<format>`      | `ferric-logformat-json`                            |
 
 The module loader struct uses the pattern `<Feature>ModuleLoader`, for example `HttpRewriteModuleLoader` or `MemoryDnsModuleLoader`.
 
 ## Directive names
 
-Directives use lower snake case and follow the Ferron configuration style:
+Directives use lower snake case and follow the Ferric configuration style:
 
 - No semicolons, because a newline ends a directive.
 - Bare strings without quotes, unless the value contains spaces or special characters.
@@ -32,7 +32,7 @@ Directives use lower snake case and follow the Ferron configuration style:
 
 Examples:
 
-```ferron
+```ferric
 {
     admin_email admin@example.com
     strict_hosts
@@ -44,7 +44,7 @@ Examples:
 
 A scoped provider uses a `provider` directive whose value selects the implementation:
 
-```ferron
+```ferric
 {
     # tls {
     #     provider selfsigned
@@ -78,10 +78,10 @@ The name returned by `Provider::name()` must match the value that users write in
 
 ## Versioning
 
-Keep the crate version in sync with the Ferron core version when possible, for example `3.0.0-beta.11`. Example modules in `https://github.com/ferronweb/ferron3-example-modules` track the upstream `3.x` branch through `branch = "3.x"` in `Cargo.toml`. When upstream releases a stable version, update the git dependency or publish a versioned crate.
+Keep the crate version in sync with the Ferric core version when possible, for example `3.0.0-beta.11`. Example modules in `https://github.com/ferronweb/ferron3-example-modules` track the upstream `3.x` branch through `branch = "3.x"` in `Cargo.toml`. When upstream releases a stable version, update the git dependency or publish a versioned crate.
 
 ## Documentation
 
 - One-sentence `description` in `Cargo.toml` that states what the crate does.
-- Module-level docs (`//!`) that show a minimal `ferron` config block.
+- Module-level docs (`//!`) that show a minimal `ferric` config block.
 - `README.md` with the same config snippet, so it renders on crates.io and GitHub.

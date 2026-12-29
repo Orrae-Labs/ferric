@@ -1,10 +1,10 @@
-//! HTTP canary module for Ferron.
+//! HTTP canary module for Ferric.
 //!
 //! Provides weighted, sticky variant selection for canary rollouts and A/B
 //! testing. The `canary` directive assigns each request to a named variant
 //! through a consistent hash ring and exposes the selected variant as
 //! interpolation variables (`canary.variant`, `canary.weight`, `canary.key`).
-//! With `set_cookie`, Ferron persists the sticky key in a cookie on the
+//! With `set_cookie`, Ferric persists the sticky key in a cookie on the
 //! response, so the assignment survives client IP changes.
 //!
 //! The ring uses consistent hashing, so changing variant weights only moves
@@ -170,7 +170,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
                 },
                 DirectiveSubblock::custom("http_canary"),
             );
-        // FIXME: `set_cookie` is not registered, so `ferron directives` omits it.
+        // FIXME: `set_cookie` is not registered, so `ferric directives` omits it.
         register_cookie_directives(registry);
     }
 
@@ -267,19 +267,19 @@ impl Stage<HttpContext> for CanaryStage {
         ctx.variables.insert(CANARY_KEY_VAR.to_string(), key_value);
 
         custom_access_log_fields(ctx).insert(
-            "ferron.canary.variant".into(),
+            "ferric.canary.variant".into(),
             CustomAccessLogField::String(variant_name.clone()),
         );
 
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.canary.requests",
+            name: "ferric.canary.requests",
             attributes: vec![
                 (
-                    "ferron.canary.name",
+                    "ferric.canary.name",
                     MetricAttributeValue::String(compiled.config.name.clone()),
                 ),
                 (
-                    "ferron.canary.variant",
+                    "ferric.canary.variant",
                     MetricAttributeValue::String(variant_name.clone()),
                 ),
             ],
@@ -290,19 +290,19 @@ impl Stage<HttpContext> for CanaryStage {
         }));
 
         ctx.get_span_attributes().insert(
-            "ferron.canary.variant",
+            "ferric.canary.variant",
             TraceAttributeValue::String(variant_name),
         );
         ctx.get_span_attributes().insert(
-            "ferron.canary.name",
+            "ferric.canary.name",
             TraceAttributeValue::String(compiled.config.name.clone()),
         );
         ctx.get_span_attributes().insert(
-            "ferron.canary.key_source",
+            "ferric.canary.key_source",
             TraceAttributeValue::String(key_source.to_string()),
         );
         ctx.get_span_attributes().insert(
-            "ferron.canary.weight",
+            "ferric.canary.weight",
             TraceAttributeValue::I64(i64::from(variant.weight)),
         );
 

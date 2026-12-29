@@ -21,7 +21,7 @@ async fn send_raw_request(port: u16, request: &[u8]) -> RequestOutcome {
     let mut first_byte = [0u8; 1];
     match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut first_byte))
         .await
-        .expect("Ferron neither answered nor closed the connection")
+        .expect("Ferric neither answered nor closed the connection")
     {
         Ok(0) => RequestOutcome::ClosedWithoutResponse,
         Ok(_) => RequestOutcome::Responded,
@@ -32,12 +32,12 @@ async fn send_raw_request(port: u16, request: &[u8]) -> RequestOutcome {
     }
 }
 
-/// Docker's proxy accepts connections also when Ferron does not, so an aborted request counts only
-/// when Ferron still serves the host without `abort`.
+/// Docker's proxy accepts connections also when Ferric does not, so an aborted request counts only
+/// when Ferric still serves the host without `abort`.
 async fn assert_other_host_is_served(port: u16) {
     let response = reqwest::get(format!("http://127.0.0.1:{port}/index.html"))
         .await
-        .expect("Ferron does not serve the host without `abort`");
+        .expect("Ferric does not serve the host without `abort`");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "hello");
 }
@@ -56,18 +56,18 @@ async fn test_abort_true() {
         config_file.path().to_path_buf(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 abort.example.com:80 {
     abort true
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -104,18 +104,18 @@ async fn test_abort_false_allows_requests() {
         config_file.path().to_path_buf(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 normal.example.com:80 {
     abort false
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -151,18 +151,18 @@ async fn test_abort_bare_directive() {
         config_file.path().to_path_buf(),
         br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 abort.example.com:80 {
     abort
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
     )
     .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 

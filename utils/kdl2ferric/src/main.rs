@@ -7,12 +7,12 @@ use std::str::FromStr;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
 
-use ferron_kdl2ferron::convert_file;
+use ferric_kdl2ferric::convert_file;
 
 fn parse_arguments() -> ArgMatches {
     Command::new(crate_name!())
     .version(crate_version!())
-    .about("A utility that attempts to convert Ferron 2 KDL configuration to Ferron 3 \"ferron.conf\" configuration")
+    .about("A utility that attempts to convert Ferron 2 KDL configuration to Ferric 3 \"ferric.conf\" configuration")
     .arg(
       Arg::new("input")
         .help("The name of an input file, containing Ferron 2 KDL configuration")
@@ -22,7 +22,7 @@ fn parse_arguments() -> ArgMatches {
     )
     .arg(
       Arg::new("output")
-        .help("The name of an output file, containing Ferron 3 \"ferron.conf\" configuration")
+        .help("The name of an output file, containing Ferric 3 \"ferric.conf\" configuration")
         .required(true)
         .action(ArgAction::Set)
         .value_parser(PathBuf::from_str),

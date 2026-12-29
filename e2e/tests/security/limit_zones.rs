@@ -40,7 +40,7 @@ async fn test_ratelimit_zone_global_shared() {
 }
 
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -50,7 +50,7 @@ async fn test_ratelimit_zone_global_shared() {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -94,11 +94,11 @@ async fn test_ratelimit_zone_per_host_opt_out() {
 }
 
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 host-b.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     rate_limit {
         rate 1
         burst 9
@@ -113,7 +113,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -161,7 +161,7 @@ host-a.example.com:80 {
         burst 9
         key remote_address
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 host-b.example.com:80 {
@@ -171,7 +171,7 @@ host-b.example.com:80 {
         burst 9
         key remote_address
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -181,7 +181,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -222,7 +222,7 @@ host-a.example.com:80 {
         burst 9
         key remote_address
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 host-b.example.com:80 {
@@ -231,7 +231,7 @@ host-b.example.com:80 {
         burst 9
         key remote_address
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -241,7 +241,7 @@ host-b.example.com:80 {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

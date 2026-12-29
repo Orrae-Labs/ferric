@@ -16,7 +16,7 @@ pub enum CircuitStatus {
 }
 
 impl CircuitStatus {
-    /// The value of the `ferron.proxy.circuit.state` gauge.
+    /// The value of the `ferric.proxy.circuit.state` gauge.
     #[inline]
     #[must_use]
     pub(crate) const fn code(self) -> u8 {

@@ -2523,7 +2523,7 @@ fn hosts_can_start_with_digits() {
 #[test]
 fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
     for directive in [
-        "include /etc/ferron/a.conf",
+        "include /etc/ferric/a.conf",
         "include conf.d/a.conf",
         "include a.conf b.conf # comment",
         "enabled;",

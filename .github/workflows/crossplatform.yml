@@ -1,4 +1,4 @@
-name: Cross-platform compilation test (Ferron 3.x)
+name: Cross-platform compilation test (Ferric 3.x)
 
 on:
   push:
@@ -115,8 +115,8 @@ jobs:
         with:
           path: |
             cross-build/sysroots/prepared
-          key: SysrootsFerron3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('cross-build/sysroots/prepare-*.sh') }}
-          restore-keys: SysrootsFerron3-${{ runner.os }}-${{ matrix.target }}-
+          key: SysrootsFerric3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('cross-build/sysroots/prepare-*.sh') }}
+          restore-keys: SysrootsFerric3-${{ runner.os }}-${{ matrix.target }}-
 
       - name: Setup cache
         uses: actions/cache@v6
@@ -127,8 +127,8 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: CompileTestFerron3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: CompileTestFerron3-${{ runner.os }}-${{ matrix.target }}-
+          key: CompileTestFerric3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: CompileTestFerric3-${{ runner.os }}-${{ matrix.target }}-
 
       - name: Setup NASM
         if: matrix.runner == 'windows-latest'

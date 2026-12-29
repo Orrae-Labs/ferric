@@ -27,12 +27,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/%")
@@ -40,10 +40,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -70,11 +70,11 @@ async fn test_method_get() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -89,7 +89,7 @@ async fn test_method_get() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "GET");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -113,11 +113,11 @@ async fn test_method_head() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -136,7 +136,7 @@ async fn test_method_head() {
         "HEAD response should have the Content-Length of the backend's body"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -160,11 +160,11 @@ async fn test_method_post() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -180,7 +180,7 @@ async fn test_method_post() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "POST");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -204,11 +204,11 @@ async fn test_method_options() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -231,5 +231,5 @@ async fn test_method_options() {
     );
     assert_eq!(response.text().await.unwrap(), "OPTIONS");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

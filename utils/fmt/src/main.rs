@@ -21,7 +21,7 @@ use crate::config::{FormatConfig, Indent, IndentStyle, QuoteStyle};
     clippy::struct_excessive_bools,
     reason = "each bool is an independent command-line flag parsed by clap; grouping them into enums would change the CLI"
 )]
-#[command(name = "ferron-fmt", about = "A formatter for ferron.conf files")]
+#[command(name = "ferric-fmt", about = "A formatter for ferric.conf files")]
 struct Cli {
     /// File to format (reads from stdin if not provided)
     file: Option<PathBuf>,
@@ -113,8 +113,8 @@ fn main() {
     let formatted = formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis));
     if !tree::reads_back_as(&formatted, config) {
         eprintln!(
-            "ferron-fmt would change what this configuration means, so it wrote nothing. This is \
-             a bug in ferron-fmt."
+            "ferric-fmt would change what this configuration means, so it wrote nothing. This is \
+             a bug in ferric-fmt."
         );
         process::exit(1);
     }
@@ -192,7 +192,7 @@ mod tests {
         // A path below a regular file can never exist.
         let missing = Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/Cargo.toml/ferron.conf"
+            "/Cargo.toml/ferric.conf"
         ));
         let Err(error) = read_input(Some(missing)) else {
             panic!("reading a missing file succeeded");

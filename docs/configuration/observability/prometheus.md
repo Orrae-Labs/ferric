@@ -1,13 +1,13 @@
 ---
 title: "Configuration: Prometheus metrics"
-description: "Export Ferron metrics in Prometheus format over an HTTP endpoint."
+description: "Export Ferric metrics in Prometheus format over an HTTP endpoint."
 ---
 
-The `observability-prometheus` module serves Ferron metrics in Prometheus format over HTTP. Prometheus, Grafana, and other OpenMetrics-compatible systems can scrape the endpoint.
+The `observability-prometheus` module serves Ferric metrics in Prometheus format over HTTP. Prometheus, Grafana, and other OpenMetrics-compatible systems can scrape the endpoint.
 
 ## Directives
 
-```ferron
+```ferric
 example.com {
     observability {
         provider prometheus
@@ -26,7 +26,7 @@ example.com {
 | `endpoint_native_histograms` | `<bool>`           | Add native exponential histograms to protobuf output.              | `false`                        |
 | `endpoint_auth_token`        | `<token>`          | Require `Authorization: Bearer <token>` on scrape requests.        | none (authentication disabled) |
 
-`endpoint_auth_token` accepts `{{env.NAME}}`, for example `endpoint_auth_token "{{env.METRICS_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error, so the endpoint never starts without the authentication you asked for. Set the variable for `ferron validate` and `ferron doctor` too.
+`endpoint_auth_token` accepts `{{env.NAME}}`, for example `endpoint_auth_token "{{env.METRICS_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error, so the endpoint never starts without the authentication you asked for. Set the variable for `ferric validate` and `ferric doctor` too.
 
 Several `observability` blocks can use the same `endpoint_listen`, for example one block per host. They share one listener, so all of them must have the same `endpoint_auth_token`, or all must have none. Anything else is a configuration error.
 
@@ -34,9 +34,9 @@ A configuration reload closes the open connections of the endpoint, after at mos
 
 The metrics start again at zero after a reload. Requests that are still running at the reload are counted in the new metrics if the new configuration has an endpoint with the same `endpoint_listen` and `endpoint_format`. Otherwise they are not counted.
 
-Ferron opens the endpoints when the configuration starts, before the first request.
+Ferric opens the endpoints when the configuration starts, before the first request.
 
-If Ferron cannot listen on the address, it logs a warning and runs without the endpoint.
+If Ferric cannot listen on the address, it logs a warning and runs without the endpoint.
 
 ### Socket address format
 
@@ -47,7 +47,7 @@ If Ferron cannot listen on the address, it logs a warning and runs without the e
 - Port only: `":8889"`, which binds to all interfaces
 
 > [!warning]
-> Binding to `0.0.0.0` or `[::]` exposes the metrics endpoint to all network interfaces. Bind to localhost (`127.0.0.1` or `::1`), restrict access with firewall rules, or place Ferron behind an authenticated reverse proxy.
+> Binding to `0.0.0.0` or `[::]` exposes the metrics endpoint to all network interfaces. Bind to localhost (`127.0.0.1` or `::1`), restrict access with firewall rules, or place Ferric behind an authenticated reverse proxy.
 
 ### Native histograms
 
@@ -67,7 +67,7 @@ Each exemplar contains:
 - `trace_id`: the W3C trace ID of the request
 - `span_id`: the W3C span ID of the request
 
-Counters carry exemplars by default. Histograms carry exemplars when `endpoint_native_histograms` is `false` (the default). Native histograms and exemplars are mutually exclusive in the Ferron Prometheus module.
+Counters carry exemplars by default. Histograms carry exemplars when `endpoint_native_histograms` is `false` (the default). Native histograms and exemplars are mutually exclusive in the Ferric Prometheus module.
 
 > [!note]
 > In OpenMetrics text format, exemplars appear as comments at the end of the metric line. The protobuf format supports them natively. Prometheus 2.26+ and Grafana can display exemplars for trace-to-metric correlation.
@@ -76,7 +76,7 @@ Counters carry exemplars by default. Histograms carry exemplars when `endpoint_n
 
 The `baggage` sub-directive promotes W3C Baggage keys into Prometheus metric labels. Use it to add request-scoped context, such as tenant IDs or user roles, without custom instrumentation.
 
-```ferron
+```ferric
 example.com {
     observability {
         provider prometheus
@@ -110,7 +110,7 @@ When configured, the module starts an HTTP server and exposes metrics at `/metri
 curl http://localhost:8889/metrics
 ```
 
-If the endpoint cannot accept a connection, for example because Ferron ran out of file descriptors, it logs "Prometheus endpoint failed to accept a connection" and retries. The wait starts at 10 ms and doubles after each failure, up to 1 second.
+If the endpoint cannot accept a connection, for example because Ferric ran out of file descriptors, it logs "Prometheus endpoint failed to accept a connection" and retries. The wait starts at 10 ms and doubles after each failure, up to 1 second.
 
 Example output in text format:
 
@@ -145,7 +145,7 @@ http_server_request_duration_seconds_count{http_request_method="GET"} 195
 
 ### Metric naming
 
-Ferron converts OpenTelemetry metric names and types to Prometheus format:
+Ferric converts OpenTelemetry metric names and types to Prometheus format:
 
 - OpenTelemetry metric names become snake_case.
 - Attributes become Prometheus labels.
@@ -155,7 +155,7 @@ Ferron converts OpenTelemetry metric names and types to Prometheus format:
 
 ### Basic local monitoring
 
-```ferron
+```ferric
 example.com {
     observability {
         provider prometheus
@@ -166,7 +166,7 @@ example.com {
 
 ### Multiple hosts with different endpoints
 
-```ferron
+```ferric
 example.com {
     observability {
         provider prometheus
@@ -184,11 +184,11 @@ api.example.com {
 
 ## Prometheus server configuration
 
-Add this to `prometheus.yml` to scrape Ferron metrics:
+Add this to `prometheus.yml` to scrape Ferric metrics:
 
 ```yaml
 scrape_configs:
-  - job_name: "ferron"
+  - job_name: "ferric"
     static_configs:
       - targets: ["localhost:8889"]
     scrape_interval: 15s
@@ -197,7 +197,7 @@ scrape_configs:
 
 ## Best practices
 
-`ferron doctor` reports these checks for directives on this page:
+`ferric doctor` reports these checks for directives on this page:
 
 ### Endpoint authentication
 

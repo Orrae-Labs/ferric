@@ -15,7 +15,7 @@ use testcontainers::{
 
 use e2e::common;
 
-const WRITABLE_CACHE: &str = "/var/cache/ferron-acme";
+const WRITABLE_CACHE: &str = "/var/cache/ferric-acme";
 
 #[derive(Debug, Clone)]
 struct DnsConfig {
@@ -123,7 +123,7 @@ async fn create_pebble_container(
     builder.start().await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     webroot_dir: &Path,
     config_file: &Path,
@@ -131,8 +131,8 @@ async fn create_ferron_container(
     alias: &str,
     resolv_conf: Option<&Path>,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    let mut builder = ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    let mut builder = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
         // No wait strategy here because we want to test availability which might take time due to ACME
@@ -140,11 +140,11 @@ async fn create_ferron_container(
         .with_hostname(alias)
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy().to_string(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             cache_dir.to_string_lossy().to_string(),
@@ -454,7 +454,7 @@ fn certificate_authority(csr_config: CsrConfig) -> (rcgen::Certificate, rcgen::K
     }
 }
 
-fn ferron_acme_config(
+fn ferric_acme_config(
     challenge: &Challenge,
     hostname: &str,
     cache_path: &str,
@@ -479,7 +479,7 @@ fn ferron_acme_config(
         ),
     };
 
-    let csr_ferron_config = match csr_config {
+    let csr_ferric_config = match csr_config {
         CsrConfig::Unspecified => "",
         CsrConfig::Rsa => "key_algo PKCS_RSA_SHA256\nkey_size 2048",
         CsrConfig::EcdsaP384 => "key_algo PKCS_ECDSA_P384_SHA384",
@@ -499,10 +499,10 @@ fn ferron_acme_config(
     no_verification true
     challenge "{challenge_type}"
     {extra_host_config}
-    {csr_ferron_config}
+    {csr_ferric_config}
     {dns_provider_config}
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
     )
@@ -599,7 +599,7 @@ async fn test_acme_common(
     let cert_dir = e2e::common::create_temp_dir();
     let cache_dir = e2e::common::create_temp_dir();
 
-    let mut ferron_config = e2e::common::create_temp_file();
+    let mut ferric_config = e2e::common::create_temp_file();
     let pebble_config = create_pebble_config();
 
     let (cert, key) = certificate_authority(csr_config);
@@ -607,10 +607,10 @@ async fn test_acme_common(
     std::fs::write(cert_dir.path().join("ca.crt"), cert.pem()).unwrap();
     std::fs::write(cert_dir.path().join("ca.key"), key.serialize_pem()).unwrap();
 
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
-            ferron_acme_config(
+            ferric_acme_config(
                 &challenge,
                 hostname,
                 cache_path,
@@ -623,11 +623,11 @@ async fn test_acme_common(
 
     common::write_file(
         webroot_dir.path().join("index.html"),
-        b"Ferron is installed successfully!",
+        b"Ferric is installed successfully!",
     )
     .unwrap();
 
-    let network = format!("e2e-test-ferronacme-{hostname}");
+    let network = format!("e2e-test-ferricacme-{hostname}");
 
     let dns = match &challenge {
         Challenge::Http01 | Challenge::TlsAlpn01 => None,
@@ -643,10 +643,10 @@ async fn test_acme_common(
     .await
     .unwrap();
 
-    let ferron = create_ferron_container(
+    let ferric = create_ferric_container(
         &network,
         webroot_dir.path(),
-        ferron_config.path(),
+        ferric_config.path(),
         cache_dir.path(),
         hostname,
         dns.as_ref().map(|dns| dns.resolv_conf.path()),
@@ -654,26 +654,26 @@ async fn test_acme_common(
     .await
     .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
         .unwrap();
 
     assert!(
         wait_for_https(hostname, port, 100).await,
-        "Failed to connect to Ferron via HTTPS with auto-obtained certificate"
+        "Failed to connect to Ferric via HTTPS with auto-obtained certificate"
     );
 
     assert_requested_key(csr_config, hostname, port).await;
 
-    String::from_utf8(ferron.stdout_to_vec().await.unwrap()).unwrap()
+    String::from_utf8(ferric.stdout_to_vec().await.unwrap()).unwrap()
 }
 
 #[tokio::test]
 async fn test_acme_http01() {
     test_acme_common(
         Challenge::Http01,
-        "ferron-http01",
+        "ferric-http01",
         WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
@@ -685,7 +685,7 @@ async fn test_acme_http01() {
 async fn test_acme_http01_rsa() {
     test_acme_common(
         Challenge::Http01,
-        "ferron-http01-rsa",
+        "ferric-http01-rsa",
         WRITABLE_CACHE,
         "",
         CsrConfig::Rsa,
@@ -697,7 +697,7 @@ async fn test_acme_http01_rsa() {
 async fn test_acme_http01_ecdsa() {
     test_acme_common(
         Challenge::Http01,
-        "ferron-http01-ecdsa",
+        "ferric-http01-ecdsa",
         WRITABLE_CACHE,
         "",
         CsrConfig::EcdsaP384,
@@ -709,7 +709,7 @@ async fn test_acme_http01_ecdsa() {
 async fn test_acme_tls_alpn_01() {
     test_acme_common(
         Challenge::TlsAlpn01,
-        "ferron-tlsalpn01",
+        "ferric-tlsalpn01",
         WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
@@ -720,10 +720,10 @@ async fn test_acme_tls_alpn_01() {
 #[tokio::test]
 async fn test_acme_broken_cache() {
     // Requirement: a cache that cannot be written does not stop issuance.
-    // Ferron runs as `nobody` in the test image, which has no access to /root.
-    let ferron_log = test_acme_common(
+    // Ferric runs as `nobody` in the test image, which has no access to /root.
+    let ferric_log = test_acme_common(
         Challenge::Http01,
-        "ferron-brokencache",
+        "ferric-brokencache",
         "/root/cache",
         "",
         CsrConfig::Unspecified,
@@ -731,11 +731,11 @@ async fn test_acme_broken_cache() {
     .await;
 
     assert!(
-        ferron_log.contains(
-            "Failed to acquire ACME provisioning lock for ferron-brokencache, \
+        ferric_log.contains(
+            "Failed to acquire ACME provisioning lock for ferric-brokencache, \
              proceeding without it: Permission denied"
         ),
-        "Ferron did not report the unwritable cache:\n{ferron_log}"
+        "Ferric did not report the unwritable cache:\n{ferric_log}"
     );
 }
 
@@ -743,7 +743,7 @@ async fn test_acme_broken_cache() {
 async fn test_acme_ondemand() {
     test_acme_common(
         Challenge::TlsAlpn01,
-        "ferron-ondemand",
+        "ferric-ondemand",
         WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
@@ -755,7 +755,7 @@ async fn test_acme_ondemand() {
 async fn test_acme_http01_ondemand() {
     test_acme_common(
         Challenge::Http01,
-        "ferron-http01-ondemand",
+        "ferric-http01-ondemand",
         WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
@@ -766,13 +766,13 @@ async fn test_acme_http01_ondemand() {
 #[tokio::test]
 async fn test_acme_dns01_basic() {
     let dns_config = DnsConfig {
-        key_name: "ferron-test-key".to_string(),
+        key_name: "ferric-test-key".to_string(),
         key_secret: generate_tsig_secret_base64(),
-        domains: vec!["ferron-dns01".to_string()],
+        domains: vec!["ferric-dns01".to_string()],
     };
     test_acme_common(
         Challenge::Dns01(dns_config),
-        "ferron-dns01",
+        "ferric-dns01",
         WRITABLE_CACHE,
         "",
         CsrConfig::Unspecified,
@@ -783,13 +783,13 @@ async fn test_acme_dns01_basic() {
 #[tokio::test]
 async fn test_acme_dns01_ondemand() {
     let dns_config = DnsConfig {
-        key_name: "ferron-test-key-ondemand".to_string(),
+        key_name: "ferric-test-key-ondemand".to_string(),
         key_secret: generate_tsig_secret_base64(),
-        domains: vec!["ferron-dns01-ondemand".to_string()],
+        domains: vec!["ferric-dns01-ondemand".to_string()],
     };
     test_acme_common(
         Challenge::Dns01(dns_config),
-        "ferron-dns01-ondemand",
+        "ferric-dns01-ondemand",
         WRITABLE_CACHE,
         "on_demand",
         CsrConfig::Unspecified,
@@ -805,7 +805,7 @@ async fn test_acme_fallback_provider() {
     let cert_dir = e2e::common::create_temp_dir();
     let cache_dir = e2e::common::create_temp_dir();
 
-    let mut ferron_config = e2e::common::create_temp_file();
+    let mut ferric_config = e2e::common::create_temp_file();
     let pebble_config = create_pebble_config();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -818,14 +818,14 @@ async fn test_acme_fallback_provider() {
 
     // The primary provider points to a non-existent host (will fail).
     // The fallback provider points to Pebble (will succeed).
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
             r#"
-ferron-fallback {
+ferric-fallback {
   tls {
     provider acme
-    cache "/var/cache/ferron-acme"
+    cache "/var/cache/ferric-acme"
     directory "https://nonexistent-acme-ca.example.com/directory"
     challenge "http-01"
     contact "admin@example.com"
@@ -837,7 +837,7 @@ ferron-fallback {
       no_verification true
     }
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .to_string()
@@ -847,35 +847,35 @@ ferron-fallback {
 
     common::write_file(
         webroot_dir.path().join("index.html"),
-        b"Ferron is installed successfully!",
+        b"Ferric is installed successfully!",
     )
     .unwrap();
 
-    let network = "e2e-test-ferronacme-fallback";
+    let network = "e2e-test-ferricacme-fallback";
 
     let _pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
         .await
         .unwrap();
 
-    let ferron = create_ferron_container(
+    let ferric = create_ferric_container(
         network,
         webroot_dir.path(),
-        ferron_config.path(),
+        ferric_config.path(),
         cache_dir.path(),
-        "ferron-fallback",
+        "ferric-fallback",
         None,
     )
     .await
     .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
         .unwrap();
 
     assert!(
-        wait_for_https("ferron-fallback", port, 100).await,
-        "Failed to connect to Ferron via HTTPS with fallback ACME provider"
+        wait_for_https("ferric-fallback", port, 100).await,
+        "Failed to connect to Ferric via HTTPS with fallback ACME provider"
     );
 }
 
@@ -886,12 +886,12 @@ ferron-fallback {
 async fn test_acme_http01_shared_cache_two_nodes() {
     common::ensure_crypto_provider();
 
-    let hostname = "ferron-shared";
+    let hostname = "ferric-shared";
     let webroot_dir = common::create_temp_dir();
     let cert_dir = common::create_temp_dir();
-    // Single shared cache dir bind-mounted into both Ferron containers.
+    // Single shared cache dir bind-mounted into both Ferric containers.
     let cache_dir = common::create_temp_dir();
-    let mut ferron_config = common::create_temp_file();
+    let mut ferric_config = common::create_temp_file();
     let pebble_config = create_pebble_config();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -902,7 +902,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     )
     .unwrap();
 
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
             format!(
@@ -910,12 +910,12 @@ async fn test_acme_http01_shared_cache_two_nodes() {
 {hostname} {{
   tls {{
     provider acme
-    cache "/var/cache/ferron-acme"
+    cache "/var/cache/ferric-acme"
     directory "https://pebble:14000/dir"
     no_verification true
     challenge "http-01"
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
             )
@@ -925,30 +925,30 @@ async fn test_acme_http01_shared_cache_two_nodes() {
 
     common::write_file(
         webroot_dir.path().join("index.html"),
-        b"Ferron is installed successfully!",
+        b"Ferric is installed successfully!",
     )
     .unwrap();
 
-    let network = "e2e-test-ferronacme-shared";
+    let network = "e2e-test-ferricacme-shared";
 
     let pebble = create_pebble_container(network, pebble_config.path(), cert_dir.path(), None)
         .await
         .unwrap();
 
-    let ferron1 = create_ferron_container(
+    let ferric1 = create_ferric_container(
         network,
         webroot_dir.path(),
-        ferron_config.path(),
+        ferric_config.path(),
         cache_dir.path(),
         hostname,
         None,
     )
     .await
     .unwrap();
-    let ferron2 = create_ferron_container(
+    let ferric2 = create_ferric_container(
         network,
         webroot_dir.path(),
-        ferron_config.path(),
+        ferric_config.path(),
         cache_dir.path(),
         hostname,
         None,
@@ -956,11 +956,11 @@ async fn test_acme_http01_shared_cache_two_nodes() {
     .await
     .unwrap();
 
-    let port1 = ferron1
+    let port1 = ferric1
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
         .unwrap();
-    let port2 = ferron2
+    let port2 = ferric2
         .get_host_port_ipv4(ContainerPort::Tcp(443))
         .await
         .unwrap();
@@ -972,7 +972,7 @@ async fn test_acme_http01_shared_cache_two_nodes() {
 
     assert!(
         success1 && success2,
-        "Both Ferron nodes must serve HTTPS with the shared-cached certificate \
+        "Both Ferric nodes must serve HTTPS with the shared-cached certificate \
          (node1: {success1}, node2: {success2})"
     );
 

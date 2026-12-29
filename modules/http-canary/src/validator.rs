@@ -510,7 +510,7 @@ mod tests {
 
         let error = canary("ab; Secure", true, &[]).unwrap_err();
         assert!(error.contains("Invalid `affinity`"), "{error}");
-        // Ferron only reads this cookie, and the application can have any name.
+        // Ferric only reads this cookie, and the application can have any name.
         assert_eq!(canary("ab 1", false, &[]), Ok(()));
         assert_eq!(canary("__Host-ab", false, &[]), Ok(()));
         assert_eq!(canary("ab[1]", true, &[]), Ok(()));

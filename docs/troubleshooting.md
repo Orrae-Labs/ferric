@@ -1,32 +1,32 @@
 ---
 title: Troubleshooting
-description: "Quick checks for Ferron 3 when a site, listener, proxy, TLS setup, static files, or config stops working."
+description: "Quick checks for Ferric 3 when a site, listener, proxy, TLS setup, static files, or config stops working."
 ---
 
 Start with the service state, then check networking, TLS, routing, permissions, and configuration.
 
 > [!tip]
-> If you ask for help, include the Ferron version, your deployment type, a minimal config snippet, and the error log lines. If you suspect a Ferron bug, open an issue on [GitHub](https://github.com/ferronweb/ferron/issues).
+> If you ask for help, include the Ferric version, your deployment type, a minimal config snippet, and the error log lines. If you suspect a Ferric bug, open an issue on [GitHub](https://github.com/ferronweb/ferron/issues).
 
 ## First checks
 
-### Is Ferron running?
+### Is Ferric running?
 
-- Linux (systemd): `sudo systemctl status ferron`
-- Windows Server: `sc query ferron`
+- Linux (systemd): `sudo systemctl status ferric`
+- Windows Server: `sc query ferric`
 - Docker: `docker ps` and `docker logs <container>`
 
 Restart the service and read the logs again:
 
-- Linux: `sudo systemctl restart ferron`
-- Windows Server: `net stop ferron && net start ferron`
+- Linux: `sudo systemctl restart ferric`
+- Windows Server: `net stop ferric && net start ferric`
 
-If you start Ferron manually, keep the terminal open and read stderr first.
+If you start Ferric manually, keep the terminal open and read stderr first.
 
 ### Is the port correct?
 
 - Host blocks without explicit ports listen on `default_http_port` and `default_https_port` (`80` and `443` by default).
-- `ferron-serve` defaults to `127.0.0.1:3000`.
+- `ferric-serve` defaults to `127.0.0.1:3000`.
 - A host block with an explicit port starts one listener on that port.
 - If you bind to a specific interface, check the `listen` directive.
 
@@ -37,8 +37,8 @@ Testing the wrong port can make a healthy server appear down.
 Configure at least one access log and one error log:
 
 - File logs: `log` and `error_log`
-- Linux packages: `/var/log/ferron/access.log` and `/var/log/ferron/error.log`
-- Windows Event Log, when using Ferron on Windows
+- Linux packages: `/var/log/ferric/access.log` and `/var/log/ferric/error.log`
+- Windows Event Log, when using Ferric on Windows
 - For structured output, see [Observability and logging](/docs/configuration/observability/logging)
 
 Read the newest error lines first. Reproduce the request once, then read the log again.
@@ -56,15 +56,15 @@ Read the newest error lines first. Reproduce the request once, then read the log
 
 ### Can you reach the upstream directly?
 
-Test the upstream URL or socket from the host where Ferron runs. If direct access fails, fix the upstream first. Ferron cannot proxy to an unreachable backend.
+Test the upstream URL or socket from the host where Ferric runs. If direct access fails, fix the upstream first. Ferric cannot proxy to an unreachable backend.
 
 ### Is the upstream bound to `127.0.0.1`?
 
-If Ferron and the upstream run in different hosts, containers, or namespaces, bind the upstream to `0.0.0.0` or the correct interface. A loopback bind is reachable only from the same network namespace.
+If Ferric and the upstream run in different hosts, containers, or namespaces, bind the upstream to `0.0.0.0` or the correct interface. A loopback bind is reachable only from the same network namespace.
 
 ### Does the upstream rate-limit or ban clients?
 
-Upstream anti-abuse rules can block Ferron requests when the upstream cannot identify the client IP. Enable `X-Forwarded-For` or `Forwarded` handling on the upstream. Ferron sends these headers by default.
+Upstream anti-abuse rules can block Ferric requests when the upstream cannot identify the client IP. Enable `X-Forwarded-For` or `Forwarded` handling on the upstream. Ferric sends these headers by default.
 
 ### Is TLS verification failing?
 
@@ -85,11 +85,11 @@ For HTTPS upstreams with private or self-signed certificates:
 
 ### Certificate does not match the hostname
 
-Check that the requested hostname matches a certificate SAN or the CN. Also check that the request reaches the correct Ferron host block.
+Check that the requested hostname matches a certificate SAN or the CN. Also check that the request reaches the correct Ferric host block.
 
 ### Missing DNS records
 
-Automatic TLS requires a DNS record that points the hostname to the Ferron server.
+Automatic TLS requires a DNS record that points the hostname to the Ferric server.
 
 ### A firewall blocks port `80` or `443`
 
@@ -98,7 +98,7 @@ ACME validation fails when a firewall, cloud policy, or proxy path blocks these 
 ### ACME challenge fails
 
 - Use the Let's Encrypt staging endpoint while you test.
-- If Ferron sits behind an HTTPS-terminating proxy, choose the challenge type that matches that setup.
+- If Ferric sits behind an HTTPS-terminating proxy, choose the challenge type that matches that setup.
 - Keep the ACME cache on persistent storage.
 
 ### `localhost` looks different from a public hostname
@@ -127,7 +127,7 @@ Check that `root` points to the directory that contains the deployed files for t
 
 ### Permissions
 
-Ferron must read files and traverse every directory in the path.
+Ferric must read files and traverse every directory in the path.
 
 ### Path rewriting
 
@@ -148,15 +148,15 @@ Check `status` rules, `allow` and `block` rules, and conditional logic.
 
 ### Is client IP detection correct?
 
-If Ferron is behind a proxy or load balancer, check client IP handling. Wrong client IP handling breaks access control and rate limiting.
+If Ferric is behind a proxy or load balancer, check client IP handling. Wrong client IP handling breaks access control and rate limiting.
 
 ### Does the browser report too many redirects?
 
-If a proxy in front of Ferron ends TLS and connects to Ferron over plain HTTP, add the proxy to `trusted_proxy` of `client_ip_from_header`. Otherwise Ferron ignores its `X-Forwarded-Proto: https` header and redirects every request to HTTPS. See [Behind a proxy that ends TLS](/docs/configuration/server/host#behind-a-proxy-that-ends-tls).
+If a proxy in front of Ferric ends TLS and connects to Ferric over plain HTTP, add the proxy to `trusted_proxy` of `client_ip_from_header`. Otherwise Ferric ignores its `X-Forwarded-Proto: https` header and redirects every request to HTTPS. See [Behind a proxy that ends TLS](/docs/configuration/server/host#behind-a-proxy-that-ends-tls).
 
 ### Is `client_ip_from_header` configured correctly?
 
-Set `client_ip_from_header` only when the trusted proxy path supplies forwarded client IP headers. Use `trusted_proxy` to list every proxy between the client and Ferron. If a proxy is missing from the list, Ferron uses its address as the client IP. For PROXY protocol frontends, use `protocol_proxy`.
+Set `client_ip_from_header` only when the trusted proxy path supplies forwarded client IP headers. Use `trusted_proxy` to list every proxy between the client and Ferric. If a proxy is missing from the list, Ferric uses its address as the client IP. For PROXY protocol frontends, use `protocol_proxy`.
 
 > [!info]
 > See [HTTP host directives](/docs/configuration/server/host), [Rate limiting](/docs/use-cases/security/rate-limiting), [Access control](/docs/use-cases/security/access-control), and [Configuration: conditionals](/docs/configuration/fundamentals/conditionals).
@@ -181,7 +181,7 @@ All subconditions in one `condition` block must pass. If one fails, the conditio
 
 ### Isolate the change
 
-Start with a minimal known-good configuration. Validate it with `ferron validate -c ferron.conf`. Then add one change at a time.
+Start with a minimal known-good configuration. Validate it with `ferric validate -c ferric.conf`. Then add one change at a time.
 
 > [!info]
 > See [Getting started](/docs/getting-started), [Configuration syntax](/docs/configuration/fundamentals/syntax), and [Core directives](/docs/configuration/server/core-directives).
@@ -190,7 +190,7 @@ Start with a minimal known-good configuration. Validate it with `ferron validate
 
 ### Enable debug visibility
 
-Ferron has no single global debug mode. For troubleshooting visibility:
+Ferric has no single global debug mode. For troubleshooting visibility:
 
 - Keep `error_log` on.
 - Keep access logging on with `log`.

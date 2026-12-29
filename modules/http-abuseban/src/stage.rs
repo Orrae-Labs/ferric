@@ -92,12 +92,12 @@ impl AbuseProtectionStage {
         {
             let sa = context.get_span_attributes();
             sa.insert(
-                "ferron.abuseban.action",
+                "ferric.abuseban.action",
                 TraceAttributeValue::String("skip".to_string()),
             );
             let log_fields = custom_access_log_fields(context);
             log_fields.insert(
-                "ferron.abuseban.action".into(),
+                "ferric.abuseban.action".into(),
                 CustomAccessLogField::String("skip".into()),
             );
         }
@@ -203,11 +203,11 @@ fn reject_banned(
                         LogAttributeValue::String(client_ip.to_string()),
                     ),
                     (
-                        "ferron.abuseban.reason",
+                        "ferric.abuseban.reason",
                         LogAttributeValue::String(reason.clone()),
                     ),
                     (
-                        "ferron.abuseban.remaining_secs",
+                        "ferric.abuseban.remaining_secs",
                         LogAttributeValue::I64(remaining_secs_i64),
                     ),
                 ],
@@ -218,9 +218,9 @@ fn reject_banned(
 
     context.events.emit(ferric_observability::Event::Metric(
         ferric_observability::MetricEvent {
-            name: "ferron.abuseban.rejected",
+            name: "ferric.abuseban.rejected",
             attributes: vec![(
-                "ferron.abuseban.reason",
+                "ferric.abuseban.reason",
                 ferric_observability::MetricAttributeValue::String(reason.clone()),
             )],
             measurement: ferric_observability::Measurement::Counter(
@@ -234,15 +234,15 @@ fn reject_banned(
 
     let sa = context.get_span_attributes();
     sa.insert(
-        "ferron.abuseban.action",
+        "ferric.abuseban.action",
         TraceAttributeValue::String("rejected".to_string()),
     );
     sa.insert(
-        "ferron.abuseban.reason",
+        "ferric.abuseban.reason",
         TraceAttributeValue::String(reason.clone()),
     );
     sa.insert(
-        "ferron.abuseban.remaining_secs",
+        "ferric.abuseban.remaining_secs",
         TraceAttributeValue::I64(remaining_secs_i64),
     );
     sa.insert(
@@ -251,15 +251,15 @@ fn reject_banned(
     );
     let log_fields = custom_access_log_fields(context);
     log_fields.insert(
-        "ferron.abuseban.action".into(),
+        "ferric.abuseban.action".into(),
         CustomAccessLogField::String("rejected".into()),
     );
     log_fields.insert(
-        "ferron.abuseban.reason".into(),
+        "ferric.abuseban.reason".into(),
         CustomAccessLogField::String(reason),
     );
     log_fields.insert(
-        "ferron.abuseban.remaining_secs".into(),
+        "ferric.abuseban.remaining_secs".into(),
         CustomAccessLogField::U64(remaining_secs),
     );
 }

@@ -1044,9 +1044,9 @@ impl Drop for TruncatedTracker {
             .load(std::sync::atomic::Ordering::Relaxed);
 
         self.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.upstream.response_truncated",
+            name: "ferric.proxy.upstream.response_truncated",
             attributes: vec![(
-                "ferron.proxy.backend_url",
+                "ferric.proxy.backend_url",
                 MetricAttributeValue::String(self.backend_url.clone()),
             )],
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
@@ -1064,7 +1064,7 @@ impl Drop for TruncatedTracker {
             target: "ferric-http-proxy",
             attributes: vec![
                 (
-                    "ferron.proxy.backend_url",
+                    "ferric.proxy.backend_url",
                     LogAttributeValue::String(self.backend_url.clone()),
                 ),
                 (

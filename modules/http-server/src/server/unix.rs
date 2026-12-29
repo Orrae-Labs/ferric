@@ -48,7 +48,7 @@ pub(super) struct FileId(u64, u64);
 impl FileId {
     /// # Errors
     ///
-    /// Returns an error when there is no file at `path`, or when Ferron may not
+    /// Returns an error when there is no file at `path`, or when Ferric may not
     /// look at it.
     pub(super) fn at(path: &Path) -> io::Result<Self> {
         let metadata = std::fs::symlink_metadata(path)?;
@@ -56,7 +56,7 @@ impl FileId {
     }
 }
 
-/// A socket file that Ferron created, removed on drop unless another file has
+/// A socket file that Ferric created, removed on drop unless another file has
 /// taken its place.
 struct SocketFile {
     path: PathBuf,
@@ -775,7 +775,7 @@ fn parse_mode_str(s: &str) -> anyhow::Result<u32> {
 /// found out.
 fn refuse_live_socket(path: &Path) -> io::Result<()> {
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    // Ferron must not wait for a program that does not accept its connections.
+    // Ferric must not wait for a program that does not accept its connections.
     socket.set_nonblocking(true)?;
     leftover_or_error(path, socket.connect(&socket2::SockAddr::unix(path)?))
 }
@@ -942,7 +942,7 @@ mod tests {
         for (directives, error) in [
             ("mode", "unix `mode` requires a value"),
             (
-                "mode \"{{env.FERRON_TEST_NO_SUCH_VARIABLE}}\"",
+                "mode \"{{env.FERRIC_TEST_NO_SUCH_VARIABLE}}\"",
                 "unix `mode`: ",
             ),
             ("mode \"{{mode}}\"", "unix `mode`: "),

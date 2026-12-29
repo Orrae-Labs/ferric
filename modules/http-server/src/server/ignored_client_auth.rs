@@ -1,4 +1,4 @@
-//! `tls` settings that Ferron would ignore, although they state a protection.
+//! `tls` settings that Ferric would ignore, although they state a protection.
 
 use std::collections::HashMap;
 
@@ -173,7 +173,7 @@ pub(crate) fn check_tls_is_used(
             .collect();
         return Err(ConfigurationValidationError::from(format!(
             "`tls` has no effect in a `location`, `if`, `if_not` or `handle_error` block, but is \
-             in {}. The client connects with TLS before Ferron knows the path and the rest of the \
+             in {}. The client connects with TLS before Ferric knows the path and the rest of the \
              request, so these settings, such as `client_auth`, can only apply to a whole host. \
              Give the content that needs them a host block of its own, such as \
              `admin.example.com {{ tls {{ ... }} }}`, or move the directive to the host block",

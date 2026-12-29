@@ -8,13 +8,13 @@ use testcontainers::{
 
 use e2e::common;
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &Path,
     config_file: &Path,
     extra_files: &[(&Path, &str)],
 ) -> Result<testcontainers::ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    let mut image = ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    let mut image = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -23,11 +23,11 @@ async fn create_ferron_container(
         )))
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ));
 
     for (host_path, container_path) in extra_files {
@@ -53,7 +53,7 @@ async fn test_include_extra_config() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
@@ -70,7 +70,7 @@ async fn test_include_extra_config() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         webroot_dir.path(),
         config_file.path(),
         &[(extra_file.path(), "/etc/extra.conf")],
@@ -78,7 +78,7 @@ async fn test_include_extra_config() {
     .await
     .expect("Failed to create container");
 
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -88,7 +88,7 @@ async fn test_include_extra_config() {
 
     let client = reqwest::Client::new();
     let response = client
-        .get(format!("{ferron_addr}/index.html"))
+        .get(format!("{ferric_addr}/index.html"))
         .send()
         .await
         .expect("Failed to send request");
@@ -115,7 +115,7 @@ async fn test_include_glob_pattern() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
@@ -145,7 +145,7 @@ async fn test_include_glob_pattern() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         webroot_dir.path(),
         config_file.path(),
         &[
@@ -193,7 +193,7 @@ async fn test_include_multiple_files() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
@@ -224,7 +224,7 @@ include "/etc/extra_b.conf"
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         webroot_dir.path(),
         config_file.path(),
         &[

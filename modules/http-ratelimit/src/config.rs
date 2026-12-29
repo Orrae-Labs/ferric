@@ -101,7 +101,7 @@ pub(crate) struct RedisConfig {
 }
 
 impl RedisConfig {
-    const DEFAULT_KEY_PREFIX: &'static str = "ferron:rl:";
+    const DEFAULT_KEY_PREFIX: &'static str = "ferric:rl:";
     const DEFAULT_TIMEOUT_MS: u64 = 200;
 
     /// Stable fingerprint for engine cache keys.

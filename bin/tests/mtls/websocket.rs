@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::support::{
-    Ferron, RawBackend, block_on, connect, free_port, get, http3_client, wait_until,
+    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, wait_until,
     websocket_accept,
 };
 use super::{GLOBAL, Lab, upstream};
@@ -223,10 +223,10 @@ async fn answer(
 }
 
 /// An edge whose clients speak cleartext HTTP/2 with extended CONNECT.
-fn http2_edge(lab: &Lab, proxy: &str) -> (u16, Ferron) {
+fn http2_edge(lab: &Lab, proxy: &str) -> (u16, Ferric) {
     let port = free_port();
     let config = http2_edge_config(port, proxy);
-    (port, Ferron::start(lab.path(), "edge", port, &config))
+    (port, Ferric::start(lab.path(), "edge", port, &config))
 }
 
 fn http2_edge_config(port: u16, proxy: &str) -> String {
@@ -507,7 +507,7 @@ fn websocket_key(head: &str) -> &str {
         .expect("no key")
 }
 
-// Requirement: Ferron opens no tunnel over HTTP/3, whatever the configuration
+// Requirement: Ferric opens no tunnel over HTTP/3, whatever the configuration
 // says, and goes on with other requests. The client library cannot send a CONNECT
 // without a protocol, so a test of the request handler covers that.
 #[test]
@@ -523,7 +523,7 @@ fn a_tunnel_over_http3_is_refused() {
         lab.server.key.display(),
         backend.address,
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     block_on(async {
         let mut client = http3_client(lab.ca.roots(), port).await;
         let request = Request::connect(format!("https://localhost:{port}/chat"))
@@ -737,7 +737,7 @@ fn a_page_is_no_tunnel() {
          h2_enable_connect_protocol\n}}\nlocation /status {{\nstatus 204\n}}\n}}\n",
         lab.path().display()
     );
-    let edge = Ferron::start(lab.path(), "edge", port, &config);
+    let edge = Ferric::start(lab.path(), "edge", port, &config);
     block_on(async {
         for (path, status) in [("/page.txt", 501), ("/status", 501), ("/missing", 404)] {
             let (response, _to_edge) = open(port, "websocket", path).await;
@@ -766,7 +766,7 @@ fn only_the_forward_proxy_accepts_a_connect() {
     for (directive, status) in [("status 200", 501), (forward_proxy.as_str(), 200)] {
         let port = free_port();
         let config = format!("{GLOBAL}\n*:{port} {{\nconsole_log\n{directive}\n}}\n");
-        let _edge = Ferron::start(lab.path(), "edge", port, &config);
+        let _edge = Ferric::start(lab.path(), "edge", port, &config);
         let mut stream = connect(port).unwrap();
         write!(
             stream,
@@ -1129,7 +1129,7 @@ fn a_tunnel_stays_open_beside_other_requests() {
                 1,
             )
         };
-        let edge = Ferron::start(lab.path(), "edge", port, &config(&proxy));
+        let edge = Ferric::start(lab.path(), "edge", port, &config(&proxy));
         let (head, mut stream) = websocket(port, "/chat");
         assert!(head.starts_with("http/1.1 101 "), "{head}");
         let (_, mut second) = websocket(port, "/chat");

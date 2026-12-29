@@ -1,22 +1,22 @@
 ---
 title: "CGI applications"
-description: "Host legacy CGI applications on Ferron with extension mapping, interpreters, environment variables, and safe upload paths."
+description: "Host legacy CGI applications on Ferric with extension mapping, interpreters, environment variables, and safe upload paths."
 ---
 
-Ferron runs classic CGI (Common Gateway Interface) applications through the `http-cgi` module. Use it for legacy stacks and script-based workflows. For new deployments, prefer reverse proxying or FastCGI. Both avoid a new process for each request.
+Ferric runs classic CGI (Common Gateway Interface) applications through the `http-cgi` module. Use it for legacy stacks and script-based workflows. For new deployments, prefer reverse proxying or FastCGI. Both avoid a new process for each request.
 
 ## Basic setup
 
 Enable CGI at the host scope:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     cgi
 }
 ```
 
-Ferron treats scripts inside a `cgi-bin` directory as CGI programs. The directory name must be exactly `cgi-bin` (case-insensitive). It must sit directly under the document root.
+Ferric treats scripts inside a `cgi-bin` directory as CGI programs. The directory name must be exactly `cgi-bin` (case-insensitive). It must sit directly under the document root.
 
 ```text
 /var/www/html/
@@ -26,7 +26,7 @@ Ferron treats scripts inside a `cgi-bin` directory as CGI programs. The director
     └── script.py
 ```
 
-Ferron does the following for CGI requests:
+Ferric does the following for CGI requests:
 
 - Removes the `Proxy` header to prevent the [httpoxy](https://httpoxy.org/) vulnerability.
 - Drops headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User`, because a program can't tell them from `Remote-User`.
@@ -38,7 +38,7 @@ Ferron does the following for CGI requests:
 
 To run CGI scripts outside `cgi-bin`, register their extensions:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     cgi {
@@ -49,7 +49,7 @@ example.com {
 }
 ```
 
-Ferron then treats `/var/www/html/scripts/process.php` and `/var/www/html/scripts/convert.py` as CGI scripts. It still serves `/var/www/html/static/style.css` as a static file.
+Ferric then treats `/var/www/html/scripts/process.php` and `/var/www/html/scripts/convert.py` as CGI scripts. It still serves `/var/www/html/static/style.css` as a static file.
 
 Extension matching is case-insensitive, so `.PHP` matches `.php`. Extension matching is complementary to `cgi-bin` matching. A file can be CGI because it sits in `cgi-bin`, because it has a registered extension, or both.
 
@@ -57,7 +57,7 @@ Extension matching is case-insensitive, so `.PHP` matches `.php`. Extension matc
 
 Set an interpreter for a specific extension:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     cgi {
@@ -68,7 +68,7 @@ example.com {
 }
 ```
 
-Ferron appends the file path as the last argument. A request to `/cgi-bin/handler.php` runs:
+Ferric appends the file path as the last argument. A request to `/cgi-bin/handler.php` runs:
 
 ```bash
 php-cgi -c /etc/php/8.2/cgi/php.ini /var/www/html/cgi-bin/handler.php
@@ -76,7 +76,7 @@ php-cgi -c /etc/php/8.2/cgi/php.ini /var/www/html/cgi-bin/handler.php
 
 To disable the default interpreter for an extension, pass `false`:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     cgi {
@@ -85,11 +85,11 @@ example.com {
 }
 ```
 
-Ferron then handles PHP files through a shebang line, such as `#!/usr/bin/env php`, or executes them directly.
+Ferric then handles PHP files through a shebang line, such as `#!/usr/bin/env php`, or executes them directly.
 
 ### Default interpreters
 
-When no custom `interpreter` matches, Ferron uses these defaults:
+When no custom `interpreter` matches, Ferric uses these defaults:
 
 | Extension        | Default interpreter |
 | ---------------- | ------------------- |
@@ -104,13 +104,13 @@ When no custom `interpreter` matches, Ferron uses these defaults:
 | `.bat` (Windows) | `cmd /c`            |
 | `.vbs` (Windows) | `cscript`           |
 
-On Unix, Ferron reads a shebang line such as `#!/usr/bin/env python3` and uses that interpreter. On Windows, Ferron executes `.exe` files directly.
+On Unix, Ferric reads a shebang line such as `#!/usr/bin/env python3` and uses that interpreter. On Windows, Ferric executes `.exe` files directly.
 
 ## Environment variables
 
 Set environment variables for the interpreter process:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     cgi {
@@ -123,13 +123,13 @@ example.com {
 
 Environment variables take precedence over existing variables with the same name. Values support interpolation, for example `{{env.VAR}}`.
 
-Scripts don't get the environment of the Ferron process, except for `PATH`, `TZ` and a few variables that programs need to start. Pass any other variable on with `environment`, as with `APP_SECRET` above.
+Scripts don't get the environment of the Ferric process, except for `PATH`, `TZ` and a few variables that programs need to start. Pass any other variable on with `environment`, as with `APP_SECRET` above.
 
-Ferron also sets these CGI environment variables:
+Ferric also sets these CGI environment variables:
 
 | Variable          | Description                                                    |
 | ----------------- | -------------------------------------------------------------- |
-| `SERVER_SOFTWARE` | Always `Ferron`.                                               |
+| `SERVER_SOFTWARE` | Always `Ferric`.                                               |
 | `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                          |
 | `SERVER_PORT`     | Server port.                                                   |
@@ -149,7 +149,7 @@ Ferron also sets these CGI environment variables:
 
 Keep upload and download directories outside `cgi-bin` and outside extension-registered paths. Otherwise, a user can upload a script and execute it as CGI.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -166,7 +166,7 @@ example.com {
 
 ### Interpreter permissions
 
-On Unix, a script without a matching `interpreter` directive must have the executable bit set (`chmod +x`). On Windows, Ferron executes `.exe` files directly and reads shebang lines like Unix.
+On Unix, a script without a matching `interpreter` directive must have the executable bit set (`chmod +x`). On Windows, Ferric executes `.exe` files directly and reads shebang lines like Unix.
 
 ### Trace context
 
@@ -181,9 +181,9 @@ When tracing is enabled, CGI scripts receive W3C Trace Context headers as enviro
 
 ## Default index files
 
-When CGI is enabled and no `index` directive is set, Ferron injects these index names in order: `index.html`, `index.htm`, `index.xhtml`.
+When CGI is enabled and no `index` directive is set, Ferric injects these index names in order: `index.html`, `index.htm`, `index.xhtml`.
 
-For each registered extension, Ferron adds a matching index file to the front of the list:
+For each registered extension, Ferric adds a matching index file to the front of the list:
 
 | Registered extension | Prepended index |
 | -------------------- | --------------- |

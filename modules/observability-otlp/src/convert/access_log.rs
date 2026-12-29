@@ -114,7 +114,7 @@ pub(crate) fn build_access_log_record(
     if let Some(metadata) = effective_metadata {
         for (attr_key, value) in metadata {
             attrs.push(kv(
-                format!("ferron.control_plane.{attr_key}"),
+                format!("ferric.control_plane.{attr_key}"),
                 any_string(value),
             ));
         }
@@ -193,7 +193,7 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
                 {
                     self.push(format!("http.response.header.{header}"), any_string(value));
                 } else {
-                    self.push(format!("ferron.custom.{name}"), any_string(value));
+                    self.push(format!("ferric.custom.{name}"), any_string(value));
                 }
             }
         }
@@ -210,7 +210,7 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
             f if f.contains('.') => {
                 self.push(f, any_int(int));
             }
-            s => self.push(format!("ferron.custom.{s}"), any_int(int)),
+            s => self.push(format!("ferric.custom.{s}"), any_int(int)),
         }
     }
 
@@ -221,7 +221,7 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
         } else if name.contains('.') {
             self.push(name, any_double(value));
         } else {
-            self.push(format!("ferron.custom.{name}"), any_double(value));
+            self.push(format!("ferric.custom.{name}"), any_double(value));
         }
     }
 
@@ -230,7 +230,7 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
         if name.contains('.') {
             self.push(name, any_bool(value));
         } else {
-            self.push(format!("ferron.custom.{name}"), any_bool(value));
+            self.push(format!("ferric.custom.{name}"), any_bool(value));
         }
     }
 }

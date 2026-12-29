@@ -1,16 +1,16 @@
 ---
 title: "Editor support"
-description: "Syntax highlighting, language server, and editor extensions for Ferron configuration files."
+description: "Syntax highlighting, language server, and editor extensions for Ferric configuration files."
 ---
 
-Editor integrations for Ferron configuration files (`.conf` and `.ferron`) provide syntax highlighting, formatting, completions, and diagnostics. They help anyone who edits Ferron configuration by hand.
+Editor integrations for Ferric configuration files (`.conf` and `.ferric`) provide syntax highlighting, formatting, completions, and diagnostics. They help anyone who edits Ferric configuration by hand.
 
 ## Feature overview
 
 | Feature                   | Description                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------ |
-| **Syntax highlighting**   | TextMate grammar and tree-sitter grammar for `.conf` / `.ferron` files               |
-| **Language server (LSP)** | `ferron-language-server` (offers formatting, directive completions, and diagnostics) |
+| **Syntax highlighting**   | TextMate grammar and tree-sitter grammar for `.conf` / `.ferric` files               |
+| **Language server (LSP)** | `ferric-language-server` (offers formatting, directive completions, and diagnostics) |
 | **VS Code extension**     | Official extension bundling syntax highlighting and LSP                              |
 | **Zed extension**         | Official extension for Zed (submission under review)                                 |
 | **Neovim**                | Manual configuration using tree-sitter and LSP                                       |
@@ -21,10 +21,10 @@ Two independent grammars give syntax highlighting. Use the one compatible with y
 
 ### TextMate grammar
 
-The [ferronweb/ferricconf](https://github.com/ferronweb/ferricconf) repository hosts the TextMate grammar and distributes it as `ferron.tmLanguage.json`.
+The [ferronweb/ferronconf](https://github.com/ferronweb/ferronconf) repository hosts the TextMate grammar and distributes it as `ferric.tmLanguage.json`.
 
 ```text
-https://raw.githubusercontent.com/ferronweb/ferricconf/refs/heads/main/ferron.tmLanguage.json
+https://raw.githubusercontent.com/ferronweb/ferronconf/refs/heads/main/ferron.tmLanguage.json
 ```
 
 This grammar works with any editor that accepts TextMate grammars, including:
@@ -47,18 +47,18 @@ This grammar works with editors that use tree-sitter, including:
 
 ## Language server (LSP)
 
-The Ferron language server offers:
+The Ferric language server offers:
 
-- **Formatting**: formats `.conf` files with the same rules as `ferron-fmt`
+- **Formatting**: formats `.conf` files with the same rules as `ferric-fmt`
 - **Directive completions**: suggests valid directives based on the loaded module set and current block context
-- **Diagnostics**: reports parse errors, unknown directives, and invalid configurations, based on the same validation logic as `ferron validate`
+- **Diagnostics**: reports parse errors, unknown directives, and invalid configurations, based on the same validation logic as `ferric validate`
 
 ### Installation
 
-[npm](https://www.npmjs.com/package/ferron-language-server) and [crates.io](https://crates.io/crates/ferron-language-server) carry the `ferron-language-server` package.
+[npm](https://www.npmjs.com/package/ferric-language-server) and [crates.io](https://crates.io/crates/ferric-language-server) carry the `ferric-language-server` package.
 
 ```bash
-npm install -g ferron-language-server
+npm install -g ferric-language-server
 ```
 
 Prebuilt binaries are also available from [GitHub releases](https://github.com/ferronweb/ferron-language-server/releases) and from [dl.ferron.sh](https://dl.ferron.sh/ferron-language-server).
@@ -69,14 +69,14 @@ The language server accepts the following options:
 
 | Option     | Default | Description                                                                                                              |
 | ---------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--ferron` | none    | Path to the directory containing the `ferron` binary (used for validation) and `ferron-fmt` binary (used for formatting) |
+| `--ferric` | none    | Path to the directory containing the `ferric` binary (used for validation) and `ferric-fmt` binary (used for formatting) |
 
 ## VS Code
 
-`Ferron.ferron` publishes the official VS Code extension as **Ferron**:
+`Ferric.ferric` publishes the official VS Code extension as **Ferric**:
 
-- [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=Ferron.ferron)
-- [Open VSX Registry](https://open-vsx.org/extension/Ferron/ferron)
+- [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=Ferric.ferric)
+- [Open VSX Registry](https://open-vsx.org/extension/Ferric/ferric)
 
 The extension bundles the TextMate grammar and the language server, so you do not need a separate installation.
 
@@ -87,8 +87,8 @@ If you prefer not to use the extension, you can install the TextMate grammar man
 1. Download the grammar file:
 
    ```bash
-   curl -L https://raw.githubusercontent.com/ferronweb/ferricconf/refs/heads/main/ferron.tmLanguage.json \
-     -o ~/.vscode/extensions/ferron.tmLanguage.json
+   curl -L https://raw.githubusercontent.com/ferronweb/ferronconf/refs/heads/main/ferron.tmLanguage.json \
+     -o ~/.vscode/extensions/ferric.tmLanguage.json
    ```
 
 2. Install the language server separately (see [Installation](#installation)) and point the LSP client of the editor at it.
@@ -101,7 +101,7 @@ The [ferronweb/ferron-zed](https://github.com/ferronweb/ferron-zed) repository h
 
    ```bash
    git clone https://github.com/ferronweb/ferron-zed.git
-   cd ferron-zed
+   cd ferric-zed
    ```
 
 2. Install it as a development extension with the "Install Dev Extension" button in Extensions.
@@ -112,17 +112,17 @@ The extension bundles the tree-sitter grammar and configures the language server
 
 ## Other editors
 
-Any editor that supports TextMate grammars or tree-sitter can use Ferron syntax highlighting. Editors that support the Language Server Protocol can use the Ferron language server for completions and diagnostics.
+Any editor that supports TextMate grammars or tree-sitter can use Ferric syntax highlighting. Editors that support the Language Server Protocol can use the Ferric language server for completions and diagnostics.
 
 For an editor without a dedicated extension:
 
-1. Associate `.conf` or `.ferron` files with the Ferron language.
+1. Associate `.conf` or `.ferric` files with the Ferric language.
 2. Install the TextMate or tree-sitter grammar.
-3. Point the LSP client at the `ferron-language-server` binary.
+3. Point the LSP client at the `ferric-language-server` binary.
 
 ## See also
 
 - [Syntax and file structure](/docs/configuration/fundamentals/syntax)
-- [Configuration formatting](/docs/configuration/fundamentals/formatting) (`ferron-fmt` for formatting `.conf` files)
+- [Configuration formatting](/docs/configuration/fundamentals/formatting) (`ferric-fmt` for formatting `.conf` files)
 - [Configuration validation](/docs/configuration/fundamentals/validation)
 - [Configuration doctor](/docs/configuration/fundamentals/doctor)

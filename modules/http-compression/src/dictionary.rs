@@ -1,7 +1,7 @@
 //! Dictionaries for dynamic compression (RFC 9842), configured with
 //! `compression_dictionary <file> <match>`.
 //!
-//! Ferron reads and hashes every configured file when the configuration
+//! Ferric reads and hashes every configured file when the configuration
 //! loads, serves each one at a URL derived from its pattern and hash, and
 //! compresses matching responses against it for clients that hold it.
 
@@ -22,7 +22,7 @@ use http::HeaderValue;
 
 pub(crate) const DIRECTIVE: &str = "compression_dictionary";
 
-/// The longest dictionary Ferron loads: the largest Brotli window (2^24
+/// The longest dictionary Ferric loads: the largest Brotli window (2^24
 /// bytes) minus the 16 bytes the Brotli encoder keeps free. A longer
 /// dictionary would be cut short for `dcb`.
 pub(crate) const MAX_DICTIONARY_LEN: u64 = (1 << 24) - 16;
@@ -61,7 +61,7 @@ impl LoadedDictionary {
 pub(crate) struct ConfiguredDictionary {
     dictionary: Arc<LoadedDictionary>,
     pattern: MatchPattern,
-    /// The path Ferron serves the dictionary at.
+    /// The path Ferric serves the dictionary at.
     url: String,
     /// `Link` for responses the pattern matches.
     link: HeaderValue,

@@ -1,4 +1,4 @@
-//! HTTP dynamic compression module for Ferron.
+//! HTTP dynamic compression module for Ferric.
 //!
 //! Provides a pipeline stage for on-the-fly response body compression
 //! based on the client's `Accept-Encoding` header.

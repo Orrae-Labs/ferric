@@ -23,7 +23,7 @@
 # Mark the current step as skipped. Prints REASON into the log for
 # traceability and sets a flag that run_step reads after the step returns.
 step_skip() {
-    FERRON_STEP_SKIP=1
+    FERRIC_STEP_SKIP=1
     log_write "step skipped: $*"
 }
 
@@ -35,14 +35,14 @@ run_step() {
     _label=$1
     shift
 
-    FERRON_STEP_SKIP=0
+    FERRIC_STEP_SKIP=0
     ui_step_begin "$_label"
     log_write "=== step begin: $_label ==="
 
     # Run the step with stdio going to the log, but keep the step
     # executing in the current shell so it can export variables.
     _rc=0
-    "$@" >>"$FERRON_INSTALLER_LOG" 2>&1 || _rc=$?
+    "$@" >>"$FERRIC_INSTALLER_LOG" 2>&1 || _rc=$?
 
     if [ "$_rc" -ne 0 ]; then
         ui_step_end FAIL
@@ -51,7 +51,7 @@ run_step() {
         exit "$_rc"
     fi
 
-    if [ "$FERRON_STEP_SKIP" = 1 ]; then
+    if [ "$FERRIC_STEP_SKIP" = 1 ]; then
         ui_step_end SKIP
         log_write "=== step skipped: $_label ==="
     else

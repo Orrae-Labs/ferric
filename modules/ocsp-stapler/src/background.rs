@@ -182,7 +182,7 @@ fn register_chain(
         "OCSP fetch triggered",
         format!("OCSP fetch triggered for certificate {ident}"),
         LOG_TARGET,
-        vec![("ferron.ocsp.cert.subject", LogAttributeValue::String(ident))],
+        vec![("ferric.ocsp.cert.subject", LogAttributeValue::String(ident))],
     );
     // A time in the past makes the next refresh check fetch it.
     slot.insert(TrackedCert {
@@ -225,19 +225,19 @@ fn report_fetch_success(
     );
 
     let mut log_attributes = vec![
-        ("ferron.ocsp.cert.subject", LogAttributeValue::String(ident)),
+        ("ferric.ocsp.cert.subject", LogAttributeValue::String(ident)),
         (
-            "ferron.ocsp.next_update",
+            "ferric.ocsp.next_update",
             LogAttributeValue::I64(next_update_ts),
         ),
         (
-            "ferron.ocsp.cert.status",
+            "ferric.ocsp.cert.status",
             LogAttributeValue::StaticStr(cert_status_str),
         ),
     ];
     if let Some(san) = primary_san {
         log_attributes.push((
-            "ferron.ocsp.cert.primary_san",
+            "ferric.ocsp.cert.primary_san",
             LogAttributeValue::String(san),
         ));
     }
@@ -270,9 +270,9 @@ fn report_fetch_skipped(
         ),
         LOG_TARGET,
         vec![
-            ("ferron.ocsp.cert.subject", LogAttributeValue::String(ident)),
+            ("ferric.ocsp.cert.subject", LogAttributeValue::String(ident)),
             (
-                "ferron.ocsp.reason",
+                "ferric.ocsp.reason",
                 LogAttributeValue::StaticStr("no_ocsp_url_or_incomplete_chain"),
             ),
         ],
@@ -296,7 +296,7 @@ fn report_fetch_error(
         format!("OCSP fetch failed for {ident}: {error}"),
         LOG_TARGET,
         vec![
-            ("ferron.ocsp.cert.subject", LogAttributeValue::String(ident)),
+            ("ferric.ocsp.cert.subject", LogAttributeValue::String(ident)),
             (
                 "error.message",
                 LogAttributeValue::String(error.to_string()),
@@ -315,20 +315,20 @@ fn emit_fetch_count(
 ) {
     let mut attributes = vec![
         (
-            "ferron.ocsp.status",
+            "ferric.ocsp.status",
             MetricAttributeValue::StaticStr(status),
         ),
-        ("ferron.host", MetricAttributeValue::String(host)),
+        ("ferric.host", MetricAttributeValue::String(host)),
     ];
     if let Some(cert_status) = cert_status {
         attributes.push((
-            "ferron.ocsp.cert.status",
+            "ferric.ocsp.cert.status",
             MetricAttributeValue::StaticStr(cert_status),
         ));
     }
     emit_metric(
         event_sink,
-        "ferron.ocsp.fetches_total",
+        "ferric.ocsp.fetches_total",
         Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{fetch}"),
         Some("Total OCSP fetch attempts"),
@@ -339,14 +339,14 @@ fn emit_fetch_count(
 fn emit_fetch_duration(event_sink: &CompositeEventSink, duration: f64, host: String) {
     emit_metric(
         event_sink,
-        "ferron.ocsp.fetch_duration_seconds",
+        "ferric.ocsp.fetch_duration_seconds",
         Measurement::Histogram {
             buckets: None,
             sample: UnsignedOrFloat::F64(duration),
         },
         Some("s"),
         Some("Time to fetch OCSP response"),
-        vec![("ferron.host", MetricAttributeValue::String(host))],
+        vec![("ferric.host", MetricAttributeValue::String(host))],
     );
 }
 
@@ -357,7 +357,7 @@ fn emit_cache_gauges(
 ) {
     emit_metric(
         event_sink,
-        "ferron.ocsp.cached_certificates",
+        "ferric.ocsp.cached_certificates",
         Measurement::Gauge(MetricValue::U64(
             u64::try_from(tracked_cert_count).unwrap_or(u64::MAX),
         )),
@@ -367,7 +367,7 @@ fn emit_cache_gauges(
     );
     emit_metric(
         event_sink,
-        "ferron.ocsp.certificates_with_stapling",
+        "ferric.ocsp.certificates_with_stapling",
         Measurement::Gauge(MetricValue::U64(
             u64::try_from(stapled_count).unwrap_or(u64::MAX),
         )),

@@ -10,13 +10,13 @@ For full directive details, see [Configuration: abuse protection](/docs/configur
 > [!important]
 > Bans exist only in memory. They do not survive a restart, and there is no manual unban. Wait for the ban to expire.
 >
-> If Ferron bans your own IP, check the thresholds. `events 1` or a short `window` is easy to trip. Add trusted addresses to `allowlist`.
+> If Ferric bans your own IP, check the thresholds. `events 1` or a short `window` is easy to trip. Add trusted addresses to `allowlist`.
 >
-> Behind a reverse proxy, set `client_ip_from_header`. Without it, Ferron bans the proxy IP. See [HTTP host directives](/docs/configuration/server/host).
+> Behind a reverse proxy, set `client_ip_from_header`. Without it, Ferric bans the proxy IP. See [HTTP host directives](/docs/configuration/server/host).
 
 ## Default thresholds
 
-```ferron
+```ferric
 example.com {
     abuse_protection
 
@@ -31,7 +31,7 @@ A default ban lasts 15 minutes and starts when either condition occurs:
 
 ## Stricter login protection
 
-```ferron
+```ferric
 auth.example.com {
     abuse_protection {
         ban_duration "30m"
@@ -64,7 +64,7 @@ This bans an IP for 30 minutes after 3 rate limit breaches in 60 seconds, or 2 b
 
 ## Lenient API protection
 
-```ferron
+```ferric
 api.example.com {
     abuse_protection {
         ban_duration "5m"
@@ -88,7 +88,7 @@ This bans an IP for 5 minutes after 10 rate limit breaches or 10 brute force fai
 
 ## Exempt trusted clients
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         allowlist "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
@@ -99,13 +99,13 @@ example.com {
 }
 ```
 
-Add IP addresses or CIDR ranges. Repeat `allowlist` to add more entries. Ferron never bans a matching IP, even when it exceeds a threshold.
+Add IP addresses or CIDR ranges. Repeat `allowlist` to add more entries. Ferric never bans a matching IP, even when it exceeds a threshold.
 
 ## Combine with rate limiting
 
 Rate limiting handles individual requests. Abuse protection bans clients that keep exceeding the limit:
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         ban_duration "15m"
@@ -129,15 +129,15 @@ example.com {
 ```
 
 1. The rate limiter throttles a client that runs out of tokens.
-2. Ferron records each breach as an abuse event.
-3. After enough breaches in the window, Ferron bans the client IP.
+2. Ferric records each breach as an abuse event.
+3. After enough breaches in the window, Ferric bans the client IP.
 4. A banned client gets `403 Forbidden` with a `Retry-After` header.
 
 ## Detect automated scans by path
 
 Use a matcher and a custom event to ban scanners:
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         custom_threshold {
@@ -158,13 +158,13 @@ example.com {
 }
 ```
 
-Ferron bans the IP after 5 matching requests in 300 seconds. The ban uses `ban_duration`.
+Ferric bans the IP after 5 matching requests in 300 seconds. The ban uses `ban_duration`.
 
 ## Detect scans by error rate
 
 `error_rate_threshold` bans clients that cause many error responses, such as scanners that probe for old vulnerabilities:
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         ban_duration "15m"
@@ -180,11 +180,11 @@ example.com {
 }
 ```
 
-Ferron counts all listed status codes together. For example, 6 responses with 404 and 4 with 403 within the window trigger the ban.
+Ferric counts all listed status codes together. For example, 6 responses with 404 and 4 with 403 within the window trigger the ban.
 
 For stricter protection, use `events 5`, `window "30s"`, and include `405`:
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         ban_duration "1h"
@@ -202,7 +202,7 @@ example.com {
 
 ## Disable abuse protection
 
-```ferron
+```ferric
 example.com {
     abuse_protection false
 
@@ -212,7 +212,7 @@ example.com {
 
 ## Report bans to AbuseIPDB
 
-A sidecar can tail the Ferron WARN log and report banned IPs to [AbuseIPDB](https://www.abuseipdb.com/). The sidecar watches for `Ban triggered` lines and extracts the IP address and reason.
+A sidecar can tail the Ferric WARN log and report banned IPs to [AbuseIPDB](https://www.abuseipdb.com/). The sidecar watches for `Ban triggered` lines and extracts the IP address and reason.
 
 ### Log format
 
@@ -243,11 +243,11 @@ A log line looks like this:
 
 ### Sample script
 
-The script reads the `ABUSEIPDB_API_KEY` environment variable. It tails the Ferron log file and reports each banned IP.
+The script reads the `ABUSEIPDB_API_KEY` environment variable. It tails the Ferric log file and reports each banned IP.
 
 ```python
 #!/usr/bin/env python3
-"""Tail Ferron's ban log and report IPs to AbuseIPDB."""
+"""Tail Ferric's ban log and report IPs to AbuseIPDB."""
 
 import os
 import sys
@@ -296,9 +296,9 @@ def report_ip(api_key, ip, categories, comment):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Report Ferron banned IPs to AbuseIPDB"
+        description="Report Ferric banned IPs to AbuseIPDB"
     )
-    parser.add_argument("logfile", help="Path to Ferron log file")
+    parser.add_argument("logfile", help="Path to Ferric log file")
     parser.add_argument(
         "--api-key",
         help="AbuseIPDB API key (default: $ABUSEIPDB_API_KEY)",
@@ -334,7 +334,7 @@ def main():
 
             print(f"Reporting {ip} ({reason}) -> AbuseIPDB category {category}")
             result = report_ip(
-                api_key, ip, [category], f"Ferron abuse ban: {reason}"
+                api_key, ip, [category], f"Ferric abuse ban: {reason}"
             )
             if result:
                 report_id = result.get("data", {}).get("ipReportId")
@@ -348,18 +348,18 @@ if __name__ == "__main__":
 
 ### Deployment
 
-**Systemd service**: run the sidecar alongside Ferron:
+**Systemd service**: run the sidecar alongside Ferric:
 
 ```ini
 [Unit]
-Description=Ferron AbuseIPDB reporter
-After=ferron.service
-BindsTo=ferron.service
+Description=Ferric AbuseIPDB reporter
+After=ferric.service
+BindsTo=ferric.service
 
 [Service]
 Type=simple
 Environment=ABUSEIPDB_API_KEY=your_key_here
-ExecStart=/usr/local/bin/ferron-abuseipdb /var/log/ferron/ferron.log
+ExecStart=/usr/local/bin/ferric-abuseipdb /var/log/ferric/ferric.log
 Restart=always
 RestartSec=5
 
@@ -373,7 +373,7 @@ WantedBy=multi-user.target
 
 - AbuseIPDB API quotas apply.
 - This script is best-effort. It does not retry failed reports or maintain a queue.
-- Bans disappear when Ferron restarts, but the sidecar already reported them at this point.
+- Bans disappear when Ferric restarts, but the sidecar already reported them at this point.
 
 ## See also
 

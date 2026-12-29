@@ -3,17 +3,17 @@ title: "Configuration: ACME automatic TLS"
 description: "Automatic certificate issuance and renewal through ACME, with HTTP-01, TLS-ALPN-01, and DNS-01 challenges."
 ---
 
-Ferron obtains and renews certificates from ACME CAs such as Let's Encrypt. Issuance runs at startup (eager mode) or on the first handshake for a hostname (`on_demand`). Ferron caches certificates in memory and on disk, and renews them before they expire.
+Ferric obtains and renews certificates from ACME CAs such as Let's Encrypt. Issuance runs at startup (eager mode) or on the first handshake for a hostname (`on_demand`). Ferric caches certificates in memory and on disk, and renews them before they expire.
 
 | Challenge                  | How it works                                                              | Requirement                          |
 | -------------------------- | ------------------------------------------------------------------------- | ------------------------------------ |
-| `http-01` (default)        | Ferron serves a token at `/.well-known/acme-challenge/`.                  | Port 80 reachable by the CA.          |
-| `tls-alpn-01`              | Ferron answers the handshake with a self-signed `acme-tls/1` certificate. | Port 443 reachable. No wildcards.     |
-| `dns-01`                   | Ferron creates a `_acme-challenge.<domain>` TXT record.                   | A DNS provider. Supports wildcards.   |
+| `http-01` (default)        | Ferric serves a token at `/.well-known/acme-challenge/`.                  | Port 80 reachable by the CA.          |
+| `tls-alpn-01`              | Ferric answers the handshake with a self-signed `acme-tls/1` certificate. | Port 443 reachable. No wildcards.     |
+| `dns-01`                   | Ferric creates a `_acme-challenge.<domain>` TXT record.                   | A DNS provider. Supports wildcards.   |
 
-Ferron enables ACME automatically for public hosts:
+Ferric enables ACME automatically for public hosts:
 
-```ferron
+```ferric
 example.com {
     # Automatic TLS is enabled by default, no explicit TLS directive needed
 }
@@ -23,9 +23,9 @@ example.com {
 
 ### HTTP-01
 
-Ferron listens on port 80 and serves `/.well-known/acme-challenge/<token>`. The CA must reach port 80 to validate the challenge.
+Ferric listens on port 80 and serves `/.well-known/acme-challenge/<token>`. The CA must reach port 80 to validate the challenge.
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -37,15 +37,15 @@ example.com {
 
 ### TLS-ALPN-01
 
-Ferron responds with a self-signed certificate when the CA connects with the `acme-tls/1` ALPN protocol. It needs no extra port. The server must be reachable on port 443. This challenge does not support wildcard domains.
+Ferric responds with a self-signed certificate when the CA connects with the `acme-tls/1` ALPN protocol. It needs no extra port. The server must be reachable on port 443. This challenge does not support wildcard domains.
 
 Set it with `challenge tls-alpn-01`.
 
 ### DNS-01
 
-Ferron creates a TXT record through a DNS provider. This is the only challenge type that supports wildcard certificates.
+Ferric creates a TXT record through a DNS provider. This is the only challenge type that supports wildcard certificates.
 
-```ferron
+```ferric
 *.example.com {
     tls {
         provider acme
@@ -61,10 +61,10 @@ Ferron creates a TXT record through a DNS provider. This is the only challenge t
 
 The `dns` block must name a `provider` and supply its credentials. See [DNS providers](/docs/configuration/security/dns-providers) for the supported providers and their directives.
 
-After creating the record, Ferron queries every address of the zone's authoritative nameservers every 2 seconds. It asks the CA to validate as soon as all of them serve the record, or after 60 seconds at most. If Ferron cannot resolve the zone's nameservers, for example for a private zone, it waits the full 60 seconds. Ferron sends these queries from its own network, so with anycast nameservers it only sees the sites nearest to it.
+After creating the record, Ferric queries every address of the zone's authoritative nameservers every 2 seconds. It asks the CA to validate as soon as all of them serve the record, or after 60 seconds at most. If Ferric cannot resolve the zone's nameservers, for example for a private zone, it waits the full 60 seconds. Ferric sends these queries from its own network, so with anycast nameservers it only sees the sites nearest to it.
 
 > [!note]
-> If the log shows `DNS-01 record for ... isn't served by all authoritative nameservers after 60 seconds`, the provider is slow to publish, or Ferron cannot query the nameservers directly. Check that outbound DNS is allowed. Ferron requests validation anyway. If validation fails, it retries on later cycles.
+> If the log shows `DNS-01 record for ... isn't served by all authoritative nameservers after 60 seconds`, the provider is slow to publish, or Ferric cannot query the nameservers directly. Check that outbound DNS is allowed. Ferric requests validation anyway. If validation fails, it retries on later cycles.
 
 ## Options
 
@@ -76,10 +76,10 @@ After creating the record, Ferron queries every address of the zone's authoritat
 | `directory`                     | `<string>`                         | Let's Encrypt production                                                      | ACME directory URL.                                   |
 | `profile`                       | `<string>`                         | none                                                                          | ACME profile name (optional).                         |
 | `eab`                           | `"<key-id>" "<hmac>"`              | none                                                                          | External Account Binding.                             |
-| `cache`                         | `<string>`                         | `/var/cache/ferron-acme` if on Unix and writable, otherwise platform data dir | Path for file-based certificate caching.              |
+| `cache`                         | `<string>`                         | `/var/cache/ferric-acme` if on Unix and writable, otherwise platform data dir | Path for file-based certificate caching.              |
 | `save`                          | `<cert> [key]`                     | none                                                                          | Save the certificate, and optionally the key, to disk. |
 | `post_obtain_command`           | `<string>`                         | none                                                                          | Command to run after certificate issuance.            |
-| `no_verification`               | `<bool>`                           | `false`                                                                       | Skip ACME directory TLS verification. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                 |
+| `no_verification`               | `<bool>`                           | `false`                                                                       | Skip ACME directory TLS verification. Without it, Ferric trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                 |
 | `on_demand`                     | `<bool>`                           | `false`                                                                       | Issue certificates on the first handshake.            |
 | `on_demand_ask`                 | `<string>`                         | none                                                                          | Approval endpoint URL.                                |
 | `on_demand_ask_auth`            | `<string>`                         | none                                                                          | Authorization header for the approval endpoint (optional). |
@@ -88,7 +88,7 @@ After creating the record, Ferron queries every address of the zone's authoritat
 | `key_algo`                      | `<string>`                         | `PKCS_ECDSA_P256_SHA256`, or `PKCS_RSA_SHA256` when `key_size` is set          | Key algorithm for certificate signing.                |
 | `key_size`                      | `<int>`                            | none                                                                          | RSA key size in bits: `2048`, `3072`, `4096`. RSA algorithms only. |
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -96,7 +96,7 @@ example.com {
         contact admin@example.com
 
         directory https://acme-v02.api.letsencrypt.org/directory
-        cache /var/cache/ferron-acme
+        cache /var/cache/ferric-acme
 
         save /etc/ssl/certs/example.com.pem /etc/ssl/private/example.com.pem
         # `post_obtain_command` arg is a script/binary name + args, separated by spaces.
@@ -132,7 +132,7 @@ example.com {
 
 ### Eager mode
 
-Eager mode obtains certificates at startup, before client traffic arrives. Ferron uses it unless `on_demand` is set. It fits static configurations where you know every domain name in advance.
+Eager mode obtains certificates at startup, before client traffic arrives. Ferric uses it unless `on_demand` is set. It fits static configurations where you know every domain name in advance.
 
 ### On-demand mode
 
@@ -140,9 +140,9 @@ On-demand mode issues a certificate during the first TLS handshake for a hostnam
 
 ### Approval endpoint
 
-To prevent abuse, configure an approval endpoint. Before issuing a certificate, Ferron sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes issuance. Ferron asks the endpoint of the host block that matches the handshake, and the certificate serves only that host block.
+To prevent abuse, configure an approval endpoint. Before issuing a certificate, Ferric sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes issuance. Ferric asks the endpoint of the host block that matches the handshake, and the certificate serves only that host block.
 
-```ferron
+```ferric
 *.example.com {
     tls {
         provider acme
@@ -156,15 +156,15 @@ To prevent abuse, configure an approval endpoint. Before issuing a certificate, 
 
 ## Certificate caching
 
-Ferron writes certificates and account data to a file cache by default. On Unix it uses `/var/cache/ferron-acme` when that directory exists and is writable. Otherwise it uses the platform data directory. Without a writable location, the cache stays in memory and does not survive a restart.
+Ferric writes certificates and account data to a file cache by default. On Unix it uses `/var/cache/ferric-acme` when that directory exists and is writable. Otherwise it uses the platform data directory. Without a writable location, the cache stays in memory and does not survive a restart.
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
         challenge http-01
         contact admin@example.com
-        cache /var/cache/ferron-acme
+        cache /var/cache/ferric-acme
     }
 }
 ```
@@ -172,7 +172,7 @@ example.com {
 ### Cache layout
 
 ```text
-/var/cache/ferron-acme/
+/var/cache/ferric-acme/
 ├── account_<hash>          # ACME account credentials
 ├── certificate_<hash>      # Certificate chain + private key (JSON)
 ├── challenge_http_<hash>   # Shared HTTP-01 challenge (distributed mode)
@@ -189,7 +189,7 @@ example.com {
 
 ## Distributed cache
 
-Point every Ferron instance at the same shared `cache` directory (NFS, EFS, or CephFS) to run ACME behind a load balancer. Use the file cache settings above and give every node the same path.
+Point every Ferric instance at the same shared `cache` directory (NFS, EFS, or CephFS) to run ACME behind a load balancer. Use the file cache settings above and give every node the same path.
 
 - Challenge sync: the node that creates an order publishes `challenge_http_*` or `challenge_tls_*` files with a 15-minute TTL. Peers serve CA validation from these files when their in-memory locks miss, so validation succeeds whichever node the CA reaches.
 - One order at a time: before ordering, a node takes the paired `lock_certificate_*` lockfile with an atomic create. Peers skip that cycle and pick up the resulting `certificate_*` file later. On-demand `hostname_*` appends take `lock_hostname_*` the same way.
@@ -198,7 +198,7 @@ Point every Ferron instance at the same shared `cache` directory (NFS, EFS, or C
 
 All nodes need one writable `cache` path with atomic create and rename semantics, and roughly synchronized clocks. In-memory caching cannot coordinate nodes.
 
-Challenge and key material is `0600` on Unix, but any node with cache access can read it. Restrict cache access to your Ferron hosts.
+Challenge and key material is `0600` on Unix, but any node with cache access can read it. Restrict cache access to your Ferric hosts.
 
 DNS-01 needs no challenge files because the TXT record is already shared. The provisioning lock still prevents duplicate orders.
 
@@ -206,20 +206,20 @@ To debug, run `ls lock_*`. Stuck entries show the owner as `host-pid`. Also chec
 
 ## Renewal
 
-Ferron checks for renewal in the background every 10 seconds. It uses the ACME `renewalInfo` endpoint (RFC 9773) when available. Otherwise it falls back to half of the certificate lifetime, capped at 24 hours before expiry.
+Ferric checks for renewal in the background every 10 seconds. It uses the ACME `renewalInfo` endpoint (RFC 9773) when available. Otherwise it falls back to half of the certificate lifetime, capped at 24 hours before expiry.
 
 A configuration reload does not cancel an order in progress. The order finishes under the previous configuration, or is cancelled if it is still running after 5 minutes. With a file-based `cache` (the default), the reloaded configuration then installs the certificate from the cache.
 
-The background task obtains and renews up to 4 certificates at once. Within one Ferron instance, orders that use the same ACME account create it only once. Orders that share a name run one after another, for example `example.com` and `*.example.com` in separate host blocks, because they share an `_acme-challenge` record.
+The background task obtains and renews up to 4 certificates at once. Within one Ferric instance, orders that use the same ACME account create it only once. Orders that share a name run one after another, for example `example.com` and `*.example.com` in separate host blocks, because they share an `_acme-challenge` record.
 
 > [!warning]
-> `ACME certificate provisioning error: ...` means issuance failed. The message includes the affected domains. Check DNS resolution and the ACME server response. At debug log level, Ferron also logs each step: account loading, order creation, challenge solving, and certificate installation.
+> `ACME certificate provisioning error: ...` means issuance failed. The message includes the affected domains. Check DNS resolution and the ACME server response. At debug log level, Ferric also logs each step: account loading, order creation, challenge solving, and certificate installation.
 
 ## External Account Binding (EAB)
 
 Some CAs, especially enterprise or internal ACME servers, require External Account Binding. Set the key ID and HMAC secret:
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -235,9 +235,9 @@ The HMAC secret must be base64url-encoded without padding.
 
 ## Fallback providers
 
-If the primary provider fails, Ferron tries the configured fallback providers in order. A failure can be an unreachable CA or a failed provisioning attempt.
+If the primary provider fails, Ferric tries the configured fallback providers in order. A failure can be an unreachable CA or a failed provisioning attempt.
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -265,7 +265,7 @@ Each `fallback` block accepts `directory`, `contact`, `eab`, and `profile`. It i
 
 Use `save` to write certificates for other tools or for backup:
 
-```ferron
+```ferric
 example.com {
     tls {
         provider acme
@@ -276,14 +276,14 @@ example.com {
 }
 ```
 
-With one path, the key path is the certificate path with a `.key` extension. The two paths can also be in two `save` directives. More than two in one `tls` block are a configuration error. After issuance, Ferron creates the private key file with `0600` permissions on Unix. If the file already exists, Ferron keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
+With one path, the key path is the certificate path with a `.key` extension. The two paths can also be in two `save` directives. More than two in one `tls` block are a configuration error. After issuance, Ferric creates the private key file with `0600` permissions on Unix. If the file already exists, Ferric keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
 
-If Ferron cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
+If Ferric cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
 
 ## Verify certificates
 
 ```bash
-# Check the certificate served by Ferron
+# Check the certificate served by Ferric
 echo | openssl s_client -connect example.com -servername example.com 2>/dev/null | openssl x509 -noout -subject -dates -issuer
 
 # Verify OCSP stapling
@@ -292,17 +292,17 @@ openssl s_client -connect example.com -status -servername example.com </dev/null
 
 ## Security
 
-- Ferron never logs private keys or exposes them in error messages.
-- When Ferron saves keys to disk, other users cannot read them on Unix. New key files get `0600` permissions.
+- Ferric never logs private keys or exposes them in error messages.
+- When Ferric saves keys to disk, other users cannot read them on Unix. New key files get `0600` permissions.
 - In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error. Without it, clients can request certificates for arbitrary hostnames.
-- The approval endpoint must answer within 10 seconds. Ferron asks it about up to 16 hostnames at the same time. After a refusal or an error, Ferron waits one minute before it asks about the hostname again.
+- The approval endpoint must answer within 10 seconds. Ferric asks it about up to 16 hostnames at the same time. After a refusal or an error, Ferric waits one minute before it asks about the hostname again.
 
 ## Observability
 
 The ACME background task emits log events and metrics through the configured observability pipeline.
 
 > [!note]
-> ACME log events are global-only. Ferron does not emit them through per-host observability sinks.
+> ACME log events are global-only. Ferric does not emit them through per-host observability sinks.
 
 ### Logs
 
@@ -339,50 +339,50 @@ The ACME background task emits log events and metrics through the configured obs
 
 ### Structured logs
 
-In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron emits `attributes` as typed OpenTelemetry log record attributes.
+In OTLP `log_style modern`, the `summary` field acts as the log body and Ferric emits `attributes` as typed OpenTelemetry log record attributes.
 
 | Summary                             | Level | Attributes                                                                                                                          |
 | ----------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| ACME background task started        | INFO  | `ferron.acme.config_count` (int), `ferron.acme.domains` (string)                                                                    |
-| ACME account created                | INFO  | `ferron.acme.directory` (string): ACME directory URL, `ferron.acme.contact` (string): account email, `ferron.acme.profile` (string) |
-| ACME certificate issued             | INFO  | `ferron.acme.domains` (string)                                                                                                      |
-| ACME post-obtain command started    | INFO  | `ferron.acme.domains` (string)                                                                                                      |
+| ACME background task started        | INFO  | `ferric.acme.config_count` (int), `ferric.acme.domains` (string)                                                                    |
+| ACME account created                | INFO  | `ferric.acme.directory` (string): ACME directory URL, `ferric.acme.contact` (string): account email, `ferric.acme.profile` (string) |
+| ACME certificate issued             | INFO  | `ferric.acme.domains` (string)                                                                                                      |
+| ACME post-obtain command started    | INFO  | `ferric.acme.domains` (string)                                                                                                      |
 | On-demand certificate pre-loaded    | INFO  | `tls.sni` (string), `tls.port` (int)                                                                                                |
 | On-demand certificate requested     | INFO  | `tls.sni` (string), `tls.port` (int)                                                                                                |
-| ACME account recreated              | WARN  | `ferron.acme.domains` (string), `ferron.acme.directory` (string)                                                                    |
-| ACME certificate provisioning error | WARN  | `ferron.acme.domains` (string), `error.message` (string)                                                                            |
-| ACME post-obtain command malformed  | WARN  | `ferron.acme.domains` (string)                                                                                                      |
-| ACME post-obtain command failed     | WARN  | `ferron.acme.domains` (string), `error.message` (string)                                                                            |
-| ACME post-obtain command empty      | WARN  | `ferron.acme.domains` (string)                                                                                                      |
+| ACME account recreated              | WARN  | `ferric.acme.domains` (string), `ferric.acme.directory` (string)                                                                    |
+| ACME certificate provisioning error | WARN  | `ferric.acme.domains` (string), `error.message` (string)                                                                            |
+| ACME post-obtain command malformed  | WARN  | `ferric.acme.domains` (string)                                                                                                      |
+| ACME post-obtain command failed     | WARN  | `ferric.acme.domains` (string), `error.message` (string)                                                                            |
+| ACME post-obtain command empty      | WARN  | `ferric.acme.domains` (string)                                                                                                      |
 | ACME account cache save failed      | WARN  | `error.message` (string)                                                                                                            |
 | ACME certificate cache save failed  | WARN  | `error.message` (string)                                                                                                            |
-| ACME cached certificate not installed | WARN | `ferron.acme.domains` (string), `error.message` (string) |
-| ACME provisioning cycle started     | DEBUG | `ferron.acme.config_count` (int)                                                                                                    |
-| ACME account loaded from cache      | DEBUG | `ferron.acme.domains` (string), `ferron.acme.provider` (string)                                                                     |
-| ACME order created                  | DEBUG | `ferron.acme.domains` (string)                                                                                                      |
-| ACME certificate installed          | DEBUG | `ferron.acme.domains` (string), `ferron.acme.chain_length` (int)                                                                    |
-| ACME challenge initiated            | DEBUG | `ferron.acme.domains` (string), `ferron.acme.challenge_type` (string)                                                               |
-| ACME challenge solved               | DEBUG | `ferron.acme.domains` (string), `ferron.acme.challenge_type` (string)                                                               |
-| ACME DNS-01 record created          | DEBUG | `ferron.acme.dns_challenge_domain` (string), `ferron.acme.dns_ttl` (int)                                                            |
-| ACME DNS-01 record propagated       | DEBUG | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
-| ACME DNS-01 propagation unchecked   | DEBUG | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
-| ACME DNS-01 record not propagated   | WARN  | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
-| ACME DNS-01 record cleanup          | DEBUG or WARN | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
-| ACME lock stale, broken             | WARN  | `ferron.acme.domains` (string), `ferron.acme.lock_key` (string): stale lockfile cleared after heartbeat lease expiry                |
-| ACME provisioning skipped           | DEBUG | `ferron.acme.domains` (string): peer holds the provisioning lock; this cycle is skipped                                             |
-| ACME lock acquisition failed        | WARN  | `ferron.acme.domains` (string), `error.message` (string): lock I/O failed, provisioning proceeds without coordination               |
-| ACME account creation failed        | WARN  | `ferron.acme.domains` (string), `ferron.acme.provider` (string), `error.message` (string)                                           |
-| ACME account load/create failed     | ERROR | `ferron.acme.domains` (string), `error.message` (string)                                                                            |
-| ACME order creation failed          | ERROR | `ferron.acme.domains` (string), `error.message` (string), `ferron.acme.provider` (string)                                           |
-| ACME authorization failed           | ERROR | `ferron.acme.domains` (string), `ferron.acme.auth_status` (string), `ferron.acme.provider` (string)                                 |
-| ACME challenge type unsupported     | ERROR | `ferron.acme.domains` (string), `ferron.acme.challenge_type` (string), `ferron.acme.provider` (string)                              |
-| ACME identifier type unsupported    | ERROR | `ferron.acme.domains` (string), `ferron.acme.identifier_type` (string), `ferron.acme.provider` (string)                             |
-| ACME challenge ready failed         | ERROR | `ferron.acme.domains` (string), `error.message` (string), `ferron.acme.provider` (string)                                           |
-| ACME order finalization failed      | ERROR | `ferron.acme.domains` (string), `error.message` (string), `ferron.acme.provider` (string)                                           |
-| ACME order invalid                  | ERROR | `ferron.acme.domains` (string)                                                                                                      |
-| ACME order not ready                | ERROR | `ferron.acme.domains` (string), `ferron.acme.order_status` (string)                                                                 |
-| ACME finalize failed                | ERROR | `ferron.acme.domains` (string), `error.message` (string), `ferron.acme.provider` (string)                                           |
-| ACME certificate obtain failed      | ERROR | `ferron.acme.domains` (string), `error.message` (string), `ferron.acme.provider` (string)                                           |
+| ACME cached certificate not installed | WARN | `ferric.acme.domains` (string), `error.message` (string) |
+| ACME provisioning cycle started     | DEBUG | `ferric.acme.config_count` (int)                                                                                                    |
+| ACME account loaded from cache      | DEBUG | `ferric.acme.domains` (string), `ferric.acme.provider` (string)                                                                     |
+| ACME order created                  | DEBUG | `ferric.acme.domains` (string)                                                                                                      |
+| ACME certificate installed          | DEBUG | `ferric.acme.domains` (string), `ferric.acme.chain_length` (int)                                                                    |
+| ACME challenge initiated            | DEBUG | `ferric.acme.domains` (string), `ferric.acme.challenge_type` (string)                                                               |
+| ACME challenge solved               | DEBUG | `ferric.acme.domains` (string), `ferric.acme.challenge_type` (string)                                                               |
+| ACME DNS-01 record created          | DEBUG | `ferric.acme.dns_challenge_domain` (string), `ferric.acme.dns_ttl` (int)                                                            |
+| ACME DNS-01 record propagated       | DEBUG | `ferric.acme.dns_challenge_domain` (string)                                                                                         |
+| ACME DNS-01 propagation unchecked   | DEBUG | `ferric.acme.dns_challenge_domain` (string)                                                                                         |
+| ACME DNS-01 record not propagated   | WARN  | `ferric.acme.dns_challenge_domain` (string)                                                                                         |
+| ACME DNS-01 record cleanup          | DEBUG or WARN | `ferric.acme.dns_challenge_domain` (string)                                                                                         |
+| ACME lock stale, broken             | WARN  | `ferric.acme.domains` (string), `ferric.acme.lock_key` (string): stale lockfile cleared after heartbeat lease expiry                |
+| ACME provisioning skipped           | DEBUG | `ferric.acme.domains` (string): peer holds the provisioning lock; this cycle is skipped                                             |
+| ACME lock acquisition failed        | WARN  | `ferric.acme.domains` (string), `error.message` (string): lock I/O failed, provisioning proceeds without coordination               |
+| ACME account creation failed        | WARN  | `ferric.acme.domains` (string), `ferric.acme.provider` (string), `error.message` (string)                                           |
+| ACME account load/create failed     | ERROR | `ferric.acme.domains` (string), `error.message` (string)                                                                            |
+| ACME order creation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME authorization failed           | ERROR | `ferric.acme.domains` (string), `ferric.acme.auth_status` (string), `ferric.acme.provider` (string)                                 |
+| ACME challenge type unsupported     | ERROR | `ferric.acme.domains` (string), `ferric.acme.challenge_type` (string), `ferric.acme.provider` (string)                              |
+| ACME identifier type unsupported    | ERROR | `ferric.acme.domains` (string), `ferric.acme.identifier_type` (string), `ferric.acme.provider` (string)                             |
+| ACME challenge ready failed         | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME order finalization failed      | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME order invalid                  | ERROR | `ferric.acme.domains` (string)                                                                                                      |
+| ACME order not ready                | ERROR | `ferric.acme.domains` (string), `ferric.acme.order_status` (string)                                                                 |
+| ACME finalize failed                | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME certificate obtain failed      | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | Certificate issuance denied         | ERROR | `tls.sni` (string): hostname blocked by ask endpoint                                                                                |
 | Ask endpoint error                  | ERROR | `tls.sni` (string), `error.message` (string)                                                                                        |
 
@@ -390,12 +390,12 @@ In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron 
 
 | Metric                                  | Type    | Attributes                                                                        | Description                                  |
 | --------------------------------------- | ------- | --------------------------------------------------------------------------------- | -------------------------------------------- |
-| `ferron.acme.certificates_issued_total` | Counter | `ferron.acme.status` (`success`, `error`), `ferron.acme.challenge_type`           | Certificate issuance outcomes                |
-| `ferron.acme.on_demand_requests_total`  | Counter | None                                                                              | On-demand certificate requests               |
-| `ferron.acme.lock_acquired_total`       | Counter | `ferron.acme.domains`, `ferron.acme.lock_key`                                     | Provisioning locks acquired                  |
-| `ferron.acme.lock_contention_total`     | Counter | `ferron.acme.domains`, `ferron.acme.lock_key`                                     | Cycles skipped, peer holds the lock          |
-| `ferron.acme.lock_breaks_total`         | Counter | `ferron.acme.domains`, `ferron.acme.lock_key`                                     | Stale locks broken (crashed holder)          |
-| `ferron.tls.certificate_not_after`      | Gauge   | `ferron.host`, `ferron.tls.provider` (`acme`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds |
+| `ferric.acme.certificates_issued_total` | Counter | `ferric.acme.status` (`success`, `error`), `ferric.acme.challenge_type`           | Certificate issuance outcomes                |
+| `ferric.acme.on_demand_requests_total`  | Counter | None                                                                              | On-demand certificate requests               |
+| `ferric.acme.lock_acquired_total`       | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Provisioning locks acquired                  |
+| `ferric.acme.lock_contention_total`     | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Cycles skipped, peer holds the lock          |
+| `ferric.acme.lock_breaks_total`         | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Stale locks broken (crashed holder)          |
+| `ferric.tls.certificate_not_after`      | Gauge   | `ferric.host`, `ferric.tls.provider` (`acme`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds |
 
 ## See also
 
@@ -407,7 +407,7 @@ In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron 
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice checks for directives on this page.
+`ferric doctor` reports the following best-practice checks for directives on this page.
 
 - `no_verification` for ACME directory: Only disable TLS verification for the ACME directory in testing.
 - `on_demand` without `on_demand_ask`: On-demand issuance without an approval endpoint allows certificate issuance for arbitrary hostnames. Configure `on_demand_ask` to approve requests.

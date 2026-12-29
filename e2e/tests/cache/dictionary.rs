@@ -25,7 +25,7 @@ const ACCEPT_ENCODING_WITHOUT_DICTIONARY: &str = "gzip, br, zstd";
 
 struct DictionaryTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     url: String,
     client: reqwest::Client,
     _config_file: tempfile::NamedTempFile,
@@ -49,7 +49,7 @@ impl DictionaryTestContext {
       "#,
         )?;
 
-        let ferron = common::build_ferron_image()
+        let ferric = common::build_ferric_image()
             .await?
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(
@@ -58,19 +58,19 @@ impl DictionaryTestContext {
                     .with_response_matcher(|_| true),
             )))
             .with_network(&network)
-            .with_hostname("ferron")
+            .with_hostname("ferric")
             .with_mount(Mount::bind_mount(
                 config_file.path().to_string_lossy().to_string(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .start()
             .await?;
 
-        let port = ferron.get_host_port_ipv4(ContainerPort::Tcp(80)).await?;
+        let port = ferric.get_host_port_ipv4(ContainerPort::Tcp(80)).await?;
 
         Ok(Self {
             _backend: backend,
-            _ferron: ferron,
+            _ferric: ferric,
             url: format!("http://localhost:{port}/dictionary-compressed"),
             client: reqwest::Client::new(),
             _config_file: config_file,
@@ -131,7 +131,7 @@ fn header_text<'a>(response: &'a reqwest::Response, name: &str) -> TestResult<&'
     Ok(value.to_str()?)
 }
 
-// RFC 9842 section 5 defines `dcz` as a content coding. Ferron passes it
+// RFC 9842 section 5 defines `dcz` as a content coding. Ferric passes it
 // through without decoding or re-encoding it. `dcb` takes the same path and
 // is covered by the unit tests in `modules/http-compression/src/stage/response_tests.rs`.
 #[tokio::test]
@@ -203,7 +203,7 @@ async fn cached_delta_is_served_only_for_the_same_available_dictionary() -> Test
         "a client that offered no dictionary must reach the backend"
     );
     // The backend answers uncompressed, and `dynamic_compressed` then picks
-    // zstd, Ferron's first preference among the offered encodings.
+    // zstd, Ferric's first preference among the offered encodings.
     assert_eq!(
         header_text(&without_dictionary, "Content-Encoding")?,
         "zstd"

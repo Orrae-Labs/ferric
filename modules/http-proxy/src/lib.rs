@@ -1,4 +1,4 @@
-//! HTTP reverse proxy module for Ferron.
+//! HTTP reverse proxy module for Ferric.
 mod config;
 mod connections;
 mod directives;

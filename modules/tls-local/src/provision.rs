@@ -132,7 +132,7 @@ fn generate_leaf_cert(
     leaf_cert_params.distinguished_name = DistinguishedName::new();
     leaf_cert_params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "Ferron Local TLS");
+        .push(rcgen::DnType::CommonName, "Ferric Local TLS");
     leaf_cert_params.subject_alt_names = Vec::new();
     for san in san_set {
         leaf_cert_params
@@ -206,7 +206,7 @@ fn ca_params() -> CertificateParams {
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "Ferron Local Root CA");
+        .push(rcgen::DnType::CommonName, "Ferric Local Root CA");
     params.key_identifier_method = KeyIdMethod::Sha256;
     params
 }

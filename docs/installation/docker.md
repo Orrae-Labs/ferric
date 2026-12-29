@@ -1,32 +1,32 @@
 ---
 title: Installation via Docker
-description: "Run Ferron in Docker or Docker Compose: pull the image, start a container, verify, manage containers, and see image tags."
+description: "Run Ferric in Docker or Docker Compose: pull the image, start a container, verify, manage containers, and see image tags."
 ---
 
-Ferron ships as a Docker image for containerized deployments.
+Ferric ships as a Docker image for containerized deployments.
 
 ## Prerequisites
 
 - Docker on the host. See the official [Docker installation guide](https://docs.docker.com/get-started/get-docker/) if you need it.
-- Internet access to pull the Ferron image.
+- Internet access to pull the Ferric image.
 
 ## Installation steps
 
-### 1. Pull the Ferron Docker image
+### 1. Pull the Ferric Docker image
 
 ```sh
 docker pull ferronserver/ferron:3
 ```
 
-### 2. Run the Ferron container
+### 2. Run the Ferric container
 
 ```sh
-docker run --name myferron -d -p 80:80 --restart=always ferronserver/ferron:3
+docker run --name myferric -d -p 80:80 --restart=always ferronserver/ferron:3
 ```
 
 The flags:
 
-- `--name myferron`: names the container `myferron`.
+- `--name myferric`: names the container `myferric`.
 - `-d`: runs the container in the background.
 - `-p 80:80`: maps container port 80 to host port 80.
 - `--restart=always`: restarts the container after a stop or a reboot.
@@ -37,9 +37,9 @@ The flags:
 docker ps
 ```
 
-The output lists a running container named `myferron`.
+The output lists a running container named `myferric`.
 
-Open `http://localhost` in a browser. The page shows "Ferron is ready to serve." when the server works.
+Open `http://localhost` in a browser. The page shows "Ferric is ready to serve." when the server works.
 
 You can also use `curl`:
 
@@ -51,53 +51,53 @@ curl http://localhost
 
 The Docker image contains these paths:
 
-- `/usr/local/bin/ferron`: Ferron web server
-- `/usr/local/bin/ferron-fmt`: configuration formatter
-- `/usr/local/bin/ferron-kdl2ferron`: configuration conversion tool
-- `/usr/local/bin/ferron-passwd`: user password generation tool
-- `/usr/local/bin/ferron-precompress`: static file precompression tool
-- `/usr/local/bin/ferron-serve`: static file serving with no configuration
-- `/var/cache/ferron-acme`: ACME cache directory, unless the configuration sets another path
-- `/var/www/ferron`: default web root
-- `/etc/ferron/conf.d`: directory for split configuration files
-- `/etc/ferron/conf.d/00-default.conf`: default configuration
+- `/usr/local/bin/ferric`: Ferric web server
+- `/usr/local/bin/ferric-fmt`: configuration formatter
+- `/usr/local/bin/ferric-kdl2ferric`: configuration conversion tool
+- `/usr/local/bin/ferric-passwd`: user password generation tool
+- `/usr/local/bin/ferric-precompress`: static file precompression tool
+- `/usr/local/bin/ferric-serve`: static file serving with no configuration
+- `/var/cache/ferric-acme`: ACME cache directory, unless the configuration sets another path
+- `/var/www/ferric`: default web root
+- `/etc/ferric/conf.d`: directory for split configuration files
+- `/etc/ferric/conf.d/00-default.conf`: default configuration
 
-## Managing the Ferron container
+## Managing the Ferric container
 
 Stop the container:
 
 ```sh
-docker stop myferron
+docker stop myferric
 ```
 
 Start it again:
 
 ```sh
-docker start myferron
+docker start myferric
 ```
 
 Remove the container:
 
 ```sh
-docker rm -f myferron
+docker rm -f myferric
 ```
 
 View the access and error logs:
 
 ```sh
-docker logs myferron
+docker logs myferric
 ```
 
 > [!tip]
-> The Ferron Docker image writes structured JSON access logs by default. The logs carry trace IDs that correlate with error logs and are easy to search with `grep`.
+> The Ferric Docker image writes structured JSON access logs by default. The logs carry trace IDs that correlate with error logs and are easy to search with `grep`.
 
-## Using Ferron with Docker Compose
+## Using Ferric with Docker Compose
 
-Define a Ferron service in `docker-compose.yml`:
+Define a Ferric service in `docker-compose.yml`:
 
 ```yaml
 services:
-  ferron:
+  ferric:
     image: ferronserver/ferron:3
     ports:
       - "80:80"
@@ -110,34 +110,34 @@ Start it:
 docker compose up -d
 ```
 
-### Example: Ferron with Docker Compose and automatic TLS
+### Example: Ferric with Docker Compose and automatic TLS
 
 This `docker-compose.yml` serves HTTPS with automatic TLS:
 
 ```yaml
 services:
-  ferron:
+  ferric:
     image: ferronserver/ferron:3
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp" # HTTP/3 + QUIC
     volumes:
-      - "./ferron-conf.d:/etc/ferron/conf.d"
-      - "ferron-acme:/var/cache/ferron-acme"
+      - "./ferric-conf.d:/etc/ferric/conf.d"
+      - "ferric-acme:/var/cache/ferric-acme"
     restart: always
 
 volumes:
-  ferron-acme:
+  ferric-acme:
 ```
 
-The `ferron-acme` volume keeps the ACME cache. Without it, the server obtains a new certificate on each restart.
+The `ferric-acme` volume keeps the ACME cache. Without it, the server obtains a new certificate on each restart.
 
-A configuration in `ferron-conf.d/ferron.conf`:
+A configuration in `ferric-conf.d/ferric.conf`:
 
-```ferron
+```ferric
 example.com {
-    root /var/www/ferron
+    root /var/www/ferric
 }
 ```
 
@@ -147,9 +147,9 @@ Start it:
 docker compose up -d
 ```
 
-## Ferron image tags
+## Ferric image tags
 
-The Ferron 3 image has these tags:
+The Ferric 3 image has these tags:
 
 - `3`: Distroless base, statically linked binaries.
 - `3-alpine`: Alpine Linux base, statically linked binaries.
@@ -167,7 +167,7 @@ Pull and run them the same way:
 
 ```sh
 docker pull ferronserver/ferron:3-fips
-docker run --name myferron -d -p 80:80 --restart=always ferronserver/ferron:3-fips
+docker run --name myferric -d -p 80:80 --restart=always ferronserver/ferron:3-fips
 ```
 
 FIPS images restrict cryptography to FIPS-approved algorithms:
@@ -182,4 +182,4 @@ docker build --build-arg FIPS=1 -t ferronserver/ferron:3-fips .
 ```
 
 > [!note]
-> Use a FIPS image when you must run Ferron in a FIPS-compliant environment. Standard images support more algorithms and are not FIPS-certified.
+> Use a FIPS image when you must run Ferric in a FIPS-compliant environment. Standard images support more algorithms and are not FIPS-certified.

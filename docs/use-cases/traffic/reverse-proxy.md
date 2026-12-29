@@ -5,13 +5,13 @@ description: "Forward requests to backends with WebSocket support, load balancin
 
 Set the backend URL with `proxy`:
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:3000
 }
 ```
 
-Ferron supports WebSocket upgrades from HTTP/1.1 clients without extra configuration. Browsers use HTTP/1.1 for WebSocket unless a server offers it over HTTP/2.
+Ferric supports WebSocket upgrades from HTTP/1.1 clients without extra configuration. Browsers use HTTP/1.1 for WebSocket unless a server offers it over HTTP/2.
 
 > [!tip]
 > If you get `502 Bad Gateway` or `504 Gateway Timeout`, check that the upstream is reachable. Also check `connection_timeout` and the circuit breaker settings.
@@ -20,7 +20,7 @@ Ferron supports WebSocket upgrades from HTTP/1.1 clients without extra configura
 
 Use separate `location` blocks for static files and API traffic:
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -32,14 +32,14 @@ example.com {
 }
 ```
 
-Ferron strips the `/api` prefix before it forwards the request. A request to `/api/login` reaches the backend as `/login`.
+Ferric strips the `/api` prefix before it forwards the request. A request to `/api/login` reaches the backend as `/login`.
 
 > [!tip]
 > If only some paths fail, check the `location` match. The longest prefix wins, but settings that only a shorter location has still apply.
 
 ## Serve a single-page application and proxy an API
 
-```ferron
+```ferric
 example.com {
     location /api {
         # Keep the path, and stop before the rule of `location /`
@@ -60,13 +60,13 @@ example.com {
 }
 ```
 
-The rule for `/` sends every path without a file to the application. Settings of `location /` also apply to requests for `/api`, so without the first rule, Ferron would send `/api/users` to the backend as `/`. Rules of a longer location run first, and `last` skips the rest.
+The rule for `/` sends every path without a file to the application. Settings of `location /` also apply to requests for `/api`, so without the first rule, Ferric would send `/api/users` to the backend as `/`. Rules of a longer location run first, and `last` skips the rest.
 
 ## Load balancing
 
 Add several `upstream` entries to a `proxy` block:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -89,7 +89,7 @@ example.com {
 
 Use weights with `round_robin` or `least_conn` for a gradual migration or an A/B test:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://legacy.example.com:3000 {
@@ -114,7 +114,7 @@ About 90% of requests go to the legacy backend and 10% to the new stack. Change 
 
 Cookie affinity assigns a backend on the first request and keeps the visitor there:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://variant-a.example.com:3000
@@ -134,7 +134,7 @@ example.com {
 
 To select a variant from a request header instead:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://variant-a.example.com:3000
@@ -155,7 +155,7 @@ A request with `X-AB-Variant: b` goes to the second backend. Other requests use 
 
 This configuration moves 20% of traffic to a new backend. Cookie affinity keeps each visitor on one backend, and the circuit breaker uses custom thresholds:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://legacy-backend:8080 {
@@ -168,7 +168,7 @@ example.com {
 
         algorithm round_robin
         affinity cookie {
-            name _ferron_migration
+            name _ferric_migration
             ttl "24h"
             path "/"
             httponly
@@ -188,17 +188,17 @@ example.com {
 
 These metrics compare backend traffic and health:
 
-- `ferron.proxy.backends.selected` shows which backends receive traffic.
-- `ferron.proxy.backends.unhealthy` shows when a health check marks a backend as unhealthy.
-- `ferron.proxy.requests` shows request counts, status codes, and latency per backend.
+- `ferric.proxy.backends.selected` shows which backends receive traffic.
+- `ferric.proxy.backends.unhealthy` shows when a health check marks a backend as unhealthy.
+- `ferric.proxy.requests` shows request counts, status codes, and latency per backend.
 
 ## Passive health checks
 
-Ferron checks backend health from real requests. The circuit breaker records transport failures such as TCP connect errors and TLS errors. It can also record upstream `5xx` responses and slow responses. It then removes an unstable backend from the load balancer for a time.
+Ferric checks backend health from real requests. The circuit breaker records transport failures such as TCP connect errors and TLS errors. It can also record upstream `5xx` responses and slow responses. It then removes an unstable backend from the load balancer for a time.
 
 Health checks are on by default:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -209,7 +209,7 @@ example.com {
 
 To change the thresholds:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000
@@ -230,7 +230,7 @@ example.com {
 | --------------------- | ---------------------------------------------------------------- |
 | `max_fails`           | Failures needed to open the circuit.                             |
 | `window`              | Time window for counting failures.                               |
-| `open_duration`       | Time before Ferron tries the backend again.                      |
+| `open_duration`       | Time before Ferric tries the backend again.                      |
 | `consecutive_passes`  | Successful checks needed to close the circuit.                   |
 | `record_5xx`          | Counts upstream 5xx responses as failures.                       |
 | `latency_threshold`   | Counts responses slower than this value as failures.             |
@@ -245,7 +245,7 @@ example.com {
 
 Active checks send requests to the backend on a schedule:
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://localhost:3000 {
@@ -267,7 +267,7 @@ example.com {
 
 ## Unix socket backends
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream http://backend {
@@ -283,7 +283,7 @@ The hostname in `upstream` is arbitrary when you set `unix`.
 
 A gRPC backend accepts HTTP/2 requests. Set `http2_only`:
 
-```ferron
+```ferric
 grpc.example.com {
     proxy http://localhost:3000 {
         http2_only
@@ -293,7 +293,7 @@ grpc.example.com {
 
 ## Dynamic backends with SRV records
 
-```ferron
+```ferric
 example.com {
     proxy {
         srv _backend._tcp.example.com
@@ -303,25 +303,25 @@ example.com {
 
 ## HTTPS backend with a private CA
 
-```ferron
+```ferric
 example.com {
     proxy {
         upstream https://somehost.example:8443/
-        ca /etc/ferron/ca-bundle.pem
+        ca /etc/ferric/ca-bundle.pem
     }
 }
 ```
 
 ## Multiplex several domains and backends
 
-In this example, one Ferron instance serves several hostnames:
+In this example, one Ferric instance serves several hostnames:
 
 - `https://example.com` serves the main site.
 - `https://example.com/agenda` proxies a calendar service.
 - `https://foo.example.com` proxies `https://saas.foo.net`.
 - `https://bar.example.com` proxies an internal backend.
 
-```ferron
+```ferric
 * {
     tls /path/to/certificate.crt /path/to/private.key
 }
@@ -345,11 +345,11 @@ bar.example.com {
 }
 ```
 
-Ferron strips `/agenda` before it forwards the request. The calendar service must accept paths without that prefix, or you must add a rewrite rule.
+Ferric strips `/agenda` before it forwards the request. The calendar service must accept paths without that prefix, or you must add a rewrite rule.
 
 ## Trace context
 
-When a trace context exists, Ferron adds W3C Trace Context headers to the upstream request:
+When a trace context exists, Ferric adds W3C Trace Context headers to the upstream request:
 
 - `traceparent`
 - `tracestate`
@@ -362,11 +362,11 @@ The backend can read these headers and create child spans.
 
 ## SSRF risk with interpolated upstream URLs
 
-An upstream URL supports [interpolation](/docs/configuration/fundamentals/conditionals#built-in-variables). Do not put user-controlled request headers in an upstream URL. An attacker can send a crafted header and make Ferron proxy a request to an internal service.
+An upstream URL supports [interpolation](/docs/configuration/fundamentals/conditionals#built-in-variables). Do not put user-controlled request headers in an upstream URL. An attacker can send a crafted header and make Ferric proxy a request to an internal service.
 
 Unsafe: the client controls `X-Forwarded-Host`:
 
-```ferron
+```ferric
 example.com {
     proxy "http://{{request.header.x_forwarded_host}}:8080"
 }
@@ -374,15 +374,15 @@ example.com {
 
 Safe: a static upstream URL:
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:8080
 }
 ```
 
-Safe: `request.host` from the Ferron host matcher:
+Safe: `request.host` from the Ferric host matcher:
 
-```ferron
+```ferric
 example.com {
     proxy "http://{{request.host}}:8080"
 }
@@ -390,7 +390,7 @@ example.com {
 
 To send the original host to the backend, set the `Host` header instead:
 
-```ferron
+```ferric
 example.com {
     proxy http://localhost:8080 {
         request_header Host "{{request.host}}"

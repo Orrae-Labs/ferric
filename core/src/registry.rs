@@ -344,7 +344,7 @@ impl<C> StageRegistry<C> {
             factories.len() == stages.len(),
             "Cycle detected in pipeline stages. This may be caused by a \
             constraints conflict between two or more stages. Try compiling \
-            Ferron with some conflicting modules disabled."
+            Ferric with some conflicting modules disabled."
         );
         drop(stages);
         factories

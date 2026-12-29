@@ -1,4 +1,4 @@
-name: Test documentation (Ferron 3.x)
+name: Test documentation (Ferric 3.x)
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
       - name: Setup cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Build Ferron
+      - name: Build Ferric
         shell: bash
         run: |
           cargo build # Debug build, because it would compile faster

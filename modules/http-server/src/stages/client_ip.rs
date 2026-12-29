@@ -93,9 +93,9 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
             return Ok(StageOutcome::Continue);
         };
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.http.server.client_ip_rewrites",
+            name: "ferric.http.server.client_ip_rewrites",
             attributes: vec![(
-                "ferron.client_ip.header",
+                "ferric.client_ip.header",
                 MetricAttributeValue::StaticStr(header),
             )],
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
@@ -109,12 +109,12 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
         let original = ctx.peer_address.map(|address| address.ip().to_string());
         let attributes = ctx.get_span_attributes();
         attributes.insert(
-            "ferron.client_ip.source",
+            "ferric.client_ip.source",
             TraceAttributeValue::StaticStr(header),
         );
         if let Some(original) = original {
             attributes.insert(
-                "ferron.client_ip.original",
+                "ferric.client_ip.original",
                 TraceAttributeValue::String(original),
             );
         }

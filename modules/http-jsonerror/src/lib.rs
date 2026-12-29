@@ -1,4 +1,4 @@
-//! JSON error response module for Ferron.
+//! JSON error response module for Ferric.
 //!
 //! Provides a pipeline stage for the error pipeline (`HttpErrorContext`)
 //! that generates structured JSON error responses (RFC 9457 Problem Details

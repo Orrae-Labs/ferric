@@ -60,13 +60,13 @@ async fn test_options_star_default_allow_header() {
         .as_file_mut()
         .write_all(
             br#"*:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -113,11 +113,11 @@ async fn test_options_star_per_host_allow_header() {
 }
 
 readonly.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 
 rw.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     http {
         options_allowed_methods "GET, HEAD, POST, PUT, DELETE, OPTIONS"
     }
@@ -126,7 +126,7 @@ rw.example.com:80 {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -173,7 +173,7 @@ async fn test_options_origin_form_is_not_short_circuited() {
         .as_file_mut()
         .write_all(
             br#"*:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     http {
         options_allowed_methods "GET, HEAD, OPTIONS"
     }
@@ -182,7 +182,7 @@ async fn test_options_origin_form_is_not_short_circuited() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container

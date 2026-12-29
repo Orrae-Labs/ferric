@@ -75,13 +75,13 @@ impl ServerCertVerifier for NoServerVerifier {
     }
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     config_file: &Path,
     cert_file: &Path,
     key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
         .with_exposed_port(ContainerPort::Udp(443)) // QUIC
@@ -93,7 +93,7 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             cert_file.to_string_lossy(),
@@ -130,7 +130,7 @@ async fn test_tls_http_1() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 
 *:443 {
@@ -139,14 +139,14 @@ async fn test_tls_http_1() {
     cert "/etc/cert.pem"
     key "/etc/key.pem"
   }
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
 
@@ -195,7 +195,7 @@ async fn test_tls_http_2() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 
 *:443 {
@@ -204,14 +204,14 @@ async fn test_tls_http_2() {
     cert "/etc/cert.pem"
     key "/etc/key.pem"
   }
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
 
@@ -260,7 +260,7 @@ async fn test_tls_http_3() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 
 *:443 {
@@ -272,14 +272,14 @@ async fn test_tls_http_3() {
   http {
     protocols "h1" "h2" "h3"
   }
-  root "/var/www/ferron" # Serve "Ferron is installed successfully" page
+  root "/var/www/ferric" # Serve "Ferric is installed successfully" page
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
 
@@ -465,17 +465,17 @@ async fn test_client_auth_is_not_bypassed_with_another_sni() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 public.test:443 {
   tls "/etc/cert.pem" "/etc/key.pem"
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 public2.test:443 {
   tls "/etc/cert.pem" "/etc/key.pem"
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 mtls.test:443 {
@@ -486,14 +486,14 @@ mtls.test:443 {
     client_auth
     client_auth_ca "/etc/cert.pem"
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
     let tcp_port = container
@@ -569,7 +569,7 @@ async fn test_client_auth_host_is_not_served_over_http() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 mtls.test {
@@ -580,7 +580,7 @@ mtls.test {
     client_auth
     client_auth_ca "/etc/cert.pem"
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 noredirect.test {
@@ -592,14 +592,14 @@ noredirect.test {
     client_auth_ca "/etc/cert.pem"
   }
   https_redirect false
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
     let port = container
@@ -662,7 +662,7 @@ async fn test_client_auth_of_a_port_covers_hosts_behind_a_load_balancer() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 *:443 {
@@ -673,24 +673,24 @@ async fn test_client_auth_of_a_port_covers_hosts_behind_a_load_balancer() {
     client_auth
     client_auth_ca "/etc/cert.pem"
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 app.test {
   https_redirect false
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 public.test {
   tls "/etc/cert.pem" "/etc/key.pem"
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
     let https_port = container
@@ -738,14 +738,14 @@ public.test {
     container.stop().await.unwrap();
 }
 
-async fn create_ferron_container_with_ticket_keys(
+async fn create_ferric_container_with_ticket_keys(
     config_file: &Path,
     cert_file: &Path,
     key_file: &Path,
     ticket_key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -756,7 +756,7 @@ async fn create_ferron_container_with_ticket_keys(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             cert_file.to_string_lossy(),
@@ -867,7 +867,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
         config_file.path(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 *:443 {
@@ -879,13 +879,13 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
       file "/etc/session_tickets.keys"
     }
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#,
     )
     .unwrap();
 
-    let container = create_ferron_container_with_ticket_keys(
+    let container = create_ferric_container_with_ticket_keys(
         config_file.path(),
         cert_file.path(),
         key_file.path(),
@@ -1002,13 +1002,13 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
         .write_all(cert.signing_key.serialize_pem().as_bytes())
         .unwrap();
 
-    // Create Ferron configuration with auto-rotation enabled (using short intervals for testing)
+    // Create Ferric configuration with auto-rotation enabled (using short intervals for testing)
     config_file
         .as_file_mut()
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 *:443 {
@@ -1023,14 +1023,14 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
       max_keys 2
     }
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
 
@@ -1133,7 +1133,7 @@ async fn test_tls_uses_post_quantum_key_exchange_only() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 
 *:443 {
@@ -1142,14 +1142,14 @@ async fn test_tls_uses_post_quantum_key_exchange_only() {
     cert "/etc/cert.pem"
     key "/etc/key.pem"
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+    let container = create_ferric_container(config_file.path(), cert_file.path(), key_file.path())
         .await
         .unwrap();
     let port = container

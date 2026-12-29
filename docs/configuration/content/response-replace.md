@@ -3,13 +3,13 @@ title: "Configuration: HTTP response body replacement"
 description: "Replace strings in HTTP response bodies before the response reaches the client or the cache."
 ---
 
-`replace` rewrites strings in HTTP response bodies. Ferron applies replacements after content generation, from static files or a proxy, and before caching. Clients receive the modified body, and the cache stores it.
+`replace` rewrites strings in HTTP response bodies. Ferric applies replacements after content generation, from static files or a proxy, and before caching. Clients receive the modified body, and the cache stores it.
 
 ## `replace`
 
-`replace <search: string> <replacement: string>` replaces every occurrence of `search` with `replacement`. You can use several `replace` directives. Ferron applies them in order, and each one sees the output of the previous ones. Default: none.
+`replace <search: string> <replacement: string>` replaces every occurrence of `search` with `replacement`. You can use several `replace` directives. Ferric applies them in order, and each one sees the output of the previous ones. Default: none.
 
-```ferron
+```ferric
 example.com {
     # Replace all occurrences
     replace "old-company-name" "new-company-name"
@@ -35,7 +35,7 @@ A chained pair such as `replace "foo" "bar"` followed by `replace "bar" "baz"` t
 
 `replace_filter_types <mime-type: string>...` limits replacement to the listed response MIME types. A value can be a specific type such as `text/html`, or `*` to process every response. Default: `replace_filter_types "text/html"`.
 
-```ferron
+```ferric
 example.com {
     replace_filter_types "text/html" "text/css" "application/javascript"
 
@@ -43,9 +43,9 @@ example.com {
 }
 ```
 
-With no `replace_filter_types`, Ferron modifies only `text/html` responses. To process every type, use `*`:
+With no `replace_filter_types`, Ferric modifies only `text/html` responses. To process every type, use `*`:
 
-```ferron
+```ferric
 example.com {
     replace_filter_types "*"
 
@@ -57,9 +57,9 @@ If replacements do not appear, check that compression is off for those responses
 
 ## `replace_last_modified`
 
-`replace_last_modified <preserve: bool>` controls the `Last-Modified` header on responses that Ferron modifies. When `false`, Ferron removes the header from modified responses. Default: `replace_last_modified false`.
+`replace_last_modified <preserve: bool>` controls the `Last-Modified` header on responses that Ferric modifies. When `false`, Ferric removes the header from modified responses. Default: `replace_last_modified false`.
 
-```ferron
+```ferric
 example.com {
     replace_last_modified
 
@@ -71,11 +71,11 @@ A bare `replace_last_modified` sets it to `true` and keeps the header.
 
 ## HTTP compression interaction
 
-Replacement needs uncompressed data. When a response has a `Content-Encoding` header, the body is already compressed. Ferron skips the replacement to avoid corrupting the data.
+Replacement needs uncompressed data. When a response has a `Content-Encoding` header, the body is already compressed. Ferric skips the replacement to avoid corrupting the data.
 
 To replace strings in responses that would be compressed, turn compression off:
 
-```ferron
+```ferric
 example.com {
     # Disable static file compression
     compressed false
@@ -88,7 +88,7 @@ example.com {
 }
 ```
 
-If compression remains on and compresses a response, Ferron skips the replacement and increments `ferron.replace.skipped_compressed`.
+If compression remains on and compresses a response, Ferric skips the replacement and increments `ferric.replace.skipped_compressed`.
 
 ## Pipeline position
 
@@ -100,15 +100,15 @@ The replace stage runs after dynamic compression, so the body is not compressed,
 
 | Metric                                | Type    | Attributes | Description                                                          |
 | ------------------------------------- | ------- | ---------- | -------------------------------------------------------------------- |
-| `ferron.replace.replacements_applied` | Counter | none       | Responses modified by replacement rules.                            |
-| `ferron.replace.skipped_compressed`   | Counter | none       | Responses skipped because of a `Content-Encoding` header.           |
-| `ferron.replace.skipped_mime`         | Counter | none       | Responses skipped because the MIME type did not match.              |
+| `ferric.replace.replacements_applied` | Counter | none       | Responses modified by replacement rules.                            |
+| `ferric.replace.skipped_compressed`   | Counter | none       | Responses skipped because of a `Content-Encoding` header.           |
+| `ferric.replace.skipped_mime`         | Counter | none       | Responses skipped because the MIME type did not match.              |
 
 ### Trace spans
 
-The replacement stage sets these attributes on its `ferron.stage.http_replace` span.
+The replacement stage sets these attributes on its `ferric.stage.http_replace` span.
 
 | Attribute                    | Type   | Description                                                                                                  |
 | ---------------------------- | ------ | ------------------------------------------------------------------------------------------------------------ |
-| `ferron.replace.applied`     | bool   | Whether Ferron applied the replacement.                                                                      |
-| `ferron.replace.skip_reason` | string | Why Ferron skipped the replacement, such as `compressed_body` or `unsupported_mime`.                         |
+| `ferric.replace.applied`     | bool   | Whether Ferric applied the replacement.                                                                      |
+| `ferric.replace.skip_reason` | string | Why Ferric skipped the replacement, such as `compressed_body` or `unsupported_mime`.                         |

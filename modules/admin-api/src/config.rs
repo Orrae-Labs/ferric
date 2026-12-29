@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(token, std::env::var("CARGO_MANIFEST_DIR").ok());
 
         for value in [
-            variable("env.FERRON_TEST_UNSET_TOKEN"),
+            variable("env.FERRIC_TEST_UNSET_TOKEN"),
             ServerConfigurationValue::String(String::new(), None),
         ] {
             let config = admin(vec![], &[("auth_token", value.clone())]);

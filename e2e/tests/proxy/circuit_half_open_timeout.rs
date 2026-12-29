@@ -29,12 +29,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8889))
         .with_wait_for(WaitFor::Http(Box::new(
@@ -43,20 +43,20 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
 }
 
 async fn scrape_counter(
-    ferron: &ContainerAsync<GenericImage>,
+    ferric: &ContainerAsync<GenericImage>,
     family: &str,
 ) -> Result<f64, Box<dyn std::error::Error>> {
-    let port = ferron.get_host_port_ipv4(ContainerPort::Tcp(8889)).await?;
+    let port = ferric.get_host_port_ipv4(ContainerPort::Tcp(8889)).await?;
     let body = reqwest::get(format!("http://localhost:{port}/metrics"))
         .await?
         .error_for_status()?
@@ -129,11 +129,11 @@ async fn test_half_open_trial_timeout_releases_slot() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -169,21 +169,21 @@ async fn test_half_open_trial_timeout_releases_slot() {
     // trial slot being released it would keep answering 503 instead.
     let Some(recovered_body) = poll_for_ok_body(&client, &format!("{base}/unstable")).await else {
         panic!(
-            "backend stayed stuck in half-open after its trial request timed out; ferron logs:\n{}",
-            common::stdout_text(&ferron).await
+            "backend stayed stuck in half-open after its trial request timed out; ferric logs:\n{}",
+            common::stdout_text(&ferric).await
         );
     };
     assert_eq!(recovered_body, "backend");
 
     // The guard also counts the abandoned trial so operators can see how often
     // upstreams hang past the pipeline timeout.
-    let timeouts = scrape_counter(&ferron, "ferron_proxy_circuit_half_open_timeouts_total")
+    let timeouts = scrape_counter(&ferric, "ferric_proxy_circuit_half_open_timeouts_total")
         .await
         .unwrap();
     assert!(
         timeouts >= 1.0,
-        "expected at least one `ferron.proxy.circuit.half_open_timeouts` sample, got {timeouts}"
+        "expected at least one `ferric.proxy.circuit.half_open_timeouts` sample, got {timeouts}"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

@@ -10,7 +10,7 @@ The admin API runs on a separate HTTP listener. It provides health checks, serve
 
 ## Secure default configuration
 
-```ferron
+```ferric
 {
     admin {
         listen "127.0.0.1:8081"
@@ -42,7 +42,7 @@ The admin API runs on a separate HTTP listener. It provides health checks, serve
 
 For a container or orchestrator probe, enable only `health`:
 
-```ferron
+```ferric
 {
     admin {
         listen "127.0.0.1:8081"
@@ -92,7 +92,7 @@ A reverse proxy can terminate TLS and authenticate the operator:
 Remote user -> Reverse proxy (Basic Auth or OAuth) -> 127.0.0.1:8081
 ```
 
-```ferron
+```ferric
 admin.example.com {
     proxy http://127.0.0.1:8081
 
@@ -126,7 +126,7 @@ Check the listener and the address:
 ss -tlnp | grep 8081
 ```
 
-If the command prints nothing, read the Ferron startup logs. The `admin` block must exist for the listener to start.
+If the command prints nothing, read the Ferric startup logs. The `admin` block must exist for the listener to start.
 
 ### Connection refused from a remote machine
 
@@ -138,25 +138,25 @@ Set `reload_get true` in the `admin` block.
 
 ### `POST /reload` returns an error
 
-Set `reload true`. Validate the new configuration with `ferron validate -c ferron.conf` before you reload.
+Set `reload true`. Validate the new configuration with `ferric validate -c ferric.conf` before you reload.
 
 ### `/config` shows redacted values
 
-Ferron always redacts sensitive values. The remaining output still shows routing rules, upstream addresses, and host configuration.
+Ferric always redacts sensitive values. The remaining output still shows routing rules, upstream addresses, and host configuration.
 
 ### The admin API stops after a configuration change
 
-Ferron stops and restarts the admin listener on every reload. A valid configuration starts a new listener immediately. If you remove the `admin` block, the listener stays off.
+Ferric stops and restarts the admin listener on every reload. A valid configuration starts a new listener immediately. If you remove the `admin` block, the listener stays off.
 
 ### The log shows "Admin API failed to accept a connection"
 
-The listener could not accept a new connection, most often because Ferron ran out of file descriptors (`Too many open files`). The listener keeps running. It waits 10 ms before the next attempt and doubles the wait after each failure, up to 1 second, so a full descriptor table does not keep a CPU core busy. Raise the descriptor limit (`ulimit -n`, or `LimitNOFILE` in the systemd unit) if the message repeats.
+The listener could not accept a new connection, most often because Ferric ran out of file descriptors (`Too many open files`). The listener keeps running. It waits 10 ms before the next attempt and doubles the wait after each failure, up to 1 second, so a full descriptor table does not keep a CPU core busy. Raise the descriptor limit (`ulimit -n`, or `LimitNOFILE` in the systemd unit) if the message repeats.
 
 ### The admin API is bound to `0.0.0.0`
 
 Change the address and reload:
 
-```ferron
+```ferric
 {
     admin {
         listen "127.0.0.1:8081"

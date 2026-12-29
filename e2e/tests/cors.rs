@@ -29,8 +29,8 @@ impl CorsTestContext {
         config_file.as_file_mut().write_all(config_body).unwrap();
         config_file.flush().unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let container = ferron_image
+        let ferric_image = common::build_ferric_image().await.unwrap();
+        let container = ferric_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(
                 HttpWaitStrategy::new("/")
@@ -39,11 +39,11 @@ impl CorsTestContext {
             )))
             .with_mount(Mount::bind_mount(
                 webroot_dir.path().to_string_lossy(),
-                "/var/www/ferron",
+                "/var/www/ferric",
             ))
             .with_mount(Mount::bind_mount(
                 config_file.path().to_string_lossy(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .start()
             .await
@@ -77,7 +77,7 @@ async fn test_cors_preflight_wildcard_origin() {
         headers "Content-Type"
         max_age 3600
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -140,7 +140,7 @@ async fn test_cors_simple_request() {
         origins "https://example.com" "https://app.example.com"
         methods GET POST
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -172,7 +172,7 @@ async fn test_cors_disallowed_origin() {
         origins "https://allowed.example.com"
         methods GET
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -202,7 +202,7 @@ async fn test_cors_with_credentials() {
         methods GET
         credentials true
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -242,7 +242,7 @@ async fn test_cors_expose_headers() {
         methods GET
         expose_headers "X-Total-Count" "X-Page"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -280,7 +280,7 @@ async fn test_cors_vary_origin_header() {
         origins "https://example.com"
         methods GET
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -315,7 +315,7 @@ async fn test_location_overrides_host_cors_and_header() {
         origins "*"
     }
     header X-Frame-Options "SAMEORIGIN"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 
     location /private {
         cors {

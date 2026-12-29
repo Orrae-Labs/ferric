@@ -153,7 +153,7 @@ async fn request_certified_key(
             let duration = start.elapsed().as_secs_f64();
             emit_metric(
                 event_sink,
-                "ferron.tls_http.request_duration_seconds",
+                "ferric.tls_http.request_duration_seconds",
                 Measurement::Histogram {
                     buckets: None,
                     sample: UnsignedOrFloat::F64(duration),
@@ -172,7 +172,7 @@ async fn request_certified_key(
     let duration = start.elapsed().as_secs_f64();
     emit_metric(
         event_sink,
-        "ferron.tls_http.request_duration_seconds",
+        "ferric.tls_http.request_duration_seconds",
         Measurement::Histogram {
             buckets: None,
             sample: UnsignedOrFloat::F64(duration),
@@ -183,7 +183,7 @@ async fn request_certified_key(
     );
     emit_metric(
         event_sink,
-        "ferron.tls_http.requests_total",
+        "ferric.tls_http.requests_total",
         Measurement::Counter(UnsignedOrFloat::U64(1)),
         None,
         Some("Total HTTP requests to TLS certificate endpoint"),
@@ -536,7 +536,7 @@ async fn handle_on_demand_request(
     );
     emit_metric(
         event_sink,
-        "ferron.tls_http.on_demand_requests_total",
+        "ferric.tls_http.on_demand_requests_total",
         Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{request}"),
         Some("Total on-demand certificate requests"),
@@ -681,7 +681,7 @@ async fn refresh_on_demand_cert_loop(
                     &format!("TLS certificate refreshed successfully from HTTP endpoint for {sni}"),
                     "ferric-tls-http",
                     vec![(
-                        "ferron.tls_http.host",
+                        "ferric.tls_http.host",
                         LogAttributeValue::String(sni.clone()),
                     )],
                 );
@@ -696,7 +696,7 @@ async fn refresh_on_demand_cert_loop(
 fn emit_refreshed_metric(event_sink: &Arc<ferric_observability::CompositeEventSink>) {
     emit_metric(
         event_sink,
-        "ferron.tls_http.certificates_refreshed_total",
+        "ferric.tls_http.certificates_refreshed_total",
         Measurement::Counter(UnsignedOrFloat::U64(1)),
         None,
         Some("Total TLS certificate refresh outcomes from HTTP endpoint"),
@@ -710,7 +710,7 @@ fn emit_next_refresh_metric(
 ) {
     emit_metric(
         event_sink,
-        "ferron.tls_http.next_refresh_seconds",
+        "ferric.tls_http.next_refresh_seconds",
         Measurement::Gauge(MetricValue::U64(refresh_interval.as_secs())),
         Some("s"),
         Some("Seconds until next certificate refresh"),
@@ -765,7 +765,7 @@ pub(crate) async fn fetch_tls_cert_loop(
         "TLS-HTTP polling started",
         &format!("TLS-HTTP certificate polling started for {url_string}"),
         "ferric-tls-http",
-        vec![("ferron.tls_http.url", LogAttributeValue::String(url_string))],
+        vec![("ferric.tls_http.url", LogAttributeValue::String(url_string))],
         &error_message,
     );
 
@@ -843,7 +843,7 @@ async fn poll_cert_once(
             "TLS certificate refreshed successfully from HTTP endpoint",
             "ferric-tls-http",
             vec![(
-                "ferron.tls_http.host",
+                "ferric.tls_http.host",
                 LogAttributeValue::String(host.to_string()),
             )],
             error_message,

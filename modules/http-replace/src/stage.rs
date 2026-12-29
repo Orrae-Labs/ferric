@@ -66,15 +66,15 @@ impl ReplaceOutcome {
     const fn metric(self) -> Option<OutcomeMetric> {
         match self {
             Self::Applied => Some(OutcomeMetric {
-                name: "ferron.replace.replacements_applied",
+                name: "ferric.replace.replacements_applied",
                 description: "Responses successfully modified.",
             }),
             Self::Skipped(SkipReason::Compressed) => Some(OutcomeMetric {
-                name: "ferron.replace.skipped_compressed",
+                name: "ferric.replace.skipped_compressed",
                 description: "Responses skipped due to Content-Encoding header.",
             }),
             Self::Skipped(SkipReason::MimeType) => Some(OutcomeMetric {
-                name: "ferron.replace.skipped_mime",
+                name: "ferric.replace.skipped_mime",
                 description: "Responses skipped due to MIME type mismatch.",
             }),
             Self::Skipped(SkipReason::NoCustomResponse) => None,
@@ -168,12 +168,12 @@ impl HttpReplaceStage {
             }));
         }
         ctx.get_span_attributes().insert(
-            "ferron.replace.applied",
+            "ferric.replace.applied",
             TraceAttributeValue::Bool(outcome.is_applied()),
         );
         if let Some(reason) = outcome.skip_reason() {
             ctx.get_span_attributes().insert(
-                "ferron.replace.skip_reason",
+                "ferric.replace.skip_reason",
                 TraceAttributeValue::StaticStr(reason),
             );
         }
@@ -581,8 +581,8 @@ mod tests {
         ctx
     }
 
-    // Requirement: each route records `ferron.replace.applied`, and only the compressed and
-    // MIME-type skips record a `ferron.replace.skip_reason`.
+    // Requirement: each route records `ferric.replace.applied`, and only the compressed and
+    // MIME-type skips record a `ferric.replace.skip_reason`.
     #[tokio::test]
     async fn span_attributes_record_each_outcome() {
         let cases: [(Option<HttpResponse>, bool, Option<&str>); 5] = [
@@ -622,11 +622,11 @@ mod tests {
             HttpReplaceStage::new().run_inverse(&mut ctx).await.unwrap();
             let attributes = ctx.get_span_attributes();
             assert_eq!(
-                attributes.get("ferron.replace.applied"),
+                attributes.get("ferric.replace.applied"),
                 Some(&TraceAttributeValue::Bool(applied))
             );
             assert_eq!(
-                attributes.get("ferron.replace.skip_reason"),
+                attributes.get("ferric.replace.skip_reason"),
                 skip_reason.map(TraceAttributeValue::StaticStr).as_ref()
             );
             checked += 1;

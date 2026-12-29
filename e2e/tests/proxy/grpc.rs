@@ -29,13 +29,13 @@ async fn create_backend_grpc_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
     cert_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image: GenericImage = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image: GenericImage = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(443))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/%")
@@ -51,10 +51,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             cert_dir.to_string_lossy().to_string(),
@@ -66,8 +66,8 @@ async fn create_ferron_container(
 
 struct GRpcRProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
-    ferron_port: u16,
+    _ferric: ContainerAsync<GenericImage>,
+    ferric_port: u16,
     _cert_dir: tempfile::TempDir,
     _config_file: tempfile::NamedTempFile,
 }
@@ -93,19 +93,19 @@ impl GRpcRProxyTestContext {
 
         config_file.as_file_mut().write_all(config_content).unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path(), cert_dir.path())
+        let ferric = create_ferric_container(&network, config_file.path(), cert_dir.path())
             .await
             .unwrap();
 
-        let ferron_port = ferron
+        let ferric_port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(443))
             .await
             .unwrap();
 
         Self {
             _backend: backend,
-            _ferron: ferron,
-            ferron_port,
+            _ferric: ferric,
+            ferric_port,
             _cert_dir: cert_dir,
             _config_file: config_file,
         }
@@ -185,13 +185,13 @@ async fn test_grpc_reverse_proxy_basic() {
 
     let response = call_say_hello(
         "localhost".to_string(),
-        ctx.ferron_port,
-        "Ferron".to_string(),
+        ctx.ferric_port,
+        "Ferric".to_string(),
     )
     .await
     .expect("Failed to call SayHello");
 
-    assert_eq!(response, "Hello Ferron");
+    assert_eq!(response, "Hello Ferric");
 }
 
 #[tokio::test]
@@ -221,7 +221,7 @@ async fn test_grpc_multiple_requests() {
 
     for i in 0..5 {
         let name = format!("User{i}");
-        let response = call_say_hello("localhost".to_string(), ctx.ferron_port, name.clone())
+        let response = call_say_hello("localhost".to_string(), ctx.ferric_port, name.clone())
             .await
             .unwrap_or_else(|e| panic!("Request {i} failed: {e}"));
 

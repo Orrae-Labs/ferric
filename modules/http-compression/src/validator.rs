@@ -32,7 +32,7 @@ impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
     }
 }
 
-/// Each `compression_dictionary` entry has a file Ferron can read and a
+/// Each `compression_dictionary` entry has a file Ferric can read and a
 /// supported pattern. `open` opens each file, as in [`open_dictionary`].
 fn validate_dictionaries(
     config: &ServerConfigurationBlock,
@@ -63,8 +63,8 @@ fn validate_dictionaries(
             )
         })?;
         // The file may not exist where the configuration is checked, such
-        // as when documentation examples are validated. Ferron refuses it
-        // when it loads the configuration; `ferron doctor` reports it here.
+        // as when documentation examples are validated. Ferric refuses it
+        // when it loads the configuration; `ferric doctor` reports it here.
         if let Err(problem) = open_dictionary(source.file, &open) {
             ctx.add_best_practice_violation(problem.to_string(), entry.span.clone());
         }
@@ -72,7 +72,7 @@ fn validate_dictionaries(
     Ok(())
 }
 
-/// `ferron doctor`: a dictionary configured inside `location <path>` works
+/// `ferric doctor`: a dictionary configured inside `location <path>` works
 /// only for request paths under `<path>`. When the pattern also matches
 /// paths outside it, those requests never see the dictionary, and when the
 /// dictionary's own URL is outside it, the dictionary is never served.
@@ -220,7 +220,7 @@ mod tests {
             assert!(message.contains(expected), "{message:?} lacks {expected:?}");
         }
 
-        // File problems are for `ferron doctor`: the file may not exist
+        // File problems are for `ferric doctor`: the file may not exist
         // where the configuration is checked. Loading refuses them.
         let file_cases = [
             (missing, "cannot read compression dictionary"),

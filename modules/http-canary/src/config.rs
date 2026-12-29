@@ -60,7 +60,7 @@ impl std::str::FromStr for SameSiteMode {
 
 /// Cookie attribute configuration for the canary affinity cookie.
 ///
-/// Instead of a browser-session cookie, Ferron emits a persistent cookie by
+/// Instead of a browser-session cookie, Ferric emits a persistent cookie by
 /// default (see [`CookieConfig::default`]), so the canary assignment survives
 /// a browser restart. Every attribute can be overridden through the `cookie`
 /// block inside a `canary` directive.
@@ -103,7 +103,7 @@ pub(crate) enum CanaryAffinity {
     /// Hash the value of the named request cookie.
     Cookie {
         name: String,
-        /// Attributes of the cookie that Ferron sets when the request has none.
+        /// Attributes of the cookie that Ferric sets when the request has none.
         /// `None` when `set_cookie` is off.
         issued: Option<CookieConfig>,
     },

@@ -64,7 +64,7 @@ where
         ];
 
         events.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.request.duration",
+            name: "ferric.admin.request.duration",
             attributes: attrs.clone(),
             measurement: Measurement::Histogram {
                 buckets: Some(
@@ -81,7 +81,7 @@ where
         }));
 
         events.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.request.count",
+            name: "ferric.admin.request.count",
             attributes: attrs,
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: None,
@@ -238,7 +238,7 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
             "Admin config reload completed",
         );
         state.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.reload.count",
+            name: "ferric.admin.reload.count",
             attributes: vec![("http.response.status_code", MetricAttributeValue::I64(200))],
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: None,
@@ -257,7 +257,7 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
         "Admin config reload failed",
     );
     state.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.reload.count",
+        name: "ferric.admin.reload.count",
         attributes: vec![("http.response.status_code", MetricAttributeValue::I64(500))],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: None,

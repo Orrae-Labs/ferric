@@ -112,7 +112,7 @@ impl TlsClientCache {
 
 /// # Errors
 ///
-/// When rustls rejects the crypto provider of Ferron.
+/// When rustls rejects the crypto provider of Ferric.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

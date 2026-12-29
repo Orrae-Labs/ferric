@@ -3,27 +3,27 @@ title: "Configuration: tracing"
 description: "W3C Trace Context propagation, trace spans, trace sampling, and trace ID response headers."
 ---
 
-Ferron generates and propagates W3C Trace Context and W3C Baggage, creates request spans, samples traces, and can return the trace ID in a response header.
+Ferric generates and propagates W3C Trace Context and W3C Baggage, creates request spans, samples traces, and can return the trace ID in a response header.
 
 ## W3C Trace Context
 
-Ferron supports `traceparent` and `tracestate` propagation and generation, plus W3C Baggage in the `baggage` header.
+Ferric supports `traceparent` and `tracestate` propagation and generation, plus W3C Baggage in the `baggage` header.
 
 ### Incoming trace context
 
-By default, Ferron discards the incoming `traceparent`, `tracestate`, and `baggage` headers. It generates a new trace ID for every request, so each request that enters Ferron starts with a new server-generated trace identity.
+By default, Ferric discards the incoming `traceparent`, `tracestate`, and `baggage` headers. It generates a new trace ID for every request, so each request that enters Ferric starts with a new server-generated trace identity.
 
-With `trace { trust_request }`, Ferron parses the incoming `traceparent` and `tracestate` headers and uses them as the parent of the internal `ferron.request` span. Ferron creates a local request span with the same trace ID and a new span ID. It reuses that span context for upstream propagation, access logs, and request-scoped OTLP logs.
+With `trace { trust_request }`, Ferric parses the incoming `traceparent` and `tracestate` headers and uses them as the parent of the internal `ferric.request` span. Ferric creates a local request span with the same trace ID and a new span ID. It reuses that span context for upstream propagation, access logs, and request-scoped OTLP logs.
 
-If the request has no trace context, Ferron can still generate one when `generate` is active.
+If the request has no trace context, Ferric can still generate one when `generate` is active.
 
-With `trust_request`, Ferron also parses the incoming `baggage` header and attaches it to the local request span context. Ferron propagates the baggage to upstream services and includes it in OTLP span exports. Application-defined key-value pairs then flow through the request path.
+With `trust_request`, Ferric also parses the incoming `baggage` header and attaches it to the local request span context. Ferric propagates the baggage to upstream services and includes it in OTLP span exports. Application-defined key-value pairs then flow through the request path.
 
 ### Sampling probability in `tracestate`
 
-When Ferron starts a trace, it owns the sampling decision. It records the sampling probability in the W3C `ot` `tracestate` entry:
+When Ferric starts a trace, it owns the sampling decision. It records the sampling probability in the W3C `ot` `tracestate` entry:
 
-```ferron
+```ferric
 http {
     trace_sampling traceidratio { ratio 0.1 }
 }
@@ -31,9 +31,9 @@ http {
 
 Generated traces carry `tracestate: ot=0.1` in the headers sent to upstreams and on the exported span. Backends that extrapolate sampled traces read `ot` to scale trace-derived counts back up. Without `ot`, a 10% sampler looks like a 10x drop in traffic.
 
-Ferron omits `ot` when the probability carries no information. This covers `always_on`, `always_off`, `parentbased_always_on`, any ratio of `1.0` or `0.0`, and `attribute_based`. `attribute_based` decides per trace, not by ratio.
+Ferric omits `ot` when the probability carries no information. This covers `always_on`, `always_off`, `parentbased_always_on`, any ratio of `1.0` or `0.0`, and `attribute_based`. `attribute_based` decides per trace, not by ratio.
 
-With `trust_request` and an incoming `tracestate`, Ferron passes the value through unchanged. The caller owns the sampling decision for its own trace, so Ferron does not overwrite its `ot` entry.
+With `trust_request` and an incoming `tracestate`, Ferric passes the value through unchanged. The caller owns the sampling decision for its own trace, so Ferric does not overwrite its `ot` entry.
 
 ### Trace configuration
 
@@ -43,23 +43,23 @@ These directives go inside the `http` block.
 | --------------- | --------- | ------------------------------------------------------------------------------------------------- | ------- |
 | `trace`         | none      | Opens a block for trace-related configuration.                                                    | none    |
 | `generate`      | boolean   | Generate a new trace context when none exists, either from trust or from generation.              | `true`  |
-| `trust_request` | boolean   | Use the incoming `traceparent`, `tracestate`, and `baggage` headers as the parent trace context. When disabled, Ferron discards incoming trace headers and generates a new trace ID. | `false` |
+| `trust_request` | boolean   | Use the incoming `traceparent`, `tracestate`, and `baggage` headers as the parent trace context. When disabled, Ferric discards incoming trace headers and generates a new trace ID. | `false` |
 
-Ferron reads these directives before it routes the request, so you can set them per host. A host block inherits values from the global `http` block.
+Ferric reads these directives before it routes the request, so you can set them per host. A host block inherits values from the global `http` block.
 
 > [!note]
 > The directives apply to the matched host block only. They do not apply to `location`, `if`, or `if_not` blocks. Put them in the host block or in the global `http` block.
 
 ### W3C Baggage
 
-Baggage carries application-defined key-value pairs, such as tenant ID, user segment, or request flags, across service boundaries. Ferron propagates it with the trace context headers.
+Baggage carries application-defined key-value pairs, such as tenant ID, user segment, or request flags, across service boundaries. Ferric propagates it with the trace context headers.
 
 #### Propagation
 
-1. By default, Ferron discards incoming `baggage` headers. With `trust_request`, it reads the `baggage` header from the request.
-2. Ferron stores the baggage string in the request trace context, when available.
-3. When Ferron forwards a request to an upstream service and the trace context has non-empty baggage, it sends the `baggage` header with `traceparent` and `tracestate`.
-4. With OTLP export, Ferron parses baggage and attaches it to the OpenTelemetry span context.
+1. By default, Ferric discards incoming `baggage` headers. With `trust_request`, it reads the `baggage` header from the request.
+2. Ferric stores the baggage string in the request trace context, when available.
+3. When Ferric forwards a request to an upstream service and the trace context has non-empty baggage, it sends the `baggage` header with `traceparent` and `tracestate`.
+4. With OTLP export, Ferric parses baggage and attaches it to the OpenTelemetry span context.
 
 #### Header format
 
@@ -75,7 +75,7 @@ Each item is a `key=value` pair with optional semicolon-separated properties. Va
 
 You can promote specific baggage keys into OpenTelemetry attributes on logs, metrics, and traces. The `baggage` sub-directive inside an observability backend block configures the promotion:
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
@@ -100,7 +100,7 @@ You can promote specific baggage keys into OpenTelemetry attributes on logs, met
 
 #### Examples
 
-Without `trust_request`, Ferron discards client trace headers. A client sends:
+Without `trust_request`, Ferric discards client trace headers. A client sends:
 
 ```http
 GET /api/data HTTP/1.1
@@ -109,11 +109,11 @@ traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
 baggage: userId=alice,tenantId=acme
 ```
 
-Ferron ignores the incoming `traceparent` and `baggage`. It generates a fresh trace ID and span ID. No baggage goes upstream unless a module adds it.
+Ferric ignores the incoming `traceparent` and `baggage`. It generates a fresh trace ID and span ID. No baggage goes upstream unless a module adds it.
 
-With `trust_request`, Ferron reads the headers:
+With `trust_request`, Ferric reads the headers:
 
-```ferron
+```ferric
 example.com {
     http {
         trace {
@@ -124,33 +124,33 @@ example.com {
 }
 ```
 
-Ferron reads `traceparent`, `tracestate`, and `baggage`. It stores baggage in the request trace context and passes the trace headers to upstream services. With the OTLP provider, it also attaches the baggage to the span context.
+Ferric reads `traceparent`, `tracestate`, and `baggage`. It stores baggage in the request trace context and passes the trace headers to upstream services. With the OTLP provider, it also attaches the baggage to the span context.
 
 > [!tip]
 > The reverse proxy, CGI, FastCGI, and SCGI modules inject `traceparent`, `tracestate`, and `baggage` into outgoing requests when a trace context exists. No per-module configuration is needed.
 >
-> The `trace` block `generate` and `trust_request` directives control this injection, and a configured trace sink also matters. Ferron reads both before it routes the request, so a host block sets them for its own requests.
+> The `trace` block `generate` and `trust_request` directives control this injection, and a configured trace sink also matters. Ferric reads both before it routes the request, so a host block sets them for its own requests.
 >
 > For CGI, FastCGI, and SCGI backends, the modules map the headers to `HTTP_TRACEPARENT`, `HTTP_TRACESTATE`, and `HTTP_BAGGAGE`. Application code can read these variables without special header parsing.
 
 > [!note]
 >
 > - Trace headers carry unique identifiers. Confirm that this complies with your privacy requirements.
-> - With `trust_request`, Ferron propagates incoming baggage as-is without validation or modification.
-> - With OTLP, Ferron attaches baggage items to spans. High-cardinality keys can increase span storage costs.
+> - With `trust_request`, Ferric propagates incoming baggage as-is without validation or modification.
+> - With OTLP, Ferric attaches baggage items to spans. High-cardinality keys can increase span storage costs.
 
 ### Trace ID response header
 
-Ferron can inject the trace ID of the current request into a response header. Clients can then correlate requests with server-side traces and logs.
+Ferric can inject the trace ID of the current request into a response header. Clients can then correlate requests with server-side traces and logs.
 
 > [!note]
 > A named host does not inherit `trace_id_header` from the wildcard `*` host. It still inherits from global defaults. A `location` block inherits the directive from its host.
 
 #### `trace_id_header`
 
-`trace_id_header` configures whether and how Ferron injects the trace ID into response headers.
+`trace_id_header` configures whether and how Ferric injects the trace ID into response headers.
 
-```ferron
+```ferric
 example.com {
     trace_id_header {
         header_name X-Request-Trace-Id
@@ -161,23 +161,23 @@ example.com {
 
 | Nested directive  | Arguments  | Description                                                                              | Default             |
 | ----------------- | ---------- | ---------------------------------------------------------------------------------------- | ------------------- |
-| `header_name`     | `<string>` | Response header that receives the trace ID.                                              | `X-Ferron-Trace-Id` |
-| `reflect_request` | `[bool]`   | Inject the trace ID only when the request contains `X-Ferron-Trace-Reflect: 1`.           | `false`             |
+| `header_name`     | `<string>` | Response header that receives the trace ID.                                              | `X-Ferric-Trace-Id` |
+| `reflect_request` | `[bool]`   | Inject the trace ID only when the request contains `X-Ferric-Trace-Reflect: 1`.           | `false`             |
 
-In this example, Ferron writes the trace ID to `X-Request-Trace-Id`, and only when the request asks for reflection.
+In this example, Ferric writes the trace ID to `X-Request-Trace-Id`, and only when the request asks for reflection.
 
-Use bare `trace_id_header` to inject `X-Ferron-Trace-Id` into every response, including error responses. Use `trace_id_header false` to disable injection.
+Use bare `trace_id_header` to inject `X-Ferric-Trace-Id` into every response, including error responses. Use `trace_id_header false` to disable injection.
 
-With `reflect_request`, Ferron injects the header only when the request includes `X-Ferron-Trace-Reflect: 1`. This is useful for development and debugging when you want trace IDs on demand.
+With `reflect_request`, Ferric injects the header only when the request includes `X-Ferric-Trace-Reflect: 1`. This is useful for development and debugging when you want trace IDs on demand.
 
 #### Behavior
 
-- Ferron takes the trace ID from the trace context of the current request. This is the W3C `traceparent` context when present, or the generated trace ID.
-- Ferron injects the header into custom responses, for example from reverse proxy or static file serving. It also injects the header into built-in error responses, such as 404 and 500.
-- With `reflect_request`, Ferron injects the trace ID only when the request carries `X-Ferron-Trace-Reflect: 1`.
+- Ferric takes the trace ID from the trace context of the current request. This is the W3C `traceparent` context when present, or the generated trace ID.
+- Ferric injects the header into custom responses, for example from reverse proxy or static file serving. It also injects the header into built-in error responses, such as 404 and 500.
+- With `reflect_request`, Ferric injects the trace ID only when the request carries `X-Ferric-Trace-Reflect: 1`.
 
 > [!note]
-> If no trace context exists for the request, Ferron does not inject the header. This can happen when the configuration sets `trace { generate false }` and the request has no `traceparent` header.
+> If no trace context exists for the request, Ferric does not inject the header. This can happen when the configuration sets `trace { generate false }` and the request has no `traceparent` header.
 
 ## Trace spans
 
@@ -185,20 +185,20 @@ Each HTTP request creates a root span and nested spans for pipeline execution.
 
 ### Root request span
 
-`ferron.request` starts when the request enters the handler. It has these attributes:
+`ferric.request` starts when the request enters the handler. It has these attributes:
 
-- `http.request.method`, `url.full`, `url.scheme`, `server.address`, `server.port`, `client.address`, `ferron.host`
+- `http.request.method`, `url.full`, `url.scheme`, `server.address`, `server.port`, `client.address`, `ferric.host`
 - For HTTPS connections: `tls.protocol.version` (for example `"TLSv1.3"`) and `tls.cipher_suite` (for example `"TLS_AES_256_GCM_SHA384"`)
 
-`ferron.request` ends when the request completes. It adds `http.response.status_code`, `http.route` when applicable, and `error.type` when the status is 400 or higher.
+`ferric.request` ends when the request completes. It adds `http.response.status_code`, `http.route` when applicable, and `error.type` when the status is 400 or higher.
 
-`ferron.host` is the requested virtual host from the `Host` header or the SNI hostname. Ferron omits it when the request has neither. Group by this attribute for multi-tenant filtering. It matches the `ferron.host` attribute on TLS metrics, so traces and metrics join on the same key.
+`ferric.host` is the requested virtual host from the `Host` header or the SNI hostname. Ferric omits it when the request has neither. Group by this attribute for multi-tenant filtering. It matches the `ferric.host` attribute on TLS metrics, so traces and metrics join on the same key.
 
 `server.address` is the bound socket address, an IP address or the Unix socket path. It is not the virtual host.
 
 `http.route` is the matched route template, built from the `location` block names from root to leaf. Given this configuration:
 
-```ferron
+```ferric
 api.example.com {
     location /api {
         location /users/:id { proxy http://localhost:8080 }
@@ -206,35 +206,35 @@ api.example.com {
 }
 ```
 
-A request to `/api/users/42` reports `http.route` as `/api/users/:id`. The concrete request path is not used, so the attribute stays low-cardinality. When no `location` block matches, Ferron omits `http.route`.
+A request to `/api/users/42` reports `http.route` as `/api/users/:id`. The concrete request path is not used, so the attribute stays low-cardinality. When no `location` block matches, Ferric omits `http.route`.
 
 ### Pipeline execution span
 
-`ferron.pipeline.execute` wraps the entire pipeline execution, including all forward and inverse stages. The span is a child of `ferron.request`.
+`ferric.pipeline.execute` wraps the entire pipeline execution, including all forward and inverse stages. The span is a child of `ferric.request`.
 
 ### File resolution span
 
-`ferron.pipeline.file_resolve` wraps static file path resolution with a `root` directive. The span is a child of `ferron.pipeline.execute`.
+`ferric.pipeline.file_resolve` wraps static file path resolution with a `root` directive. The span is a child of `ferric.pipeline.execute`.
 
-- Attributes: `ferron.file_resolve.request_path`, `ferron.file_resolve.root_path`, `ferron.file_resolve.outcome`
-- On success: `ferron.file_resolve.resolved_path`
-- On error: `ferron.file_resolve.last_candidate_path`
+- Attributes: `ferric.file_resolve.request_path`, `ferric.file_resolve.root_path`, `ferric.file_resolve.outcome`
+- On success: `ferric.file_resolve.resolved_path`
+- On error: `ferric.file_resolve.last_candidate_path`
 
 ### Per-stage spans
 
-Each pipeline stage and file-serving stage generates a forward span (`ferron.stage.<stage_name>`) and an inverse span (`ferron.stage.<stage_name>.inverse`). These spans are children of `ferron.pipeline.execute`, which enables flame graph analysis. Every per-stage span carries a `ferron.stage.name` attribute.
+Each pipeline stage and file-serving stage generates a forward span (`ferric.stage.<stage_name>`) and an inverse span (`ferric.stage.<stage_name>.inverse`). These spans are children of `ferric.pipeline.execute`, which enables flame graph analysis. Every per-stage span carries a `ferric.stage.name` attribute.
 
 ### Error pipeline span
 
-`ferron.pipeline.execute_error` wraps error pipeline execution when Ferron generates error responses. It carries `http.response.status_code`.
+`ferric.pipeline.execute_error` wraps error pipeline execution when Ferric generates error responses. It carries `http.response.status_code`.
 
 Tracing backends such as OTLP consume these spans. All spans from one request share the same `trace_id`. Access logs carry the matching request span context when available.
 
 ## Trace sampling
 
-`trace_sampling` in the `http` block controls which traces Ferron samples and exports. Sampling reduces trace volume while keeping representative coverage.
+`trace_sampling` in the `http` block controls which traces Ferric samples and exports. Sampling reduces trace volume while keeping representative coverage.
 
-Set `trace_sampling` per host. Ferron reads it before it routes the request, so a host block sets the sampling mode for its own requests. A host block that does not set it inherits the global value.
+Set `trace_sampling` per host. Ferric reads it before it routes the request, so a host block sets the sampling mode for its own requests. A host block that does not set it inherits the global value.
 
 | Mode                       | Description                                                                                     |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -243,9 +243,9 @@ Set `trace_sampling` per host. Ferron reads it before it routes the request, so 
 | `parentbased_always_on`    | Follow the parent sampling decision. Always sample root spans, which have no parent. This is the default. |
 | `traceidratio`             | Sample a fixed ratio of traces by trace ID.                                                     |
 | `parentbased_traceidratio` | Sample root spans by ratio and follow the parent decision for child spans. Recommended for production. |
-| `attribute_based`          | Sample by span attributes visible when Ferron creates the span.                                 |
+| `attribute_based`          | Sample by span attributes visible when Ferric creates the span.                                 |
 
-```ferron
+```ferric
 example.com {
     http {
         trace {
@@ -267,7 +267,7 @@ example.com {
 
 `traceidratio` and `parentbased_traceidratio` accept a `ratio` sub-directive, a float from `0.0` to `1.0`:
 
-```ferron
+```ferric
 example.com {
     http {
         trace_sampling parentbased_traceidratio {
@@ -281,9 +281,9 @@ Use `parentbased_traceidratio` instead of bare `traceidratio` in distributed sys
 
 ### Attribute-based sampling
 
-`attribute_based` samples spans by the attributes that exist when Ferron creates the span. Configure rules in a `rules` block:
+`attribute_based` samples spans by the attributes that exist when Ferric creates the span. Configure rules in a `rules` block:
 
-```ferron
+```ferric
 example.com {
     http {
         trace_sampling attribute_based {
@@ -321,12 +321,12 @@ Any matching rule samples the span. When no rule matches, `default_action` decid
 > `attribute_based` without an explicit `default_action` drops all non-matching spans silently. For example, rules that sample `/api/` routes also drop health checks, static assets, and everything else. Set `default_action sample` unless you deliberately want to drop non-matching spans.
 
 > [!note]
-> These HTTP request attributes exist during the sampling decision: `http.request.method`, `url.path`, `url.scheme`, `server.address`, `server.port`, `client.address`, `ferron.host`, `tls.protocol.version`, and `tls.cipher_suite`.
+> These HTTP request attributes exist during the sampling decision: `http.request.method`, `url.path`, `url.scheme`, `server.address`, `server.port`, `client.address`, `ferric.host`, `tls.protocol.version`, and `tls.cipher_suite`.
 
 > [!important]
 > `attribute_based` supports head sampling only. For tail sampling, configure your collector instead.
 
-`http.route` is not in that list. It describes the routing outcome, which happens after the sampling decision, so an `attribute_based` rule can never match it. Use `ferron.host` to sample one virtual host, or `url.path` with a `prefix` matcher to sample a path prefix.
+`http.route` is not in that list. It describes the routing outcome, which happens after the sampling decision, so an `attribute_based` rule can never match it. Use `ferric.host` to sample one virtual host, or `url.path` with a `prefix` matcher to sample a path prefix.
 
 ## See also
 

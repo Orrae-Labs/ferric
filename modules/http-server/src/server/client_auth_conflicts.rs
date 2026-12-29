@@ -1,4 +1,4 @@
-//! Host blocks that Ferron merges must agree on `client_auth`.
+//! Host blocks that Ferric merges must agree on `client_auth`.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -14,7 +14,7 @@ use super::{client_auth_of, format_location};
 use crate::client_auth::{ClientAuthPolicy, PolicyReader};
 use crate::config::NormalizedPorts;
 
-/// Which blocks of one host Ferron merges.
+/// Which blocks of one host Ferric merges.
 #[derive(Clone, Copy)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -161,7 +161,7 @@ fn conflict(
     second: &ClientAuthStatement,
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
-        "Invalid `client_auth` - Ferron merges the host blocks {} and {}, but the first asks for \
+        "Invalid `client_auth` - Ferric merges the host blocks {} and {}, but the first asks for \
          {} and the second for {}. Use the same `client_auth` settings in all `tls` directives of \
          the host, or give the content its own hostname",
         first.block, second.block, first.policy, second.policy

@@ -1,9 +1,9 @@
 ---
-title: "Building Ferron 3 from source (default modules)"
-description: "How to build Ferron 3 from source using Cargo (with default modules)."
+title: "Building Ferric 3 from source (default modules)"
+description: "How to build Ferric 3 from source using Cargo (with default modules)."
 ---
 
-Build Ferron 3 from source with the default module set.
+Build Ferric 3 from source with the default module set.
 
 ## Prerequisites
 
@@ -12,11 +12,11 @@ Build Ferron 3 from source with the default module set.
 
 ## Building from source
 
-Clone the Ferron repository and check out the `3.x` branch:
+Clone the Ferric repository and check out the `3.x` branch:
 
 ```sh
 git clone https://github.com/ferronweb/ferron -b 3.x
-cd ferron
+cd ferric
 ```
 
 Build the whole workspace:
@@ -25,63 +25,63 @@ Build the whole workspace:
 cargo build -r --workspace
 ```
 
-The build compiles every crate in the workspace, including the `ferron` binary and all module crates.
+The build compiles every crate in the workspace, including the `ferric` binary and all module crates.
 
 ## Building with FIPS-certified cryptography
 
-To compile Ferron with only FIPS-approved cryptographic algorithms, enable the `fips` feature for the `ferron` binary:
+To compile Ferric with only FIPS-approved cryptographic algorithms, enable the `fips` feature for the `ferric` binary:
 
 ```sh
-cargo build -r -p ferron --features=fips
+cargo build -r -p ferric --features=fips
 ```
 
-A FIPS build restricts the cryptography that Ferron uses:
+A FIPS build restricts the cryptography that Ferric uses:
 
 - OCSP stapling disables SHA1, Ed25519, and secp256k1 algorithms.
 - TLS cipher suites and key exchange groups are filtered to FIPS-approved algorithms.
 - HTTP basic auth password verification accepts only PBKDF2 hashes. Argon2, bcrypt, and scrypt hashes are rejected because those algorithms are not FIPS-approved.
 
 > [!note]
-> Use a FIPS build when you must run Ferron in a FIPS-compliant environment. The default build supports more algorithms and is not FIPS-certified.
+> Use a FIPS build when you must run Ferric in a FIPS-compliant environment. The default build supports more algorithms and is not FIPS-certified.
 
-Run `ferron version` to confirm a FIPS build. It prints `This build is configured to use FIPS-certified cryptography.`.
+Run `ferric version` to confirm a FIPS build. It prints `This build is configured to use FIPS-certified cryptography.`.
 
 > [!note]
 > The first build takes longer because Cargo downloads and compiles all dependencies. Later builds are faster.
 
 ## Running the server
 
-Run Ferron through Cargo after the build:
+Run Ferric through Cargo after the build:
 
 ```sh
-cargo run -r -p ferron -- run -c ferron.conf
+cargo run -r -p ferric -- run -c ferric.conf
 ```
 
 For debug-level logging:
 
 ```sh
-cargo run -r -p ferron -- run -c ferron.conf --verbose
+cargo run -r -p ferric -- run -c ferric.conf --verbose
 ```
 
 ### Other CLI commands
 
 ```sh
-cargo run -r -p ferron -- validate -c ferron.conf   # validate configuration without starting
-cargo run -r -p ferron -- adapt -c ferron.conf      # output configuration as JSON
+cargo run -r -p ferric -- validate -c ferric.conf   # validate configuration without starting
+cargo run -r -p ferric -- adapt -c ferric.conf      # output configuration as JSON
 ```
 
 ### Run as a daemon (Unix)
 
-Run Ferron as a background daemon with a PID file:
+Run Ferric as a background daemon with a PID file:
 
 ```sh
-cargo run -r -p ferron -- daemon -c ferron.conf --pid-file /var/run/ferron.pid
+cargo run -r -p ferric -- daemon -c ferric.conf --pid-file /var/run/ferric.pid
 ```
 
 Reload the daemon through its PID file:
 
 ```sh
-kill -HUP $(cat /var/run/ferron.pid)
+kill -HUP $(cat /var/run/ferric.pid)
 ```
 
 ## Running tests and checks

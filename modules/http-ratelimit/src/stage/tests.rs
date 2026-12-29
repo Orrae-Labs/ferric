@@ -361,7 +361,7 @@ async fn a_repeated_header_uses_the_limit_of_every_value() {
             .iter()
             .filter(|event| {
                 matches!(event, ferric_observability::Event::Metric(metric)
-                    if metric.name == "ferron.ratelimit.allowed")
+                    if metric.name == "ferric.ratelimit.allowed")
             })
             .count();
         assert_eq!(allowed, 2, "{values_per_request} values");
@@ -623,7 +623,7 @@ async fn sets_retry_after_header() {
 #[tokio::test]
 #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
 async fn redis_backend_shares_limit_across_engines() {
-    // Two engines with the same Redis URL simulate two Ferron nodes.
+    // Two engines with the same Redis URL simulate two Ferric nodes.
     // rate 1 + burst 1 = capacity 2, refill 1/sec (robust against
     // timing flakes; 1s between refills).
     let prefix = unique_prefix("shared");

@@ -10,12 +10,12 @@ use testcontainers::{
 use super::is_cache_hit;
 use e2e::common;
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     config_file: &Path,
     mounts: &[(&Path, &str)],
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    let mut container = ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    let mut container = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -25,7 +25,7 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ));
     for (host_path, container_path) in mounts {
         container = container.with_mount(Mount::bind_mount(
@@ -113,7 +113,7 @@ async fn test_cache_zone_global_shared() {
         )
         .unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         config_file.path(),
         &[
             (webroot_a.path(), "/var/www/host-a"),
@@ -210,7 +210,7 @@ async fn test_cache_zone_per_host_opt_out() {
         )
         .unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         config_file.path(),
         &[
             (webroot_a.path(), "/var/www/host-a"),
@@ -304,7 +304,7 @@ async fn test_cache_zone_named_shared() {
         )
         .unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         config_file.path(),
         &[
             (webroot_a.path(), "/var/www/host-a"),
@@ -395,7 +395,7 @@ async fn test_cache_zone_per_host_default() {
         )
         .unwrap();
 
-    let container = create_ferron_container(
+    let container = create_ferric_container(
         config_file.path(),
         &[
             (webroot_a.path(), "/var/www/host-a"),

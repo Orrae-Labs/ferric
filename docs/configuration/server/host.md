@@ -6,7 +6,7 @@ description: "Per-host directives for protocol behavior, TLS, HTTPS redirects, c
 HTTP host blocks such as `example.com` and `http example.com:8080` accept the directives on this page.
 
 > [!note]
-> Ferron scopes these directives to individual hosts, not globally.
+> Ferric scopes these directives to individual hosts, not globally.
 >
 > The HTTP server engine (`http-server` module) handles connection management, request routing, and TLS termination. It supports HTTP/1, HTTP/2, and HTTP/3.
 
@@ -22,26 +22,26 @@ A hostname without an explicit port (for example, `example.com`) starts two list
 
 These listeners share their ports with host blocks that name the same port explicitly. For example, `example.com` and `*:80` are both served on port 80.
 
-On the HTTPS listener, Ferron enables TLS through the ACME provider, which is Let's Encrypt by default. The provider gets and renews certificates at startup. An explicit `tls` directive overrides this behavior.
+On the HTTPS listener, Ferric enables TLS through the ACME provider, which is Let's Encrypt by default. The provider gets and renews certificates at startup. An explicit `tls` directive overrides this behavior.
 
 `localhost`, `127.0.0.1`, and `::1` use the local TLS provider instead of ACME. This gives HTTPS for development without public certificates.
 
 To serve a host over plain HTTP only, turn TLS off:
 
-```ferron
+```ferric
 example.com {
     tls false
     root /var/www/html
 }
 ```
 
-Ferron then serves the host on `default_http_port` without a redirect to HTTPS, and doesn't open `default_https_port` for it. If other hosts have TLS on that port, the port stays TLS only.
+Ferric then serves the host on `default_http_port` without a redirect to HTTPS, and doesn't open `default_https_port` for it. If other hosts have TLS on that port, the port stays TLS only.
 
 If another block still gives the host TLS on `default_https_port`, the redirect stays, because `tls false` in the host block doesn't turn that TLS off. Such a block can be a wildcard like `*.example.com`, a `*` block, a block for the IP address, or one that names the port, like `*:443`. To serve the host over plain HTTP next to such a block, put both `tls false` and `https_redirect false` in the host block. Its content is then open to everyone, also when the other block has `client_auth`.
 
 To use manual TLS instead:
 
-```ferron
+```ferric
 example.com {
     tls {
         provider manual
@@ -54,16 +54,16 @@ example.com {
 
 The alias form takes the certificate and key paths directly:
 
-```ferron
+```ferric
 example.com {
     tls /etc/ssl/cert.pem /etc/ssl/key.pem
     root /var/www/html
 }
 ```
 
-An explicit port (for example, `example.com:8080`) starts one listener on that port only. Ferron does not add ACME TLS, so configure TLS explicitly.
+An explicit port (for example, `example.com:8080`) starts one listener on that port only. Ferric does not add ACME TLS, so configure TLS explicitly.
 
-The `tls` directive of a block with an explicit port also covers host blocks without a port that share it, when they have no `tls` directive of their own and the block matches their name. For example, with `*:443 { tls ... }` and `example.com { ... }`, Ferron serves the certificate of `*:443` for `example.com` and doesn't request one with ACME. The same applies to a `*` block without a port whose `tls` has [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host).
+The `tls` directive of a block with an explicit port also covers host blocks without a port that share it, when they have no `tls` directive of their own and the block matches their name. For example, with `*:443 { tls ... }` and `example.com { ... }`, Ferric serves the certificate of `*:443` for `example.com` and doesn't request one with ACME. The same applies to a `*` block without a port whose `tls` has [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host).
 
 ## HTTPS redirect
 
@@ -73,7 +73,7 @@ Default: `true` when TLS is enabled.
 
 A named host does not inherit `https_redirect` from the wildcard `*` host. It still inherits the global value, and a `location` block inherits it from its own host.
 
-```ferron
+```ferric
 example.com {
     https_redirect false
 }
@@ -81,9 +81,9 @@ example.com {
 
 ### Behind a proxy that ends TLS
 
-A proxy that ends TLS and connects to Ferron over plain HTTP sends `X-Forwarded-Proto: https`. Ferron then doesn't redirect, but only when the connecting peer is a [`trusted_proxy`](#client-ip-from-forwarded-headers) of `client_ip_from_header`:
+A proxy that ends TLS and connects to Ferric over plain HTTP sends `X-Forwarded-Proto: https`. Ferric then doesn't redirect, but only when the connecting peer is a [`trusted_proxy`](#client-ip-from-forwarded-headers) of `client_ip_from_header`:
 
-```ferron
+```ferric
 example.com {
     client_ip_from_header x-forwarded-for {
         trusted_proxy "10.0.0.0/8"
@@ -95,18 +95,18 @@ example.com {
 The connecting peer is the address of the TCP connection, or the one in the PROXY header with `protocol_proxy`. It doesn't depend on `X-Forwarded-For`, so the proxy doesn't need to send that header. If the header has several values, all of them must be `https`.
 
 > [!warning]
-> If browsers report too many redirects, the proxy isn't in `trusted_proxy`. Ferron then ignores `X-Forwarded-Proto` and redirects to HTTPS, the proxy sends the next request over plain HTTP again, and so on. Add the address of the proxy to `trusted_proxy`. If all requests come through a proxy that already redirects to HTTPS, you can set `https_redirect false` instead.
+> If browsers report too many redirects, the proxy isn't in `trusted_proxy`. Ferric then ignores `X-Forwarded-Proto` and redirects to HTTPS, the proxy sends the next request over plain HTTP again, and so on. Add the address of the proxy to `trusted_proxy`. If all requests come through a proxy that already redirects to HTTPS, you can set `https_redirect false` instead.
 
 ### Exceptions
 
 > [!note]
-> Ferron never redirects `localhost` hostnames, because they have no HTTPS listener.
+> Ferric never redirects `localhost` hostnames, because they have no HTTPS listener.
 >
-> An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens, whatever port a PROXY header names. This applies to that host only: with `example.com` and `other.example:80`, Ferron still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
+> An explicit port such as `example.com:8080` has no separate HTTPS listener, so no redirect happens, whatever port a PROXY header names. This applies to that host only: with `example.com` and `other.example:80`, Ferric still redirects `example.com`. A host with both a block without a port and one with `:80` is redirected, unless the `:80` block has a `tls` directive.
 >
-> A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), in its own `tls` directive or in the block that supplies its TLS, is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferron answers `421 Misdirected Request`.
+> A host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), in its own `tls` directive or in the block that supplies its TLS, is never served over plain HTTP. When it isn't redirected, for example because of `https_redirect false`, Ferric answers `421 Misdirected Request`.
 >
-> The redirect target is `default_https_port` (default: `443`). Ferron omits port `443` from the URL.
+> The redirect target is `default_https_port` (default: `443`). Ferric omits port `443` from the URL.
 
 ## Client IP from forwarded headers
 
@@ -114,13 +114,13 @@ The connecting peer is the address of the TCP connection, or the one in the PROX
 
 A named host does not inherit `client_ip_from_header` from the wildcard `*` host. It still inherits the global value.
 
-Ferron finds the client IP before it evaluates `if` and `if_not` blocks, because their conditions can use `remote.ip`. The directive is a configuration error in `if`, `if_not` and `handle_error` blocks.
+Ferric finds the client IP before it evaluates `if` and `if_not` blocks, because their conditions can use `remote.ip`. The directive is a configuration error in `if`, `if_not` and `handle_error` blocks.
 
 | Nested directive | Arguments                 | Description                                                                            | Default |
 | ---------------- | ------------------------- | -------------------------------------------------------------------------------------- | ------- |
 | `trusted_proxy`  | `<ip-or-cidr: string>...` | Reverse-proxy IPs or CIDR ranges that you trust to supply forwarded client IP headers and `X-Forwarded-Proto`. A value can use environment variables, such as `{{env.PROXY_IP}}`, but no other variables. | none    |
 
-```ferron
+```ferric
 {
     client_ip_from_header x-forwarded-for {
         trusted_proxy "10.0.0.0/8"
@@ -135,29 +135,29 @@ example.com {
 
 ### How the client IP is chosen
 
-Each proxy adds the address of its own peer to the end of the header, and a client can send any addresses of its own before that. Ferron therefore reads the header from the right, and only when the connecting peer matches a `trusted_proxy` entry:
+Each proxy adds the address of its own peer to the end of the header, and a client can send any addresses of its own before that. Ferric therefore reads the header from the right, and only when the connecting peer matches a `trusted_proxy` entry:
 
 1. The client IP is the first address from the right that is not a trusted proxy.
 2. If every address is a trusted proxy, it is the leftmost one.
-3. At an entry that is not an IP address, such as `unknown`, Ferron stops. The client IP is then the last trusted proxy it passed, or the connecting peer.
+3. At an entry that is not an IP address, such as `unknown`, Ferric stops. The client IP is then the last trusted proxy it passed, or the connecting peer.
 
-For example, with `trusted_proxy "10.0.0.0/8"`, a connection from `10.0.0.1` with `X-Forwarded-For: 198.51.100.7, 203.0.113.5, 10.0.0.2` has the client IP `203.0.113.5`. Ferron ignores `198.51.100.7`, because `203.0.113.5` is not trusted and can have sent anything.
+For example, with `trusted_proxy "10.0.0.0/8"`, a connection from `10.0.0.1` with `X-Forwarded-For: 198.51.100.7, 203.0.113.5, 10.0.0.2` has the client IP `203.0.113.5`. Ferric ignores `198.51.100.7`, because `203.0.113.5` is not trusted and can have sent anything.
 
-Several header lines count as one list. Ferron skips empty elements and accepts addresses with a port, such as `203.0.113.5:4711` and `[2001:db8::1]:4711`. An IPv4-mapped IPv6 address such as `::ffff:10.0.0.1` counts as the IPv4 address.
+Several header lines count as one list. Ferric skips empty elements and accepts addresses with a port, such as `203.0.113.5:4711` and `[2001:db8::1]:4711`. An IPv4-mapped IPv6 address such as `::ffff:10.0.0.1` counts as the IPv4 address.
 
-With `forwarded` (RFC 7239), Ferron reads the `for` parameter of each element in the same way. Quoted and unquoted values are supported. An element without `for`, with an obfuscated name such as `for=_hidden`, or with invalid syntax is not an IP address.
+With `forwarded` (RFC 7239), Ferric reads the `for` parameter of each element in the same way. Quoted and unquoted values are supported. An element without `for`, with an obfuscated name such as `for=_hidden`, or with invalid syntax is not an IP address.
 
 > [!important]
-> List every proxy between the client and Ferron in `trusted_proxy`, not only the one that connects to Ferron. Otherwise the client IP is that of the first proxy missing from the list, and all clients behind that proxy share its rate limits and bans.
+> List every proxy between the client and Ferric in `trusted_proxy`, not only the one that connects to Ferric. Otherwise the client IP is that of the first proxy missing from the list, and all clients behind that proxy share its rate limits and bans.
 
 > [!warning]
-> List only reverse proxies and load balancers that you control. With an empty `trusted_proxy` list, or when the connecting peer isn't listed, Ferron ignores the header. Clients of a `unix` listener have no IP address, so Ferron ignores the header there too.
+> List only reverse proxies and load balancers that you control. With an empty `trusted_proxy` list, or when the connecting peer isn't listed, Ferric ignores the header. Clients of a `unix` listener have no IP address, so Ferric ignores the header there too.
 >
 > The list also decides who may send [`X-Forwarded-Proto`](#behind-a-proxy-that-ends-tls).
 
 ## HTTP protocol settings
 
-The `http` block holds these directives. A host block or the global block can have only one, so put all settings in it. Ferron reads them at different points in request handling, so their scope differs:
+The `http` block holds these directives. A host block or the global block can have only one, so put all settings in it. Ferric reads them at different points in request handling, so their scope differs:
 
 | Read when                   | Directives                                                                              | Scope                                                                                                                      |
 | --------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -166,7 +166,7 @@ The `http` block holds these directives. A host block or the global block can ha
 | Before routing a request    | `url_sanitize`, `url_reject_backslash`, `trace`, `trace_sampling`                        | Global only for `url_sanitize` and `url_reject_backslash`. Global with a per-host override for `trace` and `trace_sampling` |
 | After routing a request     | `options_allowed_methods`                                                               | Global, with a per-host override                                                                                           |
 
-A per-host override applies to requests whose host matches the host block. A host block without the directive inherits it from the global `http` block. Ferron reads global-only directives from the top-level `http` block only. Placing `url_sanitize` or `url_reject_backslash` in a host block has no effect.
+A per-host override applies to requests whose host matches the host block. A host block without the directive inherits it from the global `http` block. Ferric reads global-only directives from the top-level `http` block only. Placing `url_sanitize` or `url_reject_backslash` in a host block has no effect.
 
 ### `protocols`
 
@@ -187,19 +187,19 @@ At least one protocol must stay enabled.
 
 Default: `timeout "5m"`.
 
-This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferron closes the connection. On a listener where a host has [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the limit is 60 seconds, so that a user can choose a certificate or enter a PIN. These limits can't be changed.
+This timeout doesn't cover the time before a request. A client has 15 seconds in total to send the PROXY header, if enabled, and to finish the TLS handshake. After that, Ferric closes the connection. On a listener where a host has [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls), the limit is 60 seconds, so that a user can choose a certificate or enter a PIN. These limits can't be changed.
 
-Over HTTP/1, Ferron also ends a connection if the client stops in the middle of a request body for 60 seconds, or takes nothing of a response for 5 minutes. Slow transfers that keep moving are not affected, nor is a client that waits for a response. When Ferron ends a connection while the client is still sending, it reads and drops what arrives for at most 10 seconds, so that the client gets the response. If a backend answers before it has the whole request body, the rest has 10 seconds after the response. These limits can't be changed either. On Linux, it also waits up to 10 seconds until the client has received the whole response.
+Over HTTP/1, Ferric also ends a connection if the client stops in the middle of a request body for 60 seconds, or takes nothing of a response for 5 minutes. Slow transfers that keep moving are not affected, nor is a client that waits for a response. When Ferric ends a connection while the client is still sending, it reads and drops what arrives for at most 10 seconds, so that the client gets the response. If a backend answers before it has the whole request body, the rest has 10 seconds after the response. These limits can't be changed either. On Linux, it also waits up to 10 seconds until the client has received the whole response.
 
-If an HTTP/1 client leaves while it waits for a response, Ferron ends the request. A reset connection ends it at once. If the client only closes its sending side, it may still wait, so Ferron ends the request after 10 seconds unless the response has begun by then.
+If an HTTP/1 client leaves while it waits for a response, Ferric ends the request. A reset connection ends it at once. If the client only closes its sending side, it may still wait, so Ferric ends the request after 10 seconds unless the response has begun by then.
 
-Over HTTP/2 and HTTP/3, Ferron cancels a response if the client doesn't make room for more of it for 5 minutes. Other requests on the connection go on. This limit doesn't apply to WebSockets and other tunnels, nor while Ferron has nothing to send, for example between the events of an event stream. It can't be changed.
+Over HTTP/2 and HTTP/3, Ferric cancels a response if the client doesn't make room for more of it for 5 minutes. Other requests on the connection go on. This limit doesn't apply to WebSockets and other tunnels, nor while Ferric has nothing to send, for example between the events of an event stream. It can't be changed.
 
 ### `options_allowed_methods`
 
-`options_allowed_methods <methods: string>` sets the methods advertised in the `Allow` header for `OPTIONS *` requests. Ferron sends them as a comma-separated list. The directive applies to server-wide `OPTIONS *` only, not to `OPTIONS /path`.
+`options_allowed_methods <methods: string>` sets the methods advertised in the `Allow` header for `OPTIONS *` requests. Ferric sends them as a comma-separated list. The directive applies to server-wide `OPTIONS *` only, not to `OPTIONS /path`.
 
-The value supports [interpolated strings](/docs/configuration/fundamentals/conditionals). Because Ferron sends it as the `Allow` response header, it must not contain control bytes or line breaks. `ferron validate` reports an unusable configured value. If an interpolated value resolves to something that cannot be sent as a header, Ferron falls back to the default list.
+The value supports [interpolated strings](/docs/configuration/fundamentals/conditionals). Because Ferric sends it as the `Allow` response header, it must not contain control bytes or line breaks. `ferric validate` reports an unusable configured value. If an interpolated value resolves to something that cannot be sent as a header, Ferric falls back to the default list.
 
 Default: `options_allowed_methods "GET, HEAD, POST, OPTIONS"`.
 
@@ -225,72 +225,72 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_qpack_max_table_capacity`  | `<size: integer>` | `0`     | Maximum QPACK table capacity in bytes, for each connection. Range: `0` to `1073741823`.     |
 | `h3_qpack_blocked_streams`     | `<count: integer>`| `0`     | Number of blocked streams.                                                                  |
 | `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
-| `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferron answers every tunnel over HTTP/3 with `501`.                      |
+| `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now. Ferric answers every tunnel over HTTP/3 with `501`.                      |
 
-`h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferron announces the limit to the client. Ferron answers a request with a larger list, or with more than 1,000 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on, unless the compressed headers are more than 256 KiB larger than the limit: then Ferron closes the connection.
+`h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferric announces the limit to the client. Ferric answers a request with a larger list, or with more than 1,000 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on, unless the compressed headers are more than 256 KiB larger than the limit: then Ferric closes the connection.
 
-`h3_max_field_section_size` counts the same way, and Ferron answers with `431` too. Over HTTP/3, a request can have up to 8,192 headers, and other requests on the connection always go on.
+`h3_max_field_section_size` counts the same way, and Ferric answers with `431` too. Over HTTP/3, a request can have up to 8,192 headers, and other requests on the connection always go on.
 
-Ferron closes an HTTP/2 connection that has had no open request for 60 seconds, and one whose client takes none of the data that Ferron has to send for 60 seconds. A client has 30 seconds to complete the headers of a request once it has started to send them. Requests that take longer, such as uploads, event streams and WebSockets, keep their connection open. These limits can't be changed.
+Ferric closes an HTTP/2 connection that has had no open request for 60 seconds, and one whose client takes none of the data that Ferric has to send for 60 seconds. A client has 30 seconds to complete the headers of a request once it has started to send them. Requests that take longer, such as uploads, event streams and WebSockets, keep their connection open. These limits can't be changed.
 
-When a client cancels an HTTP/2 request, Ferron stops working on it. The request has the status `499` in the [access log](/docs/configuration/observability/logging#cancelled-requests) and the metrics. The error log has a line for the cancelled stream, unless a connection has many: it logs 20 at once, then one a second, with the number of those left out.
+When a client cancels an HTTP/2 request, Ferric stops working on it. The request has the status `499` in the [access log](/docs/configuration/observability/logging#cancelled-requests) and the metrics. The error log has a line for the cancelled stream, unless a connection has many: it logs 20 at once, then one a second, with the number of those left out.
 
 `h2_initial_window_size` limits how much of a request body waits in memory while the backend or handler is not ready for more. The client gets room for more as the data is read, so the value does not limit the size of uploads. A higher value can make uploads faster over connections with a high latency. All requests of a connection share a window of four times this value, and at least 4 MiB, which is also the most memory that their bodies wait in. Uploads that nobody reads use up this window. Once they fill it, other uploads on the connection wait, but requests without a body go on. With `0`, clients can't send HTTP/2 request bodies at all.
 
-Ferron takes only a part of a response ahead of an HTTP/2 client that doesn't read it: about 256 KiB for each request, and 4 MiB for all requests of the connection together. Above 4 MiB, each request can still have one piece of its response in memory, usually up to 64 KiB, so responses that nobody reads don't stop the others. A response from a backend takes more, because the [reverse proxy](/docs/configuration/proxy/reverse-proxy#connection-pooling) also reads ahead: up to 512 KiB for each request to an HTTP/2 backend. These limits don't change how fast a client gets data, and can't be changed.
+Ferric takes only a part of a response ahead of an HTTP/2 client that doesn't read it: about 256 KiB for each request, and 4 MiB for all requests of the connection together. Above 4 MiB, each request can still have one piece of its response in memory, usually up to 64 KiB, so responses that nobody reads don't stop the others. A response from a backend takes more, because the [reverse proxy](/docs/configuration/proxy/reverse-proxy#connection-pooling) also reads ahead: up to 512 KiB for each request to an HTTP/2 backend. These limits don't change how fast a client gets data, and can't be changed.
 
-Ferron also closes an HTTP/2 or HTTP/3 connection on which a client cancels too many requests before their responses start: more than 1,000 at once, or more than 33 a second for long. Requests that break the protocol count too. Cancelled downloads don't count, because their responses have started. A browser doesn't reach this limit, but a proxy or CDN in front of Ferron can, if it sends the requests of many users over one connection and passes on their cancellations. The other requests on the connection then fail as well, and the error log has `EnhanceYourCalm` for HTTP/2 or `ExcessiveLoad` for HTTP/3. If this happens, let the proxy spread its requests over more connections, or use HTTP/1.1 to Ferron. The limit can't be changed.
+Ferric also closes an HTTP/2 or HTTP/3 connection on which a client cancels too many requests before their responses start: more than 1,000 at once, or more than 33 a second for long. Requests that break the protocol count too. Cancelled downloads don't count, because their responses have started. A browser doesn't reach this limit, but a proxy or CDN in front of Ferric can, if it sends the requests of many users over one connection and passes on their cancellations. The other requests on the connection then fail as well, and the error log has `EnhanceYourCalm` for HTTP/2 or `ExcessiveLoad` for HTTP/3. If this happens, let the proxy spread its requests over more connections, or use HTTP/1.1 to Ferric. The limit can't be changed.
 
-Ferron closes an HTTP/2 or HTTP/3 connection on which a client sends many frames that have no effect, such as unknown frames, `PRIORITY`, empty `DATA`, or `RST_STREAM` for requests that have ended. Clients can send them with each request and response. The limit is meant for floods and can't be changed.
+Ferric closes an HTTP/2 or HTTP/3 connection on which a client sends many frames that have no effect, such as unknown frames, `PRIORITY`, empty `DATA`, or `RST_STREAM` for requests that have ended. Clients can send them with each request and response. The limit is meant for floods and can't be changed.
 
-`h2_max_frame_size` limits the frames that a client may send. Ferron closes a connection that sends a larger one.
+`h2_max_frame_size` limits the frames that a client may send. Ferric closes a connection that sends a larger one.
 
-Enabling HTTP/3 also starts a QUIC listener on the same port. Ferron adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
+Enabling HTTP/3 also starts a QUIC listener on the same port. Ferric adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
 
-Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferron reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. Ferron doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
+Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferric reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. Ferric doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
 
 ### `url_sanitize`
 
-`url_sanitize [bool]` enables URL path sanitization based on URL canonicalization. Ferron removes or normalizes path traversal attempts (`../`, `..\`), null bytes, and invalid percent-encodings.
+`url_sanitize [bool]` enables URL path sanitization based on URL canonicalization. Ferric removes or normalizes path traversal attempts (`../`, `..\`), null bytes, and invalid percent-encodings.
 
 Default: `true`.
 
-Ferron applies sanitization early in request processing, before configuration resolution. The directive applies to global scope only.
+Ferric applies sanitization early in request processing, before configuration resolution. The directive applies to global scope only.
 
-Ferron treats an encoded slash (`%2F`) as a path separator when it matches `location` blocks and forwards it as written. It resolves dot segments, also when their dots are encoded (`%2e%2e`), before it matches and forwards the path.
+Ferric treats an encoded slash (`%2F`) as a path separator when it matches `location` blocks and forwards it as written. It resolves dot segments, also when their dots are encoded (`%2e%2e`), before it matches and forwards the path.
 
-With or without `url_sanitize`, Ferron responds with `400 Bad Request` when a `.` or `..` stands next to an encoded slash, an encoded backslash or a backslash, for example `/public/..%2Fadmin`. A backend that decodes such a path would open `/admin`, although the path matches the configuration of `/public`.
+With or without `url_sanitize`, Ferric responds with `400 Bad Request` when a `.` or `..` stands next to an encoded slash, an encoded backslash or a backslash, for example `/public/..%2Fadmin`. A backend that decodes such a path would open `/admin`, although the path matches the configuration of `/public`.
 
 > [!note]
 > Disabling sanitization can improve RFC 3986 compliance for URLs with valid but unusual encodings. The file resolution stage still canonicalizes paths and rejects requests that escape the configured webroot.
 >
-> Ferron still resolves the dot segments of a path when a `location` with a path matches, because it has to strip the matched prefix.
+> Ferric still resolves the dot segments of a path when a `location` with a path matches, because it has to strip the matched prefix.
 
 > [!warning]
-> With `url_sanitize` disabled, Ferron does not protect backend services from path traversal attacks in a reverse proxy setup.
+> With `url_sanitize` disabled, Ferric does not protect backend services from path traversal attacks in a reverse proxy setup.
 >
 > `location` blocks, `status` rules and conditions on `request.uri.path` still use the path with its dot segments resolved, so `/x/../admin` counts as `/admin` there. `request.uri` and `rewrite` rules see the path as the client sent it.
 
 ### `url_reject_backslash`
 
-`url_reject_backslash [bool]` rejects URLs that contain backslashes. Ferron responds with `400 Bad Request` for a literal `\` or a percent-encoded backslash (`%5C` or `%5c`) in the path. This prevents path interpretation problems on Windows backends.
+`url_reject_backslash [bool]` rejects URLs that contain backslashes. Ferric responds with `400 Bad Request` for a literal `\` or a percent-encoded backslash (`%5C` or `%5c`) in the path. This prevents path interpretation problems on Windows backends.
 
 Default: `true`.
 
-Ferron applies the check early in request processing, before configuration resolution and URL sanitization. The directive applies to global scope only.
+Ferric applies the check early in request processing, before configuration resolution and URL sanitization. The directive applies to global scope only.
 
 > [!warning]
 > Disable `url_reject_backslash` only when a Windows backend legitimately uses backslashes in URLs. The change can expose backends to path interpretation vulnerabilities.
 
 ### Host of a request
 
-In HTTP/2 and HTTP/3, `:authority` names the host of a request. In HTTP/1.1, it is the host in the request URL when the client sends an absolute one (`GET http://example.com/ HTTP/1.1`), and the `Host` header otherwise. Ferron uses this one name to choose the host block and its TLS and `client_auth` settings, for `request.host`, and as the `Host` header that backends get. A different `Host` header next to it is replaced, except over HTTP/3, where such a request is malformed (see [Invalid hosts](#invalid-hosts)).
+In HTTP/2 and HTTP/3, `:authority` names the host of a request. In HTTP/1.1, it is the host in the request URL when the client sends an absolute one (`GET http://example.com/ HTTP/1.1`), and the `Host` header otherwise. Ferric uses this one name to choose the host block and its TLS and `client_auth` settings, for `request.host`, and as the `Host` header that backends get. A different `Host` header next to it is replaced, except over HTTP/3, where such a request is malformed (see [Invalid hosts](#invalid-hosts)).
 
 ### Invalid hosts
 
-Ferron responds with `400 Bad Request` when the host of a request is not a host name or an IP address with an optional port. This applies to the `Host` header, `:authority` in HTTP/2 and HTTP/3, and an absolute request URL. Examples are `example.com/admin`, `user@example.com`, and an IPv6 address without brackets. An empty `Host` header is accepted. No directive changes this check.
+Ferric responds with `400 Bad Request` when the host of a request is not a host name or an IP address with an optional port. This applies to the `Host` header, `:authority` in HTTP/2 and HTTP/3, and an absolute request URL. Examples are `example.com/admin`, `user@example.com`, and an IPv6 address without brackets. An empty `Host` header is accepted. No directive changes this check.
 
-Over HTTP/3, Ferron resets the stream with `H3_MESSAGE_ERROR` instead, without a response, when:
+Over HTTP/3, Ferric resets the stream with `H3_MESSAGE_ERROR` instead, without a response, when:
 
 - `:authority` and `Host` are both missing, are empty, or name different hosts
 - the host contains user information, such as `user@example.com`
@@ -299,22 +299,22 @@ Over HTTP/3, Ferron resets the stream with `H3_MESSAGE_ERROR` instead, without a
 
 ### `protocol_proxy`
 
-`protocol_proxy [bool]` enables PROXY protocol v1 and v2 parsing for incoming TCP connections. Ferron reads the PROXY header from HAProxy or a similar load balancer before it processes the HTTP request. The client and server addresses in the header replace the socket addresses for the life of the connection.
+`protocol_proxy [bool]` enables PROXY protocol v1 and v2 parsing for incoming TCP connections. Ferric reads the PROXY header from HAProxy or a similar load balancer before it processes the HTTP request. The client and server addresses in the header replace the socket addresses for the life of the connection.
 
 Default: `false`.
 
-Ferron reads the directive from the global `http` block or from a host block without a hostname, because it parses the header before it reads the request. A named host block cannot enable it.
+Ferric reads the directive from the global `http` block or from a host block without a hostname, because it parses the header before it reads the request. A named host block cannot enable it.
 
 > [!note]
-> Ferron supports PROXY protocol v1 (text) and v2 (binary). A parse failure rejects the connection and logs an error.
+> Ferric supports PROXY protocol v1 (text) and v2 (binary). A parse failure rejects the connection and logs an error.
 >
 > Each listener has its own setting. To enable the PROXY protocol on the HTTP and HTTPS listeners, set it in the global `http` block, or in both `*:80` and `*:443`.
 
 ### Trace context and sampling
 
-The `http` block also accepts `trace { generate, trust_request }` and `trace_sampling`. Ferron reads both before it routes the request. A host block can set them for one host, and the global block sets the defaults.
+The `http` block also accepts `trace { generate, trust_request }` and `trace_sampling`. Ferric reads both before it routes the request. A host block can set them for one host, and the global block sets the defaults.
 
-```ferron
+```ferric
 {
     http {
         trace {
@@ -339,7 +339,7 @@ noisy.example.com {
 
 ### Example
 
-```ferron
+```ferric
 {
     http {
         protocols h1 h2 h3
@@ -383,7 +383,7 @@ Default: none.
 
 ## `admin_email`
 
-`admin_email <email: string>` sets the server administrator address. Ferron includes it in built-in error responses. The value supports interpolation.
+`admin_email <email: string>` sets the server administrator address. Ferric includes it in built-in error responses. The value supports interpolation.
 
 Default: none.
 
@@ -395,18 +395,18 @@ The HTTP server emits these OpenTelemetry-style metrics through the observabilit
 | ---------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | `http.server.active_requests`      | UpDownCounter | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`                                            | Number of active HTTP requests          |
 | `http.server.request.duration`     | Histogram     | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`, `http.response.status_code`, `error.type` | How long HTTP requests take, in seconds |
-| `ferron.http.server.request_count` | Counter       | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`, `http.response.status_code`, `error.type` | Total number of HTTP requests completed |
+| `ferric.http.server.request_count` | Counter       | `http.request.method`, `url.scheme`, `network.protocol.name`, `network.protocol.version`, `http.response.status_code`, `error.type` | Total number of HTTP requests completed |
 
-Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name`, and `network.protocol.version`. `http.server.request.duration` and `ferron.http.server.request_count` also carry `http.response.status_code` and `error.type` for 4xx and 5xx responses.
+Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name`, and `network.protocol.version`. `http.server.request.duration` and `ferric.http.server.request_count` also carry `http.response.status_code` and `error.type` for 4xx and 5xx responses.
 
 ## Best practices
 
-`ferron doctor` reports these checks for directives on this page.
+`ferric doctor` reports these checks for directives on this page.
 
 ### Client IP resolution
 
 - `trusted_proxy 0.0.0.0/0` or `::/0`: trusting every source allows spoofing. Restrict `trusted_proxy` to the reverse proxy addresses.
-- `client_ip_from_header` without `trusted_proxy`: without trusted ranges, Ferron ignores forwarded headers, including `X-Forwarded-Proto`. Behind a proxy that ends TLS, this causes a redirect loop. Add `trusted_proxy` entries for the reverse proxies.
+- `client_ip_from_header` without `trusted_proxy`: without trusted ranges, Ferric ignores forwarded headers, including `X-Forwarded-Proto`. Behind a proxy that ends TLS, this causes a redirect loop. Add `trusted_proxy` entries for the reverse proxies.
 
 ### URL processing
 
@@ -423,7 +423,7 @@ Every metric carries `http.request.method`, `url.scheme`, `network.protocol.name
 
 ### TLS deployment
 
-- HTTP-only host without TLS: for a non-localhost host block without `tls`, `ferron doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS. If the host has TLS as well, see [Behind a proxy that ends TLS](#behind-a-proxy-that-ends-tls).
+- HTTP-only host without TLS: for a non-localhost host block without `tls`, `ferric doctor` emits a reminder that an upstream proxy or load balancer should terminate TLS. The reminder is informational. HTTP-only is legitimate behind CDNs, load balancers, and Kubernetes ingress controllers that terminate TLS. If the host has TLS as well, see [Behind a proxy that ends TLS](#behind-a-proxy-that-ends-tls).
 
 ## Observability
 
@@ -433,5 +433,5 @@ The HTTP server sets these attributes on per-stage spans:
 
 | Span name                            | Attributes                                             | Description                  |
 | ------------------------------------ | ------------------------------------------------------ | ---------------------------- |
-| `ferron.stage.client_ip_from_header` | `ferron.client_ip.source`, `ferron.client_ip.original` | Client IP resolution stage   |
-| `ferron.stage.https_redirect`        | `ferron.redirect.target`                               | HTTP to HTTPS redirect stage |
+| `ferric.stage.client_ip_from_header` | `ferric.client_ip.source`, `ferric.client_ip.original` | Client IP resolution stage   |
+| `ferric.stage.https_redirect`        | `ferric.redirect.target`                               | HTTP to HTTPS redirect stage |

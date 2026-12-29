@@ -1,16 +1,16 @@
 ---
 title: "Configuration doctor"
-description: "Using ferron doctor to detect best-practice violations and security misconfigurations."
+description: "Using ferric doctor to detect best-practice violations and security misconfigurations."
 ---
 
-`ferron doctor` extends configuration validation with best-practice checks for security, reliability, and operational hygiene.
+`ferric doctor` extends configuration validation with best-practice checks for security, reliability, and operational hygiene.
 
 ## The doctor command
 
-The `doctor` command runs the same structural validation as `ferron validate`. It also reports configuration patterns that are valid but differ from recommended practice.
+The `doctor` command runs the same structural validation as `ferric validate`. It also reports configuration patterns that are valid but differ from recommended practice.
 
 ```bash
-ferron doctor -c ferron.conf
+ferric doctor -c ferric.conf
 ```
 
 Exit codes:
@@ -21,18 +21,18 @@ Exit codes:
 > [!note]
 > Best-practice violations are advisory and do not block startup. Treat the findings as guidance, not as absolute rules.
 >
-> `ferron validate` suppresses doctor diagnostics. Use `ferron doctor` to see them.
+> `ferric validate` suppresses doctor diagnostics. Use `ferric doctor` to see them.
 
 > [!tip]
 > Some checks are contextual and fire only on specific directive combinations. The doctor cannot catch every security-relevant pattern at configuration time. Runtime monitoring and network controls still matter. For the full list of checks, see the pages in the "Configuration" category.
 
 ### Log output
 
-By default, Ferron prints diagnostics as log messages:
+By default, Ferric prints diagnostics as log messages:
 
 ```text
-$ ferron doctor -c ferron.conf
-[2026-05-30 07:18:34.372 INFO] Best practice violation (block 'http example.com' in file 'ferron.conf' at line 5, column 5): `directory_listing` exposes generated indexes for directories without index files; enable it only for intentionally public file listings
+$ ferric doctor -c ferric.conf
+[2026-05-30 07:18:34.372 INFO] Best practice violation (block 'http example.com' in file 'ferric.conf' at line 5, column 5): `directory_listing` exposes generated indexes for directories without index files; enable it only for intentionally public file listings
 ```
 
 ### JSON output
@@ -40,7 +40,7 @@ $ ferron doctor -c ferron.conf
 Use the `--json` (or `-j`) flag for machine-readable output:
 
 ```bash
-ferron doctor -c ferron.conf --json
+ferric doctor -c ferric.conf --json
 ```
 
 ```json
@@ -50,7 +50,7 @@ ferron doctor -c ferron.conf --json
     {
       "kind": "Best practice violation",
       "message": "`directory_listing` exposes generated indexes for directories without index files; enable it only for intentionally public file listings",
-      "span": { "line": 5, "column": 5, "file": "ferron.conf" },
+      "span": { "line": 5, "column": 5, "file": "ferric.conf" },
       "scope": "http example.com"
     }
   ]
@@ -62,7 +62,7 @@ ferron doctor -c ferron.conf --json
 
 ## How it differs from validate
 
-| Feature                  | `ferron validate` | `ferron doctor`     |
+| Feature                  | `ferric validate` | `ferric doctor`     |
 | ------------------------ | ----------------- | ------------------- |
 | Unknown directives       | Reported          | Reported            |
 | Invalid configuration    | Reported (errors) | Reported (errors)   |
@@ -78,6 +78,6 @@ Best-practice violations use the `"Best practice violation"` diagnostic kind. Th
 ## See also
 
 - [Configuration validation](/docs/configuration/fundamentals/validation)
-- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferron-fmt` for formatting `.conf` files
+- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferric-fmt` for formatting `.conf` files
 - [Syntax and file structure](/docs/configuration/fundamentals/syntax)
 - [Security and TLS](/docs/configuration/security/tls)

@@ -71,7 +71,7 @@ impl Provider<TlsContext> for TlsManualProvider {
         })?)
         .map_err(|e| std::io::Error::other(format!("Error while loading TLS private key: {e}")))?;
 
-        // Emit the unified `ferron.tls.certificate_not_after` gauge for the
+        // Emit the unified `ferric.tls.certificate_not_after` gauge for the
         // leaf certificate that is about to be mounted into the in-memory
         // rustls context.
         if let (Some(sink), Some(leaf)) = (EVENT_SINK.get(), certs.first()) {

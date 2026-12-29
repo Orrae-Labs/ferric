@@ -10,14 +10,14 @@ use e2e::common;
 
 struct ForwardProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
-    ferron: ContainerAsync<GenericImage>,
-    ferron_port: u16,
+    ferric: ContainerAsync<GenericImage>,
+    ferric_port: u16,
     // Dropped after the container that mounts it.
     _config_file: tempfile::NamedTempFile,
 }
 
 impl ForwardProxyTestContext {
-    async fn new(test_name: &str, ferron_config: &[u8]) -> Self {
+    async fn new(test_name: &str, ferric_config: &[u8]) -> Self {
         common::ensure_crypto_provider();
 
         let network = format!("e2e-test-fproxy-{test_name}");
@@ -37,11 +37,11 @@ impl ForwardProxyTestContext {
             .unwrap();
 
         let mut config_file = common::create_temp_file();
-        config_file.as_file_mut().write_all(ferron_config).unwrap();
+        config_file.as_file_mut().write_all(ferric_config).unwrap();
         config_file.flush().unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let ferron = ferron_image
+        let ferric_image = common::build_ferric_image().await.unwrap();
+        let ferric = ferric_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(
                 HttpWaitStrategy::new("/__ready")
@@ -49,30 +49,30 @@ impl ForwardProxyTestContext {
                     .with_response_matcher(|_| true),
             )))
             .with_network(&network)
-            .with_hostname("ferron")
+            .with_hostname("ferric")
             .with_mount(Mount::bind_mount(
                 config_file.path().to_string_lossy().to_string(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .start()
             .await
             .unwrap();
 
-        let ferron_port = ferron
+        let ferric_port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
         Self {
             _backend: backend,
-            ferron,
-            ferron_port,
+            ferric,
+            ferric_port,
             _config_file: config_file,
         }
     }
 }
 
-/// The backend answers `/` with a body that the web root of the Ferron image
+/// The backend answers `/` with a body that the web root of the Ferric image
 /// does not have.
 async fn assert_backend_response(stream: &mut tokio::net::TcpStream) {
     use tokio::io::AsyncReadExt;
@@ -95,13 +95,13 @@ async fn test_forward_proxy_connect_port_80() {
         allow_ports 3000
         deny_ips "255.255.255.255"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
     let ctx = ForwardProxyTestContext::new("connect-80", config).await;
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferron_port))
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferric_port))
         .await
         .unwrap();
 
@@ -115,9 +115,9 @@ async fn test_forward_proxy_connect_port_80() {
     }
     let response = String::from_utf8(head).unwrap();
 
-    let stderr = e2e::common::stderr_text(&ctx.ferron).await;
-    let stdout = e2e::common::stdout_text(&ctx.ferron).await;
-    eprintln!("--- Ferron stdout:\n{stdout}\n--- Ferron stderr:\n{stderr}\n--- END");
+    let stderr = e2e::common::stderr_text(&ctx.ferric).await;
+    let stdout = e2e::common::stdout_text(&ctx.ferric).await;
+    eprintln!("--- Ferric stdout:\n{stdout}\n--- Ferric stderr:\n{stderr}\n--- END");
 
     assert!(
         response.starts_with("HTTP/1.1 200"),
@@ -142,7 +142,7 @@ async fn test_forward_proxy_http_forwarding() {
         allow_ports 3000
         deny_ips "255.255.255.255"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -152,7 +152,7 @@ async fn test_forward_proxy_http_forwarding() {
         "GET http://backend:3000/ HTTP/1.1\r\nHost: backend:3000\r\nConnection: close\r\n\r\n"
             .to_string();
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferron_port))
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferric_port))
         .await
         .unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -194,7 +194,7 @@ async fn test_forward_proxy_host_and_credentials() {
              Authorization: Basic dGVzdDp0ZXN0\r\n\
              Connection: close\r\n\r\n"
         );
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferron_port))
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ctx.ferric_port))
             .await
             .unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();

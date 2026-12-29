@@ -815,7 +815,7 @@ async fn conditions_see_the_client_ip_that_a_trusted_proxy_reports() {
     }
 }
 
-// Requirement: no module sees a CONNECT over HTTP/3, because Ferron cannot
+// Requirement: no module sees a CONNECT over HTTP/3, because Ferric cannot
 // tunnel over it. Over HTTP/2 the pipeline runs as before.
 #[tokio::test(flavor = "current_thread")]
 async fn connect_over_http3_is_refused() {

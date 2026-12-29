@@ -2,7 +2,7 @@ use std::{net::SocketAddr, sync::Arc};
 
 use super::dns_cache::DnsCaches;
 
-/// How the address of a backend was found, for the `ferron.proxy.dns_status`
+/// How the address of a backend was found, for the `ferric.proxy.dns_status`
 /// attribute of the metrics.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DnsResolutionStatus {
@@ -45,7 +45,7 @@ pub struct UpstreamInner {
     pub settings: Arc<BackendSettings>,
 }
 
-/// How Ferron connects to a backend and checks its health.
+/// How Ferric connects to a backend and checks its health.
 ///
 /// Host blocks can name the same backend with different settings, and a wrong
 /// setting makes the backend fail for that host alone. The settings are part of
@@ -93,7 +93,7 @@ impl ConnectionSetup {
     }
 }
 
-/// The HTTP versions that Ferron speaks with a backend.
+/// The HTTP versions that Ferric speaks with a backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -182,7 +182,7 @@ pub(crate) struct StaticUpstream {
     pub inner: UpstreamInner,
 }
 
-/// What Ferron connects to for the URL of an `upstream`.
+/// What Ferric connects to for the URL of an `upstream`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -308,7 +308,7 @@ impl Upstream {
     }
 }
 
-/// Whether Ferron connects to `url` over TLS. It reads a URL without a scheme,
+/// Whether Ferric connects to `url` over TLS. It reads a URL without a scheme,
 /// such as `backend:8443`, as one without TLS.
 #[must_use]
 #[expect(

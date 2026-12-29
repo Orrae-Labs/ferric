@@ -136,7 +136,7 @@ pub trait ModuleLoader: Send {
     /// Validate the configuration as a whole.
     ///
     /// Runs after all validators have accepted their blocks, on load, on
-    /// reload, and in `ferron validate` and `ferron doctor`. Use this for a
+    /// reload, and in `ferric validate` and `ferric doctor`. Use this for a
     /// rule that needs more than one block, such as two hosts that share a
     /// listener. Use a validator for everything else.
     ///
@@ -231,7 +231,7 @@ pub trait ModuleLoader: Send {
     /// serves requests may change here, because another loader can still refuse
     /// the configuration.
     ///
-    /// `ferron validate` does not call this, since it also runs on machines that
+    /// `ferric validate` does not call this, since it also runs on machines that
     /// do not have the files.
     ///
     /// # Errors
@@ -270,7 +270,7 @@ pub trait ModuleLoader: Send {
         Ok(())
     }
 
-    /// Register directives for the `ferron directives` subcommand.
+    /// Register directives for the `ferric directives` subcommand.
     ///
     /// Directives are metadata that the CLI prints as JSON for editor
     /// support (autocomplete, validation). See the

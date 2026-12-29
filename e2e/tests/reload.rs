@@ -12,13 +12,13 @@ use testcontainers::{
 
 use e2e::common;
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &Path,
     webroot_dir2: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -28,15 +28,15 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             webroot_dir2.to_string_lossy(),
-            "/var/www/ferron2",
+            "/var/www/ferric2",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -55,7 +55,7 @@ async fn test_config_reload() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -66,7 +66,7 @@ async fn test_config_reload() {
     common::write_file(webroot_dir2.path().join("test.txt"), b"after reload").unwrap();
 
     let container =
-        create_ferron_container(webroot_dir.path(), webroot_dir2.path(), config_file.path())
+        create_ferric_container(webroot_dir.path(), webroot_dir2.path(), config_file.path())
             .await
             .unwrap();
 
@@ -93,7 +93,7 @@ async fn test_config_reload() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron2"
+  root "/var/www/ferric2"
 }
 "#
             .as_bytes(),
@@ -119,7 +119,7 @@ async fn test_config_reload() {
         (response.text().await.unwrap() == "after reload").then_some(())
     })
     .await
-    .expect("Ferron still serves the old configuration");
+    .expect("Ferric still serves the old configuration");
 
     container.stop().await.unwrap();
 }

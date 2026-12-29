@@ -36,12 +36,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8889)) // Prometheus endpoint
         .with_wait_for(WaitFor::Http(Box::new(
@@ -50,16 +50,16 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
 }
 
-async fn wait_for_ferron_tcp_ready(port: u16) {
+async fn wait_for_ferric_tcp_ready(port: u16) {
     for _ in 0..20 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
@@ -71,10 +71,10 @@ async fn wait_for_ferron_tcp_ready(port: u16) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    panic!("Ferron test container did not become reachable on port {port}");
+    panic!("Ferric test container did not become reachable on port {port}");
 }
 
-async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericImage>) {
+async fn wait_for_ferric_ready_route(port: u16, ferric: &ContainerAsync<GenericImage>) {
     let client = reqwest::Client::new();
     let url = format!("http://localhost:{port}/__ready");
 
@@ -88,17 +88,17 @@ async fn wait_for_ferron_ready_route(port: u16, ferron: &ContainerAsync<GenericI
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    let stdout = e2e::common::stdout_text(ferron).await;
-    let stderr = e2e::common::stderr_text(ferron).await;
+    let stdout = e2e::common::stdout_text(ferric).await;
+    let stderr = e2e::common::stderr_text(ferric).await;
 
     panic!(
-        "Ferron test container did not become ready at {url}\nstdout:\n{stdout}\n\nstderr:\n{stderr}"
+        "Ferric test container did not become ready at {url}\nstdout:\n{stdout}\n\nstderr:\n{stderr}"
     );
 }
 
 struct RProxyTestContext {
     _backend: ContainerAsync<GenericImage>,
-    ferron: ContainerAsync<GenericImage>,
+    ferric: ContainerAsync<GenericImage>,
     base_url: String,
     ws_url: String,
     client: reqwest::Client,
@@ -169,11 +169,11 @@ impl RProxyTestContext {
             )
             .unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path())
+        let ferric = create_ferric_container(&network, config_file.path())
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
@@ -181,11 +181,11 @@ impl RProxyTestContext {
         let base_url = format!("http://localhost:{port}");
         let ws_url = format!("ws://localhost:{port}/echo");
 
-        wait_for_ferron_tcp_ready(port).await;
+        wait_for_ferric_tcp_ready(port).await;
 
         Self {
             _backend: backend,
-            ferron,
+            ferric,
             base_url,
             ws_url,
             client,
@@ -197,7 +197,7 @@ impl RProxyTestContext {
 
 struct CircuitBreakerTestContext {
     _backends: Vec<ContainerAsync<GenericImage>>,
-    ferron: ContainerAsync<GenericImage>,
+    ferric: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _cert_dir: tempfile::TempDir,
@@ -238,20 +238,20 @@ impl CircuitBreakerTestContext {
 
         config_file.as_file_mut().write_all(config).unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path())
+        let ferric = create_ferric_container(&network, config_file.path())
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
-        wait_for_ferron_ready_route(port, &ferron).await;
+        wait_for_ferric_ready_route(port, &ferric).await;
 
         Self {
             _backends: backend_containers,
-            ferron,
+            ferric,
             base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
             _cert_dir: cert_dir,
@@ -259,9 +259,9 @@ impl CircuitBreakerTestContext {
         }
     }
 
-    async fn ferron_logs(&self) -> String {
-        let stdout = e2e::common::stdout_text(&self.ferron).await;
-        let stderr = e2e::common::stderr_text(&self.ferron).await;
+    async fn ferric_logs(&self) -> String {
+        let stdout = e2e::common::stdout_text(&self.ferric).await;
+        let stderr = e2e::common::stderr_text(&self.ferric).await;
 
         format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")
     }
@@ -272,8 +272,8 @@ impl CircuitBreakerTestContext {
         match self.client.get(&url).send().await {
             Ok(response) => response,
             Err(error) => panic!(
-                "GET {url} failed: {error:?}\nFerron logs:\n{}",
-                self.ferron_logs().await
+                "GET {url} failed: {error:?}\nFerric logs:\n{}",
+                self.ferric_logs().await
             ),
         }
     }
@@ -291,14 +291,14 @@ impl CircuitBreakerTestContext {
         assert_eq!(
             status,
             expected_status,
-            "Unexpected {ordinal} response body: {body}\nFerron logs:\n{}",
-            self.ferron_logs().await
+            "Unexpected {ordinal} response body: {body}\nFerric logs:\n{}",
+            self.ferric_logs().await
         );
         assert_eq!(
             body,
             expected_body,
-            "Ferron logs:\n{}",
-            self.ferron_logs().await
+            "Ferric logs:\n{}",
+            self.ferric_logs().await
         );
     }
 }
@@ -356,24 +356,24 @@ async fn test_x_forwarded_for() {
     assert_eq!(ip_seen_by_backend, get_ip("/client-ip").await);
     assert_ne!(
         ip_seen_by_backend,
-        ctx.ferron.get_bridge_ip_address().await.unwrap()
+        ctx.ferric.get_bridge_ip_address().await.unwrap()
     );
 }
 
 #[tokio::test]
 async fn test_hostname_forwarding() {
     let ctx = RProxyTestContext::new("hostname").await;
-    // If we manually set Host header to "ferron", we should see "ferron".
-    // This verifies that Ferron forwards the Host header it receives (when not using TLS for backend).
+    // If we manually set Host header to "ferric", we should see "ferric".
+    // This verifies that Ferric forwards the Host header it receives (when not using TLS for backend).
     let response = ctx
         .client
         .get(format!("{}/hostname", ctx.base_url))
-        .header("Host", "ferron")
+        .header("Host", "ferric")
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "ferron");
+    assert_eq!(response.text().await.unwrap(), "ferric");
 }
 
 #[tokio::test]
@@ -392,7 +392,7 @@ async fn test_custom_header() {
 #[tokio::test]
 async fn test_bad_gateway() {
     let ctx = RProxyTestContext::new("502").await;
-    // /unsafe destroys socket immediately, causing a backend error which Ferron sees as network error -> 502
+    // /unsafe destroys socket immediately, causing a backend error which Ferric sees as network error -> 502
     let response = ctx
         .client
         .get(format!("{}/unsafe", ctx.base_url))
@@ -453,8 +453,8 @@ async fn test_circuit_breaker_skips_backend_after_transport_failure() {
     assert_eq!(
         first.status(),
         reqwest::StatusCode::BAD_GATEWAY,
-        "Ferron logs:\n{}",
-        ctx.ferron_logs().await
+        "Ferric logs:\n{}",
+        ctx.ferric_logs().await
     );
 
     ctx.assert_response("second", "/whoami", reqwest::StatusCode::OK, "backend-ok")
@@ -565,11 +565,11 @@ async fn test_proxy_http2_only() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -600,8 +600,8 @@ async fn poll_for_reused_connection(
             && let Ok(body) = response.text().await
         {
             let reused = body.lines().any(|line| {
-                line.starts_with("ferron_proxy_requests")
-                    && line.contains("ferron_proxy_connection_reused=\"1\"")
+                line.starts_with("ferric_proxy_requests")
+                    && line.contains("ferric_proxy_connection_reused=\"1\"")
                     && line
                         .rsplit_once(' ')
                         .and_then(|(_, value)| value.parse::<f64>().ok())
@@ -650,21 +650,21 @@ async fn test_proxy_keepalive_metrics() {
   proxy "http://backend:3000" {
     keepalive true
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
-    let metrics_port = ferron
+    let metrics_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(8889))
         .await
         .unwrap();
@@ -684,7 +684,7 @@ async fn test_proxy_keepalive_metrics() {
         panic!("Connection was not reused according to metrics. Metrics body: {last_body}");
     }
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]

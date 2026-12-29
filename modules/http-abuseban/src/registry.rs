@@ -604,7 +604,7 @@ impl AbuseRecorder for AbuseRegistry {
                             ),
                         ),
                         (
-                            "ferron.abuseban.reason",
+                            "ferric.abuseban.reason",
                             ferric_observability::LogAttributeValue::String(event.reason.clone()),
                         ),
                     ],
@@ -614,9 +614,9 @@ impl AbuseRecorder for AbuseRegistry {
 
             ctx.events.emit(ferric_observability::Event::Metric(
                 ferric_observability::MetricEvent {
-                    name: "ferron.abuseban.triggered",
+                    name: "ferric.abuseban.triggered",
                     attributes: vec![(
-                        "ferron.abuseban.reason",
+                        "ferric.abuseban.reason",
                         ferric_observability::MetricAttributeValue::String(event.reason.clone()),
                     )],
                     measurement: ferric_observability::Measurement::Counter(
@@ -675,7 +675,7 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
                     ferric_observability::LogAttributeValue::String(ip.to_string()),
                 ),
                 (
-                    "ferron.abuseban.reason",
+                    "ferric.abuseban.reason",
                     ferric_observability::LogAttributeValue::String(reason.to_string()),
                 ),
             ],
@@ -685,9 +685,9 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
 
     ctx.events.emit(ferric_observability::Event::Metric(
         ferric_observability::MetricEvent {
-            name: "ferron.abuseban.expired",
+            name: "ferric.abuseban.expired",
             attributes: vec![(
-                "ferron.abuseban.reason",
+                "ferric.abuseban.reason",
                 ferric_observability::MetricAttributeValue::String(reason.to_string()),
             )],
             measurement: ferric_observability::Measurement::Counter(
@@ -705,7 +705,7 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
 fn emit_active_bans_gauge(ctx: &HttpContext, active_bans: u64) {
     ctx.events.emit(ferric_observability::Event::Metric(
         ferric_observability::MetricEvent {
-            name: "ferron.abuseban.active_bans",
+            name: "ferric.abuseban.active_bans",
             attributes: vec![],
             measurement: ferric_observability::Measurement::Gauge(
                 ferric_observability::MetricValue::U64(active_bans),

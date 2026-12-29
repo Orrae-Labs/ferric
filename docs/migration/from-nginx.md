@@ -1,17 +1,17 @@
 ---
-title: "Migrating from NGINX to Ferron 3"
-description: "A practical guide for moving NGINX server blocks to Ferron 3, with directive mappings and known differences."
+title: "Migrating from NGINX to Ferric 3"
+description: "A practical guide for moving NGINX server blocks to Ferric 3, with directive mappings and known differences."
 ---
 
-The mapping below covers the NGINX directives you know, translated to Ferron 3, and the behavior differences that surprise NGINX users.
+The mapping below covers the NGINX directives you know, translated to Ferric 3, and the behavior differences that surprise NGINX users.
 
 The examples assume a host that serves static files and proxies API traffic to a local backend. The patterns apply to single-page apps, PHP front controllers, and multi-service hosts.
 
-## Before you start: how Ferron differs from NGINX
+## Before you start: how Ferric differs from NGINX
 
-NGINX evaluates `server` and `location` blocks per request and can repeat `location` search after a rewrite. Ferron resolves configuration once per request, before pipeline stages run. There is no repeat search.
+NGINX evaluates `server` and `location` blocks per request and can repeat `location` search after a rewrite. Ferric resolves configuration once per request, before pipeline stages run. There is no repeat search.
 
-| Concept                 | NGINX                                                        | Ferron 3                                                                      |
+| Concept                 | NGINX                                                        | Ferric 3                                                                      |
 | ----------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------- |
 | Virtual host            | `server` + `server_name`                                     | Host block (`example.com { ... }`)                                            |
 | Path matching           | `location` with prefix, `=`, `^~`, and regex (`~`, `~*`)     | `location` with prefix only, plus `match` and `if` for patterns               |
@@ -26,7 +26,7 @@ NGINX evaluates `server` and `location` blocks per request and can repeat `locat
 | Direct response         | `return`                                                     | `status`                                                                      |
 
 > [!important]
-> Read [Request pipeline order](/docs/configuration/fundamentals/request-pipeline) before you migrate rewrites. Ferron selects the `location` block once, on the original URL. Later rewrites change the URL for proxying and file serving. They do not move the request to a different `location` block.
+> Read [Request pipeline order](/docs/configuration/fundamentals/request-pipeline) before you migrate rewrites. Ferric selects the `location` block once, on the original URL. Later rewrites change the URL for proxying and file serving. They do not move the request to a different `location` block.
 
 ## A complete example
 
@@ -48,9 +48,9 @@ server {
 }
 ```
 
-Ferron 3:
+Ferric 3:
 
-```ferron
+```ferric
 example.com {
     root /srv/www/example
 
@@ -67,13 +67,13 @@ example.com {
 }
 ```
 
-Ferron strips the `/api` prefix before proxying. The backend receives the path without `/api`. When the backend needs the full path, append it to the upstream URL. See [Reverse proxy](#reverse-proxy-base-paths) below.
+Ferric strips the `/api` prefix before proxying. The backend receives the path without `/api`. When the backend needs the full path, append it to the upstream URL. See [Reverse proxy](#reverse-proxy-base-paths) below.
 
 ## Location blocks
 
 NGINX selects a location in two passes. It finds the longest matching prefix first. It then tests regex locations in file order and uses the first match. `^~` skips the regex pass. `=` matches one exact URI.
 
-Ferron uses one pass with prefixes only. The longest matching prefix wins. There is no regex form.
+Ferric uses one pass with prefixes only. The longest matching prefix wins. There is no regex form.
 
 ```nginx
 # NGINX
@@ -90,8 +90,8 @@ location ~* \.(gif|jpg|jpeg)$ {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 match image_request {
     request.uri.path ~ r"\.(gif|jpg|jpeg)$"
 }
@@ -116,13 +116,13 @@ example.com {
 ```
 
 > [!tip]
-> Move each NGINX regex location to a `match` block with `if` or `if_not`. Keep plain prefixes as `location` blocks. Test overlapping paths, because Ferron never consults regex order across `location` blocks.
+> Move each NGINX regex location to a `match` block with `if` or `if_not`. Keep plain prefixes as `location` blocks. Test overlapping paths, because Ferric never consults regex order across `location` blocks.
 
 ## Rewrites run without a new location search
 
 NGINX runs `server` level rewrites first. It then searches for a location. When a rewrite uses the `last` flag, NGINX repeats the search with the new URI.
 
-Ferron has no repeat search. It resolves the `location` block first, strips the prefix, and then runs `rewrite` rules in the pipeline. The `last` option stops further rewrite rules. It does not start routing over.
+Ferric has no repeat search. It resolves the `location` block first, strips the prefix, and then runs `rewrite` rules in the pipeline. The `last` option stops further rewrite rules. It does not start routing over.
 
 This changes broad patterns. A catch-all rule at host level also sees requests for static assets, because those assets share the host block. Guard the rule so real files skip it.
 
@@ -133,8 +133,8 @@ server {
 }
 ```
 
-```ferron
-# Ferron 3: guard the rule so static files keep working
+```ferric
+# Ferric 3: guard the rule so static files keep working
 example.com {
     root /srv/www/example
 
@@ -150,7 +150,7 @@ example.com {
 
 ## `try_files` becomes a guarded rewrite
 
-Ferron has no `try_files` directive. Use a `rewrite` with `file false` and `directory false`. The guards test the URL against `root` and skip the rule for real files and directories.
+Ferric has no `try_files` directive. Use a `rewrite` with `file false` and `directory false`. The guards test the URL against `root` and skip the rule for real files and directories.
 
 ```nginx
 # NGINX
@@ -159,8 +159,8 @@ location / {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     root /srv/www/example
 
@@ -174,7 +174,7 @@ example.com {
 
 For a PHP front controller, send the fallback to the entry script instead.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -188,7 +188,7 @@ example.com {
 
 ## `alias` becomes `root` with location stripping
 
-Ferron has no `alias` directive. In most cases `location` prefix stripping with `root` gives the same result. Ferron removes the matched prefix and resolves the rest under `root`.
+Ferric has no `alias` directive. In most cases `location` prefix stripping with `root` gives the same result. Ferric removes the matched prefix and resolves the rest under `root`.
 
 ```nginx
 # NGINX
@@ -197,8 +197,8 @@ location /i/ {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     location /i {
         root /data/w3/images
@@ -208,9 +208,9 @@ example.com {
 
 A request for `/i/top.gif` serves `/data/w3/images/top.gif` in both servers.
 
-When one directory must answer under several URL prefixes, declare one `location` block per prefix. When content must stay in place and appear under another path, use a symlink and allow it explicitly, because Ferron blocks symlinks by default.
+When one directory must answer under several URL prefixes, declare one `location` block per prefix. When content must stay in place and appear under another path, use a symlink and allow it explicitly, because Ferric blocks symlinks by default.
 
-```ferron
+```ferric
 example.com {
     root /srv/www/example
     disable_symlinks false
@@ -226,7 +226,7 @@ example.com {
 
 ## `map` and `set`
 
-NGINX `map` lives in the `http` context. The Ferron counterpart lives in an `http *` block, a host block, or a `location` block. It has no effect in the bare global `{ ... }` block.
+NGINX `map` lives in the `http` context. The Ferric counterpart lives in an `http *` block, a host block, or a `location` block. It has no effect in the bare global `{ ... }` block.
 
 ```nginx
 # NGINX
@@ -239,8 +239,8 @@ http {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 http * {
     map request.header.user_agent is_mobile {
         default "0"
@@ -254,7 +254,7 @@ http * {
 }
 ```
 
-NGINX `set` assigns a variable anywhere. Ferron `set_var` sets a variable when a source value matches a regex.
+NGINX `set` assigns a variable anywhere. Ferric `set_var` sets a variable when a source value matches a regex.
 
 ```nginx
 # NGINX
@@ -263,8 +263,8 @@ server {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     set_var request.uri.path r"\.pdf$" is_pdf
 }
@@ -275,7 +275,7 @@ example.com {
 
 ## Reverse proxy base paths
 
-NGINX `proxy_pass` with a URI part replaces the matched prefix. Ferron always strips the `location` prefix and then proxies the rest. These two configs match.
+NGINX `proxy_pass` with a URI part replaces the matched prefix. Ferric always strips the `location` prefix and then proxies the rest. These two configs match.
 
 ```nginx
 # NGINX
@@ -284,8 +284,8 @@ location /api/ {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     location /api {
         proxy http://127.0.0.1:3000/v2
@@ -295,7 +295,7 @@ example.com {
 
 When the backend expects the original prefix, include it in the upstream URL.
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://backend/api
@@ -305,7 +305,7 @@ example.com {
 
 ## Redirects and `return`
 
-NGINX `return` stops processing and answers at once. Ferron `status` does the same, with a nested `location` for the target URL or a `body` for text.
+NGINX `return` stops processing and answers at once. Ferric `status` does the same, with a nested `location` for the target URL or a `body` for text.
 
 ```nginx
 # NGINX
@@ -315,8 +315,8 @@ server {
 }
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 www.example.com {
     https_redirect false
     status 301 {
@@ -332,8 +332,8 @@ NGINX `rewrite ... permanent` and `rewrite ... redirect` also map to `status`.
 rewrite ^/old/(.*)$ /new/$1 permanent;
 ```
 
-```ferron
-# Ferron 3
+```ferric
+# Ferric 3
 example.com {
     status 301 {
         regex r"^/old/(.*)"
@@ -344,7 +344,7 @@ example.com {
 
 ## Compression
 
-NGINX uses one `gzip` switch for static and proxied responses. Ferron splits the paths.
+NGINX uses one `gzip` switch for static and proxied responses. Ferric splits the paths.
 
 - Static files from `root` use `compressed`.
 - Proxy, FastCGI, and CGI responses use `dynamic_compressed`.
@@ -354,8 +354,8 @@ NGINX uses one `gzip` switch for static and proxied responses. Ferron splits the
 gzip on;
 ```
 
-```ferron
-# Ferron 3: enable each path separately
+```ferric
+# Ferric 3: enable each path separately
 example.com {
     root /srv/www/example
     compressed
@@ -364,13 +364,13 @@ example.com {
 }
 ```
 
-Ferron skips `101 Switching Protocols` responses, so WebSocket upgrades pass through unchanged.
+Ferric skips `101 Switching Protocols` responses, so WebSocket upgrades pass through unchanged.
 
 ## Symlinks
 
-NGINX allows symlinks unless `disable_symlinks on` blocks them. Ferron blocks them unless you allow them. After migration, check for `403 Forbidden` on paths that use links.
+NGINX allows symlinks unless `disable_symlinks on` blocks them. Ferric blocks them unless you allow them. After migration, check for `403 Forbidden` on paths that use links.
 
-```ferron
+```ferric
 example.com {
     root /srv/www/example
     disable_symlinks false
@@ -379,20 +379,20 @@ example.com {
 
 ## Migration checklist
 
-1. Copy each NGINX `server` block to a Ferron host block with the same name.
+1. Copy each NGINX `server` block to a Ferric host block with the same name.
 2. Convert plain prefix locations to `location` blocks. Convert regex locations to `match` plus `if` blocks.
 3. Replace each `try_files` fallback with a guarded `rewrite` using `file false` and `directory false`.
 4. Replace each `alias` with `root` plus `location` stripping, or with a symlink you allow explicitly.
 5. Move `map` blocks to `http *` or host scope. Move `set` assignments to `set_var`.
-6. Check proxy base paths. Ferron strips the `location` prefix before proxying.
+6. Check proxy base paths. Ferric strips the `location` prefix before proxying.
 7. Split compression into `compressed` for files and `dynamic_compressed` for proxy responses.
 8. Allow symlinks where content needs them. Keep the default block elsewhere.
-9. Validate the configuration: `ferron validate -c ferron.conf`.
-10. Run `ferron doctor -c ferron.conf` to catch TLS, redirect, and timeout issues.
-11. Start Ferron and confirm static assets, API paths, fallback routes, redirects, and upgrades such as WebSockets.
+9. Validate the configuration: `ferric validate -c ferric.conf`.
+10. Run `ferric doctor -c ferric.conf` to catch TLS, redirect, and timeout issues.
+11. Start Ferric and confirm static assets, API paths, fallback routes, redirects, and upgrades such as WebSockets.
 
 > [!tip]
-> Keep the old NGINX config until Ferron has served production traffic successfully. You can then roll back by repointing the service.
+> Keep the old NGINX config until Ferric has served production traffic successfully. You can then roll back by repointing the service.
 
 ## See also
 

@@ -92,7 +92,7 @@ impl OtlpBackendConfig {
         let service_name = config
             .get_value("service_name")
             .and_then(|v| v.as_str())
-            .unwrap_or("ferron")
+            .unwrap_or("ferric")
             .to_string();
 
         let no_verify = config.get_flag("no_verification");

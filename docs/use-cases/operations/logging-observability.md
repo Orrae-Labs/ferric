@@ -1,9 +1,9 @@
 ---
 title: Logging & observability
-description: "Set up access logs, JSON formatting, trace IDs, Prometheus metrics, and OTLP export for Ferron."
+description: "Set up access logs, JSON formatting, trace IDs, Prometheus metrics, and OTLP export for Ferric."
 ---
 
-Ferron can write local log files and export logs, metrics, and traces to an OpenTelemetry collector. Start with local files. Add Prometheus or OTLP when you need central storage.
+Ferric can write local log files and export logs, metrics, and traces to an OpenTelemetry collector. Start with local files. Add Prometheus or OTLP when you need central storage.
 
 The patterns below cover common deployments. For directive details, see [Configuration: logging](/docs/configuration/observability/logging).
 
@@ -17,7 +17,7 @@ The patterns below cover common deployments. For directive details, see [Configu
 
 ## Write production logs to files
 
-```ferron
+```ferric
 {
     log "access.log"
 }
@@ -33,7 +33,7 @@ The text formatter uses the Combined Log Format (CLF) by default. Apache and NGI
 
 JSON output is easier for log processors such as ELK Stack, Splunk, or cloud-native tools:
 
-```ferron
+```ferric
 {
     log "access.log" {
         format json
@@ -60,7 +60,7 @@ Example output:
 
 To keep only selected fields:
 
-```ferron
+```ferric
 {
     log "access.log" {
         format json
@@ -77,7 +77,7 @@ example.com {
 
 Set the text layout with `access_pattern`:
 
-```ferron
+```ferric
 {
     log "access.log" {
         format text
@@ -92,7 +92,7 @@ example.com {
 
 ## Rotate log files
 
-```ferron
+```ferric
 {
     log "access.log" {
         access_log_rotate_size 10485760
@@ -118,14 +118,14 @@ Trace context is always on. Console and file loggers prefix messages with `[trac
 Filter both logs by trace ID:
 
 ```bash
-grep "trace=abc123def456" /var/log/ferron/access.log /var/log/ferron/error.log
+grep "trace=abc123def456" /var/log/ferric/access.log /var/log/ferric/error.log
 ```
 
 ## Per-host logs
 
 Global logs apply to all hosts. A host can override the paths:
 
-```ferron
+```ferric
 {
     log "access.log"
     error_log "error.log"
@@ -141,7 +141,7 @@ example.com {
 
 ## Export to an OpenTelemetry collector
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
@@ -150,7 +150,7 @@ example.com {
         metrics http://otel-collector.internal:4318/v1/metrics
         traces http://otel-collector.internal:4317/v1/traces
 
-        service_name ferron-prod
+        service_name ferric-prod
     }
 }
 
@@ -161,7 +161,7 @@ example.com {
 
 For gRPC endpoints, set `protocol grpc` and an auth header:
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
@@ -181,23 +181,23 @@ For gRPC endpoints, set `protocol grpc` and an auth header:
             authorization "Bearer YOUR_TOKEN"
         }
 
-        service_name ferron-prod
+        service_name ferric-prod
     }
 }
 ```
 
 ### OTEL-style log records
 
-Set `log_style modern` when the collector expects OpenTelemetry semantic conventions. Each log record body is a short summary, such as `"Upstream circuit opened"`. Ferron publishes per-event attributes as typed OpenTelemetry attributes.
+Set `log_style modern` when the collector expects OpenTelemetry semantic conventions. Each log record body is a short summary, such as `"Upstream circuit opened"`. Ferric publishes per-event attributes as typed OpenTelemetry attributes.
 
-Access logs use the body `"Access log (http)"`. Ferron maps the fields to names such as `url.path`, `http.request.method`, `http.response.status_code`, `client.address`, and `http.server.request.duration`. Console and file sinks do not change.
+Access logs use the body `"Access log (http)"`. Ferric maps the fields to names such as `url.path`, `http.request.method`, `http.response.status_code`, `client.address`, and `http.server.request.duration`. Console and file sinks do not change.
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
         log_style modern
-        service_name ferron-prod
+        service_name ferric-prod
 
         logs https://otel.example.net/v1/logs {
             protocol "http/protobuf"
@@ -214,12 +214,12 @@ example.com {
 
 Set `log_style legacy` to keep the original message body and disable per-event attribute mapping:
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
         log_style legacy
-        service_name ferron-prod
+        service_name ferric-prod
 
         logs https://otel.example.net/v1/logs {
             protocol "http/protobuf"
@@ -234,7 +234,7 @@ example.com {
 
 ## Export Prometheus metrics
 
-```ferron
+```ferric
 {
     observability {
         provider prometheus
@@ -252,7 +252,7 @@ Prometheus can scrape `http://localhost:8889/metrics`.
 
 For a protected endpoint:
 
-```ferron
+```ferric
 {
     observability {
         provider prometheus
@@ -269,7 +269,7 @@ example.com {
 
 ### Separate metrics ports per host
 
-```ferron
+```ferric
 example.com {
     observability {
         provider prometheus
@@ -291,7 +291,7 @@ api.example.com {
 
 Keep file logs for local troubleshooting and export telemetry at the same time:
 
-```ferron
+```ferric
 {
     log "access.log" {
         format json
@@ -304,7 +304,7 @@ Keep file logs for local troubleshooting and export telemetry at the same time:
         metrics http://otel-collector.internal:4318/v1/metrics
         traces http://otel-collector.internal:4317/v1/traces
 
-        service_name ferron-prod
+        service_name ferric-prod
     }
 }
 
@@ -315,7 +315,7 @@ example.com {
 
 ### Combine Prometheus and OTLP
 
-```ferron
+```ferric
 {
     observability {
         provider prometheus
@@ -324,7 +324,7 @@ example.com {
 
     observability {
         provider otlp
-        service_name ferron-prod
+        service_name ferric-prod
 
         logs http://otel-collector.internal:4318/v1/logs
         metrics http://otel-collector.internal:4318/v1/metrics

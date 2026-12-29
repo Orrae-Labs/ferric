@@ -5,12 +5,12 @@ description: "Rewrite URLs for SPA fallback, PHP front controllers, clean URLs, 
 
 A rewrite changes the request path before proxying or file serving. The client sees no redirect.
 
-Ferron selects the `location` block once, from the original URL. A rewrite changes the URL for later stages only. It does not run `location` matching again.
+Ferric selects the `location` block once, from the original URL. A rewrite changes the URL for later stages only. It does not run `location` matching again.
 
 Many proxied applications handle routing themselves. Those applications usually need only `proxy` and `location`, without rewrites.
 
 > [!tip]
-> Set `rewrite_log true` while you debug. Ferron logs each rewrite operation to the error log.
+> Set `rewrite_log true` while you debug. Ferric logs each rewrite operation to the error log.
 
 > [!info]
 > For directive reference, see [Configuration: URL rewriting](/docs/configuration/routing/rewrite).
@@ -19,7 +19,7 @@ Many proxied applications handle routing themselves. Those applications usually 
 
 Rewrite unmatched paths to `/` so client-side routing works:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     rewrite r"^/.*" "/" {
@@ -36,7 +36,7 @@ The guards keep real files such as `/assets/app.js` on the file path. Non-file p
 
 Route requests through `index.php`:
 
-```ferron
+```ferric
 example.com {
     root /var/www/app/public
     rewrite r"^/(.*)" "/index.php/$1" {
@@ -53,7 +53,7 @@ The application resolves routes internally.
 
 Keep old URLs working after you move content:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     rewrite r"^/old-path/(.*)" "/new-path/$1" {
@@ -69,7 +69,7 @@ example.com {
 
 To serve `/test` from `test.html` without a redirect, rewrite the path and add the extension:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -88,9 +88,9 @@ The second rule redirects `/test/` to `/test` to keep one canonical form.
 
 ## Chain rules
 
-Without `last`, Ferron applies the rules in sequence:
+Without `last`, Ferric applies the rules in sequence:
 
-```ferron
+```ferric
 example.com {
     rewrite r"^/legacy/(.*)" "/modern/$1"
     rewrite r"^/modern/(.*)" "/current/$1"

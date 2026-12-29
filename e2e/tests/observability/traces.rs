@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use super::{create_ferron_container, create_otlp_container, create_test_files, poll_received};
+use super::{create_ferric_container, create_otlp_container, create_test_files, poll_received};
 
 #[tokio::test]
 async fn test_otlp_traces_exported() {
@@ -14,7 +14,7 @@ async fn test_otlp_traces_exported() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp"
@@ -35,11 +35,11 @@ async fn test_otlp_traces_exported() {
     let network = "e2e-test-otlp-traces";
 
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -65,7 +65,7 @@ async fn test_otlp_traces_exported() {
             .and_then(|spans| spans.as_array())
             .is_some_and(|spans| {
                 spans.iter().any(|span| {
-                    span["name"] == "ferron.request"
+                    span["name"] == "ferric.request"
                         && span["attributes"]
                             .get("url.full")
                             .and_then(serde_json::Value::as_str)
@@ -76,7 +76,7 @@ async fn test_otlp_traces_exported() {
     .await
     .expect("OTLP collector did not receive traces");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }
 
@@ -107,7 +107,7 @@ async fn test_per_host_trace_sampling_always_off() {
         .as_file_mut()
         .write_all(
             r#"sampled.example.com:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-sampled"
@@ -120,7 +120,7 @@ async fn test_per_host_trace_sampling_always_off() {
 }
 
 unsampled.example.com:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   http {
     trace_sampling always_off
   }
@@ -145,11 +145,11 @@ unsampled.example.com:80 {
     let network = "e2e-test-otlp-traces-per-host";
 
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -183,7 +183,7 @@ unsampled.example.com:80 {
         spans_for_service(json, "e2e-otlp-sampled")
             .iter()
             .any(|span| {
-                span["name"] == "ferron.request" && span["attributes"]["url.full"] == "/control.txt"
+                span["name"] == "ferric.request" && span["attributes"]["url.full"] == "/control.txt"
             })
     })
     .await
@@ -208,6 +208,6 @@ unsampled.example.com:80 {
         spans_for_service(&after, "e2e-otlp-unsampled")
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

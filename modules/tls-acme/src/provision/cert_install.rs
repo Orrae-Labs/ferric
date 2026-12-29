@@ -30,7 +30,7 @@ pub(crate) async fn install_certified_key(
     *config.certified_key_lock.write().await =
         Some(Arc::new(CertifiedKey::new(certs, signing_key)));
 
-    // Emit the unified `ferron.tls.certificate_not_after` gauge for the leaf
+    // Emit the unified `ferric.tls.certificate_not_after` gauge for the leaf
     // of the just-mounted chain.
     if let Some(leaf) = config
         .certified_key_lock
@@ -55,11 +55,11 @@ pub(crate) async fn install_certified_key(
         "ferric-tls-acme",
         vec![
             (
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains.clone()),
             ),
             (
-                "ferron.acme.chain_length",
+                "ferric.acme.chain_length",
                 ferric_observability::LogAttributeValue::I64(
                     i64::try_from(chain_len).unwrap_or(i64::MAX),
                 ),
@@ -138,7 +138,7 @@ async fn run_post_obtain_command(
         &format!("Post-obtain command started for {domains}"),
         "ferric-tls-acme",
         vec![(
-            "ferron.acme.domains",
+            "ferric.acme.domains",
             ferric_observability::LogAttributeValue::String(domains.to_string()),
         )],
     );
@@ -151,7 +151,7 @@ async fn run_post_obtain_command(
             &format!("Post-obtain command has malformed quoting for {domains}"),
             "ferric-tls-acme",
             vec![(
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains.to_string()),
             )],
         );
@@ -161,9 +161,9 @@ async fn run_post_obtain_command(
     if let Some((program, args)) = parts.split_first() {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
-            .env("FERRON_ACME_DOMAIN", config.domains.join(","))
-            .env("FERRON_ACME_CERT_PATH", cert_path)
-            .env("FERRON_ACME_KEY_PATH", key_path)
+            .env("FERRIC_ACME_DOMAIN", config.domains.join(","))
+            .env("FERRIC_ACME_CERT_PATH", cert_path)
+            .env("FERRIC_ACME_KEY_PATH", key_path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -183,7 +183,7 @@ async fn run_post_obtain_command(
                     "ferric-tls-acme",
                     vec![
                         (
-                            "ferron.acme.domains",
+                            "ferric.acme.domains",
                             ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
@@ -202,7 +202,7 @@ async fn run_post_obtain_command(
             &format!("Post-obtain command is empty for {domains}"),
             "ferric-tls-acme",
             vec![(
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains.to_string()),
             )],
         );

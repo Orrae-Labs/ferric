@@ -170,7 +170,7 @@ impl RequestMetadata {
         // address; this attribute names the virtual host the request targets.
         if let Some(host) = hostname {
             builder_attributes.push((
-                Cow::Borrowed("ferron.host"),
+                Cow::Borrowed("ferric.host"),
                 TraceAttributeValue::String(host.to_string()),
             ));
         }
@@ -833,7 +833,7 @@ fn access_log_headers(events: &CompositeEventSink, request: &HttpRequest) -> Vec
     }
 }
 
-/// Starts the `ferron.request` span. Returns its key, or `None` when the
+/// Starts the `ferric.request` span. Returns its key, or `None` when the
 /// sinks sampled it away.
 fn start_request_span(
     events: &CompositeEventSink,
@@ -847,7 +847,7 @@ fn start_request_span(
     let request_span_key = next_span_key("request");
     let emitted = events.emit(Event::Trace(TraceEvent::StartSpan {
         key: Cow::Owned(request_span_key.clone()),
-        name: Cow::Borrowed("ferron.request"),
+        name: Cow::Borrowed("ferric.request"),
         parent,
         trace_context,
         builder_attributes,
@@ -870,7 +870,7 @@ fn add_response_headers(
     if !hide_server {
         response
             .headers_mut()
-            .insert(http::header::SERVER, HeaderValue::from_static("Ferron"));
+            .insert(http::header::SERVER, HeaderValue::from_static("Ferric"));
     }
 }
 
@@ -1035,7 +1035,7 @@ fn emit_request_completion(
         }
         events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(request_span_key),
-            name: Cow::Borrowed("ferron.request"),
+            name: Cow::Borrowed("ferric.request"),
             error: response.error.clone(),
             attributes: end_attrs,
             control_plane_metadata: report.resolved_control_plane_metadata,
@@ -1093,7 +1093,7 @@ fn emit_request_metrics(
     }));
 
     events.emit(Event::Metric(MetricEvent {
-        name: "ferron.http.server.request_count",
+        name: "ferric.http.server.request_count",
         attributes: request_count_attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_COUNT_UNIT),
@@ -1276,7 +1276,7 @@ fn options_star_response(
     // nested lookup; a flat lookup would always miss it and silently fall back
     // to the default list.
     // The value can be interpolated from request data, so it is not
-    // guaranteed to be usable as a header even though `ferron validate`
+    // guaranteed to be usable as a header even though `ferric validate`
     // rejects an unusable configured value. Fall back to the default list
     // instead of failing the response.
     let allow_header = configuration
@@ -1312,7 +1312,7 @@ async fn request_handler_inner(
     }
     if is_http3_tunnel(&request) {
         scope.log_refused_connect(
-            "refused CONNECT over HTTP/3, which Ferron does not support",
+            "refused CONNECT over HTTP/3, which Ferric does not support",
             "http3_connect_error",
         );
         return scope.reject_before_routing(501).await;

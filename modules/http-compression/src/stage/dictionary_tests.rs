@@ -292,11 +292,11 @@ fn a_client_holding_the_dictionary_gets_dcz() {
         )]
     );
     assert_eq!(
-        span_text(&mut ctx, "ferron.compression.algorithm").as_deref(),
+        span_text(&mut ctx, "ferric.compression.algorithm").as_deref(),
         Some("dcz")
     );
     assert_eq!(
-        span_text(&mut ctx, "ferron.compression.dictionary_hash"),
+        span_text(&mut ctx, "ferric.compression.dictionary_hash"),
         Some(fixture.hash.to_string())
     );
 
@@ -353,7 +353,7 @@ fn a_client_without_the_dictionary_gets_the_link_and_plain_compression() {
     );
     assert_eq!(vary_names(&response), DICTIONARY_VARY);
     assert_eq!(
-        span_text(&mut ctx, "ferron.compression.dictionary_skip"),
+        span_text(&mut ctx, "ferric.compression.dictionary_skip"),
         None
     );
 }
@@ -523,7 +523,7 @@ fn each_refused_offer_falls_back_and_logs_why() {
             "{reason}"
         );
         assert_eq!(
-            span_text(&mut ctx, "ferron.compression.dictionary_skip").as_deref(),
+            span_text(&mut ctx, "ferric.compression.dictionary_skip").as_deref(),
             Some(reason)
         );
     }
@@ -781,7 +781,7 @@ fn the_dictionary_is_not_served_while_dynamic_compression_is_off() {
 
 #[test]
 fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
-    // The client revalidates a delta with the tag Ferron gave it. The
+    // The client revalidates a delta with the tag Ferric gave it. The
     // backend only knows its own tag (RFC 9110 section 13.1.2).
     let fixture = Fixture::new();
     for coding in DictionaryCoding::ALL {
@@ -799,7 +799,7 @@ fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
         );
     }
     // A hash that is not 64 lowercase hexadecimal digits was not made by
-    // Ferron.
+    // Ferric.
     let short = format!("W/\"v1-dynamic-dcz-{}\"", &fixture.hash.to_string()[1..]);
     let upper = format!(
         "W/\"v1-dynamic-dcz-{}\"",

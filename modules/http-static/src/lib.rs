@@ -1,4 +1,4 @@
-//! HTTP static file serving module for Ferron.
+//! HTTP static file serving module for Ferric.
 //!
 //! Provides pipeline stages for:
 //! - `DirectoryListingStage`: generates HTML directory listings when enabled
@@ -95,7 +95,7 @@ fn register_compression_directives(registry: &mut ferric_core::directives::Direc
             Directive {
                 name: "precompressed_dictionaries",
                 usage: "precompressed_dictionaries [bool]",
-                description: "This directive enables serving RFC 9842 dictionary deltas (.dcz, .dcb) built by ferron-precompress, over HTTPS.",
+                description: "This directive enables serving RFC 9842 dictionary deltas (.dcz, .dcb) built by ferric-precompress, over HTTPS.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,

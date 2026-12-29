@@ -21,7 +21,7 @@ pub(super) type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 /// The methods a static file or a directory listing answers.
 const ALLOWED_METHODS: &str = "GET, HEAD, POST, OPTIONS";
 
-/// The `ferron.static.outcome` metric attribute.
+/// The `ferric.static.outcome` metric attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
     Options,
@@ -145,14 +145,14 @@ pub(super) fn head_body() -> ResponseBody {
 
 fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: Outcome) {
     ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.static.responses",
+        name: "ferric.static.responses",
         attributes: vec![
             (
                 "http.response.status_code",
                 MetricAttributeValue::I64(i64::from(status_code)),
             ),
             (
-                "ferron.static.outcome",
+                "ferric.static.outcome",
                 MetricAttributeValue::StaticStr(outcome.as_str()),
             ),
         ],

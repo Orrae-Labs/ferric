@@ -23,7 +23,7 @@ pub(super) async fn wait_for_dns_propagation(
     let deadline = tokio::time::Instant::now() + DNS_PROPAGATION_TIMEOUT;
     let attributes = || {
         vec![(
-            "ferron.acme.dns_challenge_domain",
+            "ferric.acme.dns_challenge_domain",
             ferric_observability::LogAttributeValue::String(challenge_domain.to_string()),
         )]
     };
@@ -147,7 +147,7 @@ pub(super) async fn cleanup_challenge_data(
                         &message,
                         "ferric-tls-acme",
                         vec![(
-                            "ferron.acme.dns_challenge_domain",
+                            "ferric.acme.dns_challenge_domain",
                             ferric_observability::LogAttributeValue::String(challenge_domain),
                         )],
                     );

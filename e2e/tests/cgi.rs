@@ -27,13 +27,13 @@ async fn create_cgi_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     cgi_bin_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -43,11 +43,11 @@ async fn create_ferron_container(
         .with_network(network)
         .with_mount(Mount::bind_mount(
             cgi_bin_dir.to_string_lossy(),
-            "/var/www/ferron/cgi-bin",
+            "/var/www/ferric/cgi-bin",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -66,7 +66,7 @@ async fn test_cgi_hello_world() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   cgi true
 }
 "#
@@ -80,11 +80,11 @@ async fn test_cgi_hello_world() {
         .await
         .unwrap();
 
-    let ferron = create_ferron_container(network, cgi_bin_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, cgi_bin_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -96,5 +96,5 @@ async fn test_cgi_hello_world() {
     let body = response.text().await.unwrap();
     assert_eq!(body.trim(), "Hello, World!");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http::Request;
 
 use super::support::{
-    Ferron, RawBackend, block_on, connect, free_port, get, http3_client, tls_client,
+    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, tls_client,
 };
 use super::{GLOBAL, Lab, upstream};
 
@@ -190,7 +190,7 @@ fn a_wrong_length_over_http2_or_http3_does_not_reach_later_requests() {
     };
 
     {
-        let _edge = Ferron::start(dir, "edge", port, &config("h2c", ""));
+        let _edge = Ferric::start(dir, "edge", port, &config("h2c", ""));
         for method in ["GET", "PUT"] {
             for (lengths, body) in requests {
                 block_on(async {
@@ -223,7 +223,7 @@ fn a_wrong_length_over_http2_or_http3_does_not_reach_later_requests() {
         framing.lab.server.cert.display(),
         framing.lab.server.key.display()
     );
-    let _edge = Ferron::start(dir, "edge", port, &config("h1 h3", &tls));
+    let _edge = Ferric::start(dir, "edge", port, &config("h1 h3", &tls));
     for method in ["GET", "PUT"] {
         for (lengths, body) in requests {
             block_on(async {
@@ -268,7 +268,7 @@ fn a_file_that_becomes_shorter_ends_the_connection() {
         lab.server.key.display(),
         root.display()
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     for coding in ["identity", "gzip"] {
         let file = std::fs::File::create(root.join("large.txt")).unwrap();
         // Text that does not compress well enough to fit into the buffers.
@@ -338,7 +338,7 @@ fn an_error_handler_does_not_wait_for_the_body() {
          handle_error 502 503 {{\nproxy {{\n{}\n}}\n}}\n}}\n",
         framing.proxy()
     );
-    let _edge = Ferron::start(framing.lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(framing.lab.path(), "edge", port, &config);
     let content = "x".repeat(80);
     for (fields, body) in [
         ("Content-Length: 80\r\n", content.clone()),

@@ -1,4 +1,4 @@
-name: Rust (Ferron 3.x)
+name: Rust (Ferric 3.x)
 
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
       # - name: Smoke test the binary
       #   shell: bash
       #   run: |
-      #     FERRON="$(pwd)/target/debug/ferron" bash smoketest/smoketest.sh
+      #     FERRIC="$(pwd)/target/debug/ferric" bash smoketest/smoketest.sh
 
   check:
     runs-on: ubuntu-latest

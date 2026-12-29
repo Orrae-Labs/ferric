@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# Get Ferron version
-FERRON_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
-FERRON_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
-if [ -z "$FERRON_VERSION_CARGO" ]; then
-	FERRON_VERSION=$FERRON_VERSION_GIT
+# Get Ferric version
+FERRIC_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
+FERRIC_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
+if [ -z "$FERRIC_VERSION_CARGO" ]; then
+	FERRIC_VERSION=$FERRIC_VERSION_GIT
 else
-	FERRON_VERSION=$FERRON_VERSION_CARGO
+	FERRIC_VERSION=$FERRIC_VERSION_CARGO
 fi
 
 # Get target triple from argument
@@ -25,7 +25,7 @@ mkdir -p $PROJECT_ROOT_DIR/dist
 pushd "$(dirname "$0")"
 
 # Clean up the workspace
-rm -rf ferron3-fips_*/ md5sums.tmp
+rm -rf ferric3-fips_*/ md5sums.tmp
 
 # Determine the target triple based on the target architecture
 DEB_ARCHITECTURE=""
@@ -45,15 +45,15 @@ case "$TARGET_TRIPLE" in
 esac
 
 # Determine the version for a Debian package
-DEB_VERSION="$(echo $FERRON_VERSION | sed 's/-/~/g')"
+DEB_VERSION="$(echo $FERRIC_VERSION | sed 's/-/~/g')"
 
 # Create the directory, from which the .deb package is built
-DEB_BUILD_DIRECTORY_NAME="ferron3-fips_${DEB_VERSION}_${DEB_ARCHITECTURE}"
+DEB_BUILD_DIRECTORY_NAME="ferric3-fips_${DEB_VERSION}_${DEB_ARCHITECTURE}"
 mkdir $DEB_BUILD_DIRECTORY_NAME
 
 # Move the webroot
-mkdir -p $DEB_BUILD_DIRECTORY_NAME/usr/share/ferron
-cp -r $PROJECT_ROOT_DIR/wwwroot $DEB_BUILD_DIRECTORY_NAME/usr/share/ferron/wwwroot
+mkdir -p $DEB_BUILD_DIRECTORY_NAME/usr/share/ferric
+cp -r $PROJECT_ROOT_DIR/wwwroot $DEB_BUILD_DIRECTORY_NAME/usr/share/ferric/wwwroot
 
 # Delete the configuration and move the binaries
 mkdir -p $DEB_BUILD_DIRECTORY_NAME/usr/sbin
@@ -65,17 +65,17 @@ find $TARGET_DIR/release -mindepth 1 -maxdepth 1 -type f -name '*.so' -exec cp {
 
 # Copy the systemd service
 mkdir -p $DEB_BUILD_DIRECTORY_NAME/usr/lib/systemd/system
-cp ferron.service $DEB_BUILD_DIRECTORY_NAME/usr/lib/systemd/system/
+cp ferric.service $DEB_BUILD_DIRECTORY_NAME/usr/lib/systemd/system/
 
-# Copy the Ferron configuration file (not from the archive)
+# Copy the Ferric configuration file (not from the archive)
 mkdir -p $DEB_BUILD_DIRECTORY_NAME/etc
-mkdir -p $DEB_BUILD_DIRECTORY_NAME/etc/ferron
-cp $PROJECT_ROOT_DIR/configs/ferron.pkgunix.conf $DEB_BUILD_DIRECTORY_NAME/etc/ferron/ferron.conf
+mkdir -p $DEB_BUILD_DIRECTORY_NAME/etc/ferric
+cp $PROJECT_ROOT_DIR/configs/ferric.pkgunix.conf $DEB_BUILD_DIRECTORY_NAME/etc/ferric/ferric.conf
 
 # Create empty directories
-mkdir -p $DEB_BUILD_DIRECTORY_NAME/var/lib/ferron
-mkdir -p $DEB_BUILD_DIRECTORY_NAME/var/log/ferron
-mkdir -p $DEB_BUILD_DIRECTORY_NAME/run/ferron
+mkdir -p $DEB_BUILD_DIRECTORY_NAME/var/lib/ferric
+mkdir -p $DEB_BUILD_DIRECTORY_NAME/var/log/ferric
+mkdir -p $DEB_BUILD_DIRECTORY_NAME/run/ferric
 
 # Calculate MD5 checksums
 find $DEB_BUILD_DIRECTORY_NAME -type f -exec md5sum {} \; | sed -E 's|([0-9a-fA-F]+) [^/]+/|\1  |g' > md5sums.tmp
@@ -90,7 +90,7 @@ sed -i "s/^Version: .*/Version: $DEB_VERSION/" $DEB_BUILD_DIRECTORY_NAME/DEBIAN/
 sed -i "s/^Architecture: .*/Architecture: $DEB_ARCHITECTURE/" $DEB_BUILD_DIRECTORY_NAME/DEBIAN/control
 
 # Build the Debian package
-dpkg-deb --root-owner-group --build $DEB_BUILD_DIRECTORY_NAME "$PROJECT_ROOT_DIR/dist/ferron3-fips_${DEB_VERSION}_${DEB_ARCHITECTURE}.deb"
+dpkg-deb --root-owner-group --build $DEB_BUILD_DIRECTORY_NAME "$PROJECT_ROOT_DIR/dist/ferric3-fips_${DEB_VERSION}_${DEB_ARCHITECTURE}.deb"
 
 # Pop the working directory
 popd

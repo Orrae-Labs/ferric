@@ -49,13 +49,13 @@ async fn create_bind9_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
     resolv_conf: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             testcontainers::core::wait::HttpWaitStrategy::new("/%")
@@ -63,10 +63,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             resolv_conf.to_string_lossy(),
@@ -77,7 +77,7 @@ async fn create_ferron_container(
 }
 
 fn named_conf(zone: &str) -> String {
-    let tsig_key_name = "ferron-test-key";
+    let tsig_key_name = "ferric-test-key";
     let tsig_key_secret = "c2VjcmV0c2FsdDEyMzQ1Njc4"; // "secretsalt12345678" in base64
 
     format!(
@@ -133,7 +133,7 @@ async fn test_proxy_srv_resolution() {
 
     let zones_dir = e2e::common::create_temp_dir();
     let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
+    let mut ferric_config = e2e::common::create_temp_file();
     let mut resolv_conf = e2e::common::create_temp_file();
 
     let network = "e2e-test-proxy-srv";
@@ -188,7 +188,7 @@ backend.backend.test. IN A {backend_ip}
         )
         .unwrap();
 
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
             br"
@@ -201,11 +201,11 @@ backend.backend.test. IN A {backend_ip}
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, ferron_config.path(), resolv_conf.path())
+    let ferric = create_ferric_container(network, ferric_config.path(), resolv_conf.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -216,7 +216,7 @@ backend.backend.test. IN A {backend_ip}
         "Failed to proxy request via SRV resolution"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -225,7 +225,7 @@ async fn test_proxy_srv_priority_selection() {
 
     let zones_dir = e2e::common::create_temp_dir();
     let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
+    let mut ferric_config = e2e::common::create_temp_file();
     let mut resolv_conf = e2e::common::create_temp_file();
 
     let network = "e2e-test-proxy-srv-priority";
@@ -289,7 +289,7 @@ backend-low.priority.test. IN A {low_priority_ip}
         )
         .unwrap();
 
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
             br"
@@ -302,11 +302,11 @@ backend-low.priority.test. IN A {low_priority_ip}
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, ferron_config.path(), resolv_conf.path())
+    let ferric = create_ferric_container(network, ferric_config.path(), resolv_conf.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -314,5 +314,5 @@ backend-low.priority.test. IN A {low_priority_ip}
 
     assert_requests_reach(&client, port, "priority-high").await;
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

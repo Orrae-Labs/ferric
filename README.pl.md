@@ -1,11 +1,11 @@
 <a href="https://ferron.sh" target="_blank">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="wwwroot/assets/logodark.svg">
-    <img alt="Ferron logo" src="wwwroot/assets/logo.svg" width="192">
+    <img alt="Ferric logo" src="wwwroot/assets/logo.svg" width="192">
   </picture>
 </a>
 
-# **Ferron** - szybki, nowoczesny serwer WWW z myślą o łatwiejszym debugowaniu
+# **Ferric** - szybki, nowoczesny serwer WWW z myślą o łatwiejszym debugowaniu
 
 [![Static Badge](https://img.shields.io/badge/Documentation-orange?style=flat-square)](https://ferron.sh/docs)
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fferron.sh&style=flat-square)](https://ferron.sh)
@@ -16,7 +16,7 @@
 
 [English](./README.md) | Polski
 
-## Dlaczego Ferron?
+## Dlaczego Ferric?
 
 Stworzony dla szybkiej konfiguracji, przewidywalności i niezawodności w środowisku produkcyjnym.
 
@@ -24,17 +24,17 @@ Stworzony dla szybkiej konfiguracji, przewidywalności i niezawodności w środo
 - **Automatyczne TLS**: certyfikaty są wystawiane i odświeżane automatycznie. Otrzymujesz jasne sygnały, gdy (nie) działa.
 - **Obserwowalność pierwszej klasy**: zobacz dokładnie, co się stało z każdym żądaniem, nawet bez wielkiej konieczności konfiguracji. Ślady dotyczą każdej warstwy i odsyłają się bezpośrednio do odpowiednich dzienników (logów). Możesz nawet wyszukiwać identyfikatory śladów wewnątrz plików dzienników, aby zobaczyć, co się wydarzyło w każdym żądaniu.
 - **Przewidywalna wydajność**: szybki i spójny pod obciążeniem, od razu po uruchomieniu. Nie trzeba dostrajać.
-- **Bezpieczeństwo pamięci**: cały zakres podatności związanych z bezpieczeństwem pamięci po prostu nie istnieje w Ferronie (jest napisany w [Rust](https://rust-lang.org/)).
+- **Bezpieczeństwo pamięci**: cały zakres podatności związanych z bezpieczeństwem pamięci po prostu nie istnieje w Ferricie (jest napisany w [Rust](https://rust-lang.org/)).
 - **Niezawodny**: radzi sobie z chaotycznym ruchem rzeczywistości, awariami serwerów upstream i przypadkami brzegowymi protokołów, przewidywalnie.
 
 > [!tip]
-> Ferron jest stworzony w myślą o dwóch zasadach: **łatwej konfiguracji** (w ciągu kilku minut) i **łatwym debugowaniu** (gdy coś pójdzie nie tak, szybko znajdziesz przyczynę).
+> Ferric jest stworzony w myślą o dwóch zasadach: **łatwej konfiguracji** (w ciągu kilku minut) i **łatwym debugowaniu** (gdy coś pójdzie nie tak, szybko znajdziesz przyczynę).
 
 ## Przykładowe konfiguracje
 
 ### Pliki statyczne
 
-```ferron
+```ferric
 example.com {
     root "/var/www/html"
 
@@ -45,7 +45,7 @@ example.com {
 
 ### Odwrotny proxy ("reverse proxy")
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:8080
 }
@@ -53,9 +53,9 @@ api.example.com {
 
 Więcej przykładów można znaleźć w [dokumentacji związanej z konfiguracją (po angielsku)](https://ferron.sh/docs/configuration/fundamentals/syntax).
 
-## Instalacja Ferrona (wersja gotowa do użycia)
+## Instalacja Ferrica (wersja gotowa do użycia)
 
-Najprostszym sposobem na zaczynanie z Ferronem jest użycie skryptu instalacyjnego dla systemu Linux:
+Najprostszym sposobem na zaczynanie z Ferricem jest użycie skryptu instalacyjnego dla systemu Linux:
 
 ```sh
 sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
@@ -67,7 +67,7 @@ Zobacz pełne instrukcje w [dokumentacji związanej z instalacją na Linuxie (po
 
 ```sh
 git clone https://github.com/ferronweb/ferron -b develop-3.x
-cd ferron
+cd ferric
 git submodule update --init --recursive
 cargo build --workspace
 ```
@@ -75,16 +75,16 @@ cargo build --workspace
 Uruchom serwer:
 
 ```sh
-cargo run -p ferron -- run -c ferron.conf
-cargo run -p ferron -- run -c ferron.conf --verbose  # z dziennikami debugowania
+cargo run -p ferric -- run -c ferric.conf
+cargo run -p ferric -- run -c ferric.conf --verbose  # z dziennikami debugowania
 ```
 
 Inne polecenia:
 
 ```sh
-cargo run -p ferron -- validate -c ferron.conf   # sprawdź konfigurację bez uruchamiania
-cargo run -p ferron -- adapt -c ferron.conf      # wyświetl konfigurację jako JSON
-cargo run -p ferron -- daemon -c ferron.conf --pid-file /var/run/ferron.pid  # demon Unix
+cargo run -p ferric -- validate -c ferric.conf   # sprawdź konfigurację bez uruchamiania
+cargo run -p ferric -- adapt -c ferric.conf      # wyświetl konfigurację jako JSON
+cargo run -p ferric -- daemon -c ferric.conf --pid-file /var/run/ferric.pid  # demon Unix
 ```
 
 Uruchom testy i sprawdź:
@@ -95,7 +95,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Spakuj Ferron w celu dystrybucji (wymaga `just`):
+Spakuj Ferric w celu dystrybucji (wymaga `just`):
 
 ```sh
 just package # Archiwum (.zip dla Windows, .tar.gz dla Unix)

@@ -1,4 +1,4 @@
-//! HTTP response body string replacement module for Ferron.
+//! HTTP response body string replacement module for Ferric.
 //!
 //! Provides the `replace`, `replace_last_modified`, and `replace_filter_types`
 //! directives for modifying response bodies on the fly.

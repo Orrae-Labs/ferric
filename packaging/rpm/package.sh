@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# Get Ferron version
-FERRON_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
-FERRON_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
-if [ -z "$FERRON_VERSION_CARGO" ]; then
-	FERRON_VERSION=$FERRON_VERSION_GIT
+# Get Ferric version
+FERRIC_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
+FERRIC_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
+if [ -z "$FERRIC_VERSION_CARGO" ]; then
+	FERRIC_VERSION=$FERRIC_VERSION_GIT
 else
-	FERRON_VERSION=$FERRON_VERSION_CARGO
+	FERRIC_VERSION=$FERRIC_VERSION_CARGO
 fi
 
 # Get target triple from argument
@@ -25,7 +25,7 @@ mkdir -p $PROJECT_ROOT_DIR/dist
 pushd "$(dirname "$0")"
 
 # Clean up the workspace
-rm -rf data/ rpm/ ferron.spec
+rm -rf data/ rpm/ ferric.spec
 
 # Determine the target triple based on the target architecture
 RPM_ARCHITECTURE=""
@@ -49,15 +49,15 @@ case "$TARGET_TRIPLE" in
 esac
 
 # Determine the version for an RPM package
-RPM_VERSION="$(echo $FERRON_VERSION | sed 's/-/~/g')"
+RPM_VERSION="$(echo $FERRIC_VERSION | sed 's/-/~/g')"
 
 # Create the directory, from which the .rpm package is built
-RPM_BUILD_DIRECTORY_NAME="ferron3_${RPM_VERSION}_${RPM_ARCHITECTURE}"
+RPM_BUILD_DIRECTORY_NAME="ferric3_${RPM_VERSION}_${RPM_ARCHITECTURE}"
 mkdir data
 
 # Move the webroot
-mkdir -p data/usr/share/ferron
-cp -r $PROJECT_ROOT_DIR/wwwroot data/usr/share/ferron/wwwroot
+mkdir -p data/usr/share/ferric
+cp -r $PROJECT_ROOT_DIR/wwwroot data/usr/share/ferric/wwwroot
 
 # Delete the configuration and move the binaries
 mkdir -p data/usr/sbin
@@ -69,25 +69,25 @@ find $TARGET_DIR/release -mindepth 1 -maxdepth 1 -type f -name '*.so' -exec cp {
 
 # Copy the systemd service
 mkdir -p data/usr/lib/systemd/system
-cp ferron.service data/usr/lib/systemd/system/
+cp ferric.service data/usr/lib/systemd/system/
 
-# Copy the Ferron configuration file (not from the archive)
-mkdir -p data/etc/ferron
-cp $PROJECT_ROOT_DIR/configs/ferron.pkgunix.conf data/etc/ferron/ferron.conf
+# Copy the Ferric configuration file (not from the archive)
+mkdir -p data/etc/ferric
+cp $PROJECT_ROOT_DIR/configs/ferric.pkgunix.conf data/etc/ferric/ferric.conf
 
 # Create empty directories
-mkdir -p data/var/lib/ferron
-mkdir -p data/var/log/ferron
-mkdir -p data/run/ferron
+mkdir -p data/var/lib/ferric
+mkdir -p data/var/log/ferric
+mkdir -p data/run/ferric
 
 # Copy the RPM spec file from the template
-cp ferron-template.spec ferron.spec
+cp ferric-template.spec ferric.spec
 
 # Replace the version and architecture in the spec file
-sed -Ei "s/^Version:( *).*/Version:\1$RPM_VERSION/" ferron.spec
+sed -Ei "s/^Version:( *).*/Version:\1$RPM_VERSION/" ferric.spec
 
 # Build the RPM package
-rpmbuild -bb --build-in-place --define "_topdir $(pwd)/rpm" --target $RPM_ARCHITECTURE ferron.spec
+rpmbuild -bb --build-in-place --define "_topdir $(pwd)/rpm" --target $RPM_ARCHITECTURE ferric.spec
 
 # Move the RPM package to the distribution directory
 mv rpm/RPMS/$RPM_ARCHITECTURE/*.rpm $PROJECT_ROOT_DIR/dist

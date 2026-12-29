@@ -76,7 +76,7 @@ impl ferric_core::loader::ModuleLoader for CgiModuleLoader {
                 Directive {
                     name: "output_timeout",
                     usage: "output_timeout <duration|false>",
-                    description: "This directive sets how long a CGI program can go without output before Ferron stops it.",
+                    description: "This directive sets how long a CGI program can go without output before Ferric stops it.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,
@@ -87,7 +87,7 @@ impl ferric_core::loader::ModuleLoader for CgiModuleLoader {
                 Directive {
                     name: "request_buffer",
                     usage: "request_buffer <bytes>",
-                    description: "This directive sets the largest request body without a length that Ferron keeps in the memory to find out its length.",
+                    description: "This directive sets the largest request body without a length that Ferric keeps in the memory to find out its length.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

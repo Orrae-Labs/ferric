@@ -1,24 +1,24 @@
 # shellcheck shell=sh
 
 step_verify() {
-    log_write "verifying ferron binary"
-    if [ -x /usr/sbin/ferron ]; then
-        log_write "ferron binary exists and is executable"
+    log_write "verifying ferric binary"
+    if [ -x /usr/sbin/ferric ]; then
+        log_write "ferric binary exists and is executable"
     else
-        log_write "warning: /usr/sbin/ferron does not exist or is not executable"
+        log_write "warning: /usr/sbin/ferric does not exist or is not executable"
     fi
 
-    if /usr/sbin/ferron --version >/dev/null 2>&1; then
-        _version=$(/usr/sbin/ferron --version 2>/dev/null | head -1)
-        log_write "ferron version: $_version"
+    if /usr/sbin/ferric --version >/dev/null 2>&1; then
+        _version=$(/usr/sbin/ferric --version 2>/dev/null | head -1)
+        log_write "ferric version: $_version"
     else
-        log_write "warning: ferron --version failed"
+        log_write "warning: ferric --version failed"
     fi
 
-    if [ "$FERRON_INSTALL_METHOD" = "archive" ]; then
-        if [ -f /etc/ferron/ferron.conf ]; then
-            log_write "configuration file exists: /etc/ferron/ferron.conf"
-            if /usr/sbin/ferron validate -c /etc/ferron/ferron.conf >/dev/null 2>&1; then
+    if [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
+        if [ -f /etc/ferric/ferric.conf ]; then
+            log_write "configuration file exists: /etc/ferric/ferric.conf"
+            if /usr/sbin/ferric validate -c /etc/ferric/ferric.conf >/dev/null 2>&1; then
                 log_write "configuration validation passed"
             else
                 log_write "warning: configuration validation failed"
@@ -30,14 +30,14 @@ step_verify() {
 
     log_write "checking service status"
 
-    if [ "$FERRON_HAS_SYSTEMD" = 1 ]; then
-        if systemctl is-active --quiet ferron 2>/dev/null; then
+    if [ "$FERRIC_HAS_SYSTEMD" = 1 ]; then
+        if systemctl is-active --quiet ferric 2>/dev/null; then
             log_write "systemd service is active"
         else
             log_write "systemd service is NOT active (may be started manually)"
         fi
-    elif [ -f /etc/init.d/ferron ]; then
-        if /etc/init.d/ferron status >/dev/null 2>&1; then
+    elif [ -f /etc/init.d/ferric ]; then
+        if /etc/init.d/ferric status >/dev/null 2>&1; then
             log_write "init script reports service is running"
         else
             log_write "init script reports service is NOT running"
@@ -82,20 +82,20 @@ step_verify() {
         log_write "warning: neither curl nor wget available for HTTP check"
     fi
 
-    if [ "$FERRON_INSTALL_METHOD" = "debian" ] || [ "$FERRON_INSTALL_METHOD" = "rhel" ]; then
-        if [ "$FERRON_INSTALL_METHOD" = "debian" ]; then
-            if dpkg -l ferron3 >/dev/null 2>&1; then
-                _pkg_version=$(dpkg -s ferron3 2>/dev/null | awk '/^Version:/{print $2}')
-                log_write "Debian package ferron3 is installed (version: $_pkg_version)"
+    if [ "$FERRIC_INSTALL_METHOD" = "debian" ] || [ "$FERRIC_INSTALL_METHOD" = "rhel" ]; then
+        if [ "$FERRIC_INSTALL_METHOD" = "debian" ]; then
+            if dpkg -l ferric3 >/dev/null 2>&1; then
+                _pkg_version=$(dpkg -s ferric3 2>/dev/null | awk '/^Version:/{print $2}')
+                log_write "Debian package ferric3 is installed (version: $_pkg_version)"
             else
-                log_write "warning: Debian package ferron3 is NOT installed"
+                log_write "warning: Debian package ferric3 is NOT installed"
             fi
-        elif [ "$FERRON_INSTALL_METHOD" = "rhel" ]; then
-            if rpm -q ferron3 >/dev/null 2>&1; then
-                _pkg_version=$(rpm -q --queryformat '%{VERSION}' ferron3 2>/dev/null)
-                log_write "RPM package ferron3 is installed (version: $_pkg_version)"
+        elif [ "$FERRIC_INSTALL_METHOD" = "rhel" ]; then
+            if rpm -q ferric3 >/dev/null 2>&1; then
+                _pkg_version=$(rpm -q --queryformat '%{VERSION}' ferric3 2>/dev/null)
+                log_write "RPM package ferric3 is installed (version: $_pkg_version)"
             else
-                log_write "warning: RPM package ferron3 is NOT installed"
+                log_write "warning: RPM package ferric3 is NOT installed"
             fi
         fi
     fi
@@ -103,6 +103,6 @@ step_verify() {
     log_write "=== verification complete ==="
 }
 
-if [ "$FERRON_INSTALL_MODE" != "uninstall" ]; then
+if [ "$FERRIC_INSTALL_MODE" != "uninstall" ]; then
     run_step "Verifying installation" step_verify
 fi

@@ -32,12 +32,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -45,10 +45,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -76,7 +76,7 @@ async fn wait_until_ready(client: &reqwest::Client, base_url: &str) {
 
 struct InterceptTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _network: String,
@@ -98,11 +98,11 @@ impl InterceptTestContext {
         config_file.as_file_mut().write_all(config_body).unwrap();
         config_file.flush().unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path())
+        let ferric = create_ferric_container(&network, config_file.path())
             .await
-            .expect("Failed to create Ferron");
+            .expect("Failed to create Ferric");
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .expect("Failed to get port");
@@ -117,7 +117,7 @@ impl InterceptTestContext {
 
         Self {
             _backend: backend,
-            _ferron: ferron,
+            _ferric: ferric,
             base_url,
             client,
             _network: network,
@@ -153,7 +153,7 @@ async fn test_intercept_errors_true() {
     );
     assert!(
         body.contains(r#"<span class="error-code">503</span>"#),
-        "With intercept_errors true, body should be Ferron's built-in error page, got: {body}"
+        "With intercept_errors true, body should be Ferric's built-in error page, got: {body}"
     );
 
     let resp = ctx
@@ -170,7 +170,7 @@ async fn test_intercept_errors_true() {
     );
     assert!(
         body.contains(r#"<span class="error-code">404</span>"#),
-        "With intercept_errors true, body should be Ferron's built-in error page, got: {body}"
+        "With intercept_errors true, body should be Ferric's built-in error page, got: {body}"
     );
 }
 

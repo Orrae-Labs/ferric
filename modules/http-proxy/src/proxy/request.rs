@@ -46,7 +46,7 @@ fn build_request_uri(
     }
 }
 
-/// Headers that Ferron sets on every request to a backend.
+/// Headers that Ferric sets on every request to a backend.
 const CLIENT_INFO_HEADERS: [HeaderName; 3] = [
     HeaderName::from_static("x-forwarded-for"),
     HeaderName::from_static("x-forwarded-proto"),
@@ -72,7 +72,7 @@ fn is_usual_spelling(name: &HeaderName) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Removes client headers that a backend could take for one that Ferron sets
+/// Removes client headers that a backend could take for one that Ferric sets
 /// or removes. CGI, WSGI and similar interfaces read `X_User` as `X-User`.
 fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
     let aliases: Vec<HeaderName> = headers
@@ -100,7 +100,7 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
 /// except other versions of HTTP. `None` if there are none.
 ///
 /// Requests on a connection that a backend switched to HTTP/2 would pass
-/// through a tunnel, where Ferron applies no rules to them.
+/// through a tunnel, where Ferric applies no rules to them.
 pub(super) fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
     let is_token = |name: &[u8]| HeaderName::from_bytes(name).is_ok();
     let protocols = elements_of_lines(headers.get_all(http::header::UPGRADE))
@@ -218,7 +218,7 @@ pub(super) fn construct_proxy_request(
     let final_uri_buf = bytes::Bytes::from_owner(final_uri);
     parts.uri = Uri::from_maybe_shared(final_uri_buf)?;
 
-    // Before Ferron sets its own, which can have either spelling.
+    // Before Ferric sets its own, which can have either spelling.
     strip_aliases(&mut parts.headers, config);
 
     for name in &config.headers_to_remove {
@@ -462,10 +462,10 @@ mod tests {
         }
     }
 
-    // Requirement: the backend never gets a length that Ferron read as another
+    // Requirement: the backend never gets a length that Ferric read as another
     // one or not at all.
     #[test]
-    fn the_backend_gets_the_length_that_ferron_counts() {
+    fn the_backend_gets_the_length_that_ferric_counts() {
         for (lines, forwarded) in [
             (&[][..], Some(None)),
             (&["0"], Some(Some(0))),

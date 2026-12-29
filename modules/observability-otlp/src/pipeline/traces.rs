@@ -236,7 +236,7 @@ impl TracePipeline {
             buffer: buffer.clone(),
             exporter,
             resource: build_resource(service_name),
-            scope: build_scope("ferron"),
+            scope: build_scope("ferric"),
             config,
         };
         tokio::spawn(async move {
@@ -437,7 +437,7 @@ mod tests {
         };
         assert_eq!(text, "test-service");
         let scope_spans = &resource_spans.scope_spans[0];
-        assert_eq!(scope_spans.scope.as_ref().unwrap().name, "ferron");
+        assert_eq!(scope_spans.scope.as_ref().unwrap().name, "ferric");
         let names: Vec<&str> = scope_spans
             .spans
             .iter()

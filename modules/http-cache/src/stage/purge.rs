@@ -67,14 +67,14 @@ fn emit_purge_metric(
         return;
     }
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.purges",
+        name: "ferric.cache.purges",
         attributes: vec![
             (
-                "ferron.cache.zone",
+                "ferric.cache.zone",
                 MetricAttributeValue::String(zone_id.label().to_string()),
             ),
             (
-                "ferron.cache.scope",
+                "ferric.cache.scope",
                 MetricAttributeValue::StaticStr(scope.as_str()),
             ),
         ],
@@ -84,9 +84,9 @@ fn emit_purge_metric(
         trace_context: trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.entries",
+        name: "ferric.cache.entries",
         attributes: vec![(
-            "ferron.cache.zone",
+            "ferric.cache.zone",
             MetricAttributeValue::String(zone_id.label().to_string()),
         )],
         measurement: Measurement::Gauge(MetricValue::U64(items as u64)),
@@ -175,13 +175,13 @@ pub(super) fn purge(
     } else {
         // Keeps a purge that matched nothing visible in the metrics.
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.cache.zero_purge",
+            name: "ferric.cache.zero_purge",
             attributes: vec![
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     MetricAttributeValue::String(zone_id.label().to_string()),
                 ),
-                ("ferron.cache.scope", MetricAttributeValue::StaticStr("all")),
+                ("ferric.cache.scope", MetricAttributeValue::StaticStr("all")),
             ],
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{purge}"),

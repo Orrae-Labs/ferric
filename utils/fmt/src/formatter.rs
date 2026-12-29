@@ -467,7 +467,7 @@ mod tests {
     use std::str::FromStr;
 
     fn default_config() -> FormatConfig {
-        crate::Cli::parse_from(["ferron-fmt"]).format_config()
+        crate::Cli::parse_from(["ferric-fmt"]).format_config()
     }
 
     #[test]
@@ -517,9 +517,9 @@ mod tests {
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
         for options in [
-            &["ferron-fmt"][..],
-            &["ferron-fmt", "--no-normalize-quotes"],
-            &["ferron-fmt", "--quote-style", "always-double"],
+            &["ferric-fmt"][..],
+            &["ferric-fmt", "--no-normalize-quotes"],
+            &["ferric-fmt", "--quote-style", "always-double"],
         ] {
             let format = crate::Cli::parse_from(options).format_config();
             let output = format_config_with_analysis(&config, &format, Some(&analysis));

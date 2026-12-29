@@ -1,4 +1,4 @@
-# Ferron Linux installer
+# Ferric Linux installer
 
 Self-extracting shell installer for Linux. It's run as a script in `dist/install.sh` (after building) that boots the installer when run as root.
 
@@ -16,4 +16,4 @@ make -C installer
 sudo ./dist/install.sh
 ```
 
-See the [Ferron documentation](https://ferron.sh/docs/installation/linux/installer) for usage.
+See the [Ferric documentation](https://ferron.sh/docs/installation/linux/installer) for usage.

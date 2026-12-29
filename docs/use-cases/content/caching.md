@@ -3,13 +3,13 @@ title: HTTP caching
 description: "Cache GET responses in memory, vary entries by request headers, and control stale content during backend failures."
 ---
 
-Ferron stores complete `GET` response representations in memory and serves them directly to clients. `HEAD` requests reuse the cached `GET` metadata. This reduces backend load for HTML pages, API responses, and static assets.
+Ferric stores complete `GET` response representations in memory and serves them directly to clients. `HEAD` requests reuse the cached `GET` metadata. This reduces backend load for HTML pages, API responses, and static assets.
 
 ## Enable caching
 
 Set a `cache` block at the host level:
 
-```ferron
+```ferric
 example.com {
     cache {
         max_response_size 1048576
@@ -33,7 +33,7 @@ The cache has these limits:
 
 Use `vary` to keep separate entries for request headers such as `Accept-Encoding` and `Accept-Language`:
 
-```ferron
+```ferric
 example.com {
     cache {
         vary Accept-Encoding Accept-Language
@@ -41,7 +41,7 @@ example.com {
 }
 ```
 
-Without `vary`, Ferron can store a response for one header combination and serve it to a client that sent different headers.
+Without `vary`, Ferric can store a response for one header combination and serve it to a client that sent different headers.
 
 > [!tip]
 > If you see unexpected cache misses, check that the `vary` headers match the responses. If the cache grows without limit, lower `max_response_size` or inspect large responses.
@@ -50,7 +50,7 @@ Without `vary`, Ferron can store a response for one header combination and serve
 
 Use `ignore` to remove a header from cached responses while keeping it in live responses:
 
-```ferron
+```ferric
 example.com {
     cache {
         ignore Set-Cookie
@@ -64,7 +64,7 @@ This is useful when the backend sends `Set-Cookie` on content that should still 
 
 Override the host cache in a `location` block:
 
-```ferron
+```ferric
 example.com {
     cache {
         max_response_size 1048576
@@ -84,7 +84,7 @@ example.com {
 
 If the upstream sends `X-LiteSpeed-Cache-Control`, enable LSCache override mode:
 
-```ferron
+```ferric
 example.com {
     cache {
         litespeed_override_cache_control
@@ -93,13 +93,13 @@ example.com {
 }
 ```
 
-Ferron then gives `X-LiteSpeed-Cache-Control` priority over `Cache-Control` and `Expires` when it decides whether to store a response and which TTL to use. `emit_litespeed_headers` adds `X-LiteSpeed-Cache` to the response.
+Ferric then gives `X-LiteSpeed-Cache-Control` priority over `Cache-Control` and `Expires` when it decides whether to store a response and which TTL to use. `emit_litespeed_headers` adds `X-LiteSpeed-Cache` to the response.
 
 ## Authenticated responses
 
-Ferron partitions private responses by client. The partition uses the authenticated username and recognized session cookies. A private response to a client with neither is not stored. Authenticated users receive their own cached responses.
+Ferric partitions private responses by client. The partition uses the authenticated username and recognized session cookies. A private response to a client with neither is not stored. Authenticated users receive their own cached responses.
 
-```ferron
+```ferric
 example.com {
     cache {
         max_response_size 1048576
@@ -119,7 +119,7 @@ example.com {
 
 Put `cache` in the same scope as `proxy`:
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -143,13 +143,13 @@ Cache-Control: public, max-age=10, stale-while-revalidate=300
 
 With this header:
 
-1. Ferron stores the response for 10 seconds.
+1. Ferric stores the response for 10 seconds.
 2. After 10 seconds, the first request revalidates with the backend.
 3. Concurrent requests receive the stale response until revalidation finishes.
 
 To disable the behavior:
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -161,7 +161,7 @@ example.com {
 ```
 
 > [!note]
-> Ferron 3 revalidates synchronously. One request acts as the leader and contacts the upstream. Other concurrent requests receive the stale response. Ferron 3 has no background revalidation.
+> Ferric 3 revalidates synchronously. One request acts as the leader and contacts the upstream. Other concurrent requests receive the stale response. Ferric 3 has no background revalidation.
 
 ## Stale-if-error
 
@@ -171,9 +171,9 @@ Stale-if-error serves a stale cached response when revalidation returns a 5xx er
 Cache-Control: public, max-age=60, stale-if-error=3600
 ```
 
-Ferron then serves the stale response instead of the error. To disable the behavior:
+Ferric then serves the stale response instead of the error. To disable the behavior:
 
-```ferron
+```ferric
 example.com {
     location /api {
         proxy http://localhost:3000
@@ -188,7 +188,7 @@ example.com {
 
 A cache hit does not reach the rate limiter or the backend. Put both directives in the same scope:
 
-```ferron
+```ferric
 example.com {
     location /api {
         rate_limit {
@@ -205,9 +205,9 @@ example.com {
 
 ## Purge propagation across instances
 
-When several Ferron instances run behind a load balancer, a local purge does not invalidate the other instances. `purge_propagation` sends purge events to an external control-plane service. That service broadcasts the purge to the other edge instances.
+When several Ferric instances run behind a load balancer, a local purge does not invalidate the other instances. `purge_propagation` sends purge events to an external control-plane service. That service broadcasts the purge to the other edge instances.
 
-```ferron
+```ferric
 example.com {
     proxy http://backend:3000
     cache {
@@ -248,7 +248,7 @@ X-Purge-Secret: edge-to-plane-secret
 }
 ```
 
-The control plane must authenticate the request with `X-Purge-Secret` and send `PURGE` requests to all registered edges except the origin. Ferron does not include a control plane. You can implement one with any HTTP framework.
+The control plane must authenticate the request with `X-Purge-Secret` and send `PURGE` requests to all registered edges except the origin. Ferric does not include a control plane. You can implement one with any HTTP framework.
 
 ## See also
 

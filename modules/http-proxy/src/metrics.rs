@@ -147,7 +147,7 @@ pub(crate) fn emit_proxy_failure_metric(
     };
 
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.failures",
+        name: "ferric.proxy.failures",
         attributes: vec![
             (
                 "http.response.status_code",
@@ -189,14 +189,14 @@ pub(crate) fn inject_upstream_state_span_attributes(
 
     if let Some(cb) = circuit_breaker_state.get(backend) {
         sa.insert(
-            "ferron.proxy.upstream.circuit_state",
+            "ferric.proxy.upstream.circuit_state",
             TraceAttributeValue::StaticStr(cb.status().label()),
         );
     }
 
     if let Some(flapping) = flapping_state.get(backend) {
         sa.insert(
-            "ferron.proxy.upstream.is_flapping",
+            "ferric.proxy.upstream.is_flapping",
             TraceAttributeValue::Bool(flapping.is_flapping()),
         );
     }
@@ -204,7 +204,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
     // Health check state (only when a health check entry exists for this URL)
     if let Some(hc) = health_check_state.get(backend) {
         sa.insert(
-            "ferron.proxy.upstream.health_status",
+            "ferric.proxy.upstream.health_status",
             TraceAttributeValue::StaticStr(if hc.phase.is_healthy() {
                 "healthy"
             } else {
@@ -212,7 +212,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
             }),
         );
         sa.insert(
-            "ferron.proxy.upstream.consecutive_failures",
+            "ferric.proxy.upstream.consecutive_failures",
             TraceAttributeValue::I64(i64::try_from(hc.phase.fail_count()).unwrap_or(i64::MAX)),
         );
     }
@@ -223,7 +223,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
             .unwrap_or(i64::MAX)
             .saturating_sub(1);
         sa.insert(
-            "ferron.proxy.upstream.active_connections",
+            "ferric.proxy.upstream.active_connections",
             TraceAttributeValue::I64(active),
         );
     }
@@ -236,7 +236,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
             .recovered_at()
             .is_some_and(|t| t.elapsed() < slow_start_duration);
         sa.insert(
-            "ferron.proxy.upstream.slow_start",
+            "ferric.proxy.upstream.slow_start",
             TraceAttributeValue::Bool(in_slow_start),
         );
     }
@@ -258,12 +258,12 @@ pub(crate) fn backend_metric_attributes(
     let mut attrs = backend_attrs(backend);
     if metrics_resolved_ip && let Some(ref ip) = backend.connect_to {
         attrs.push((
-            "ferron.proxy.backend_resolved_ip",
+            "ferric.proxy.backend_resolved_ip",
             MetricAttributeValue::String(ip.to_string()),
         ));
     }
     attrs.push((
-        "ferron.proxy.dns_status",
+        "ferric.proxy.dns_status",
         MetricAttributeValue::String(backend.dns_status.as_label().to_string()),
     ));
     attrs
@@ -284,11 +284,11 @@ pub(crate) fn emit_backend_excluded(
     use ferric_observability::{Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat};
     let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
-        "ferron.proxy.reason",
+        "ferric.proxy.reason",
         MetricAttributeValue::StaticStr(reason),
     ));
     events.emit(ferric_observability::Event::Metric(MetricEvent {
-        name: "ferron.proxy.backends.excluded",
+        name: "ferric.proxy.backends.excluded",
         attributes: attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(UNIT_BACKEND),
@@ -313,11 +313,11 @@ pub(crate) fn emit_backend_unhealthy(
 ) {
     let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
-        "ferron.proxy.health_check_type",
+        "ferric.proxy.health_check_type",
         MetricAttributeValue::StaticStr(health_check_type),
     ));
     events.emit(ferric_observability::Event::Metric(MetricEvent {
-        name: "ferron.proxy.backends.unhealthy",
+        name: "ferric.proxy.backends.unhealthy",
         attributes: attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(UNIT_BACKEND),
@@ -346,33 +346,33 @@ pub(crate) fn inject_selected_backend_span_attributes(
 ) {
     let sa = ctx.get_span_attributes();
     sa.insert(
-        "ferron.proxy.backend_url",
+        "ferric.proxy.backend_url",
         TraceAttributeValue::String(backend.proxy_to.clone()),
     );
     if let Some(ref unix_path) = backend.proxy_unix {
         sa.insert(
-            "ferron.proxy.backend_unix_path",
+            "ferric.proxy.backend_unix_path",
             TraceAttributeValue::String(unix_path.clone()),
         );
     }
     if let Some(ref resolved_ip) = backend.connect_to {
         sa.insert(
-            "ferron.proxy.backend_resolved_ip",
+            "ferric.proxy.backend_resolved_ip",
             TraceAttributeValue::String(resolved_ip.to_string()),
         );
     }
     sa.insert(
-        "ferron.proxy.dns_status",
+        "ferric.proxy.dns_status",
         TraceAttributeValue::StaticStr(backend.dns_status.as_label()),
     );
     if let Some(connection_timeout) = backend.inner.connection_timeout {
         sa.insert(
-            "ferron.proxy.upstream.connection_timeout_secs",
+            "ferric.proxy.upstream.connection_timeout_secs",
             TraceAttributeValue::F64(connection_timeout.as_secs_f64()),
         );
     }
     sa.insert(
-        "ferron.proxy.upstream.idle_timeout_secs",
+        "ferric.proxy.upstream.idle_timeout_secs",
         TraceAttributeValue::F64(backend.inner.idle_timeout.as_secs_f64()),
     );
 }
@@ -421,12 +421,12 @@ fn backend_attrs(
 ) -> Vec<(&'static str, MetricAttributeValue)> {
     let mut attrs = Vec::with_capacity(5);
     attrs.push((
-        "ferron.proxy.backend_url",
+        "ferric.proxy.backend_url",
         MetricAttributeValue::String(upstream.proxy_to.clone()),
     ));
     if let Some(ref unix_path) = upstream.proxy_unix {
         attrs.push((
-            "ferron.proxy.backend_unix_path",
+            "ferric.proxy.backend_unix_path",
             MetricAttributeValue::String(unix_path.clone()),
         ));
     }
@@ -441,7 +441,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, P
             MetricAttributeValue::String(format!("{thread_id:?}")),
         ));
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.pool.idle",
+            name: "ferric.proxy.pool.idle",
             attributes: attrs.clone(),
             measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(*idle))),
             unit: Some("{connection}"),
@@ -449,7 +449,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, P
             trace_context: None,
         }));
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.pool.outstanding",
+            name: "ferric.proxy.pool.outstanding",
             attributes: attrs,
             measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(*outstanding))),
             unit: Some("{connection}"),
@@ -467,9 +467,9 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, P
         .collect();
     for (backend_url, limit) in limited {
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.pool.local_limit",
+            name: "ferric.proxy.pool.local_limit",
             attributes: vec![(
-                "ferron.proxy.backend_url",
+                "ferric.proxy.backend_url",
                 MetricAttributeValue::String(backend_url.to_owned()),
             )],
             measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(limit))),
@@ -482,7 +482,7 @@ fn emit_pool_limit_gauges(pool_sink: &CompositeEventSink, depths: &[(StatsKey, P
     let global_limit =
         crate::GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
     pool_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.pool.global_limit",
+        name: "ferric.proxy.pool.global_limit",
         attributes: Vec::new(),
         measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(global_limit))),
         unit: Some("{connection}"),
@@ -495,7 +495,7 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink, dns_caches: &DnsCaches
     let CacheUse { hits, misses } = dns_caches.take_use();
     if hits > 0 {
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.dns.cache_hit",
+            name: "ferric.proxy.dns.cache_hit",
             attributes: Vec::new(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(hits)),
             unit: Some("{request}"),
@@ -505,7 +505,7 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink, dns_caches: &DnsCaches
     }
     if misses > 0 {
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.dns.cache_miss",
+            name: "ferric.proxy.dns.cache_miss",
             attributes: Vec::new(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(misses)),
             unit: Some("{request}"),
@@ -543,7 +543,7 @@ fn emit_dns_ttl_gauges(pool_sink: &CompositeEventSink, ttl_stats: &DnsCacheTtlSt
         ),
     ] {
         pool_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.dns.cache_ttl_remaining_seconds",
+            name: "ferric.proxy.dns.cache_ttl_remaining_seconds",
             attributes: vec![(
                 "aggregation",
                 MetricAttributeValue::String(aggregation.into()),
@@ -555,7 +555,7 @@ fn emit_dns_ttl_gauges(pool_sink: &CompositeEventSink, ttl_stats: &DnsCacheTtlSt
         }));
     }
     pool_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.dns.cache_entries",
+        name: "ferric.proxy.dns.cache_entries",
         attributes: Vec::new(),
         measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(ttl_stats.entry_count))),
         unit: Some("{entry}"),
@@ -593,10 +593,10 @@ mod tests {
         upstream.proxy_unix = Some("/run/backend.sock".to_string());
 
         let text = |value: &str| MetricAttributeValue::String(value.to_string());
-        let url = ("ferron.proxy.backend_url", text("http://backend:8080"));
-        let unix_path = ("ferron.proxy.backend_unix_path", text("/run/backend.sock"));
-        let resolved_ip = ("ferron.proxy.backend_resolved_ip", text("127.0.0.1:8080"));
-        let dns_status = ("ferron.proxy.dns_status", text("static"));
+        let url = ("ferric.proxy.backend_url", text("http://backend:8080"));
+        let unix_path = ("ferric.proxy.backend_unix_path", text("/run/backend.sock"));
+        let resolved_ip = ("ferric.proxy.backend_resolved_ip", text("127.0.0.1:8080"));
+        let dns_status = ("ferric.proxy.dns_status", text("static"));
         assert_eq!(
             backend_metric_attributes(&upstream, true),
             [
@@ -620,25 +620,25 @@ mod tests {
 
         let attrs = ctx.get_span_attributes();
         assert_eq!(
-            attrs.get("ferron.proxy.backend_url"),
+            attrs.get("ferric.proxy.backend_url"),
             Some(&TraceAttributeValue::String(
                 "http://backend:8080".to_string()
             ))
         );
         assert_eq!(
-            attrs.get("ferron.proxy.backend_resolved_ip"),
+            attrs.get("ferric.proxy.backend_resolved_ip"),
             Some(&TraceAttributeValue::String("127.0.0.1:8080".to_string()))
         );
         assert_eq!(
-            attrs.get("ferron.proxy.dns_status"),
+            attrs.get("ferric.proxy.dns_status"),
             Some(&TraceAttributeValue::StaticStr("static"))
         );
         assert_eq!(
-            attrs.get("ferron.proxy.upstream.connection_timeout_secs"),
+            attrs.get("ferric.proxy.upstream.connection_timeout_secs"),
             Some(&TraceAttributeValue::F64(5.0))
         );
         assert_eq!(
-            attrs.get("ferron.proxy.upstream.idle_timeout_secs"),
+            attrs.get("ferric.proxy.upstream.idle_timeout_secs"),
             Some(&TraceAttributeValue::F64(60.0))
         );
     }

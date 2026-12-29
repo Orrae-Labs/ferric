@@ -17,7 +17,7 @@ use rustls_pki_types::CertificateDer;
 
 /// Name of the unified certificate `notAfter` gauge emitted by every TLS
 /// provider when a certificate is mounted into the in-memory context.
-pub const METRIC_NAME: &str = "ferron.tls.certificate_not_after";
+pub const METRIC_NAME: &str = "ferric.tls.certificate_not_after";
 
 /// The TLS provider that mounted a certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ impl HandshakeResult {
     }
 }
 
-/// Emit a `ferron.tls.certificate_not_after` gauge for a freshly mounted
+/// Emit a `ferric.tls.certificate_not_after` gauge for a freshly mounted
 /// certificate.
 ///
 /// - `host`: the SNI hostname or IP literal the certificate is bound to.
@@ -99,11 +99,11 @@ pub fn emit_certificate_not_after(
         name: METRIC_NAME,
         attributes: vec![
             (
-                "ferron.host",
+                "ferric.host",
                 MetricAttributeValue::String(host.to_string()),
             ),
             (
-                "ferron.tls.provider",
+                "ferric.tls.provider",
                 MetricAttributeValue::StaticStr(provider.as_str()),
             ),
             (
@@ -118,13 +118,13 @@ pub fn emit_certificate_not_after(
     }));
 }
 
-pub const HANDSHAKE_DURATION_METRIC: &str = "ferron.tls.handshake.duration";
+pub const HANDSHAKE_DURATION_METRIC: &str = "ferric.tls.handshake.duration";
 
-pub const HANDSHAKE_TOTAL_METRIC: &str = "ferron.tls.handshake.total";
+pub const HANDSHAKE_TOTAL_METRIC: &str = "ferric.tls.handshake.total";
 
-pub const CONNECTIONS_ACTIVE_METRIC: &str = "ferron.tls.connections.active";
+pub const CONNECTIONS_ACTIVE_METRIC: &str = "ferric.tls.connections.active";
 
-/// Emit a `ferron.tls.handshake.duration` histogram for a TLS handshake.
+/// Emit a `ferric.tls.handshake.duration` histogram for a TLS handshake.
 ///
 /// - `event_sink`: the per-host `CompositeEventSink`.
 /// - `host`: the SNI hostname or `"_global"` for connections without SNI.
@@ -147,7 +147,7 @@ pub fn emit_handshake_duration(
         name: HANDSHAKE_DURATION_METRIC,
         attributes: vec![
             (
-                "ferron.host",
+                "ferric.host",
                 MetricAttributeValue::String(host.to_string()),
             ),
             (
@@ -159,7 +159,7 @@ pub fn emit_handshake_duration(
                 MetricAttributeValue::String(cipher_suite.to_string()),
             ),
             (
-                "ferron.tls.handshake.result",
+                "ferric.tls.handshake.result",
                 MetricAttributeValue::StaticStr(result.as_str()),
             ),
         ],
@@ -182,11 +182,11 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
         name: HANDSHAKE_TOTAL_METRIC,
         attributes: vec![
             (
-                "ferron.host",
+                "ferric.host",
                 MetricAttributeValue::String(host.to_string()),
             ),
             (
-                "ferron.tls.handshake.result",
+                "ferric.tls.handshake.result",
                 MetricAttributeValue::StaticStr(result.as_str()),
             ),
         ],
@@ -205,7 +205,7 @@ pub fn emit_connections_active(event_sink: &CompositeEventSink, host: &str, delt
     event_sink.emit(Event::Metric(MetricEvent {
         name: CONNECTIONS_ACTIVE_METRIC,
         attributes: vec![(
-            "ferron.host",
+            "ferric.host",
             MetricAttributeValue::String(host.to_string()),
         )],
         measurement: Measurement::UpDownCounter(SignedOrFloat::I64(delta)),

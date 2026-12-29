@@ -1,14 +1,14 @@
 ---
 title: Fail2ban integration
-description: "Block abusive IPs at the firewall level by combining the Ferron access logs with Fail2ban filters and actions."
+description: "Block abusive IPs at the firewall level by combining the Ferric access logs with Fail2ban filters and actions."
 ---
 
-Ferron access logs use an extended Combined Log Format by default, the same format NGINX and Apache use. [Fail2ban](https://github.com/fail2ban/fail2ban) can parse these logs. Fail2ban matches log lines with regex filters and runs actions, usually `iptables` or `nftables` rules. It blocks the offending IP at the firewall.
+Ferric access logs use an extended Combined Log Format by default, the same format NGINX and Apache use. [Fail2ban](https://github.com/fail2ban/fail2ban) can parse these logs. Fail2ban matches log lines with regex filters and runs actions, usually `iptables` or `nftables` rules. It blocks the offending IP at the firewall.
 
-The built-in [abuse protection](/docs/use-cases/security/abuse-protection) bans IPs in memory for a fixed time. Fail2ban adds persistent firewall bans that survive a Ferron restart and apply to other services.
+The built-in [abuse protection](/docs/use-cases/security/abuse-protection) bans IPs in memory for a fixed time. Fail2ban adds persistent firewall bans that survive a Ferric restart and apply to other services.
 
 > [!note]
-> Use `abuse_protection` for fast, in-process bans with HTTP-level thresholds. Use Fail2ban for firewall bans that outlive Ferron. If you need only temporary bans, `abuse_protection` is simpler and needs no external software.
+> Use `abuse_protection` for fast, in-process bans with HTTP-level thresholds. Use Fail2ban for firewall bans that outlive Ferric. If you need only temporary bans, `abuse_protection` is simpler and needs no external software.
 
 ## Prerequisites
 
@@ -22,11 +22,11 @@ sudo apt install fail2ban
 sudo dnf install fail2ban
 ```
 
-Make sure Ferron writes access logs to a file. The default text format works without changes:
+Make sure Ferric writes access logs to a file. The default text format works without changes:
 
-```ferron
+```ferric
 example.com {
-    log /var/log/ferron/access.log
+    log /var/log/ferric/access.log
 
     root /var/www/html
 }
@@ -36,7 +36,7 @@ example.com {
 
 Vulnerability scanners often generate large numbers of `404 Not Found` responses while probing for known exploits. This filter bans IPs that trigger too many 404s.
 
-Create `/etc/fail2ban/filter.d/ferron-404.conf`:
+Create `/etc/fail2ban/filter.d/ferric-404.conf`:
 
 ```ini
 [Definition]
@@ -45,17 +45,17 @@ failregex = ^<HOST> -.*"(GET|POST|HEAD|PUT|DELETE|PATCH) .* HTTP/\d\.\d" 404
 ignoreregex =
 ```
 
-Create `/etc/fail2ban/jail.d/ferron-404.conf`:
+Create `/etc/fail2ban/jail.d/ferric-404.conf`:
 
 ```ini
-[ferron-404]
+[ferric-404]
 enabled  = true
-filter   = ferron-404
-logpath  = /var/log/ferron/access.log
+filter   = ferric-404
+logpath  = /var/log/ferric/access.log
 maxretry = 20
 findtime = 600
 bantime  = 3600
-action   = iptables-multiport[name=ferron-404, port="http,https"]
+action   = iptables-multiport[name=ferric-404, port="http,https"]
 ```
 
 This bans IPs for 1 hour after 20 `404` responses within 10 minutes.
@@ -64,7 +64,7 @@ This bans IPs for 1 hour after 20 `404` responses within 10 minutes.
 
 Detect brute-force login attempts by matching `401 Unauthorized` responses.
 
-Create `/etc/fail2ban/filter.d/ferron-auth.conf`:
+Create `/etc/fail2ban/filter.d/ferric-auth.conf`:
 
 ```ini
 [Definition]
@@ -73,26 +73,26 @@ failregex = ^<HOST> -.*"(GET|POST|HEAD|PUT|DELETE|PATCH) .* HTTP/\d\.\d" 401
 ignoreregex =
 ```
 
-Create `/etc/fail2ban/jail.d/ferron-auth.conf`:
+Create `/etc/fail2ban/jail.d/ferric-auth.conf`:
 
 ```ini
-[ferron-auth]
+[ferric-auth]
 enabled  = true
-filter   = ferron-auth
-logpath  = /var/log/ferron/access.log
+filter   = ferric-auth
+logpath  = /var/log/ferric/access.log
 maxretry = 5
 findtime = 300
 bantime  = 7200
-action   = iptables-multiport[name=ferron-auth, port="http,https"]
+action   = iptables-multiport[name=ferric-auth, port="http,https"]
 ```
 
 This bans IPs for 2 hours after 5 failed authentication attempts within 5 minutes.
 
 ## Ban rate-limited clients
 
-When Ferron returns `429 Too Many Requests`, it means a client has exceeded rate limits. Ban IPs that repeatedly trigger rate limiting.
+When Ferric returns `429 Too Many Requests`, it means a client has exceeded rate limits. Ban IPs that repeatedly trigger rate limiting.
 
-Create `/etc/fail2ban/filter.d/ferron-ratelimit.conf`:
+Create `/etc/fail2ban/filter.d/ferric-ratelimit.conf`:
 
 ```ini
 [Definition]
@@ -101,17 +101,17 @@ failregex = ^<HOST> -.*"(GET|POST|HEAD|PUT|DELETE|PATCH) .* HTTP/\d\.\d" 429
 ignoreregex =
 ```
 
-Create `/etc/fail2ban/jail.d/ferron-ratelimit.conf`:
+Create `/etc/fail2ban/jail.d/ferric-ratelimit.conf`:
 
 ```ini
-[ferron-ratelimit]
+[ferric-ratelimit]
 enabled  = true
-filter   = ferron-ratelimit
-logpath  = /var/log/ferron/access.log
+filter   = ferric-ratelimit
+logpath  = /var/log/ferric/access.log
 maxretry = 10
 findtime = 600
 bantime  = 1800
-action   = iptables-multiport[name=ferron-ratelimit, port="http,https"]
+action   = iptables-multiport[name=ferric-ratelimit, port="http,https"]
 ```
 
 This bans IPs for 30 minutes after 10 rate limit rejections within 10 minutes.
@@ -120,7 +120,7 @@ This bans IPs for 30 minutes after 10 rate limit rejections within 10 minutes.
 
 Detect clients that cause an unusual number of `5xx` responses (for example, by sending malformed requests that crash backend applications).
 
-Create `/etc/fail2ban/filter.d/ferron-5xx.conf`:
+Create `/etc/fail2ban/filter.d/ferric-5xx.conf`:
 
 ```ini
 [Definition]
@@ -129,24 +129,24 @@ failregex = ^<HOST> -.*"(GET|POST|HEAD|PUT|DELETE|PATCH) .* HTTP/\d\.\d" 5\d\d
 ignoreregex =
 ```
 
-Create `/etc/fail2ban/jail.d/ferron-5xx.conf`:
+Create `/etc/fail2ban/jail.d/ferric-5xx.conf`:
 
 ```ini
-[ferron-5xx]
+[ferric-5xx]
 enabled  = true
-filter   = ferron-5xx
-logpath  = /var/log/ferron/access.log
+filter   = ferric-5xx
+logpath  = /var/log/ferric/access.log
 maxretry = 15
 findtime = 600
 bantime  = 3600
-action   = iptables-multiport[name=ferron-5xx, port="http,https"]
+action   = iptables-multiport[name=ferric-5xx, port="http,https"]
 ```
 
 ## Ban scanners targeting specific paths
 
 Detect automated scanners probing for common vulnerable paths (for example, WordPress admin panels, phpMyAdmin, `.env` files).
 
-Create `/etc/fail2ban/filter.d/ferron-scanner.conf`:
+Create `/etc/fail2ban/filter.d/ferric-scanner.conf`:
 
 ```ini
 [Definition]
@@ -155,17 +155,17 @@ failregex = ^<HOST> -.*"(GET|POST|HEAD) /(wp-admin|wp-login|phpmyadmin|\.env|\.g
 ignoreregex =
 ```
 
-Create `/etc/fail2ban/jail.d/ferron-scanner.conf`:
+Create `/etc/fail2ban/jail.d/ferric-scanner.conf`:
 
 ```ini
-[ferron-scanner]
+[ferric-scanner]
 enabled  = true
-filter   = ferron-scanner
-logpath  = /var/log/ferron/access.log
+filter   = ferric-scanner
+logpath  = /var/log/ferric/access.log
 maxretry = 5
 findtime = 600
 bantime  = 86400
-action   = iptables-multiport[name=ferron-scanner, port="http,https"]
+action   = iptables-multiport[name=ferric-scanner, port="http,https"]
 ```
 
 This bans IPs for 24 hours after 5 probe attempts within 10 minutes. Scanner traffic is almost always malicious.
@@ -175,18 +175,18 @@ This bans IPs for 24 hours after 5 probe attempts within 10 minutes. Scanner tra
 If your system uses `nftables`, replace the `action` with the built-in nftables action:
 
 ```ini
-action = nftables-multiport[name=ferron-404, port="http,https"]
+action = nftables-multiport[name=ferric-404, port="http,https"]
 ```
 
 Or use a custom nftables command:
 
 ```ini
-action = nftables chain=filter name=ferron-404 protocol=tcp multiport=80,444
+action = nftables chain=filter name=ferric-404 protocol=tcp multiport=80,444
 ```
 
 ## Allowlisting trusted IPs
 
-To prevent Fail2ban from banning trusted IPs (internal networks, monitoring systems), create `/etc/fail2ban/jail.d/ferron-ignore.conf`:
+To prevent Fail2ban from banning trusted IPs (internal networks, monitoring systems), create `/etc/fail2ban/jail.d/ferric-ignore.conf`:
 
 ```ini
 [DEFAULT]
@@ -204,14 +204,14 @@ ignoreip = 203.0.113.50
 ## Checking Fail2ban status
 
 ```bash
-# Check all Ferron jails
+# Check all Ferric jails
 sudo fail2ban-client status
 
 # Check a specific jail
-sudo fail2ban-client status ferron-404
+sudo fail2ban-client status ferric-404
 
 # Manually unban an IP
-sudo fail2ban-client set ferron-404 unbanip 203.0.113.50
+sudo fail2ban-client set ferric-404 unbanip 203.0.113.50
 
 # View banned IPs
 sudo fail2ban-client banned
@@ -221,7 +221,7 @@ sudo fail2ban-client banned
 
 For defense in depth, use both built-in `abuse_protection` and Fail2ban together:
 
-```ferron
+```ferric
 example.com {
     abuse_protection {
         ban_duration "15m"
@@ -237,7 +237,7 @@ example.com {
         }
     }
 
-    log /var/log/ferron/access.log
+    log /var/log/ferric/access.log
 
     root /var/www/html
 }
@@ -247,18 +247,18 @@ The flow works as follows:
 
 1. The built-in `abuse_protection` gives fast, in-process banning for repeat offenders. Bans expire after 15 minutes.
 2. Fail2ban monitors the same access log and applies firewall-level bans for persistent abusers. Bans can last hours or days.
-3. Both systems ban an IP that triggers them. Ferron returns HTTP 403 responses, and Fail2ban drops traffic at the firewall.
+3. Both systems ban an IP that triggers them. Ferric returns HTTP 403 responses, and Fail2ban drops traffic at the firewall.
 
 > [!tip]
-> Keep `abuse_protection` thresholds tighter (lower `events`, shorter `window`). Keep Fail2ban thresholds looser (higher `maxretry`, longer `bantime`). This way, Ferron handles quick reactions while Fail2ban handles sustained abuse.
+> Keep `abuse_protection` thresholds tighter (lower `events`, shorter `window`). Keep Fail2ban thresholds looser (higher `maxretry`, longer `bantime`). This way, Ferric handles quick reactions while Fail2ban handles sustained abuse.
 
 ## Custom access log format for better parsing
 
 If you prefer a simpler log format that Fail2ban can parse easily, use the `access_pattern` directive. It outputs standard Combined Log Format without the extra Host and trace ID fields:
 
-```ferron
+```ferric
 example.com {
-    log /var/log/ferron/access.log {
+    log /var/log/ferric/access.log {
         format text
         access_pattern "%client_ip - %auth_user [%{%d/%b/%Y:%H:%M:%S %z}t] \"%method %path_and_query %version\" %status %content_length \"%{Referer}i\" \"%{User-Agent}i\""
     }

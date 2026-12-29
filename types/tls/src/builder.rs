@@ -35,15 +35,15 @@ use rustls::server::{
 };
 use rustls::version::TLS13;
 
-/// The protocol versions Ferron negotiates, as a client and as a server.
+/// The protocol versions Ferric negotiates, as a client and as a server.
 ///
 /// TLS 1.3 only: the ML-KEM key exchange groups exist only in TLS 1.3.
 pub static PROTOCOL_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13];
 
-/// The key exchange groups Ferron offers and accepts, in preference order.
+/// The key exchange groups Ferric offers and accepts, in preference order.
 ///
 /// Every group uses ML-KEM (FIPS 203). `X25519MLKEM768` comes first because
-/// browsers and most TLS libraries offer it; as a client, Ferron sends its key
+/// browsers and most TLS libraries offer it; as a client, Ferric sends its key
 /// share in the first `ClientHello`. Classical-only groups are left out, so a
 /// peer without ML-KEM support fails the handshake instead of falling back.
 pub static POST_QUANTUM_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
@@ -57,7 +57,7 @@ pub static POST_QUANTUM_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 /// The aws-lc-rs crypto provider restricted to post-quantum key exchange and
 /// TLS 1.3 cipher suites.
 ///
-/// Every TLS client and server in Ferron starts from this provider. Under the
+/// Every TLS client and server in Ferric starts from this provider. Under the
 /// `fips` feature, groups and suites that are not FIPS-approved are removed.
 #[must_use]
 pub fn post_quantum_provider() -> CryptoProvider {
@@ -460,7 +460,7 @@ mod tests {
         Ok(server.negotiated_key_exchange_group().unwrap().name())
     }
 
-    fn ferron_server(
+    fn ferric_server(
         cert: CertificateDer<'static>,
         key: PrivateKeyDer<'static>,
     ) -> rustls::ServerConfig {
@@ -531,7 +531,7 @@ mod tests {
         let (cert, key, roots) = test_identity();
         let client = client_with(vec![X25519, SECP256R1], &[&TLS13], roots);
         assert_eq!(
-            handshake(ferron_server(cert, key), client).unwrap_err(),
+            handshake(ferric_server(cert, key), client).unwrap_err(),
             rustls::PeerIncompatible::NoKxGroupsInCommon.into()
         );
     }
@@ -541,7 +541,7 @@ mod tests {
         let (cert, key, roots) = test_identity();
         let client = client_with(vec![X25519, SECP256R1], &[&rustls::version::TLS12], roots);
         assert_eq!(
-            handshake(ferron_server(cert, key), client).unwrap_err(),
+            handshake(ferric_server(cert, key), client).unwrap_err(),
             rustls::PeerIncompatible::Tls12NotOfferedOrEnabled.into()
         );
     }
@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn client_negotiates_hybrid_ml_kem_with_a_ferron_server() {
+    fn client_negotiates_hybrid_ml_kem_with_a_ferric_server() {
         let (cert, key, roots) = test_identity();
         let server = server_config_builder()
             .unwrap()

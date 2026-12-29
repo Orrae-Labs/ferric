@@ -25,30 +25,30 @@ async fn test_client_ip_from_x_forwarded_for() {
 
 *:80 {
     block "1.2.3.4"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
 
-    let status = raw_http_get(ferron_port, "/index.html", &[]).await;
+    let status = raw_http_get(ferric_port, "/index.html", &[]).await;
     assert_eq!(
         status, 200,
         "Expected 200 without X-Forwarded-For (client IP is not blocked), got {status}"
     );
 
     let status = raw_http_get(
-        ferron_port,
+        ferric_port,
         "/index.html",
         &[("X-Forwarded-For", "1.2.3.4")],
     )
@@ -59,7 +59,7 @@ async fn test_client_ip_from_x_forwarded_for() {
     );
 
     let status = raw_http_get(
-        ferron_port,
+        ferric_port,
         "/index.html",
         &[("X-Forwarded-For", "5.6.7.8")],
     )
@@ -76,7 +76,7 @@ async fn test_client_ip_from_x_forwarded_for() {
         ("5.6.7.8, 1.2.3.4:4711, 10.0.0.1", 403),
         ("1.2.3.4, 5.6.7.8", 200),
     ] {
-        let status = raw_http_get(ferron_port, "/index.html", &[("X-Forwarded-For", chain)]).await;
+        let status = raw_http_get(ferric_port, "/index.html", &[("X-Forwarded-For", chain)]).await;
         assert_eq!(status, expected, "X-Forwarded-For: {chain}");
     }
 }
@@ -102,30 +102,30 @@ async fn test_client_ip_from_forwarded_header() {
 
 *:80 {
     block "10.0.0.1"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
 
-    let status = raw_http_get(ferron_port, "/index.html", &[("Forwarded", "for=10.0.0.1")]).await;
+    let status = raw_http_get(ferric_port, "/index.html", &[("Forwarded", "for=10.0.0.1")]).await;
     assert_eq!(
         status, 403,
         "Expected 403 with Forwarded: for=10.0.0.1 (client IP should be blocked), got {status}"
     );
 
     let status = raw_http_get(
-        ferron_port,
+        ferric_port,
         "/index.html",
         &[("Forwarded", "for=192.168.1.1")],
     )
@@ -157,18 +157,18 @@ async fn test_client_ip_untrusted_proxy_ignored() {
 
 *:80 {
     block "1.2.3.4"
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
@@ -177,7 +177,7 @@ async fn test_client_ip_untrusted_proxy_ignored() {
     // in the trusted_proxy range (192.168.0.0/16). So X-Forwarded-For should be ignored.
     // The client IP remains the Docker bridge IP, which is NOT 1.2.3.4, so request succeeds.
     let status = raw_http_get(
-        ferron_port,
+        ferric_port,
         "/index.html",
         &[("X-Forwarded-For", "1.2.3.4")],
     )

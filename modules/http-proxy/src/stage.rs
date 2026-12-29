@@ -216,7 +216,7 @@ const fn histogram(buckets: &'static [f64], sample: f64) -> Measurement {
 fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
-            target: "ferron-proxy",
+            target: "ferric-proxy",
             level: ferric_observability::LogLevel::Error,
             message: format!("Proxy config error: {e}"),
             summary: "Reverse proxy config error".into(),
@@ -232,7 +232,7 @@ fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
 fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
-            target: "ferron-proxy",
+            target: "ferric-proxy",
             level: ferric_observability::LogLevel::Error,
             message: format!("Proxy error: {e}"),
             summary: e.summary().into(),
@@ -277,7 +277,7 @@ fn emit_selected_backend_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, reso
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.backends.selected",
+                name: "ferric.proxy.backends.selected",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: crate::metrics::UNIT_BACKEND,
                 description: "Number of times a backend server was selected.",
@@ -326,7 +326,7 @@ fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolve
         emit_circuit_metric(
             &ctx.events,
             &backend,
-            "ferron.proxy.circuit.state",
+            "ferric.proxy.circuit.state",
             ferric_observability::Measurement::Gauge(ferric_observability::MetricValue::U64(
                 u64::from(status.code()),
             )),
@@ -384,7 +384,7 @@ fn emit_request_metrics(
     let mut request_attrs = Vec::with_capacity(4);
     request_attrs.extend(upstream_attrs.iter().cloned());
     request_attrs.push((
-        "ferron.proxy.connection_reused",
+        "ferric.proxy.connection_reused",
         MetricAttributeValue::Bool(metrics.connection_reused),
     ));
     if let Some(status) = metrics.status_code {
@@ -396,7 +396,7 @@ fn emit_request_metrics(
     emit_metric(
         ctx,
         MetricSpec {
-            name: "ferron.proxy.requests",
+            name: "ferric.proxy.requests",
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: "{request}",
             description: "Number of reverse proxy requests.",
@@ -409,7 +409,7 @@ fn emit_request_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.backends.selected_per_request",
+                name: "ferric.proxy.backends.selected_per_request",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(usize_to_u64(
                     selected_backends_len,
                 ))),
@@ -424,7 +424,7 @@ fn emit_request_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.tls_handshake_failures",
+                name: "ferric.proxy.tls_handshake_failures",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(
                     metrics.tls_handshake_failures,
                 )),
@@ -439,7 +439,7 @@ fn emit_request_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.pool.waits",
+                name: "ferric.proxy.pool.waits",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(metrics.pool_waits)),
                 unit: "{wait}",
                 description: "Times the connection pool was exhausted and a request had to wait.",
@@ -457,19 +457,19 @@ fn emit_timing_metrics(
     let timings = [
         (
             metrics.pool_wait_time_secs,
-            "ferron.proxy.pool.wait_time",
+            "ferric.proxy.pool.wait_time",
             crate::metrics::PROXY_POOL_BUCKETS,
             "Duration spent waiting for a pooled connection.",
         ),
         (
             metrics.upstream_time_secs,
-            "ferron.proxy.upstream.duration",
+            "ferric.proxy.upstream.duration",
             crate::metrics::PROXY_POOL_BUCKETS,
             "Duration of upstream request-response.",
         ),
         (
             metrics.tls_handshake_time_secs,
-            "ferron.proxy.tls.handshake_time",
+            "ferric.proxy.tls.handshake_time",
             crate::metrics::PROXY_TLS_BUCKETS,
             "TLS handshake duration for upstream connection.",
         ),
@@ -518,7 +518,7 @@ fn retry_attributes(metrics: &ProxyMetrics, upstream_attrs: &MetricAttributes) -
     }
     if let Some(idempotent) = metrics.method_idempotent {
         attrs.push((
-            "ferron.proxy.method_idempotent",
+            "ferric.proxy.method_idempotent",
             MetricAttributeValue::Bool(idempotent),
         ));
     }
@@ -535,18 +535,18 @@ fn emit_retry_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.retry.count",
+                name: "ferric.proxy.retry.count",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(metrics.retry_count)),
                 unit: "{attempt}",
                 description: "Number of retry attempts during backend selection.",
             },
             retry_attrs.clone(),
         );
-        retry_attrs.push(("ferron.proxy.retry.final", MetricAttributeValue::Bool(true)));
+        retry_attrs.push(("ferric.proxy.retry.final", MetricAttributeValue::Bool(true)));
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.retry.final",
+                name: "ferric.proxy.retry.final",
                 measurement: Measurement::Gauge(MetricValue::U64(1)),
                 unit: "{request}",
                 description: "Indicates the request succeeded after a retry (1) or required no retries (0).",
@@ -559,7 +559,7 @@ fn emit_retry_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.same_upstream_retry.count",
+                name: "ferric.proxy.same_upstream_retry.count",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(
                     metrics.same_upstream_retry_count,
                 )),
@@ -574,7 +574,7 @@ fn emit_retry_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.retry.budget_exhausted",
+                name: "ferric.proxy.retry.budget_exhausted",
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: "{request}",
                 description: "Number of requests where retry was refused due to retry budget exhaustion.",
@@ -586,7 +586,7 @@ fn emit_retry_metrics(
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.retry.budget_tokens_available",
+                name: "ferric.proxy.retry.budget_tokens_available",
                 measurement: Measurement::Gauge(MetricValue::F64(tokens)),
                 unit: "{token}",
                 description: "Current available retry budget tokens.",
@@ -600,13 +600,13 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
     let counters = [
         (
             metrics.connection_reused,
-            "ferron.proxy.pool.hit",
+            "ferric.proxy.pool.hit",
             "{request}",
             "A pooled connection was available immediately.",
         ),
         (
             metrics.pool_miss,
-            "ferron.proxy.pool.miss",
+            "ferric.proxy.pool.miss",
             "{request}",
             "No pooled connection was available; a new connection was established.",
         ),
@@ -629,12 +629,12 @@ fn emit_pool_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, upstream_attrs: 
     let latencies = [
         (
             metrics.connect_time_secs,
-            "ferron.proxy.connect.latency",
+            "ferric.proxy.connect.latency",
             "Duration of TCP/TLS connection establishment to the upstream.",
         ),
         (
             metrics.ttfb_secs,
-            "ferron.proxy.ttfb",
+            "ferric.proxy.ttfb",
             "Time from request send to first byte of response headers received.",
         ),
     ];
@@ -663,33 +663,33 @@ fn record_span_attributes(ctx: &mut HttpContext, metrics: &ProxyMetrics) {
         );
     }
     sa.insert(
-        "ferron.proxy.connection_reused",
+        "ferric.proxy.connection_reused",
         TraceAttributeValue::Bool(metrics.connection_reused),
     );
     sa.insert(
-        "ferron.proxy.retry_count",
+        "ferric.proxy.retry_count",
         TraceAttributeValue::I64(i64::try_from(metrics.retry_count).unwrap_or(i64::MAX)),
     );
     sa.insert(
-        "ferron.proxy.same_upstream_retry_count",
+        "ferric.proxy.same_upstream_retry_count",
         TraceAttributeValue::I64(
             i64::try_from(metrics.same_upstream_retry_count).unwrap_or(i64::MAX),
         ),
     );
     if metrics.retry_budget_exhausted {
         sa.insert(
-            "ferron.proxy.retry_budget_exhausted",
+            "ferric.proxy.retry_budget_exhausted",
             TraceAttributeValue::Bool(true),
         );
     }
     if let Some(backend) = metrics.final_selected_backend.as_ref() {
         sa.insert(
-            "ferron.proxy.backend_url",
+            "ferric.proxy.backend_url",
             TraceAttributeValue::String(backend.proxy_to.clone()),
         );
         if let Some(ref unix_path) = backend.proxy_unix {
             sa.insert(
-                "ferron.proxy.backend_unix_path",
+                "ferric.proxy.backend_unix_path",
                 TraceAttributeValue::String(unix_path.clone()),
             );
         }
@@ -758,44 +758,44 @@ impl ReverseProxyStage {
         };
         let log_fields = custom_access_log_fields(ctx);
         log_fields.insert(
-            "ferron.proxy.backend_url".into(),
+            "ferric.proxy.backend_url".into(),
             CustomAccessLogField::String(backend.proxy_to.clone()),
         );
         if let Some(ref resolved_ip) = backend.connect_to {
             log_fields.insert(
-                "ferron.proxy.backend_resolved_ip".into(),
+                "ferric.proxy.backend_resolved_ip".into(),
                 CustomAccessLogField::String(resolved_ip.to_string()),
             );
         }
         log_fields.insert(
-            "ferron.proxy.dns_status".into(),
+            "ferric.proxy.dns_status".into(),
             CustomAccessLogField::String(backend.dns_status.as_label().to_string()),
         );
         if let Some(ref unix_path) = backend.proxy_unix {
             log_fields.insert(
-                "ferron.proxy.backend_unix_path".into(),
+                "ferric.proxy.backend_unix_path".into(),
                 CustomAccessLogField::String(unix_path.clone()),
             );
         }
         log_fields.insert(
-            "ferron.proxy.connection_reused".into(),
+            "ferric.proxy.connection_reused".into(),
             CustomAccessLogField::Bool(metrics.connection_reused),
         );
         log_fields.insert(
-            "ferron.proxy.retry_count".into(),
+            "ferric.proxy.retry_count".into(),
             CustomAccessLogField::U64(metrics.retry_count),
         );
         log_fields.insert(
-            "ferron.proxy.same_upstream_retry_count".into(),
+            "ferric.proxy.same_upstream_retry_count".into(),
             CustomAccessLogField::U64(metrics.same_upstream_retry_count),
         );
         log_fields.insert(
-            "ferron.proxy.retry_budget_exhausted".into(),
+            "ferric.proxy.retry_budget_exhausted".into(),
             CustomAccessLogField::Bool(metrics.retry_budget_exhausted),
         );
         if let Some(cb_state) = self.state.circuit_breaker_state.get(backend) {
             log_fields.insert(
-                "ferron.proxy.circuit_breaker_state".into(),
+                "ferric.proxy.circuit_breaker_state".into(),
                 CustomAccessLogField::String(cb_state.status().label().to_string()),
             );
         }
@@ -819,7 +819,7 @@ impl ReverseProxyStage {
         emit_metric(
             ctx,
             MetricSpec {
-                name: "ferron.proxy.lb.active_connections",
+                name: "ferric.proxy.lb.active_connections",
                 measurement: Measurement::Gauge(MetricValue::U64(usize_to_u64(active_conns))),
                 unit: "{connection}",
                 description: "Active tracked connections for the selected backend.",
@@ -832,7 +832,7 @@ impl ReverseProxyStage {
             emit_metric(
                 ctx,
                 MetricSpec {
-                    name: "ferron.proxy.lb.ewma_latency",
+                    name: "ferric.proxy.lb.ewma_latency",
                     measurement: Measurement::Gauge(MetricValue::F64(ewma_latency)),
                     unit: "s",
                     description: "Current EWMA response latency for the selected backend.",
@@ -844,7 +844,7 @@ impl ReverseProxyStage {
             emit_metric(
                 ctx,
                 MetricSpec {
-                    name: "ferron.proxy.lb.warmup_state",
+                    name: "ferric.proxy.lb.warmup_state",
                     measurement: Measurement::Gauge(MetricValue::U64(u64::from(warming_up))),
                     unit: crate::metrics::UNIT_STATE,
                     description: "Whether the selected backend is still in EWMA warm-up phase (1 = warming up, 0 = settled).",
@@ -857,7 +857,7 @@ impl ReverseProxyStage {
             emit_metric(
                 ctx,
                 MetricSpec {
-                    name: "ferron.proxy.lb.score",
+                    name: "ferric.proxy.lb.score",
                     measurement: Measurement::Gauge(MetricValue::F64(selected_score)),
                     unit: "{score}",
                     description: "Combined load-balancer selection score for the selected backend. Lower is more preferred.",

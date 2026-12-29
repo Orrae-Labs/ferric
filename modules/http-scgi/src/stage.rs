@@ -191,7 +191,7 @@ fn build_environment<B>(
     }
 
     env_builder = env_builder
-        .server("Ferron".to_string())
+        .server("Ferric".to_string())
         .request_uri(original_request_uri);
 
     if let Some(addr) = ctx.local_address {
@@ -247,14 +247,14 @@ fn respond_service_unavailable(
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.scgi.failures",
+        name: "ferric.scgi.failures",
         attributes: vec![
             (
                 "error.type",
                 MetricAttributeValue::StaticStr("service_unavailable"),
             ),
             (
-                "ferron.scgi.backend_url",
+                "ferric.scgi.backend_url",
                 MetricAttributeValue::String(backend_url.to_string()),
             ),
         ],
@@ -274,11 +274,11 @@ fn respond_service_unavailable(
     ctx.get_span_attributes()
         .insert("http.response.status_code", TraceAttributeValue::I64(503));
     ctx.get_span_attributes().insert(
-        "ferron.scgi.backend_url",
+        "ferric.scgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),
     );
     custom_access_log_fields(ctx).insert(
-        "ferron.scgi.backend_url".into(),
+        "ferric.scgi.backend_url".into(),
         CustomAccessLogField::String(backend_url.to_string()),
     );
 }
@@ -291,9 +291,9 @@ fn record_success(
     backend_url: &str,
 ) {
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.scgi.upstream.duration",
+        name: "ferric.scgi.upstream.duration",
         attributes: vec![(
-            "ferron.scgi.backend_url",
+            "ferric.scgi.backend_url",
             MetricAttributeValue::String(backend_url.to_string()),
         )],
         measurement: Measurement::Histogram {
@@ -305,7 +305,7 @@ fn record_success(
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.scgi.requests",
+        name: "ferric.scgi.requests",
         attributes: vec![],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
@@ -318,11 +318,11 @@ fn record_success(
         TraceAttributeValue::I64(i64::from(status_code)),
     );
     ctx.get_span_attributes().insert(
-        "ferron.scgi.backend_url",
+        "ferric.scgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),
     );
     custom_access_log_fields(ctx).insert(
-        "ferron.scgi.backend_url".into(),
+        "ferric.scgi.backend_url".into(),
         CustomAccessLogField::String(backend_url.to_string()),
     );
 }
@@ -473,7 +473,7 @@ mod tests {
     fn the_server_name_is_the_requested_host() {
         let variables = variables_sent(&[("host", "a.example.com:8080")]);
         assert_eq!(variables["SERVER_NAME"], "a.example.com");
-        assert_eq!(variables["SERVER_SOFTWARE"], "Ferron");
+        assert_eq!(variables["SERVER_SOFTWARE"], "Ferric");
     }
 
     #[test]

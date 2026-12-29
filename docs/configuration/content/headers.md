@@ -3,7 +3,7 @@ title: "Configuration: HTTP headers and CORS"
 description: "Add, replace, or remove response headers, and configure Cross-Origin Resource Sharing."
 ---
 
-`header` changes response headers before Ferron sends them. `cors` adds Cross-Origin Resource Sharing headers and answers preflight requests.
+`header` changes response headers before Ferric sends them. `cors` adds Cross-Origin Resource Sharing headers and answers preflight requests.
 
 ## `header`
 
@@ -15,15 +15,15 @@ description: "Add, replace, or remove response headers, and configure Cross-Orig
 
 Header values support `{{...}}` interpolation.
 
-```ferron
+```ferric
 example.com {
     header +X-Client-IP "{{remote.ip}}"
-    header X-Powered-By "Ferron"
+    header X-Powered-By "Ferric"
     header -Server
 }
 ```
 
-Ferron applies the `header` directives of outer blocks first and those of inner blocks, such as `location`, last. An inner `header` therefore overrides an outer one with the same name.
+Ferric applies the `header` directives of outer blocks first and those of inner blocks, such as `location`, last. An inner `header` therefore overrides an outer one with the same name.
 
 ### Interpolation variables
 
@@ -39,11 +39,11 @@ Ferron applies the `header` directives of outer blocks first and those of inner 
 
 For header interpolation, `remote.ip` and `server.ip` convert IPv4-mapped IPv6 addresses to IPv4. See [Conditionals and variables](../fundamentals/conditionals.md#ip-canonicalization) and [HTTP host directives](/docs/configuration/server/host) for details. For the full variable reference, see [Conditionals and variables](../fundamentals/conditionals.md#built-in-variables).
 
-Ferron leaves an unresolved variable as `{{name}}` in the output.
+Ferric leaves an unresolved variable as `{{name}}` in the output.
 
 ## `cors`
 
-```ferron
+```ferric
 example.com {
     cors {
         origins https://example.com https://app.example.com
@@ -69,18 +69,18 @@ example.com {
 
 ### Preflight and response headers
 
-Ferron answers a preflight request when an `OPTIONS` request has both `Origin` and `Access-Control-Request-Method`. The response is `204 No Content` with the CORS headers.
+Ferric answers a preflight request when an `OPTIONS` request has both `Origin` and `Access-Control-Request-Method`. The response is `204 No Content` with the CORS headers.
 
-With CORS enabled, Ferron adds CORS headers to all responses, including error responses: `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Max-Age`, `Access-Control-Expose-Headers`, and `Vary: Origin`.
+With CORS enabled, Ferric adds CORS headers to all responses, including error responses: `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Max-Age`, `Access-Control-Expose-Headers`, and `Vary: Origin`.
 
 ### Origin matching
 
-- With `"*"` in `origins`, Ferron allows any origin and sets `Access-Control-Allow-Origin` to `*`.
-- Otherwise, Ferron compares the request `Origin` with the list. On a match it echoes the origin back. On a mismatch it adds no CORS headers.
+- With `"*"` in `origins`, Ferric allows any origin and sets `Access-Control-Allow-Origin` to `*`.
+- Otherwise, Ferric compares the request `Origin` with the list. On a match it echoes the origin back. On a mismatch it adds no CORS headers.
 
 Allow all origins:
 
-```ferron
+```ferric
 api.example.com {
     cors {
         origins "*"
@@ -94,7 +94,7 @@ api.example.com {
 
 Allow specific origins with credentials:
 
-```ferron
+```ferric
 api.example.com {
     cors {
         origins https://app.example.com https://admin.example.com
@@ -111,7 +111,7 @@ If CORS headers do not appear, check that you set `origins`.
 
 ## Best practices
 
-`ferron doctor` reports this check for directives on this page.
+`ferric doctor` reports this check for directives on this page.
 
 - `cors { credentials true }` with `origins "*"`: credentials plus wildcard origins defeat browser same-origin protection. Use explicit trusted origins when you allow credentials.
 
@@ -119,9 +119,9 @@ If CORS headers do not appear, check that you set `origins`.
 
 ### Trace spans
 
-The headers stage sets these attributes on its `ferron.stage.headers` span.
+The headers stage sets these attributes on its `ferric.stage.headers` span.
 
 | Attribute              | Type | Description                         |
 | ---------------------- | ---- | ----------------------------------- |
-| `ferron.headers.set`   | int  | Number of response headers set.     |
-| `ferron.headers.unset` | int  | Number of response headers removed. |
+| `ferric.headers.set`   | int  | Number of response headers set.     |
+| `ferric.headers.unset` | int  | Number of response headers removed. |

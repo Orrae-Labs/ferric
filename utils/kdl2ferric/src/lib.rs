@@ -1,4 +1,4 @@
-//! Converts Ferron 2 KDL configurations to Ferron 3 ones.
+//! Converts Ferron 2 KDL configurations to Ferric 3 ones.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +20,7 @@ use crate::translate::{MigrationDiagnostics, translate};
 /// A converted configuration.
 #[derive(Debug)]
 pub struct Conversion {
-    /// The content of the `ferron.conf` file.
+    /// The content of the `ferric.conf` file.
     pub config: String,
     /// What the operator has to look at.
     pub warnings: Vec<String>,
@@ -44,7 +44,7 @@ pub fn convert_file(input: &Path) -> anyhow::Result<Conversion> {
 
     let mut config = String::new();
     for todo in diagnostics.todos {
-        config.push_str("# TODO(ferron-kdl2ferron): ");
+        config.push_str("# TODO(ferric-kdl2ferric): ");
         config.push_str(&todo);
         config.push('\n');
     }

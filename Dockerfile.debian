@@ -59,7 +59,7 @@ RUN --mount=type=cache,sharing=locked,target=/tmp/cross_build_baseport_cached \
     echo "$BASE_PORT" > /tmp/cross_build_baseport
 
 # Set the working directory
-WORKDIR /usr/src/ferron
+WORKDIR /usr/src/ferric
 
 # Copy the source code
 COPY . .
@@ -67,20 +67,20 @@ COPY . .
 # Build the application and copy binaries to an accessible location
 RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     --mount=type=cache,sharing=private,target=/usr/local/cargo/registry \
-    --mount=type=cache,sharing=shared,target=/usr/src/ferron/target \
-    --mount=type=cache,sharing=shared,target=/usr/src/ferron/cross-build/sysroots/prepared \
+    --mount=type=cache,sharing=shared,target=/usr/src/ferric/target \
+    --mount=type=cache,sharing=shared,target=/usr/src/ferric/cross-build/sysroots/prepared \
     # Set target triple and path
     TARGET_TRIPLE="$(cat /tmp/target_triple)" && \
     TARGET_PATH="target/$TARGET_TRIPLE/release" && \
     # Prepare the sysroot with lockfile protection
-    flock -x /usr/src/ferron/cross-build/sysroots/prepared/prepare.lock \
+    flock -x /usr/src/ferric/cross-build/sysroots/prepared/prepare.lock \
     ./cross-build/sysroots/prepare-gnu.sh $TARGET_TRIPLE && \
     # FIPS compliance check
     FIPS_ADD_ARG="" && \
     if [ "${FIPS}" == "1" ]; then \
     FIPS_ADD_ARG="--fips"; \
     fi && \
-    # Build Ferron binaries
+    # Build Ferric binaries
     if [ "${NOPGO}" != "1" ]; then \
     BENCH_BASE_PORT="$(cat /tmp/cross_build_baseport)" \
     CLANG="clang-23" CLANGXX="clang++-23" \
@@ -94,7 +94,7 @@ RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     ./cross-build/build.sh $TARGET_TRIPLE $FIPS_ADD_ARG; \
     fi && \
     # Copy executables out of the cache
-    mkdir .dist && cp $TARGET_PATH/ferron $TARGET_PATH/ferron-fmt $TARGET_PATH/ferron-passwd $TARGET_PATH/ferron-precompress $TARGET_PATH/ferron-kdl2ferron $TARGET_PATH/ferron-serve .dist
+    mkdir .dist && cp $TARGET_PATH/ferric $TARGET_PATH/ferric-fmt $TARGET_PATH/ferric-passwd $TARGET_PATH/ferric-precompress $TARGET_PATH/ferric-kdl2ferric $TARGET_PATH/ferric-serve .dist
 
 # Use a slim Debian base image for the final image
 FROM debian:trixie-slim
@@ -110,29 +110,29 @@ RUN --mount=type=cache,sharing=private,target=/var/cache/apt \
     rm -rf /var/cache/apt/*
 
 # Copy the compiled binaries from the builder stage
-COPY --from=builder /usr/src/ferron/.dist /usr/local/bin
+COPY --from=builder /usr/src/ferric/.dist /usr/local/bin
 
 # Create :
 # - an ACME cache directory
-# - a directory where Ferron logs are stored
+# - a directory where Ferric logs are stored
 # - a configuration directory
-RUN mkdir -p /var/cache/ferron-acme && chown -R nobody:nogroup /var/cache/ferron-acme && \
-    mkdir -p /var/log/ferron && chown -R nobody:nogroup /var/log/ferron && \
-    mkdir -p /etc/ferron && chown -R nobody:nogroup /etc/ferron && \
-    mkdir -p /etc/ferron/conf.d && chown -R nobody:nogroup /etc/ferron/conf.d
+RUN mkdir -p /var/cache/ferric-acme && chown -R nobody:nogroup /var/cache/ferric-acme && \
+    mkdir -p /var/log/ferric && chown -R nobody:nogroup /var/log/ferric && \
+    mkdir -p /etc/ferric && chown -R nobody:nogroup /etc/ferric && \
+    mkdir -p /etc/ferric/conf.d && chown -R nobody:nogroup /etc/ferric/conf.d
 
 # Switch to "nobody" user to make commands like WORKDIR use the correct owner
 USER nobody
 
 # Copy the web server configuration
-COPY --chown=nobody configs/ferron.docker-entrypoint.conf /etc/ferron/ferron.conf
-COPY --chown=nobody configs/ferron.docker.conf /etc/ferron/conf.d/00-default.conf
+COPY --chown=nobody configs/ferric.docker-entrypoint.conf /etc/ferric/ferric.conf
+COPY --chown=nobody configs/ferric.docker.conf /etc/ferric/conf.d/00-default.conf
 
 # Copy the web root contents
-COPY --chown=nobody wwwroot /var/www/ferron/
+COPY --chown=nobody wwwroot /var/www/ferric/
 
 # Expose the port 80 (used for HTTP)
 EXPOSE 80
 
 # Set the command to run the binary
-CMD ["/usr/local/bin/ferron", "run", "-c", "/etc/ferron/ferron.conf"]
+CMD ["/usr/local/bin/ferric", "run", "-c", "/etc/ferric/ferric.conf"]

@@ -1,4 +1,4 @@
-//! Observability event types and sinks for Ferron modules.
+//! Observability event types and sinks for Ferric modules.
 //!
 //! This crate defines the common event model used by all observability
 //! backends (console, file, OTLP, Prometheus, `StatsD`). Modules emit

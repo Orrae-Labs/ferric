@@ -2,9 +2,9 @@
 
 set -eu
 
-: "${FERRON_INSTALLER_EXTRACT_DIR:?main.sh: FERRON_INSTALLER_EXTRACT_DIR is unset}"
+: "${FERRIC_INSTALLER_EXTRACT_DIR:?main.sh: FERRIC_INSTALLER_EXTRACT_DIR is unset}"
 
-D=$FERRON_INSTALLER_EXTRACT_DIR
+D=$FERRIC_INSTALLER_EXTRACT_DIR
 
 . "$D/lib/tty.sh"
 . "$D/lib/log.sh"
@@ -17,7 +17,7 @@ ui_init
 
 # Clean up the extraction directory only on clean exit.
 _cleanup_success() {
-    rm -rf "$FERRON_INSTALLER_EXTRACT_DIR"
+    rm -rf "$FERRIC_INSTALLER_EXTRACT_DIR"
 }
 
 # Restore the cursor that ui_step_begin hid if anything kills the shell with a signal.

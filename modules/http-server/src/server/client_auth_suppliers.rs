@@ -92,7 +92,7 @@ impl Block<'_> {
         }
     }
 
-    /// Whether the directives of `other` count as those of this block. Ferron
+    /// Whether the directives of `other` count as those of this block. Ferric
     /// does not tell loopback addresses apart, but an operator does.
     fn is_same_host(&self, other: &Self) -> bool {
         let ip = |block: &Self| block.filters.ip.map(|ip| ip.to_canonical());
@@ -333,7 +333,7 @@ impl Effective<'_> {
                 } else {
                     ", for example with an automatic certificate"
                 };
-                format!("Ferron would serve the host with {policy}{example}")
+                format!("Ferric would serve the host with {policy}{example}")
             },
             |source| format!("{} asks for {policy}", source.block),
         )
@@ -819,7 +819,7 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             let mut parts = vec!["Invalid `client_auth`".to_owned()];
             if !aliases.is_empty() {
                 parts.push(format!(
-                    "Ferron treats all loopback addresses as one, but {}. Use the same \
+                    "Ferric treats all loopback addresses as one, but {}. Use the same \
                      `client_auth` settings in a `tls` directive of each of these blocks, or give \
                      the content its own hostname",
                     joined(&aliases)
@@ -860,7 +860,7 @@ impl<'a, 'b> SupplierCheck<'a, 'b> {
             }
             if !differing_ports.is_empty() {
                 parts.push(format!(
-                    "Ferron serves the content of a host block without a port on both default \
+                    "Ferric serves the content of a host block without a port on both default \
                      ports, so they need the same `client_auth` settings. {}. Put one `tls` \
                      directive with the settings that the content needs in the host block without \
                      a port, and remove those of the same host for a default port, or give the \
@@ -969,7 +969,7 @@ fn find_conflict(
             let other = other.source.map_or_else(
                 || {
                     format!(
-                        "Ferron would also serve the host with {policy}, for example with an \
+                        "Ferric would also serve the host with {policy}, for example with an \
                          automatic certificate"
                     )
                 },

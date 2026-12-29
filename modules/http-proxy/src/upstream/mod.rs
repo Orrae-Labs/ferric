@@ -73,18 +73,18 @@ pub(crate) fn health_upstream_attrs(
         LogAttributeValue::String(upstream_url.clone()),
     ));
     health_attrs.push((
-        "ferron.proxy.backend_url",
+        "ferric.proxy.backend_url",
         LogAttributeValue::String(upstream_url.clone()),
     ));
     if let Some(ref unix_path) = upstream.proxy_unix {
         health_attrs.push((
-            "ferron.proxy.backend_unix_path",
+            "ferric.proxy.backend_unix_path",
             LogAttributeValue::String(unix_path.clone()),
         ));
     }
     if let Some(ref connect_to) = upstream.connect_to {
         health_attrs.push((
-            "ferron.proxy.backend_resolved_ip",
+            "ferric.proxy.backend_resolved_ip",
             LogAttributeValue::String(connect_to.to_string()),
         ));
     }

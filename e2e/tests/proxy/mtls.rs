@@ -1,4 +1,4 @@
-//! Mutual TLS from a Ferron edge to a Ferron backend.
+//! Mutual TLS from a Ferric edge to a Ferric backend.
 //!
 //! `bin/tests/mtls` covers the details without containers. This test checks
 //! that the same setup works with the image and across a `SIGHUP`.
@@ -113,12 +113,12 @@ fn edge_host(host: &str, file: Option<&str>) -> String {
     )
 }
 
-async fn start_ferron(
+async fn start_ferric(
     dir: &Path,
     config_file_name: &str,
     container_name: String,
 ) -> ContainerAsync<GenericImage> {
-    e2e::common::build_ferron_image()
+    e2e::common::build_ferric_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -127,7 +127,7 @@ async fn start_ferron(
         .with_container_name(container_name)
         .with_mount(Mount::bind_mount(
             dir.join(config_file_name).to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(dir.to_string_lossy(), "/etc/mtls"))
         .start()
@@ -136,7 +136,7 @@ async fn start_ferron(
 }
 
 #[tokio::test]
-async fn test_proxy_mtls_to_ferron_backend() {
+async fn test_proxy_mtls_to_ferric_backend() {
     e2e::common::ensure_crypto_provider();
 
     let dir = e2e::common::create_temp_dir();
@@ -159,10 +159,10 @@ async fn test_proxy_mtls_to_ferron_backend() {
     e2e::common::write_file(dir.join("edge.conf"), edge_config.as_bytes()).unwrap();
 
     let edge_name = format!("e2e-proxy-mtls-edge-{}", std::process::id());
-    let edge = start_ferron(dir, "edge.conf", edge_name).await;
+    let edge = start_ferric(dir, "edge.conf", edge_name).await;
     let backend_config = backend_config(edge.get_bridge_ip_address().await.unwrap());
     e2e::common::write_file(dir.join("backend.conf"), backend_config.as_bytes()).unwrap();
-    let backend = start_ferron(dir, "backend.conf", backend_name()).await;
+    let backend = start_ferric(dir, "backend.conf", backend_name()).await;
     let port = edge
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
@@ -207,7 +207,7 @@ async fn test_proxy_mtls_to_ferron_backend() {
         body.starts_with("cn=<edge-2>").then_some(())
     })
     .await
-    .expect("Ferron still uses the old client certificate");
+    .expect("Ferric still uses the old client certificate");
     for _ in 0..3 {
         let (status, body) = get("valid.test").await;
         assert_eq!(status, 200, "{body}");

@@ -197,11 +197,11 @@ impl Stage<HttpFileContext> for StaticFileStage {
 fn record_file_path(ctx: &mut HttpFileContext) {
     let file_path_str = ctx.file_path.to_string_lossy().to_string();
     ctx.get_span_attributes().insert(
-        "ferron.static.file_path",
+        "ferric.static.file_path",
         TraceAttributeValue::String(file_path_str.clone()),
     );
     custom_access_log_fields(&mut ctx.http).insert(
-        "ferron.static.file_path".into(),
+        "ferric.static.file_path".into(),
         CustomAccessLogField::String(file_path_str),
     );
 }
@@ -266,7 +266,7 @@ async fn serve(
     };
 
     ctx.get_span_attributes().insert(
-        "ferron.static.precompressed",
+        "ferric.static.precompressed",
         TraceAttributeValue::Bool(variant.is_precompressed()),
     );
 
@@ -377,7 +377,7 @@ async fn select_delta(
         Ok(offer) => {
             log_dictionary_field(
                 ctx,
-                "ferron.static.dictionary_hash",
+                "ferric.static.dictionary_hash",
                 offer.hash().to_string(),
             );
             open_delta(
@@ -395,12 +395,12 @@ async fn select_delta(
         Ok(selected) => {
             log_dictionary_field(
                 ctx,
-                "ferron.static.dictionary_encoding",
+                "ferric.static.dictionary_encoding",
                 selected.coding.token().to_owned(),
             );
             log_dictionary_field(
                 ctx,
-                "ferron.static.file_path_precompressed",
+                "ferric.static.file_path_precompressed",
                 selected.path.to_string_lossy().to_string(),
             );
             Some(selected)
@@ -442,7 +442,7 @@ fn precondition_reply(
     }
 }
 
-/// Evaluates If-Match. Ferron only emits weak `ETags`, and If-Match uses
+/// Evaluates If-Match. Ferric only emits weak `ETags`, and If-Match uses
 /// strong comparison, so only `*` passes (RFC 9110 section 13.1.1).
 fn if_match_reply(
     if_match: &HeaderValue,
@@ -650,7 +650,7 @@ fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
     let Ok(if_range) = if_range.to_str() else {
         return true;
     };
-    // Weak `ETags` are not permitted in If-Range, and Ferron's static file
+    // Weak `ETags` are not permitted in If-Range, and Ferric's static file
     // serving only emits weak `ETags`, so an entity tag never matches.
     httpdate::parse_http_date(if_range).map_or_else(
         |_| if_range == "*",
@@ -784,11 +784,11 @@ async fn find_precompressed(
         }
         let path_text = precomp_path.to_string_lossy().to_string();
         ctx.get_span_attributes().insert(
-            "ferron.static.file_path_precompressed",
+            "ferric.static.file_path_precompressed",
             TraceAttributeValue::String(path_text.clone()),
         );
         custom_access_log_fields(&mut ctx.http).insert(
-            "ferron.static.file_path_precompressed".into(),
+            "ferric.static.file_path_precompressed".into(),
             CustomAccessLogField::String(path_text),
         );
         return Some(Variant::Precompressed {
@@ -981,7 +981,7 @@ fn log_dictionary_field(ctx: &mut HttpFileContext, name: &'static str, value: St
 fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
     log_dictionary_field(
         ctx,
-        "ferron.static.dictionary_skip",
+        "ferric.static.dictionary_skip",
         reason.as_str().to_owned(),
     );
 }

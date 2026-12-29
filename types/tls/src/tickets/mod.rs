@@ -151,7 +151,7 @@ impl fmt::Display for UnusableTicketKeys {
         match self {
             Self::NoFile => f.write_str(
                 "`ticket_keys` needs `file`, the path of the file with the keys. Without \
-                 `ticket_keys`, Ferron uses random keys that it keeps in memory",
+                 `ticket_keys`, Ferric uses random keys that it keeps in memory",
             ),
             Self::FileNotOnePath => {
                 f.write_str("`file` in `ticket_keys` takes one path that is not empty")

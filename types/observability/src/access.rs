@@ -54,7 +54,7 @@ pub trait AccessEvent: Send + Sync {
         None
     }
 
-    /// Control plane metadata to include as `ferron.control_plane.*` attributes.
+    /// Control plane metadata to include as `ferric.control_plane.*` attributes.
     #[inline]
     fn control_plane_metadata(&self) -> Option<&BTreeMap<String, String>> {
         None

@@ -930,12 +930,12 @@ fn handle_upgrade(
     let trace_context = current_event_trace_context(ctx);
     let mut upstream_attrs = Vec::with_capacity(2);
     upstream_attrs.push((
-        "ferron.proxy.backend_url",
+        "ferric.proxy.backend_url",
         ferric_observability::LogAttributeValue::String(backend.proxy_to.clone()),
     ));
     if let Some(ref unix_path) = backend.proxy_unix {
         upstream_attrs.push((
-            "ferron.proxy.backend_unix_path",
+            "ferric.proxy.backend_unix_path",
             ferric_observability::LogAttributeValue::String(unix_path.clone()),
         ));
     }

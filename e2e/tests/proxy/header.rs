@@ -6,20 +6,20 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-async fn create_ferron_container_proxy(
+async fn create_ferric_container_proxy(
     network: &str,
     hostname: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::message_on_stdout("HTTP server listening on"))
         .with_network(network)
         .with_hostname(hostname)
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -44,7 +44,7 @@ async fn test_proxy_header_end_to_end() {
 
     let network = "e2e-test-proxy-header-e2e";
 
-    // Ferron B: Backend, accepts PROXY protocol, blocks 1.2.3.4
+    // Ferric B: Backend, accepts PROXY protocol, blocks 1.2.3.4
     config_b
         .as_file_mut()
         .write_all(
@@ -63,11 +63,11 @@ async fn test_proxy_header_end_to_end() {
         )
         .unwrap();
 
-    let ferron_b = create_ferron_container_proxy(network, "ferron-b", config_b.path())
+    let ferric_b = create_ferric_container_proxy(network, "ferric-b", config_b.path())
         .await
         .unwrap();
 
-    // Ferron A: Proxy, accepts PROXY protocol, sends PROXY protocol v1
+    // Ferric A: Proxy, accepts PROXY protocol, sends PROXY protocol v1
     config_a
         .as_file_mut()
         .write_all(
@@ -77,7 +77,7 @@ async fn test_proxy_header_end_to_end() {
     }
 }
 *:80 {
-    proxy "http://ferron-b:80" {
+    proxy "http://ferric-b:80" {
         proxy_header v1
     }
 }
@@ -85,11 +85,11 @@ async fn test_proxy_header_end_to_end() {
         )
         .unwrap();
 
-    let ferron_a = create_ferron_container_proxy(network, "ferron-a", config_a.path())
+    let ferric_a = create_ferric_container_proxy(network, "ferric-a", config_a.path())
         .await
         .unwrap();
 
-    let port_a = ferron_a
+    let port_a = ferric_a
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -97,15 +97,15 @@ async fn test_proxy_header_end_to_end() {
     let blocked = request_from(port_a, "1.2.3.4").await;
     let allowed = request_from(port_a, "1.2.3.5").await;
 
-    // Ferron B only sees the client address that Ferron A sends on in the PROXY header.
+    // Ferric B only sees the client address that Ferric A sends on in the PROXY header.
     if !blocked.starts_with("HTTP/1.1 403 ") || !allowed.starts_with("HTTP/1.1 200 ") {
-        let stdout = e2e::common::stdout_text(&ferron_a).await;
-        let stderr = e2e::common::stderr_text(&ferron_a).await;
-        println!("--- Ferron A stdout ---\n{stdout}\n--- Ferron A stderr ---\n{stderr}\n---");
+        let stdout = e2e::common::stdout_text(&ferric_a).await;
+        let stderr = e2e::common::stderr_text(&ferric_a).await;
+        println!("--- Ferric A stdout ---\n{stdout}\n--- Ferric A stderr ---\n{stderr}\n---");
 
-        let stdout_b = e2e::common::stdout_text(&ferron_b).await;
-        let stderr_b = e2e::common::stderr_text(&ferron_b).await;
-        println!("--- Ferron B stdout ---\n{stdout_b}\n--- Ferron B stderr ---\n{stderr_b}\n---");
+        let stdout_b = e2e::common::stdout_text(&ferric_b).await;
+        let stderr_b = e2e::common::stderr_text(&ferric_b).await;
+        println!("--- Ferric B stdout ---\n{stdout_b}\n--- Ferric B stderr ---\n{stderr_b}\n---");
     }
     assert!(blocked.starts_with("HTTP/1.1 403 "), "{blocked}");
     assert!(allowed.starts_with("HTTP/1.1 200 "), "{allowed}");

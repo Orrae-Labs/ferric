@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 
 step_configure_selinux() {
-    if [ "$FERRON_INSTALL_METHOD" != "archive" ]; then
+    if [ "$FERRIC_INSTALL_METHOD" != "archive" ]; then
         step_skip "package manager handles SELinux configuration"
         return 0
     fi
@@ -30,34 +30,34 @@ step_configure_selinux() {
     if type semanage >/dev/null 2>&1; then
         log_write "configuring SELinux file contexts"
 
-        # Ferron binary executable
-        if ! semanage fcontext -a -t httpd_exec_t "/usr/sbin/ferron" 2>/dev/null; then
-            semanage fcontext -m -t httpd_exec_t "/usr/sbin/ferron" 2>/dev/null || true
+        # Ferric binary executable
+        if ! semanage fcontext -a -t httpd_exec_t "/usr/sbin/ferric" 2>/dev/null; then
+            semanage fcontext -m -t httpd_exec_t "/usr/sbin/ferric" 2>/dev/null || true
         fi
 
         # Configuration file
-        if ! semanage fcontext -a -t httpd_config_t "/etc/ferron/ferron.conf" 2>/dev/null; then
-            semanage fcontext -m -t httpd_config_t "/etc/ferron/ferron.conf" 2>/dev/null || true
+        if ! semanage fcontext -a -t httpd_config_t "/etc/ferric/ferric.conf" 2>/dev/null; then
+            semanage fcontext -m -t httpd_config_t "/etc/ferric/ferric.conf" 2>/dev/null || true
         fi
 
         # Web root (content)
-        if ! semanage fcontext -a -t httpd_sys_content_t "/var/www/ferron(/.*)?" 2>/dev/null; then
-            semanage fcontext -m -t httpd_sys_content_t "/var/www/ferron(/.*)?" 2>/dev/null || true
+        if ! semanage fcontext -a -t httpd_sys_content_t "/var/www/ferric(/.*)?" 2>/dev/null; then
+            semanage fcontext -m -t httpd_sys_content_t "/var/www/ferric(/.*)?" 2>/dev/null || true
         fi
 
         # Log directory
-        if ! semanage fcontext -a -t httpd_log_t "/var/log/ferron(/.*)?" 2>/dev/null; then
-            semanage fcontext -m -t httpd_log_t "/var/log/ferron(/.*)?" 2>/dev/null || true
+        if ! semanage fcontext -a -t httpd_log_t "/var/log/ferric(/.*)?" 2>/dev/null; then
+            semanage fcontext -m -t httpd_log_t "/var/log/ferric(/.*)?" 2>/dev/null || true
         fi
 
         # Runtime data directory
-        if ! semanage fcontext -a -t httpd_var_lib_t "/var/lib/ferron(/.*)?" 2>/dev/null; then
-            semanage fcontext -m -t httpd_var_lib_t "/var/lib/ferron(/.*)?" 2>/dev/null || true
+        if ! semanage fcontext -a -t httpd_var_lib_t "/var/lib/ferric(/.*)?" 2>/dev/null; then
+            semanage fcontext -m -t httpd_var_lib_t "/var/lib/ferric(/.*)?" 2>/dev/null || true
         fi
 
         # PID/runtime directory
-        if ! semanage fcontext -a -t httpd_var_run_t "/run/ferron(/.*)?" 2>/dev/null; then
-            semanage fcontext -m -t httpd_var_run_t "/run/ferron(/.*)?" 2>/dev/null || true
+        if ! semanage fcontext -a -t httpd_var_run_t "/run/ferric(/.*)?" 2>/dev/null; then
+            semanage fcontext -m -t httpd_var_run_t "/run/ferric(/.*)?" 2>/dev/null || true
         fi
 
         log_write "file contexts configured"
@@ -67,17 +67,17 @@ step_configure_selinux() {
 
     if type restorecon >/dev/null 2>&1; then
         log_write "restoring SELinux contexts"
-        if ! restorecon -r /usr/sbin/ferron \
-            /usr/sbin/ferron-fmt \
-            /usr/sbin/ferron-kdl2ferron \
-            /usr/sbin/ferron-passwd \
-            /usr/sbin/ferron-precompress \
-            /usr/sbin/ferron-serve \
-            /etc/ferron/ferron.conf \
-            /var/www/ferron \
-            /var/log/ferron \
-            /var/lib/ferron \
-            /run/ferron 2>/dev/null; then
+        if ! restorecon -r /usr/sbin/ferric \
+            /usr/sbin/ferric-fmt \
+            /usr/sbin/ferric-kdl2ferric \
+            /usr/sbin/ferric-passwd \
+            /usr/sbin/ferric-precompress \
+            /usr/sbin/ferric-serve \
+            /etc/ferric/ferric.conf \
+            /var/www/ferric \
+            /var/log/ferric \
+            /var/lib/ferric \
+            /run/ferric 2>/dev/null; then
             log_write "warning: restorecon failed"
         fi
     else
@@ -103,8 +103,8 @@ step_configure_selinux() {
     log_write "SELinux configuration complete"
 }
 
-if [ "$FERRON_INSTALL_MODE" = "uninstall" ]; then
+if [ "$FERRIC_INSTALL_MODE" = "uninstall" ]; then
     : # not applicable in uninstall mode
-elif [ "$FERRON_INSTALL_METHOD" = "archive" ]; then
+elif [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
     run_step "Configuring SELinux" step_configure_selinux
 fi

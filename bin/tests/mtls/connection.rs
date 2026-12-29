@@ -2,7 +2,7 @@
 //! next server.
 
 #[cfg(target_os = "linux")]
-use super::support::{Ferron, free_port, wait_until};
+use super::support::{Ferric, free_port, wait_until};
 use super::support::{RawBackend, connect, exchange, get, upgrade_with};
 use super::{Lab, assert_ok, upstream};
 
@@ -150,21 +150,21 @@ fn connections_that_clients_reset_before_the_accept_are_closed() {
             "{{\nruntime {{\nio_uring {io_uring}\n}}\ntcp {{\nlisten \"127.0.0.1\"\n}}\n}}\n\
              *:{port} {{\nconsole_log\nstatus 200\n}}\n"
         );
-        let ferron = Ferron::start(lab.path(), "edge", port, &config);
+        let ferric = Ferric::start(lab.path(), "edge", port, &config);
         assert_eq!(get(port, "localhost", &[]).status, 200);
 
-        let open_files = ferron.open_files();
-        ferron.while_paused(|| {
+        let open_files = ferric.open_files();
+        ferric.while_paused(|| {
             for _ in 0..100 {
                 connect_and_reset(port);
             }
         });
-        // The answer shows that Ferron accepts connections again.
+        // The answer shows that Ferric accepts connections again.
         assert_eq!(get(port, "localhost", &[]).status, 200);
         wait_until("no reset connection stays open", || {
-            ferron.open_files() <= open_files + 5
+            ferric.open_files() <= open_files + 5
         });
-        let log = ferron.log();
+        let log = ferric.log();
         assert!(!log.contains("Failed to"), "{log}");
     }
 }

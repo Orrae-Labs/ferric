@@ -1,4 +1,4 @@
-//! Display implementations for formatting AST nodes as `ferron.conf` source code.
+//! Display implementations for formatting AST nodes as `ferric.conf` source code.
 //!
 //! This module provides [`fmt::Display`](std::fmt::Display) implementations for all
 //! AST types, allowing configuration to be serialized back to text format. Parsing

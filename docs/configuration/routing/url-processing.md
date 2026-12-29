@@ -6,13 +6,13 @@ description: "Request matching, conditional configuration, error handling, and U
 These directives control host, `location`, and conditional matching inside host blocks. The `http-server` module's radix tree resolver processes them.
 
 > [!info]
-> For the full request order, see [Request pipeline order](/docs/configuration/fundamentals/request-pipeline). Ferron resolves host, `location`, and `if` blocks once per request, before any pipeline stage runs.
+> For the full request order, see [Request pipeline order](/docs/configuration/fundamentals/request-pipeline). Ferric resolves host, `location`, and `if` blocks once per request, before any pipeline stage runs.
 
 ## Path matching
 
-`location <path: string>` matches a path prefix. `/api` matches `/api` and `/api/...`. Longer matches are more specific, and the settings of shorter ones still apply where the longer ones do not set them. When the block matches, Ferron automatically rewrites the URL to remove the base URL, so `/api/users` becomes `/users` for a `/api` location. Default: not configured.
+`location <path: string>` matches a path prefix. `/api` matches `/api` and `/api/...`. Longer matches are more specific, and the settings of shorter ones still apply where the longer ones do not set them. When the block matches, Ferric automatically rewrites the URL to remove the base URL, so `/api/users` becomes `/users` for a `/api` location. Default: not configured.
 
-```ferron
+```ferric
 example.com {
     location /api {
         # Configuration for /api paths
@@ -22,17 +22,17 @@ example.com {
 
 - The path is one plain string. Quote it if it looks like a number: `location "123"`. Interpolation is not supported.
 - Matching is prefix-based and the most specific location wins.
-- `/admin`, `/admin/` and `//admin` are the same location. Ferron merges blocks for the same location in one enclosing block.
-- Ferron compares decoded paths. `location "/a+b"` and `location "/a%2Bb"` are the same and match `/a+b` and `/a%2Bb`. `%2F` separates path segments like `/`.
+- `/admin`, `/admin/` and `//admin` are the same location. Ferric merges blocks for the same location in one enclosing block.
+- Ferric compares decoded paths. `location "/a+b"` and `location "/a%2Bb"` are the same and match `/a+b` and `/a%2Bb`. `%2F` separates path segments like `/`.
 - Matching a location also strips its prefix from the URL.
-- Ferron supports prefixes only. There is no regex form such as `location ~`. Use a `match` block with `if` or `if_not` for pattern routing. See [Conditionals and variables](/docs/configuration/fundamentals/conditionals).
-- Ferron selects the `location` block once, on the original URL, before pipeline stages run. A later `rewrite` does not move the request to a different `location` block. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).
+- Ferric supports prefixes only. There is no regex form such as `location ~`. Use a `match` block with `if` or `if_not` for pattern routing. See [Conditionals and variables](/docs/configuration/fundamentals/conditionals).
+- Ferric selects the `location` block once, on the original URL, before pipeline stages run. A later `rewrite` does not move the request to a different `location` block. See [Request pipeline order](/docs/configuration/fundamentals/request-pipeline).
 
 ### Nested locations
 
 A `location` inside another `location` is relative to its parent. This also applies when an `if`, `if_not` or `handle_error` block sits between them.
 
-```ferron
+```ferric
 example.com {
     location /api {
         # Applies to /api and everything below it
@@ -50,7 +50,7 @@ example.com {
 ```
 
 - Write only the part below the parent. `location /api/admin` inside `location /api` matches `/api/api/admin`.
-- Ferron strips the prefixes of both locations, so `/api/admin/users` becomes `/users` in the inner block.
+- Ferric strips the prefixes of both locations, so `/api/admin/users` becomes `/users` in the inner block.
 - The longest whole path wins, however the blocks are nested. `location /b/c` inside `location /a` counts as `/a/b/c`, so it takes precedence over a separate `location /a/b`.
 - An `if` or `if_not` block takes precedence over the locations next to it in the same block. Locations with a longer path elsewhere still win over it.
 - Of several matching `if` blocks next to each other, a later one takes precedence, and the same applies to `if_not` blocks. Every `if_not` block takes precedence over the `if` blocks next to it, whichever comes first.
@@ -73,7 +73,7 @@ These handler and backend selectors are host-isolated: `proxy`, `fcgi`, `cgi`, `
 
 `if_not <matcher-name: string>` applies the nested block when the named matcher evaluates to false. Default: not configured.
 
-```ferron
+```ferric
 example.com {
     match api_request {
         request.uri.path ~ r"^/api(?:$|/)"
@@ -96,7 +96,7 @@ example.com {
 
 `handle_error [status: integer]...` associates a nested block with one or more error codes. With no code, it associates the block with the default error case. Default: not configured.
 
-```ferron
+```ferric
 example.com {
     handle_error 404 {
         # Custom handling for 404 errors
@@ -117,7 +117,7 @@ When the error handler runs, the request path is again the original path without
 > [!note]
 > Host isolation: a named host does not inherit `trailing_slash_redirect` from the wildcard `*` host. It inherits from global defaults. A `location` block inherits it from its own host.
 
-```ferron
+```ferric
 example.com {
     root /srv/www/example
     trailing_slash_redirect
@@ -126,5 +126,5 @@ example.com {
 
 - The redirect applies only when the resolved request path maps to a directory on the filesystem.
 - The redirect keeps the escapes in the path and the prefix of a matched `location`.
-- Ferron preserves query strings. For example, `/blog?foo=bar` becomes `/blog/?foo=bar`.
+- Ferric preserves query strings. For example, `/blog?foo=bar` becomes `/blog/?foo=bar`.
 - The redirect keeps relative links in directory-served pages correct and helps SEO consistency.

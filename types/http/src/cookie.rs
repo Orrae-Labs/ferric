@@ -138,7 +138,7 @@ mod tests {
         for bad in ["a b", "a,b", "a/b", "example.com:443"] {
             assert_eq!(check_domain(bad), Err(InvalidCookie::Domain), "{bad:?}");
         }
-        for good in ["ferron_sticky", "__Host-sticky", "srv[id]", "app:sticky"] {
+        for good in ["ferric_sticky", "__Host-sticky", "srv[id]", "app:sticky"] {
             assert_eq!(check_name(good), Ok(()), "{good:?}");
         }
         for good in ["/", "", "/app/a b%20c=d,e"] {

@@ -190,7 +190,7 @@ mod tests {
             [
                 "session=1",
                 "language=en",
-                "ferron_sticky=key; Path=/; HttpOnly; SameSite=Lax"
+                "ferric_sticky=key; Path=/; HttpOnly; SameSite=Lax"
             ]
         );
     }

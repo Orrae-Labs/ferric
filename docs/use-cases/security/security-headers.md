@@ -3,11 +3,11 @@ title: Security headers
 description: "Add, remove, and replace response headers for browser hardening, CORS, and fingerprint cleanup."
 ---
 
-Ferron can add, remove, and replace response headers. Use it for baseline browser hardening, CORS, and hiding framework or server details.
+Ferric can add, remove, and replace response headers. Use it for baseline browser hardening, CORS, and hiding framework or server details.
 
 ## Baseline hardening
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -28,12 +28,12 @@ example.com {
 
 ## Remove or replace headers
 
-```ferron
+```ferric
 app.example.com {
     proxy http://127.0.0.1:3000
 
     header -X-Powered-By
-    header Server "Ferron"
+    header Server "Ferric"
 }
 ```
 
@@ -45,7 +45,7 @@ The `header` directive has three forms:
 
 ## Per-path policies
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -60,7 +60,7 @@ example.com {
 
 For an API with known clients, list the origins:
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:3000
 
@@ -77,7 +77,7 @@ api.example.com {
 
 To allow all origins:
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:3000
 
@@ -97,12 +97,12 @@ api.example.com {
 
 Header values support `{{...}}` interpolation:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
     header +X-Client-IP "{{remote.ip}}"
-    header X-Powered-By "Ferron"
+    header X-Powered-By "Ferric"
 }
 ```
 

@@ -1,16 +1,16 @@
 ---
 title: "Configuration formatting"
-description: "Using ferron-fmt to format, check, and style Ferron configuration files."
+description: "Using ferric-fmt to format, check, and style Ferric configuration files."
 ---
 
-`ferron-fmt` formats Ferron configuration files. Indentation, quote style, blank lines, and directive order are configurable.
+`ferric-fmt` formats Ferric configuration files. Indentation, quote style, blank lines, and directive order are configurable.
 
 > [!tip]
-> The idiomatic Ferron 3 style uses bare strings without quotes when possible, 4-space indentation, and bare boolean flags. `ferron-fmt` defaults to this style and also preserves raw string literals for regex patterns.
+> The idiomatic Ferric 3 style uses bare strings without quotes when possible, 4-space indentation, and bare boolean flags. `ferric-fmt` defaults to this style and also preserves raw string literals for regex patterns.
 
 ## What it does
 
-`ferron-fmt` parses a configuration file and rewrites it with consistent formatting. It handles:
+`ferric-fmt` parses a configuration file and rewrites it with consistent formatting. It handles:
 
 - Indentation: configurable width and style (spaces or tabs).
 - Quote style: bare when possible, or always double-quoted.
@@ -27,48 +27,48 @@ Use the formatter to keep style consistent across configuration files.
 > [!tip]
 > The formatter is idempotent. Running it again on its own output produces identical output.
 
-Before it writes anything, `ferron-fmt` reads its output back and compares it with the input. If they mean different things, it exits with code 1 and an error, and leaves the file as it is.
+Before it writes anything, `ferric-fmt` reads its output back and compares it with the input. If they mean different things, it exits with code 1 and an error, and leaves the file as it is.
 
 ## Installation
 
-All Ferron distributions include `ferron-fmt` alongside the main server binary. See [Getting started](/docs/getting-started) for installation options.
+All Ferric distributions include `ferric-fmt` alongside the main server binary. See [Getting started](/docs/getting-started) for installation options.
 
 ## Usage
 
 ### Format a file to stdout
 
 ```bash
-ferron-fmt ferron.conf
+ferric-fmt ferric.conf
 ```
 
 ### Format a file in place
 
 ```bash
-ferron-fmt -i ferron.conf
+ferric-fmt -i ferric.conf
 ```
 
 ### Write to a specific file
 
 ```bash
-ferron-fmt -o formatted.conf ferron.conf
+ferric-fmt -o formatted.conf ferric.conf
 ```
 
 ### Read from stdin
 
 ```bash
-cat ferron.conf | ferron-fmt
+cat ferric.conf | ferric-fmt
 ```
 
 ### Check if a file is already formatted
 
 ```bash
-ferron-fmt --check ferron.conf
+ferric-fmt --check ferric.conf
 ```
 
 Exits with code 0 if the file is already formatted, and 1 if not. This suits CI:
 
 ```bash
-ferron-fmt --check ferron.conf && echo "Formatted" || echo "Needs formatting"
+ferric-fmt --check ferric.conf && echo "Formatted" || echo "Needs formatting"
 ```
 
 ## Options
@@ -91,10 +91,10 @@ ferron-fmt --check ferron.conf && echo "Formatted" || echo "Needs formatting"
 ### Spaces (default)
 
 ```bash
-ferron-fmt --indent-style spaces --indent-width 4 ferron.conf
+ferric-fmt --indent-style spaces --indent-width 4 ferric.conf
 ```
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     tls {
@@ -108,7 +108,7 @@ example.com {
 ### Tabs
 
 ```bash
-ferron-fmt --indent-style tabs ferron.conf
+ferric-fmt --indent-style tabs ferric.conf
 ```
 
 The output indents each level with one tab character instead of spaces.
@@ -117,13 +117,13 @@ The output indents each level with one tab character instead of spaces.
 
 ### Auto (default)
 
-Bare strings where possible, double-quoted where necessary. This produces idiomatic Ferron 3 style:
+Bare strings where possible, double-quoted where necessary. This produces idiomatic Ferric 3 style:
 
 ```bash
-ferron-fmt --quote-style auto ferron.conf
+ferric-fmt --quote-style auto ferric.conf
 ```
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     tls {
@@ -136,7 +136,7 @@ example.com {
 
 `auto` keeps double quotes when a value cannot be a bare string. A value with spaces is one example:
 
-```ferron
+```ferric
 example.com {
     header X-Example "value with spaces"
 }
@@ -145,10 +145,10 @@ example.com {
 ### Always double-quoted
 
 ```bash
-ferron-fmt --quote-style always-double ferron.conf
+ferric-fmt --quote-style always-double ferric.conf
 ```
 
-```ferron
+```ferric
 example.com {
     root "/var/www/html"
     tls {
@@ -161,20 +161,20 @@ example.com {
 
 ## Preserving original quoting
 
-By default, `ferron-fmt` normalizes quoting to the configured quote style. `--no-normalize-quotes` preserves the original quoting:
+By default, `ferric-fmt` normalizes quoting to the configured quote style. `--no-normalize-quotes` preserves the original quoting:
 
 ```bash
-ferron-fmt --no-normalize-quotes ferron.conf
+ferric-fmt --no-normalize-quotes ferric.conf
 ```
 
 Use it when you want consistent indentation but no change to quoting.
 
 ## Trailing newline
 
-`ferron-fmt` adds a trailing newline by default. To omit it:
+`ferric-fmt` adds a trailing newline by default. To omit it:
 
 ```bash
-ferron-fmt --no-trailing-newline ferron.conf
+ferric-fmt --no-trailing-newline ferric.conf
 ```
 
 ## Sorting directives
@@ -182,10 +182,10 @@ ferron-fmt --no-trailing-newline ferron.conf
 By default, directives keep their order from the source. `--sort-directives` sorts the ones in blocks alphabetically:
 
 ```bash
-ferron-fmt --sort-directives ferron.conf
+ferric-fmt --sort-directives ferric.conf
 ```
 
-```ferron
+```ferric
 example.com {
     compressed false
     directory_listing false
@@ -203,10 +203,10 @@ Repeated directives keep their order, because the last one counts for many of th
 
 ## Blank lines
 
-`ferron-fmt` keeps blank lines between directives up to the configured maximum (default: 2):
+`ferric-fmt` keeps blank lines between directives up to the configured maximum (default: 2):
 
 ```bash
-ferron-fmt --max-blank-lines 1 ferron.conf
+ferric-fmt --max-blank-lines 1 ferric.conf
 ```
 
 Runs of blank lines longer than the limit collapse to the limit.
@@ -215,7 +215,7 @@ Runs of blank lines longer than the limit collapse to the limit.
 
 The formatter keeps raw string syntax (`r"..."`) for strings that were raw in the input. A raw string is written without escape processing, which suits regex patterns:
 
-```ferron
+```ferric
 match api_request {
     request.uri.path ~ r"^/api/v1(?:/|$)"
 }
@@ -230,7 +230,7 @@ The formatter leaves the `r"..."` syntax intact. It does not convert quoted stri
 
 The formatter keeps the line continuations (`\` at end of line) that were in the input. This helps with long directives:
 
-```ferron
+```ferric
 example.com {
     index index.html \
       index.htm
@@ -239,7 +239,7 @@ example.com {
 
 The continuation stays at the same position. A continuation with a trailing comment is preserved too:
 
-```ferron
+```ferric
 example.com {
     index index.html \ # first choice
       index.htm

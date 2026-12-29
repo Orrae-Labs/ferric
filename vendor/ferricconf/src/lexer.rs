@@ -1,4 +1,4 @@
-//! Splits the text of a `ferron.conf` file into tokens.
+//! Splits the text of a `ferric.conf` file into tokens.
 
 use std::str::Chars;
 

@@ -12,7 +12,7 @@
 /*.log
 
 # Configuration files for testing the web server
-/ferron.conf
+/ferric.conf
 
 # OS-specific files
 .DS_Store
@@ -39,8 +39,8 @@ Dockerfile*
 # Configuration
 /configs/
 # except
-!/configs/ferron.docker.conf
-!/configs/ferron.docker-entrypoint.conf
+!/configs/ferric.docker.conf
+!/configs/ferric.docker-entrypoint.conf
 
 # GitHub-related files
 /.github/

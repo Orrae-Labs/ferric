@@ -1,4 +1,4 @@
-//! What a `ferron.conf` file contains.
+//! What a `ferric.conf` file contains.
 
 mod display;
 
@@ -89,7 +89,7 @@ pub struct Directive {
 
 /// A named condition, which is met if all of its expressions are:
 ///
-/// ```ferron
+/// ```ferric
 /// match api {
 ///     request.uri.path ~ "^/api/"
 ///     request.method in "GET,POST"

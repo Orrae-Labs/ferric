@@ -5,16 +5,16 @@ description: "Limit login and API traffic per IP, URI, or request header with to
 
 `rate_limit` limits requests with token buckets. A client that exceeds the limit gets `429 Too Many Requests` with a `Retry-After` header.
 
-Each key has a bucket with `rate + burst` tokens. Ferron refills the bucket at `rate` tokens per second and consumes one token per request.
+Each key has a bucket with `rate + burst` tokens. Ferric refills the bucket at `rate` tokens per second and consumes one token per request.
 
 > [!important]
-> If Ferron is behind another proxy or load balancer, resolve the client IP correctly. See [HTTP host directives](/docs/configuration/server/host) for `client_ip_from_header`.
+> If Ferric is behind another proxy or load balancer, resolve the client IP correctly. See [HTTP host directives](/docs/configuration/server/host) for `client_ip_from_header`.
 
 ## Limit login paths
 
 Set a general host limit, then tighten the limit for login paths:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -46,7 +46,7 @@ example.com {
 
 Apply a default API limit and stricter caps on expensive endpoints:
 
-```ferron
+```ferric
 api.example.com {
     location / {
         proxy http://localhost:3000
@@ -82,7 +82,7 @@ Start with permissive values. Tighten them after you observe production traffic.
 
 Key the bucket on a request header to limit each API key independently:
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:3000
 
@@ -98,9 +98,9 @@ A request without the header skips that rule.
 
 ## Throttle instead of reject
 
-`throttle` delays a request when the bucket is empty. Ferron does not reject the request:
+`throttle` delays a request when the bucket is empty. Ferric does not reject the request:
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:3000
     rate_limit {
@@ -114,9 +114,9 @@ api.example.com {
 
 ## Return JSON errors
 
-By default, Ferron returns an HTML body for `429 Too Many Requests`. Add `json_errors` to return a JSON object instead:
+By default, Ferric returns an HTML body for `429 Too Many Requests`. Add `json_errors` to return a JSON object instead:
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:3000
     rate_limit {
@@ -130,9 +130,9 @@ api.example.com {
 
 ## Distributed limits
 
-In-memory buckets apply to one Ferron instance and do not survive a configuration reload. To share limits across instances, configure a `rate_limit_backend` block with `type redis`:
+In-memory buckets apply to one Ferric instance and do not survive a configuration reload. To share limits across instances, configure a `rate_limit_backend` block with `type redis`:
 
-```ferron
+```ferric
 {
     rate_limit_backend {
         type redis

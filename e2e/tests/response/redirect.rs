@@ -14,7 +14,7 @@ async fn test_redirecting() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   status 301 {
     url "/"
     location "/basic.txt"
@@ -27,7 +27,7 @@ async fn test_redirecting() {
 
     e2e::common::write_file(webroot_dir.path().join("basic.txt"), b"test content").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -71,7 +71,7 @@ async fn test_trailing_slash_redirect_disabled() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trailing_slash_redirect false
 }
 "#
@@ -80,7 +80,7 @@ async fn test_trailing_slash_redirect_disabled() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -117,7 +117,7 @@ async fn test_trailing_slash_redirect_noindex() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -125,7 +125,7 @@ async fn test_trailing_slash_redirect_noindex() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -167,7 +167,7 @@ async fn test_trailing_slash_redirect_index() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -175,7 +175,7 @@ async fn test_trailing_slash_redirect_index() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -215,7 +215,7 @@ async fn test_trailing_slash_redirect_in_location() {
             br#"
 *:80 {
     location /docs {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
     }
 }
 "#,
@@ -223,7 +223,7 @@ async fn test_trailing_slash_redirect_in_location() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container.get_host_port_ipv4(80).await.unwrap();

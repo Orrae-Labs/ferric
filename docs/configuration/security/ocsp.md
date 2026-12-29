@@ -3,7 +3,7 @@ title: "Configuration: OCSP stapling"
 description: "Attach signed OCSP responses to the TLS handshake."
 ---
 
-OCSP stapling attaches a signed OCSP response to the TLS handshake. Clients then do not contact the CA responder themselves. Ferron fetches responses in the background and refreshes them before they expire. Stapling works with every TLS provider (`manual`, `acme`, `http`, and `local`).
+OCSP stapling attaches a signed OCSP response to the TLS handshake. Clients then do not contact the CA responder themselves. Ferric fetches responses in the background and refreshes them before they expire. Stapling works with every TLS provider (`manual`, `acme`, `http`, and `local`).
 
 Clients learn revocation status without a separate request, so:
 
@@ -22,7 +22,7 @@ Stapling is enabled by default. You do not need to configure it.
 
 `ocsp { enabled false }` has the same effect as `ocsp false`.
 
-```ferron
+```ferric
 example.com {
     tls {
         provider manual
@@ -33,10 +33,10 @@ example.com {
 }
 ```
 
-At startup, Ferron reads the OCSP responder URL from the certificate's Authority Information Access (AIA) extension, fetches a response, caches it, and staples it during handshakes. It refreshes responses before they expire. If the certificate has no OCSP URL, Ferron skips stapling for that certificate without an error.
+At startup, Ferric reads the OCSP responder URL from the certificate's Authority Information Access (AIA) extension, fetches a response, caches it, and staples it during handshakes. It refreshes responses before they expire. If the certificate has no OCSP URL, Ferric skips stapling for that certificate without an error.
 
 > [!warning]
-> A certificate with the OCSP Must-Staple extension (TLS Feature `status_request`, RFC 7633) requires a stapled response. Clients that enforce Must-Staple reject connections without one. Keep stapling enabled for these certificates. Ferron fetches the response at startup, so no extra setting is needed.
+> A certificate with the OCSP Must-Staple extension (TLS Feature `status_request`, RFC 7633) requires a stapled response. Clients that enforce Must-Staple reject connections without one. Keep stapling enabled for these certificates. Ferric fetches the response at startup, so no extra setting is needed.
 
 ## Verify stapling
 
@@ -51,7 +51,7 @@ The output should include `OCSP Response Status: successful`.
 OCSP emits log events and metrics through the configured observability pipeline.
 
 > [!note]
-> When a fetch fails, Ferron retries with jitter. `OCSP fetch failed` names the certificate common name, or a SPKI hash prefix when the CN is unavailable. Common causes are network problems, an unavailable responder, or a certificate without an OCSP URL in its AIA extension.
+> When a fetch fails, Ferric retries with jitter. `OCSP fetch failed` names the certificate common name, or a SPKI hash prefix when the CN is unavailable. Common causes are network problems, an unavailable responder, or a certificate without an OCSP URL in its AIA extension.
 
 ### Logs
 
@@ -70,20 +70,20 @@ In OTLP `log_style modern`, the `summary` field is the log body. The `attributes
 | Summary                          | Level | Attributes                                                                                                                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | OCSP HTTPS initialization failed | ERROR | none                                                                                                                                                                                                                                       |
-| OCSP response cached             | INFO  | `ferron.ocsp.cert.subject` (string), `ferron.ocsp.next_update` (int): Unix timestamp of next update, `ferron.ocsp.cert.primary_san` (string): first SAN, `ferron.ocsp.cert.status` (`good`, `revoked`, `unknown`): certificate OCSP status |
-| OCSP fetch triggered             | DEBUG | `ferron.ocsp.cert.subject` (string): certificate subject                                                                                                                                                                                   |
-| OCSP stapling skipped            | DEBUG | `ferron.ocsp.cert.subject` (string), `ferron.ocsp.reason` (string): reason for skipping                                                                                                                                                    |
-| OCSP fetch failed                | WARN  | `ferron.ocsp.cert.subject` (string), `error.message` (string)                                                                                                                                                                              |
+| OCSP response cached             | INFO  | `ferric.ocsp.cert.subject` (string), `ferric.ocsp.next_update` (int): Unix timestamp of next update, `ferric.ocsp.cert.primary_san` (string): first SAN, `ferric.ocsp.cert.status` (`good`, `revoked`, `unknown`): certificate OCSP status |
+| OCSP fetch triggered             | DEBUG | `ferric.ocsp.cert.subject` (string): certificate subject                                                                                                                                                                                   |
+| OCSP stapling skipped            | DEBUG | `ferric.ocsp.cert.subject` (string), `ferric.ocsp.reason` (string): reason for skipping                                                                                                                                                    |
+| OCSP fetch failed                | WARN  | `ferric.ocsp.cert.subject` (string), `error.message` (string)                                                                                                                                                                              |
 
 ### Metrics
 
 | Metric                                   | Type      | Attributes                                                                                                                    | Description                               |
 | ---------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `ferron.ocsp.fetches_total`              | Counter   | `ferron.ocsp.status` (`success`, `error`, `skipped`), `ferron.host`, `ferron.ocsp.cert.status` (`good`, `revoked`, `unknown`) | Total OCSP fetch attempts per host        |
-| `ferron.ocsp.fetch_duration_seconds`     | Histogram | `ferron.host`                                                                                                                 | Time to fetch OCSP response               |
-| `ferron.ocsp.stapling.hit_total`         | Counter   | `ferron.host`                                                                                                                 | OCSP responses served to clients per host |
-| `ferron.ocsp.cached_certificates`        | Gauge     | None                                                                                                                          | Number of certificates tracked            |
-| `ferron.ocsp.certificates_with_stapling` | Gauge     | None                                                                                                                          | Certificates with valid stapled responses |
+| `ferric.ocsp.fetches_total`              | Counter   | `ferric.ocsp.status` (`success`, `error`, `skipped`), `ferric.host`, `ferric.ocsp.cert.status` (`good`, `revoked`, `unknown`) | Total OCSP fetch attempts per host        |
+| `ferric.ocsp.fetch_duration_seconds`     | Histogram | `ferric.host`                                                                                                                 | Time to fetch OCSP response               |
+| `ferric.ocsp.stapling.hit_total`         | Counter   | `ferric.host`                                                                                                                 | OCSP responses served to clients per host |
+| `ferric.ocsp.cached_certificates`        | Gauge     | None                                                                                                                          | Number of certificates tracked            |
+| `ferric.ocsp.certificates_with_stapling` | Gauge     | None                                                                                                                          | Certificates with valid stapled responses |
 
 ## See also
 

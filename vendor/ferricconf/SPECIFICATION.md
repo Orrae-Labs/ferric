@@ -1,8 +1,8 @@
-# `ferron.conf` file format specification (v1.3)
+# `ferric.conf` file format specification (v1.3)
 
 ## 1. Overview
 
-The `ferron.conf` format is a domain-specific configuration language designed for custom web server configurations. It supports directives, host-based blocks, match conditions, and reusable snippets.
+The `ferric.conf` format is a domain-specific configuration language designed for custom web server configurations. It supports directives, host-based blocks, match conditions, and reusable snippets.
 
 This specification defines the formal syntax of the format based on its EBNF grammar and the reference Rust implementation.
 
@@ -65,7 +65,7 @@ identifier-path ::= identifier ( '.' identifier )*
 ```
 
 **Examples:**
-```ferron
+```ferric
 server_name example.com
 max_connections 1000
 enabled true
@@ -95,7 +95,7 @@ port            ::= DIGIT+
 ```
 
 **Examples:**
-```ferron
+```ferric
 example.com {
     root /var/www/example
 }
@@ -121,7 +121,7 @@ http api.example.com {
 - The `*` wildcard matches any hostname or host label.
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
-- Without a comma, the end of a line ends the statement. A directive without a block, such as `include /etc/ferron/a.conf`, can stand on the line before a host block.
+- Without a comma, the end of a line ends the statement. A directive without a block, such as `include /etc/ferric/a.conf`, can stand on the line before a host block.
 - An `include` or `use` with a value ends at the end of its line. A `{` on the next line starts a global block, and one on the same line is an error.
 - The `{` of any other directive is on the line where the directive ends. A `{` on a later line is an error, unless a semicolon or a comment ends the directive.
 - A directive with only a name before a host block is an error, also with comments between them, because it could be a host whose comma is missing. A semicolon after the name makes it a directive. A comma after the name of a directive is an error too.
@@ -137,7 +137,7 @@ global-block    ::= block
 ```
 
 **Example:**
-```ferron
+```ferric
 {
     runtime {
         io_uring true
@@ -165,7 +165,7 @@ snippet-block   ::= 'snippet' identifier block
 ```
 
 **Example:**
-```ferron
+```ferric
 snippet tls_acme {
     tls {
         provider "acme"
@@ -191,7 +191,7 @@ operand         ::= identifier-path | string | number
 ```
 
 **Examples:**
-```ferron
+```ferric
 match curl_client {
     request.header.user_agent ~ "curl"
 }
@@ -262,7 +262,7 @@ identifier-path ::= identifier ( '.' identifier )*
 ```
 
 **Examples:**
-```ferron
+```ferric
 cert "{{env.TLS_CERT}}"
 key "{{env.TLS_KEY}}"
 header +X-Client-IP "{{remote_address}}"
@@ -285,7 +285,7 @@ Unresolved variables are left as `{{name}}` in the output.
 
 ### Complete configuration example
 
-```ferron
+```ferric
 # Global defaults
 {
     runtime {
@@ -442,4 +442,4 @@ The reference parser reports errors with:
 
 ## 10. Backward compatibility
 
-This specification defines version 1.3 of the Ferron configuration format. Future versions may extend the grammar with additional features while maintaining backward compatibility where possible.
+This specification defines version 1.3 of the Ferric configuration format. Future versions may extend the grammar with additional features while maintaining backward compatibility where possible.

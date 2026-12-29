@@ -1,18 +1,18 @@
-//! What Ferron takes for a request on an HTTP/1 connection.
+//! What Ferric takes for a request on an HTTP/1 connection.
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::support::{Ferron, connect, free_port, get_path, tls_client, wait_until};
+use super::support::{Ferric, connect, free_port, get_path, tls_client, wait_until};
 use super::{ECHO, GLOBAL, Lab};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
 
 struct Server {
     port: u16,
-    process: Ferron,
+    process: Ferric,
     _dir: tempfile::TempDir,
 }
 
@@ -21,7 +21,7 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         let port = free_port();
         let config = format!("{GLOBAL}\n*:{port} {{\nconsole_log\n{ECHO}\n}}\n");
-        let process = Ferron::start(dir.path(), "http1", port, &config);
+        let process = Ferric::start(dir.path(), "http1", port, &config);
         Self {
             port,
             process,
@@ -101,7 +101,7 @@ fn a_line_without_crlf_is_refused() {
     assert_eq!(server.statuses(&format!("\r\n\r\n{NEXT}")), ["200"]);
 }
 
-// Requirement: a client gets the answer to a request that Ferron answers without its body, also if
+// Requirement: a client gets the answer to a request that Ferric answers without its body, also if
 // it waits for the answer before it sends the body.
 #[test]
 fn an_answer_does_not_wait_for_the_body() {
@@ -155,7 +155,7 @@ fn a_tls_connection_ends_with_a_closure_alert_only_after_a_complete_response() {
          location \"/whole\" {{\n{ECHO}\n}}\n}}\n",
         start_broken_backend()
     );
-    let _server = Ferron::start(lab.path(), "http1", port, &config);
+    let _server = Ferric::start(lab.path(), "http1", port, &config);
     for (request, is_complete) in [
         (
             "GET /whole HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -197,7 +197,7 @@ fn a_response_to_head_has_no_body() {
     let config = format!(
         "{GLOBAL}\n*:{port} {{\nroot \"{root}\"\nerror_page 404 \"{root}/page.html\"\n}}\n"
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
     for path in ["/missing", "/file.txt"] {
         let mut stream = connect(port).unwrap();
         let request = format!(
@@ -214,7 +214,7 @@ fn a_response_to_head_has_no_body() {
 }
 
 // Requirement: RFC 9112 section 9.6. A client gets the whole response although something from it is
-// still unread when Ferron ends the connection.
+// still unread when Ferric ends the connection.
 #[test]
 fn a_last_response_arrives_whole() {
     const SIZE: usize = 16 << 20;
@@ -225,7 +225,7 @@ fn a_last_response_arrives_whole() {
         "{GLOBAL}\n*:{port} {{\nroot \"{}\"\nlocation \"/no\" {{\nstatus 403\n}}\n}}\n",
         dir.path().display()
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
 
     // An empty line after the request, as some clients send it
     let mut stream = connect(port).unwrap();
@@ -262,7 +262,7 @@ fn a_last_response_arrives_whole() {
     assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
 }
 
-/// A backend that never answers. Tells when Ferron ends the connection.
+/// A backend that never answers. Tells when Ferric ends the connection.
 fn start_silent_backend() -> (u16, mpsc::Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -294,7 +294,7 @@ fn a_request_ends_when_its_client_leaves() {
         "{GLOBAL}\n*:{port} {{\nlocation \"/silent\" {{\nproxy \"http://127.0.0.1:{backend}\"\n}}\n\
          location \"/echo\" {{\n{ECHO}\n}}\n}}\n"
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
     let silent = "GET /silent HTTP/1.1\r\nHost: a\r\n\r\n";
     for (requests, earliest, latest) in [
         // The client sends the end of the stream when it closes.
@@ -330,7 +330,7 @@ fn a_transfer_coding_overrides_the_length_of_a_backend_response() {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut head = [0; 1024];
-            // Ferron can also open a connection without a request.
+            // Ferric can also open a connection without a request.
             if stream.read(&mut head).is_ok_and(|read| read > 0) {
                 stream
                     .write_all(
@@ -349,7 +349,7 @@ fn a_transfer_coding_overrides_the_length_of_a_backend_response() {
          proxy \"http://127.0.0.1:{backend}\"\n}}\n\
          location \"/direct\" {{\nproxy \"http://127.0.0.1:{backend}\"\n}}\n}}\n"
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
     for path in ["/direct", "/cached", "/cached"] {
         let response = get_path(port, path).unwrap();
         assert_eq!(response.status, 200, "{path}");
@@ -377,7 +377,7 @@ fn start_chunked_backend(body: &str) -> u16 {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut head = [0; 1024];
-            // Ferron can also open a connection without a request.
+            // Ferric can also open a connection without a request.
             if stream.read(&mut head).is_ok_and(|read| read > 0) {
                 // The answer to HEAD ends after its header section.
                 let end = if head.starts_with(b"HEAD ") {
@@ -407,7 +407,7 @@ fn an_http_1_0_client_never_gets_a_transfer_coding() {
          location \"/compressed\" {{\ndynamic_compressed\n{proxy}\n}}\n}}\n",
         dir.path().display()
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
     let exchange = |method: &str, path: &str, version: &str| {
         let mut stream = connect(port).unwrap();
         let request = format!(
@@ -467,7 +467,7 @@ fn an_http_1_0_client_notices_a_body_that_breaks_off() {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut head = [0; 1024];
-            // Ferron can also open a connection without a request.
+            // Ferric can also open a connection without a request.
             if let Ok(read) = stream.read(&mut head)
                 && read > 0
             {
@@ -492,7 +492,7 @@ fn an_http_1_0_client_notices_a_body_that_breaks_off() {
         lab.server.cert.display(),
         lab.server.key.display()
     );
-    let _server = Ferron::start(lab.path(), "http1", port, &config);
+    let _server = Ferric::start(lab.path(), "http1", port, &config);
     for (path, is_whole) in [("/whole", true), ("/broken", false)] {
         let request = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
         let mut stream = connect(port).unwrap();
@@ -512,7 +512,7 @@ fn an_http_1_0_client_notices_a_body_that_breaks_off() {
 }
 
 // Requirement: RFC 9112 section 9.6. A client gets the whole last response, also if it sends
-// something after Ferron has written the end of it, but before that arrives.
+// something after Ferric has written the end of it, but before that arrives.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_last_response_on_its_way_arrives_whole() {
@@ -526,7 +526,7 @@ fn a_last_response_on_its_way_arrives_whole() {
         GLOBAL.replace("tcp {", "tcp {\n        send_buf 1000000"),
         dir.path().display()
     );
-    let _server = Ferron::start(dir.path(), "http1", port, &config);
+    let _server = Ferric::start(dir.path(), "http1", port, &config);
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     socket.set_recv_buffer_size(4096).unwrap();
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));

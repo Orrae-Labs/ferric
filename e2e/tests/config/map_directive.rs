@@ -30,7 +30,7 @@ async fn test_map_exact_match() {
 }
 
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     header +X-Map-Value "{{category}}"
 }
 "#
@@ -38,7 +38,7 @@ async fn test_map_exact_match() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -97,7 +97,7 @@ async fn test_map_regex_match() {
 }
 
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     header +X-User-ID "{{user_id}}"
 }
 "#
@@ -105,7 +105,7 @@ async fn test_map_regex_match() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -157,7 +157,7 @@ async fn test_map_header_match() {
 }
 
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     header +X-Is-Scanner "{{is_scanner}}"
 }
 "#
@@ -165,7 +165,7 @@ async fn test_map_header_match() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

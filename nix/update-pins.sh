@@ -2,7 +2,7 @@
 
 # Refresh pinned external inputs used by the Nix packaging:
 #   - `nix/package-bin.nix`: latest published release, following the
-#      installer's `latest3.ferron` channel
+#      installer's `latest3.ferric` channel
 #      (see installer/src/steps/10_download.sh).
 #   - `nix/package.nix`: git submodule pins.
 #
@@ -56,9 +56,9 @@ WANT_X86=""
 WANT_A64=""
 for arch in x86_64 aarch64; do
   triple="${arch}-unknown-linux-gnu"
-  hex="$(printf '%s\n' "$SUMS" | awk -v f="ferron-$LATEST_VERSION-$triple.tar.gz" '$2 == f {print $1}')"
+  hex="$(printf '%s\n' "$SUMS" | awk -v f="ferric-$LATEST_VERSION-$triple.tar.gz" '$2 == f {print $1}')"
   if [ -z "$hex" ]; then
-    echo "error: no SHA256SUMS entry for ferron-$LATEST_VERSION-$triple.tar.gz" >&2
+    echo "error: no SHA256SUMS entry for ferric-$LATEST_VERSION-$triple.tar.gz" >&2
     exit 1
   fi
   # shellcheck disable=SC2034

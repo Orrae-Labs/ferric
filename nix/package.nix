@@ -1,4 +1,4 @@
-# Source build of Ferron from this repository.
+# Source build of Ferric from this repository.
 #
 # Version is read from entrypoint/Cargo.toml.
 #
@@ -36,7 +36,7 @@ let
   };
 in
 rustPlatform.buildRustPackage {
-  pname = "ferron";
+  pname = "ferric";
   version = manifest.package.version;
 
   # Plain `../.` is the flake's git-tracked tree, so target/, dist/, .git/ are
@@ -44,7 +44,7 @@ rustPlatform.buildRustPackage {
   #
   # BUT, replace Git submodules with fetched replacements
   src = stdenv.mkDerivation {
-    name = "ferron-source";
+    name = "ferric-source";
     src = ../.;
     dontBuild = true;
     dontConfigure = true;
@@ -75,33 +75,33 @@ rustPlatform.buildRustPackage {
     rustPlatform.bindgenHook
   ];
 
-  # Main `ferron` binary + utilities
+  # Main `ferric` binary + utilities
   cargoBuildFlags = [
     "-p"
-    "ferron"
+    "ferric"
     "-p"
-    "ferron-fmt"
+    "ferric-fmt"
     "-p"
-    "ferron-kdl2ferron"
+    "ferric-kdl2ferric"
     "-p"
-    "ferron-passwd"
+    "ferric-passwd"
     "-p"
-    "ferron-precompress"
+    "ferric-precompress"
     "-p"
-    "ferron-serve"
+    "ferric-serve"
   ];
 
   # Tests need network / Docker in places, so skip `cargo test`.
   doCheck = false;
 
   postInstall = ''
-    mkdir -p $out/share/ferron
-    cp ${../configs/ferron.pkgunix.conf} $out/share/ferron/ferron.conf.example
-    cp -r ${../wwwroot} $out/share/ferron/wwwroot
+    mkdir -p $out/share/ferric
+    cp ${../configs/ferric.pkgunix.conf} $out/share/ferric/ferric.conf.example
+    cp -r ${../wwwroot} $out/share/ferric/wwwroot
   '';
 
   meta = with lib; {
-    description = "Ferron web server";
+    description = "Ferric web server";
     homepage = "https://ferron.sh";
     license = licenses.mit;
     maintainers = [ ];
@@ -109,6 +109,6 @@ rustPlatform.buildRustPackage {
       "x86_64-linux"
       "aarch64-linux"
     ];
-    mainProgram = "ferron";
+    mainProgram = "ferric";
   };
 }

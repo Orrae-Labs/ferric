@@ -388,7 +388,7 @@ pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> 
         return Some(PathBuf::from(&path_str));
     }
 
-    // /var/cache/ferron-acme heuristic for the Docker image
+    // /var/cache/ferric-acme heuristic for the Docker image
     #[cfg(not(unix))]
     let mut fallback_path = None;
     #[cfg(unix)]
@@ -396,16 +396,16 @@ pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> 
         use nix::fcntl::{AT_FDCWD, AtFlags};
         use nix::unistd::{AccessFlags, faccessat};
 
-        if std::fs::metadata("/var/cache/ferron-acme").is_ok_and(|m| m.is_dir())
+        if std::fs::metadata("/var/cache/ferric-acme").is_ok_and(|m| m.is_dir())
             && faccessat(
                 AT_FDCWD,
-                "/var/cache/ferron-acme",
+                "/var/cache/ferric-acme",
                 AccessFlags::R_OK | AccessFlags::W_OK,
                 AtFlags::empty(),
             )
             .is_ok()
         {
-            Some(PathBuf::from("/var/cache/ferron-acme"))
+            Some(PathBuf::from("/var/cache/ferric-acme"))
         } else {
             None
         }
@@ -414,7 +414,7 @@ pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> 
     // Default to platform data directory (if writable)
     if fallback_path.is_none() {
         fallback_path = dirs::data_local_dir().map(|mut p| {
-            p.push("ferron-acme");
+            p.push("ferric-acme");
             p
         });
     }

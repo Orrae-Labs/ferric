@@ -106,7 +106,7 @@ impl fmt::Display for PrepareError {
             Self::ConditionalClientIp { directive } => write!(
                 f,
                 "`client_ip_from_header` cannot be used in `{}` blocks, because the client IP is \
-                 known before Ferron evaluates them",
+                 known before Ferric evaluates them",
                 directive.name()
             ),
             Self::InvalidTrustedProxy(error) => error.fmt(f),

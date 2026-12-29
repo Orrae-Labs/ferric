@@ -1,5 +1,5 @@
 //! The `tls` blocks of hosts on other ports, which do not get the one of `*` in
-//! Ferron 3.
+//! Ferric 3.
 
 use std::mem;
 
@@ -185,7 +185,7 @@ fn nearest(shared: &[SharedTls], port: Option<u16>, mut is_auto_tls_off: bool) -
 }
 
 /// Copies the `tls` block of `*` or `globals` into a host on another port, as it
-/// covers only the default ports in Ferron 3. Hosts that share a block but not
+/// covers only the default ports in Ferric 3. Hosts that share a block but not
 /// the certificate get a block each.
 fn with_shared_tls(mut server: Server, shared: &[SharedTls]) -> Vec<Server> {
     let Statement::HostBlock(host) = &mut server.statement else {

@@ -9,7 +9,7 @@ use testcontainers::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
-static FERRON_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
+static FERRIC_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 static BACKEND_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 static BACKEND_GRPC_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
 static CGI_IMAGE: OnceCell<GenericImage> = OnceCell::const_new();
@@ -68,12 +68,12 @@ pub async fn raw_exchange(port: u16, request: &[u8]) -> std::io::Result<String> 
 /// # Errors
 ///
 /// Returns the error of a failed image build or container start.
-pub async fn create_ferron_container(
+pub async fn create_ferric_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = build_ferron_image().await?;
-    ferron_image
+    let ferric_image = build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -83,14 +83,14 @@ pub async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
-        // Read by test configurations as `{{env.FERRON_ROOT}}`.
-        .with_env_var("FERRON_ROOT", "/var/www/ferron")
+        // Read by test configurations as `{{env.FERRIC_ROOT}}`.
+        .with_env_var("FERRIC_ROOT", "/var/www/ferric")
         .start()
         .await
 }
@@ -151,10 +151,10 @@ pub fn create_temp_file() -> tempfile::NamedTempFile {
 /// # Errors
 ///
 /// Returns the error of a failed image build.
-pub async fn build_ferron_image() -> Result<GenericImage, TestcontainersError> {
-    FERRON_IMAGE
+pub async fn build_ferric_image() -> Result<GenericImage, TestcontainersError> {
+    FERRIC_IMAGE
         .get_or_try_init(|| async {
-            let mut builder = GenericBuildableImage::new("e2e-test-ferron", "latest")
+            let mut builder = GenericBuildableImage::new("e2e-test-ferric", "latest")
                 .with_dockerfile(concat!(env!("CARGO_MANIFEST_DIR"), "/Dockerfile.test"));
             for entry in glob::glob(concat!(env!("CARGO_MANIFEST_DIR"), "/../*"))
                 .map_err(TestcontainersError::other)?

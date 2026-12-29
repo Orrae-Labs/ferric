@@ -9,8 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = markdown::to_mdast(&contents, &markdown::ParseOptions::gfm())
             .map_err(|e| anyhow::anyhow!(e))?;
 
-        let ferron_code_blocks = find_ferron_code_blocks(&parsed);
-        for (block, pos) in ferron_code_blocks {
+        let ferric_code_blocks = find_ferric_code_blocks(&parsed);
+        for (block, pos) in ferric_code_blocks {
             if let Some(first_line) = block.lines().next() {
                 let first_line_lower = first_line.trim().to_ascii_lowercase();
                 if first_line_lower.starts_with("# invalid:") || first_line_lower == "# invalid" {
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let temp_file = tempfile::NamedTempFile::new()?;
             std::fs::write(&temp_file, block)?;
 
-            let output = std::process::Command::new(get_ferron_bin_path())
+            let output = std::process::Command::new(get_ferric_bin_path())
                 .arg("validate")
                 .arg("-c")
                 .arg(temp_file.path())
@@ -57,30 +57,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Only direct children of the root are searched, so a code block nested in a
 /// list item or a block quote is not found.
-fn find_ferron_code_blocks(
+fn find_ferric_code_blocks(
     parsed: &markdown::mdast::Node,
 ) -> Vec<(String, Option<markdown::unist::Position>)> {
     let mut result = Vec::new();
 
     if let markdown::mdast::Node::Code(code_block) = &parsed
-        && code_block.lang.as_deref() == Some("ferron")
+        && code_block.lang.as_deref() == Some("ferric")
     {
         result.push((code_block.value.clone(), code_block.position.clone()));
     }
 
     if let markdown::mdast::Node::Root(root) = parsed {
         for child in &root.children {
-            result.extend(find_ferron_code_blocks(child));
+            result.extend(find_ferric_code_blocks(child));
         }
     }
 
     result
 }
 
-fn get_ferron_bin_path() -> &'static str {
-    if fs::exists("target/debug/ferron").unwrap_or(false) {
-        "target/debug/ferron"
+fn get_ferric_bin_path() -> &'static str {
+    if fs::exists("target/debug/ferric").unwrap_or(false) {
+        "target/debug/ferric"
     } else {
-        "target/release/ferron"
+        "target/release/ferric"
     }
 }

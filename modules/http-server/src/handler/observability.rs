@@ -139,7 +139,7 @@ where
             return;
         };
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{stage_name}");
+        let stage_name_otel = format!("ferric.stage.{stage_name}");
         let stage_key = self.stage_key(parent_span_key, stage_name, false);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
@@ -150,7 +150,7 @@ where
             trace_context: None,
             builder_attributes: vec![],
             attributes: vec![(
-                "ferron.stage.name",
+                "ferric.stage.name",
                 TraceAttributeValue::String(stage_name.to_string()),
             )],
             links: vec![],
@@ -169,7 +169,7 @@ where
             return;
         };
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{stage_name}");
+        let stage_name_otel = format!("ferric.stage.{stage_name}");
         let stage_key = self.stage_key(parent_span_key, stage_name, false);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
@@ -188,7 +188,7 @@ where
             return;
         };
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
+        let stage_name_otel = format!("ferric.stage.{stage_name}.inverse");
         let stage_key = self.stage_key(parent_span_key, stage_name, true);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
@@ -199,7 +199,7 @@ where
             trace_context: None,
             builder_attributes: vec![],
             attributes: vec![(
-                "ferron.stage.name",
+                "ferric.stage.name",
                 TraceAttributeValue::String(stage_name.to_string()),
             )],
             links: vec![],
@@ -218,7 +218,7 @@ where
             return;
         };
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
+        let stage_name_otel = format!("ferric.stage.{stage_name}.inverse");
         let stage_key = self.stage_key(parent_span_key, stage_name, true);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
@@ -432,7 +432,7 @@ pub(super) fn resolve_request_trace_context(
 
     if generate_enabled {
         let mut context = trace_context::generate_traceparent(default_sampled);
-        // Ferron owns the sampling decision for a trace it starts, so it also
+        // Ferric owns the sampling decision for a trace it starts, so it also
         // owns the reported probability. Recording it lets backends extrapolate
         // counts from a partially sampled trace instead of under-reporting by
         // the sampling ratio. An incoming `tracestate` is not overwritten: that
@@ -522,7 +522,7 @@ pub(super) fn build_metric_attributes(
     }
     if let Some(error_code) = previous_error {
         attrs.push((
-            "ferron.http.request.error_status_code",
+            "ferric.http.request.error_status_code",
             MetricAttributeValue::I64(i64::from(error_code)),
         ));
     }
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn generated_trace_context_records_the_sampling_probability() {
-        // Ferron owns the decision for a trace it starts, so it records the
+        // Ferric owns the decision for a trace it starts, so it records the
         // probability for backends to extrapolate from.
         let request = trace_context_request(&[]);
         let (context, parent) = resolve_request_trace_context(
@@ -771,7 +771,7 @@ mod tests {
         // Attributes staged by the stage before the timeout fired.
         let mut ctx = ferric_http::HttpContext::default();
         ctx.get_span_attributes().insert(
-            "ferron.proxy.backend_url",
+            "ferric.proxy.backend_url",
             TraceAttributeValue::String("http://backend:8080".to_string()),
         );
 
@@ -788,11 +788,11 @@ mod tests {
         else {
             panic!("expected the second event to be the stage EndSpan");
         };
-        assert_eq!(name.as_ref(), "ferron.stage.dummy");
+        assert_eq!(name.as_ref(), "ferric.stage.dummy");
         assert!(error.is_some(), "timed-out span must carry an error");
         assert!(
             attributes.iter().any(|(key, value)| {
-                *key == "ferron.proxy.backend_url"
+                *key == "ferric.proxy.backend_url"
                     && *value == TraceAttributeValue::String("http://backend:8080".to_string())
             }),
             "timed-out span must keep staged backend attributes"
@@ -826,18 +826,18 @@ mod tests {
         assert_eq!(route_template(&[]), None);
     }
 
-    /// `ferron.host` is a builder attribute, which means it is visible to the
+    /// `ferric.host` is a builder attribute, which means it is visible to the
     /// sampler before the request is routed. Attribute-based sampling rules for a
     /// single virtual host only work if that holds.
     #[test]
-    fn ferron_host_is_visible_to_attribute_based_sampling() {
+    fn ferric_host_is_visible_to_attribute_based_sampling() {
         use ferric_observability::sampler::{
             AttributeBasedDefaultAction, AttributeMatcher, AttributeSamplingRule,
             TraceSamplingConfig, TraceSamplingMode,
         };
 
         let rule = AttributeSamplingRule {
-            attribute: "ferron.host".to_string(),
+            attribute: "ferric.host".to_string(),
             matcher: AttributeMatcher::Exact("admin.example.com".to_string()),
         };
 
@@ -851,13 +851,13 @@ mod tests {
 
         let admin = TraceAttributeValue::String("admin.example.com".to_string());
         assert!(
-            sampler.should_sample(None, None, &[("ferron.host", &admin)]),
+            sampler.should_sample(None, None, &[("ferric.host", &admin)]),
             "the sampled virtual host must be sampled"
         );
 
         let www = TraceAttributeValue::String("www.example.com".to_string());
         assert!(
-            !sampler.should_sample(None, None, &[("ferron.host", &www)]),
+            !sampler.should_sample(None, None, &[("ferric.host", &www)]),
             "a different virtual host must fall through to the default action"
         );
     }

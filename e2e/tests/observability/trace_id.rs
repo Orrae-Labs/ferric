@@ -20,7 +20,7 @@ async fn test_trace_id_header_default() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header true
 }
 "#
@@ -28,7 +28,7 @@ async fn test_trace_id_header_default() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -49,12 +49,12 @@ async fn test_trace_id_header_default() {
 
     let trace_id = response
         .headers()
-        .get("x-ferron-trace-id")
+        .get("x-ferric-trace-id")
         .and_then(|v| v.to_str().ok());
 
     assert!(
         trace_id.is_some(),
-        "Expected x-ferron-trace-id header to be present"
+        "Expected x-ferric-trace-id header to be present"
     );
 
     let trace_id = trace_id.unwrap();
@@ -80,7 +80,7 @@ async fn test_trace_id_custom_header_name() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header true {
         header_name "X-Request-ID"
     }
@@ -90,7 +90,7 @@ async fn test_trace_id_custom_header_name() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -110,7 +110,7 @@ async fn test_trace_id_custom_header_name() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
 
     assert!(
-        response.headers().get("x-ferron-trace-id").is_none(),
+        response.headers().get("x-ferric-trace-id").is_none(),
         "Default trace ID header should not be present"
     );
 
@@ -147,7 +147,7 @@ async fn test_trace_id_reflect_request() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header true {
         reflect_request true
     }
@@ -157,7 +157,7 @@ async fn test_trace_id_reflect_request() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -176,13 +176,13 @@ async fn test_trace_id_reflect_request() {
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(
-        response.headers().get("x-ferron-trace-id").is_none(),
+        response.headers().get("x-ferric-trace-id").is_none(),
         "Trace ID should not be present without reflect header"
     );
 
     let response = client
         .get(format!("http://localhost:{port}/test.txt"))
-        .header("x-ferron-trace-reflect", "1")
+        .header("x-ferric-trace-reflect", "1")
         .send()
         .await
         .unwrap();
@@ -191,12 +191,12 @@ async fn test_trace_id_reflect_request() {
 
     let trace_id = response
         .headers()
-        .get("x-ferron-trace-id")
+        .get("x-ferric-trace-id")
         .and_then(|v| v.to_str().ok());
 
     assert!(
         trace_id.is_some(),
-        "Expected x-ferron-trace-id header when reflect header is present"
+        "Expected x-ferric-trace-id header when reflect header is present"
     );
 
     let trace_id = trace_id.unwrap();
@@ -222,7 +222,7 @@ async fn test_trace_id_disabled() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header false
 }
 "#
@@ -230,7 +230,7 @@ async fn test_trace_id_disabled() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -249,7 +249,7 @@ async fn test_trace_id_disabled() {
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(
-        response.headers().get("x-ferron-trace-id").is_none(),
+        response.headers().get("x-ferric-trace-id").is_none(),
         "Trace ID should not be present when disabled"
     );
 
@@ -270,7 +270,7 @@ async fn test_trace_id_unique_per_request() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header true
 }
 "#
@@ -278,7 +278,7 @@ async fn test_trace_id_unique_per_request() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -300,7 +300,7 @@ async fn test_trace_id_unique_per_request() {
 
         let trace_id = response
             .headers()
-            .get("x-ferron-trace-id")
+            .get("x-ferric-trace-id")
             .and_then(|v| v.to_str().ok())
             .unwrap()
             .to_string();
@@ -335,7 +335,7 @@ async fn test_per_host_trace_trust_request() {
         .write_all(
             r#"
 trusted.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header
     http {
         trace {
@@ -345,7 +345,7 @@ trusted.example.com:80 {
 }
 
 untrusted.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     trace_id_header
 }
 "#
@@ -353,7 +353,7 @@ untrusted.example.com:80 {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -377,10 +377,10 @@ untrusted.example.com:80 {
                 .await
                 .unwrap()
                 .headers()
-                .get("x-ferron-trace-id")
-                .expect("x-ferron-trace-id header must be present")
+                .get("x-ferric-trace-id")
+                .expect("x-ferric-trace-id header must be present")
                 .to_str()
-                .expect("x-ferron-trace-id header must be visible ASCII")
+                .expect("x-ferric-trace-id header must be visible ASCII")
                 .to_string()
         }
     };

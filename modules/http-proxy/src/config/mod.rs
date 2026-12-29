@@ -563,7 +563,7 @@ mod tests {
     }
 
     // Requirement: of a repeated directive with one value, the last one counts, as for the other
-    // directives of Ferron.
+    // directives of Ferric.
     #[test]
     fn the_last_of_a_repeated_directive_counts() {
         let value = |name, value| with_children(name, value, Vec::new());

@@ -14,12 +14,12 @@ use e2e::common;
 
 const RELOADED_HEADER: &str = "x-config-reloaded";
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -29,11 +29,11 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -48,7 +48,7 @@ fn canary_config(variant_entries: &str, host_directives: &str) -> String {
     {variant_entries}
   }}
   {host_directives}
-  root "/var/www/ferron/{{{{canary.variant}}}}"
+  root "/var/www/ferric/{{{{canary.variant}}}}"
   index index.html
 }}
 "#
@@ -96,7 +96,7 @@ async fn fetch_reloaded(client: &reqwest::Client, port: u16, cookie: &str) -> St
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    panic!("Ferron did not serve the rewritten configuration");
+    panic!("Ferric did not serve the rewritten configuration");
 }
 
 async fn fetch(client: &reqwest::Client, port: u16, cookie: Option<&str>) -> String {
@@ -118,7 +118,7 @@ async fn test_canary_sticky_cookie_affinity() {
         .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -162,7 +162,7 @@ async fn test_canary_ip_fallback_without_cookie() {
         .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -191,7 +191,7 @@ async fn test_canary_reload_preserves_affinity() {
         .write_all(canary_config("variant stable 90\n    variant next 10", "").as_bytes())
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -227,7 +227,7 @@ async fn test_canary_reload_weight_change_moves_few_keys() {
         .write_all(canary_config("variant stable 50\n    variant next 50", "").as_bytes())
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -280,7 +280,7 @@ fn create_dir_with_variants() -> tempfile::TempDir {
 }
 
 #[tokio::test]
-async fn test_canary_ferron_sets_sticky_cookie() {
+async fn test_canary_ferric_sets_sticky_cookie() {
     common::ensure_crypto_provider();
 
     let webroot_dir = create_dir_with_variants();
@@ -292,7 +292,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -301,7 +301,7 @@ async fn test_canary_ferron_sets_sticky_cookie() {
         .unwrap();
     let client = reqwest::Client::new();
 
-    // First request without a cookie: Ferron assigns a variant and sets the
+    // First request without a cookie: Ferric assigns a variant and sets the
     // affinity cookie on the response.
     let first = client
         .get(format!("http://localhost:{port}/"))

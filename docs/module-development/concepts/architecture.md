@@ -1,21 +1,21 @@
 ---
-title: "Ferron 3 architecture"
-description: "How Ferron 3 starts, orders pipeline stages, and runs primary and secondary runtimes."
+title: "Ferric 3 architecture"
+description: "How Ferric 3 starts, orders pipeline stages, and runs primary and secondary runtimes."
 ---
 
-The Ferron core is small. It defines the extension points, and modules plug into them. The sections below follow the flow from start-up to request handling.
+The Ferric core is small. It defines the extension points, and modules plug into them. The sections below follow the flow from start-up to request handling.
 
 ## Start-up flow
 
 1. `ferric_entrypoint::init()` sets the global allocator and installs the panic hook.
 2. `ferric_entrypoint::default_profile()` returns `Vec<Box<dyn ModuleLoader>>` with all built-in modules. For a custom binary, start from this list and add your loaders.
 3. `ferric_entrypoint::main(profile)` parses CLI arguments (`run`, `validate`, `adapt`, `directives`), loads the configuration through the selected `ConfigurationAdapter`, and runs validators.
-4. Ferron builds the `Registry`: one `StageRegistry<C>` per context type and one `ProviderRegistry<P>` per provider type. `RegistryBuilder` provides `with_stage` and `with_provider` for registration.
-5. `ModuleLoader::prepare_configuration` reads the files that the configuration names. Ferron calls it for every module before the next step.
+4. Ferric builds the `Registry`: one `StageRegistry<C>` per context type and one `ProviderRegistry<P>` per provider type. `RegistryBuilder` provides `with_stage` and `with_provider` for registration.
+5. `ModuleLoader::prepare_configuration` reads the files that the configuration names. Ferric calls it for every module before the next step.
 6. `ModuleLoader::register_modules` creates `Module` instances and passes them the finalized `ServerConfiguration`.
 7. `Module::start` receives `&mut Runtime` and spawns tasks. Modules that accept clients, such as the HTTP server, start last.
 
-If a validator, `prepare_configuration` or `register_modules` returns an error, Ferron exits before it serves requests. A reload repeats steps 5 to 7. If one of them returns an error then, Ferron logs it and keeps the previous configuration.
+If a validator, `prepare_configuration` or `register_modules` returns an error, Ferric exits before it serves requests. A reload repeats steps 5 to 7. If one of them returns an error then, Ferric logs it and keeps the previous configuration.
 
 ## Pipeline and stages
 
@@ -28,13 +28,13 @@ Execution:
 - `run` runs in order. `Ok(StageOutcome::Continue)` continues, `Ok(StageOutcome::Stop)` stops the forward pass gracefully with no error, and `Err(PipelineError)` stops with an error.
 - After the forward pass, `run_inverse` runs in reverse order for every stage that returned `Ok`. Stages modify the response or emit access logs here. If any `run_inverse` returns `Err`, the pipeline stops.
 
-Hooks (`StageHooks`) run before and after each stage. Ferron uses them to emit per-stage trace spans without coupling `Pipeline` to observability code.
+Hooks (`StageHooks`) run before and after each stage. Ferric uses them to emit per-stage trace spans without coupling `Pipeline` to observability code.
 
-`is_applicable` controls whether a stage appears at all. Ferron calls it with an `Option<&ServerConfigurationBlock>` that merges all host blocks. If no block uses the stage directive, the stage is omitted. This keeps the pipeline lean.
+`is_applicable` controls whether a stage appears at all. Ferric calls it with an `Option<&ServerConfigurationBlock>` that merges all host blocks. If no block uses the stage directive, the stage is omitted. This keeps the pipeline lean.
 
 ## Providers
 
-Providers are pluggable services that Ferron discovers by type and name at runtime. They implement `Provider<C>` and are registered with `RegistryBuilder::with_provider`. At runtime, a consumer calls `registry.get_provider_registry::<C>()` and `registry.get("name")` to create an instance through the factory.
+Providers are pluggable services that Ferric discovers by type and name at runtime. They implement `Provider<C>` and are registered with `RegistryBuilder::with_provider`. At runtime, a consumer calls `registry.get_provider_registry::<C>()` and `registry.get("name")` to create an instance through the factory.
 
 Common provider families:
 
@@ -47,7 +47,7 @@ Providers do not depend on each other at compile time. The registry is the only 
 
 ## Observability
 
-Ferron has two observability channels with different purposes.
+Ferric has two observability channels with different purposes.
 
 ### Application logging macros
 
@@ -68,7 +68,7 @@ Each event carries an optional `EventTraceContext` that links the event to a W3C
 
 ## Dual runtime
 
-Ferron uses two runtimes:
+Ferric uses two runtimes:
 
 - Primary runtime: one zincio thread per CPU, pinned through `core_affinity`, with optional `io_uring` on Linux (`RuntimeSettings::io_uring_enabled`). Use `spawn_primary_task` for TCP accept loops and connection handling. The factory closure is called once per primary thread, so it can hold thread-local state.
 - Secondary runtime: a standard tokio multi-thread pool with `available_parallelism / 2` threads, minimum 1. Use `spawn_secondary_task` for background work: metrics, certificate renewal, and custom servers that do not need per-CPU threads.
@@ -77,7 +77,7 @@ Ferron uses two runtimes:
 
 ## Configuration lifecycle
 
-- Adapters (`ConfigurationAdapter`) load `ServerConfiguration` from a source (file, database, or API). They return a `ConfigurationWatcher` plus `ConfigurationMetadata` (hash, modification time, and files). Ferron selects the adapter through `--config-adapter` or by file extension.
+- Adapters (`ConfigurationAdapter`) load `ServerConfiguration` from a source (file, database, or API). They return a `ConfigurationWatcher` plus `ConfigurationMetadata` (hash, modification time, and files). Ferric selects the adapter through `--config-adapter` or by file extension.
 - Validators (`ConfigurationValidator`) run against each block. Scoped validators (`config_validator_scoped_key!(ns, name)`) run when a block selects a provider. For example, `tls { provider selfsigned }` runs the `tls.selfsigned` validator.
 - At runtime, handlers read `LayeredConfiguration`. It merges global, host, and location blocks, and a child value overrides a parent value.
 

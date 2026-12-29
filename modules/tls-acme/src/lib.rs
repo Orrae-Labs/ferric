@@ -1,4 +1,4 @@
-//! ACME TLS provider module for Ferron.
+//! ACME TLS provider module for Ferric.
 //!
 //! Supports eager and on-demand TLS certificate issuance via the ACME protocol.
 //!
@@ -466,11 +466,11 @@ impl Module for TlsAcmeModule {
             "ferric-tls-acme",
             vec![
                 (
-                    "ferron.acme.config_count",
+                    "ferric.acme.config_count",
                     LogAttributeValue::I64(i64::try_from(configs_count).unwrap_or(i64::MAX)),
                 ),
                 (
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     LogAttributeValue::String(domains.join(", ")),
                 ),
             ],
@@ -611,7 +611,7 @@ async fn run_acme_background_task(
                     ),
                     "ferric-tls-acme",
                     vec![(
-                        "ferron.acme.config_count",
+                        "ferric.acme.config_count",
                         LogAttributeValue::I64(
                             i64::try_from(configs_guard.len()).unwrap_or(i64::MAX),
                         ),
@@ -699,7 +699,7 @@ async fn preload_cached_on_demand_domains(
             );
             emit_metric(
                 event_sink,
-                "ferron.acme.on_demand_requests_total",
+                "ferric.acme.on_demand_requests_total",
                 Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{request}"),
                 Some("Total on-demand certificate requests"),
@@ -762,7 +762,7 @@ async fn install_cached_certificates(
                     ),
                     "ferric-tls-acme",
                     vec![
-                        ("ferron.acme.domains", LogAttributeValue::String(domains)),
+                        ("ferric.acme.domains", LogAttributeValue::String(domains)),
                         (
                             "error.message",
                             LogAttributeValue::String(error.to_string()),
@@ -850,7 +850,7 @@ async fn handle_on_demand_request(
     );
     emit_metric(
         event_sink,
-        "ferron.acme.on_demand_requests_total",
+        "ferric.acme.on_demand_requests_total",
         Measurement::Counter(UnsignedOrFloat::U64(1)),
         Some("{request}"),
         Some("Total on-demand certificate requests"),
@@ -965,21 +965,21 @@ async fn provision_and_report(
                 "ACME certificate issued",
                 &format!("ACME certificate issued for domains: {domains}"),
                 "ferric-tls-acme",
-                vec![("ferron.acme.domains", LogAttributeValue::String(domains))],
+                vec![("ferric.acme.domains", LogAttributeValue::String(domains))],
             );
             emit_metric(
                 event_sink,
-                "ferron.acme.certificates_issued_total",
+                "ferric.acme.certificates_issued_total",
                 Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{certificate}"),
                 Some("Total ACME certificate issuance outcomes"),
                 vec![
                     (
-                        "ferron.acme.status",
+                        "ferric.acme.status",
                         MetricAttributeValue::StaticStr("success"),
                     ),
                     (
-                        "ferron.acme.challenge_type",
+                        "ferric.acme.challenge_type",
                         MetricAttributeValue::String(challenge_type),
                     ),
                 ],
@@ -997,23 +997,23 @@ async fn provision_and_report(
                 &format!("ACME certificate provisioning error for {domains}: {e}"),
                 "ferric-tls-acme",
                 vec![
-                    ("ferron.acme.domains", LogAttributeValue::String(domains)),
+                    ("ferric.acme.domains", LogAttributeValue::String(domains)),
                     ("error.message", LogAttributeValue::String(e.to_string())),
                 ],
             );
             emit_metric(
                 event_sink,
-                "ferron.acme.certificates_issued_total",
+                "ferric.acme.certificates_issued_total",
                 Measurement::Counter(UnsignedOrFloat::U64(1)),
                 Some("{certificate}"),
                 Some("Total ACME certificate issuance outcomes"),
                 vec![
                     (
-                        "ferron.acme.status",
+                        "ferric.acme.status",
                         MetricAttributeValue::StaticStr("error"),
                     ),
                     (
-                        "ferron.acme.challenge_type",
+                        "ferric.acme.challenge_type",
                         MetricAttributeValue::String(challenge_type),
                     ),
                 ],

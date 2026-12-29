@@ -54,7 +54,7 @@ pub(crate) fn merge(
 }
 
 /// Copies the conditions that a host uses from another host into it. In Ferron 2, a
-/// file had one list of conditions. In Ferron 3, a host has its own and those of
+/// file had one list of conditions. In Ferric 3, a host has its own and those of
 /// `globals`.
 fn copy_conditions(
     hosts: &mut [(String, Vec<Node<'static>>)],
@@ -162,7 +162,7 @@ fn merge_scopes(
             }
             if let (Some(_), Some(name)) = (other, name) {
                 diagnostics.report(&format!(
-                    "The condition `{name}` has several definitions for the same host. Ferron 3 uses \
+                    "The condition `{name}` has several definitions for the same host. Ferric 3 uses \
                      one of them for all `if` and `if_not` blocks. Review the access to them, or \
                      give each definition its own name."
                 ));

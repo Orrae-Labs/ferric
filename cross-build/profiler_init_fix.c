@@ -1,4 +1,4 @@
-/* Ferron PGO profiler initialization fix for s390x.
+/* Ferric PGO profiler initialization fix for s390x.
  *
  * The pre-compiled LLVM profiling runtime in Rust's s390x profiler_builtins
  * registers its constructor via the .ctors section. Under QEMU s390x user-mode,

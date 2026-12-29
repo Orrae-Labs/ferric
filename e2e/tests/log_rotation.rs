@@ -8,13 +8,13 @@ use testcontainers::{
 
 use e2e::common;
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &Path,
     config_file: &Path,
     log_dir: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -24,15 +24,15 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             log_dir.to_string_lossy(),
-            "/var/log/ferron",
+            "/var/log/ferric",
         ))
         .start()
         .await
@@ -67,8 +67,8 @@ async fn test_log_rotation_basic() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
-  log "/var/log/ferron/access.log" {
+  root "/var/www/ferric"
+  log "/var/log/ferric/access.log" {
     access_log_rotate_size 100
     access_log_rotate_keep 3
   }
@@ -78,7 +78,7 @@ async fn test_log_rotation_basic() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path(), log_dir.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path(), log_dir.path())
         .await
         .unwrap();
 
@@ -130,8 +130,8 @@ async fn test_log_rotation_keep_limit() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
-  log "/var/log/ferron/access.log" {
+  root "/var/www/ferric"
+  log "/var/log/ferric/access.log" {
     access_log_rotate_size 50
     access_log_rotate_keep 2
   }
@@ -141,7 +141,7 @@ async fn test_log_rotation_keep_limit() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path(), log_dir.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path(), log_dir.path())
         .await
         .unwrap();
 
@@ -188,8 +188,8 @@ async fn test_log_rotation_keep_zero() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
-  log "/var/log/ferron/access.log" {
+  root "/var/www/ferric"
+  log "/var/log/ferric/access.log" {
     access_log_rotate_size 50
     access_log_rotate_keep 0
   }
@@ -199,7 +199,7 @@ async fn test_log_rotation_keep_zero() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path(), log_dir.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path(), log_dir.path())
         .await
         .unwrap();
 
@@ -251,15 +251,15 @@ async fn test_log_rotation_disabled() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
-  log "/var/log/ferron/access.log"
+  root "/var/www/ferric"
+  log "/var/log/ferric/access.log"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path(), log_dir.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path(), log_dir.path())
         .await
         .unwrap();
 

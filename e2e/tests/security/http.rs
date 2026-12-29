@@ -16,7 +16,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -24,12 +24,12 @@ async fn test_url_canonicalization_rejects_null_bytes() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
     let client = reqwest::Client::new();
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -38,7 +38,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
     );
 
     let response = client
-        .get(format!("{ferron_addr}/path%00/file"))
+        .get(format!("{ferric_addr}/path%00/file"))
         .send()
         .await
         .expect("Failed to send request");
@@ -50,7 +50,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
     );
 
     let response = client
-        .get(format!("{ferron_addr}/path%2500/file"))
+        .get(format!("{ferric_addr}/path%2500/file"))
         .send()
         .await
         .expect("Failed to send request");
@@ -74,7 +74,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -82,12 +82,12 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
     let client = reqwest::Client::new();
-    let ferron_addr = format!(
+    let ferric_addr = format!(
         "http://127.0.0.1:{}",
         container
             .get_host_port_ipv4(80)
@@ -96,9 +96,9 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
     );
 
     // %25252F: triply-encoded "/" (%25 -> %, %25 -> %, %2F -> /)
-    // Ferron should reject this as excessive encoding
+    // Ferric should reject this as excessive encoding
     let response = client
-        .get(format!("{ferron_addr}/path%25252Ftest"))
+        .get(format!("{ferric_addr}/path%25252Ftest"))
         .send()
         .await
         .expect("Failed to send request");
@@ -110,7 +110,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
     );
 
     let response = client
-        .get(format!("{ferron_addr}/path%252Ftest"))
+        .get(format!("{ferric_addr}/path%252Ftest"))
         .send()
         .await
         .expect("Failed to send request");
@@ -136,7 +136,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -144,7 +144,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -182,7 +182,7 @@ async fn test_multiple_host_headers_rejected() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -190,7 +190,7 @@ async fn test_multiple_host_headers_rejected() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
@@ -226,7 +226,7 @@ async fn test_host_header_trailing_dot_normalized() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -234,7 +234,7 @@ async fn test_host_header_trailing_dot_normalized() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 

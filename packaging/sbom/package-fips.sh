@@ -1,15 +1,15 @@
 #!/bin/bash
 
-# Get Ferron version
-FERRON_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
-FERRON_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
-if [ -z "$FERRON_VERSION_CARGO" ]; then
-	FERRON_VERSION=$FERRON_VERSION_GIT
+# Get Ferric version
+FERRIC_VERSION_CARGO=$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$$|\1|g')
+FERRIC_VERSION_GIT=$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)
+if [ -z "$FERRIC_VERSION_CARGO" ]; then
+	FERRIC_VERSION=$FERRIC_VERSION_GIT
 else
-	FERRON_VERSION=$FERRON_VERSION_CARGO
+	FERRIC_VERSION=$FERRIC_VERSION_CARGO
 fi
 
-echo "Using version: $FERRON_VERSION"
+echo "Using version: $FERRIC_VERSION"
 
 # Get target triple from argument
 TARGET_TRIPLE=$1
@@ -37,7 +37,7 @@ find . -type f -name '*.cdx.xml' -exec cp {} $TEMP_DIR \;
 # Prepare for packaging
 PREVIOUS_DIR=$(pwd)
 mkdir -p $PREVIOUS_DIR/dist
-FILENAME_NOEXT=$PREVIOUS_DIR/dist/ferron+fips-${FERRON_VERSION}-${TARGET_TRIPLE}-sbom
+FILENAME_NOEXT=$PREVIOUS_DIR/dist/ferric+fips-${FERRIC_VERSION}-${TARGET_TRIPLE}-sbom
 
 if echo "$TARGET_TRIPLE" | grep -q 'windows'
 then

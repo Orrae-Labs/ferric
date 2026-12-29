@@ -1,4 +1,4 @@
-//! HTTP URL rewrite module for Ferron.
+//! HTTP URL rewrite module for Ferric.
 //!
 //! Provides the `rewrite` and `rewrite_log` directives for URL rewriting
 //! based on regular expression patterns.
@@ -201,11 +201,11 @@ impl Stage<HttpContext> for RewriteStage {
         let rules = parse_rewrite_config(&ctx.configuration, &self.engine);
         if rules.is_empty() {
             ctx.get_span_attributes()
-                .insert("ferron.rewrite.applied", TraceAttributeValue::Bool(false));
+                .insert("ferric.rewrite.applied", TraceAttributeValue::Bool(false));
             ctx.get_span_attributes()
-                .insert("ferron.rewrite.pattern_count", TraceAttributeValue::I64(0));
+                .insert("ferric.rewrite.pattern_count", TraceAttributeValue::I64(0));
             custom_access_log_fields(ctx).insert(
-                "ferron.rewrite.applied".into(),
+                "ferric.rewrite.applied".into(),
                 CustomAccessLogField::Bool(false),
             );
             return Ok(StageOutcome::Continue);
@@ -230,13 +230,13 @@ impl Stage<HttpContext> for RewriteStage {
         let (rewritten, steps) = match result {
             RewriteResult::NoMatch => {
                 ctx.get_span_attributes()
-                    .insert("ferron.rewrite.applied", TraceAttributeValue::Bool(false));
+                    .insert("ferric.rewrite.applied", TraceAttributeValue::Bool(false));
                 ctx.get_span_attributes().insert(
-                    "ferron.rewrite.pattern_count",
+                    "ferric.rewrite.pattern_count",
                     TraceAttributeValue::I64(count_to_i64(rules.len())),
                 );
                 custom_access_log_fields(ctx).insert(
-                    "ferron.rewrite.applied".into(),
+                    "ferric.rewrite.applied".into(),
                     CustomAccessLogField::Bool(false),
                 );
                 return Ok(StageOutcome::Continue);
@@ -303,17 +303,17 @@ fn rule_name(rules: &[RewriteRule], rule_index: usize) -> Option<&str> {
 /// Records the metric and span attributes for a rule that produced an invalid URL.
 fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_index: usize) {
     let mut invalid_attrs = vec![(
-        "ferron.rewrite.rule_index",
+        "ferric.rewrite.rule_index",
         MetricAttributeValue::I64(count_to_i64(rule_number(rule_index))),
     )];
     if let Some(name) = rule_name(rules, rule_index) {
         invalid_attrs.push((
-            "ferron.rewrite.rule_name",
+            "ferric.rewrite.rule_name",
             MetricAttributeValue::String(name.to_string()),
         ));
     }
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.rewrite.invalid",
+        name: "ferric.rewrite.invalid",
         attributes: invalid_attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
@@ -321,13 +321,13 @@ fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_ind
         trace_context: current_event_trace_context(ctx),
     }));
     let sa = ctx.get_span_attributes();
-    sa.insert("ferron.rewrite.applied", TraceAttributeValue::Bool(false));
+    sa.insert("ferric.rewrite.applied", TraceAttributeValue::Bool(false));
     sa.insert(
-        "ferron.rewrite.pattern_count",
+        "ferric.rewrite.pattern_count",
         TraceAttributeValue::I64(count_to_i64(rules.len())),
     );
     sa.insert(
-        "ferron.rewrite.rule_index",
+        "ferric.rewrite.rule_index",
         TraceAttributeValue::I64(count_to_i64(rule_number(rule_index))),
     );
 }
@@ -338,27 +338,27 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
     for step in steps {
         let mut attributes = vec![
             (
-                "ferron.rewrite.from",
+                "ferric.rewrite.from",
                 LogAttributeValue::String(step.from.clone()),
             ),
             (
-                "ferron.rewrite.to",
+                "ferric.rewrite.to",
                 LogAttributeValue::String(step.to.clone()),
             ),
             (
-                "ferron.rewrite.rule_index",
+                "ferric.rewrite.rule_index",
                 LogAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
             ),
         ];
         if let Some(name) = rule_name(rules, step.rule_index) {
             attributes.push((
-                "ferron.rewrite.rule_name",
+                "ferric.rewrite.rule_name",
                 LogAttributeValue::String(name.to_string()),
             ));
         }
         ctx.events.emit(ferric_observability::Event::Log(
             ferric_observability::LogEvent {
-                target: "ferron-rewrite",
+                target: "ferric-rewrite",
                 level: ferric_observability::LogLevel::Debug,
                 message: format!("URL rewritten from \"{}\" to \"{}\"", step.from, step.to),
                 summary: "URL rewritten".into(),
@@ -373,17 +373,17 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
 fn emit_rewrite_metrics(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteStep]) {
     for step in steps {
         let mut metric_attrs = vec![(
-            "ferron.rewrite.rule_index",
+            "ferric.rewrite.rule_index",
             MetricAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
         )];
         if let Some(name) = rule_name(rules, step.rule_index) {
             metric_attrs.push((
-                "ferron.rewrite.rule_name",
+                "ferric.rewrite.rule_name",
                 MetricAttributeValue::String(name.to_string()),
             ));
         }
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.rewrite.rewrites_applied",
+            name: "ferric.rewrite.rewrites_applied",
             attributes: metric_attrs,
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -399,45 +399,45 @@ fn record_rewrite_applied(ctx: &mut HttpContext, rules: &[RewriteRule], steps: &
     let first_step = steps.first();
     let first_rule_name = first_step.and_then(|step| rule_name(rules, step.rule_index));
     let sa = ctx.get_span_attributes();
-    sa.insert("ferron.rewrite.applied", TraceAttributeValue::Bool(true));
+    sa.insert("ferric.rewrite.applied", TraceAttributeValue::Bool(true));
     sa.insert(
-        "ferron.rewrite.pattern_count",
+        "ferric.rewrite.pattern_count",
         TraceAttributeValue::I64(count_to_i64(rules.len())),
     );
     sa.insert(
-        "ferron.rewrite.matched_rule_count",
+        "ferric.rewrite.matched_rule_count",
         TraceAttributeValue::I64(count_to_i64(steps.len())),
     );
     if let Some(step) = first_step {
         sa.insert(
-            "ferron.rewrite.rule_index",
+            "ferric.rewrite.rule_index",
             TraceAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
         );
     }
     if let Some(name) = first_rule_name {
         sa.insert(
-            "ferron.rewrite.rule_name",
+            "ferric.rewrite.rule_name",
             TraceAttributeValue::String(name.to_string()),
         );
     }
     let log_fields = custom_access_log_fields(ctx);
     log_fields.insert(
-        "ferron.rewrite.applied".into(),
+        "ferric.rewrite.applied".into(),
         CustomAccessLogField::Bool(true),
     );
     log_fields.insert(
-        "ferron.rewrite.matched_rules".into(),
+        "ferric.rewrite.matched_rules".into(),
         CustomAccessLogField::U64(count_to_u64(steps.len())),
     );
     if let Some(step) = first_step {
         log_fields.insert(
-            "ferron.rewrite.rule_index".into(),
+            "ferric.rewrite.rule_index".into(),
             CustomAccessLogField::U64(count_to_u64(rule_number(step.rule_index))),
         );
     }
     if let Some(name) = first_rule_name {
         log_fields.insert(
-            "ferron.rewrite.rule_name".into(),
+            "ferric.rewrite.rule_name".into(),
             CustomAccessLogField::String(name.to_string()),
         );
     }
@@ -654,15 +654,15 @@ mod tests {
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/current/foo");
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.rule_index"),
+            span_attr(&mut ctx, "ferric.rewrite.rule_index"),
             Some(TraceAttributeValue::I64(1))
         );
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.matched_rule_count"),
+            span_attr(&mut ctx, "ferric.rewrite.matched_rule_count"),
             Some(TraceAttributeValue::I64(2))
         );
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.rule_name"),
+            span_attr(&mut ctx, "ferric.rewrite.rule_name"),
             None,
             "unnamed rules must not emit a rule name"
         );
@@ -682,7 +682,7 @@ mod tests {
             Some(ferric_http::HttpResponse::BuiltinError(400, None))
         ));
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.rule_index"),
+            span_attr(&mut ctx, "ferric.rewrite.rule_index"),
             Some(TraceAttributeValue::I64(2))
         );
     }
@@ -698,11 +698,11 @@ mod tests {
         let stage = RewriteStage::new(Arc::default());
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.rule_name"),
+            span_attr(&mut ctx, "ferric.rewrite.rule_name"),
             Some(TraceAttributeValue::String("legacy-redirect".to_string()))
         );
         assert_eq!(
-            span_attr(&mut ctx, "ferron.rewrite.rule_index"),
+            span_attr(&mut ctx, "ferric.rewrite.rule_index"),
             Some(TraceAttributeValue::I64(1))
         );
     }

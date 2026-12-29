@@ -28,12 +28,12 @@ async fn create_backend_container(
     builder.start().await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/%")
@@ -41,10 +41,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -69,7 +69,7 @@ async fn test_affinity_cookie() {
         .as_file_mut()
         .write_all(
             br#"
-ferron-affinity-cookie:80 {
+ferric-affinity-cookie:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -85,11 +85,11 @@ ferron-affinity-cookie:80 {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -101,7 +101,7 @@ ferron-affinity-cookie:80 {
 
     let resp1 = client
         .get(format!("http://localhost:{port}/whoami"))
-        .header("Host", "ferron-affinity-cookie")
+        .header("Host", "ferric-affinity-cookie")
         .send()
         .await
         .unwrap();
@@ -115,7 +115,7 @@ ferron-affinity-cookie:80 {
     for _ in 0..5 {
         let resp = client
             .get(format!("http://localhost:{port}/whoami"))
-            .header("Host", "ferron-affinity-cookie")
+            .header("Host", "ferric-affinity-cookie")
             .send()
             .await
             .unwrap();
@@ -161,11 +161,11 @@ async fn test_affinity_header() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -207,5 +207,5 @@ async fn test_affinity_header() {
         assert_eq!(r, first2, "User-2 should always route to the same backend");
     }
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

@@ -1,4 +1,4 @@
-//! Admin API module for Ferron.
+//! Admin API module for Ferric.
 //!
 //! Provides a separate HTTP server on a configurable port
 //! for administrative endpoints (/health, /status, /config, /reload).

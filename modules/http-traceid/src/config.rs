@@ -18,7 +18,7 @@ impl Default for TraceIdConfig {
     fn default() -> Self {
         Self {
             reflect_request: false,
-            header_name: HeaderName::from_static("x-ferron-trace-id"),
+            header_name: HeaderName::from_static("x-ferric-trace-id"),
         }
     }
 }

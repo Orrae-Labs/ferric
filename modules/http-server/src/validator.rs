@@ -428,7 +428,7 @@ fn validate_client_ip_from_header(
                 }
             } else {
                 ctx.add_best_practice_violation(
-                    "`client_ip_from_header` should include a nested `trusted_proxy` block because Ferron ignores forwarded client IP headers and `X-Forwarded-Proto` from other addresses",
+                    "`client_ip_from_header` should include a nested `trusted_proxy` block because Ferric ignores forwarded client IP headers and `X-Forwarded-Proto` from other addresses",
                     entry.span.clone(),
                 );
             }
@@ -596,7 +596,7 @@ fn warn_about_public_error_blocks(
             ctx.diagnostics.push(ctx.create_diagnostic(
                 ConfigurationValidatorDiagnosticKind::SecurityWarning,
                 format!(
-                    "`{name} false` in a `handle_error` block without a `status` for every path; after such an error, Ferron answers the original request without this login, also with files and applications. Add a `status` without `url` and `regex`, or remove `{name} false`"
+                    "`{name} false` in a `handle_error` block without a `status` for every path; after such an error, Ferric answers the original request without this login, also with files and applications. Add a `status` without `url` and `regex`, or remove `{name} false`"
                 ),
                 entry_span(off),
             ));
@@ -775,7 +775,7 @@ mod tests {
         assert!(error.contains("only one `trace` block"), "{error}");
     }
 
-    // Requirement: `ferron validate` tells when a client could keep `!~` from
+    // Requirement: `ferric validate` tells when a client could keep `!~` from
     // being met with a pattern that does not compile.
     #[test]
     fn a_variable_pattern_of_not_regex_is_reported() {
@@ -796,7 +796,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` tells when a `handle_error` block makes the content of a
+    // Requirement: `ferric validate` tells when a `handle_error` block makes the content of a
     // host with a login public.
     #[test]
     fn an_error_block_without_a_login_is_reported() {
@@ -822,7 +822,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` tells when a condition compares with the
+    // Requirement: `ferric validate` tells when a condition compares with the
     // name of a variable instead of its value.
     #[test]
     fn a_variable_name_as_text_is_reported() {
@@ -843,7 +843,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` refuses a timeout that cannot be applied.
+    // Requirement: `ferric validate` refuses a timeout that cannot be applied.
     #[test]
     fn unusable_timeouts_are_refused() {
         for (timeout, valid) in [
@@ -859,7 +859,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` refuses a `tls` directive that no
+    // Requirement: `ferric validate` refuses a `tls` directive that no
     // listener can use.
     #[test]
     fn tls_without_a_provider_is_refused() {
@@ -900,7 +900,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` refuses the block arguments that loading
+    // Requirement: `ferric validate` refuses the block arguments that loading
     // refuses.
     #[test]
     fn unusable_block_arguments_are_refused() {
@@ -912,7 +912,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` refuses a matcher whose regex does not
+    // Requirement: `ferric validate` refuses a matcher whose regex does not
     // compile, as loading it does.
     #[test]
     fn invalid_regex_in_a_used_matcher_is_refused() {
@@ -940,25 +940,25 @@ example.com:80 {{
         }
     }
 
-    // Requirement: `ferron validate` refuses a guard whose secret is missing.
+    // Requirement: `ferric validate` refuses a guard whose secret is missing.
     #[test]
     fn a_missing_environment_variable_in_a_used_matcher_is_refused() {
         for directive in ["if", "if_not"] {
             let error = validate(&format!(
-                "match authorized {{\nrequest.header.x_api_key == \"{{{{env.FERRON_TEST_UNSET}}}}\"\n}}\n\
+                "match authorized {{\nrequest.header.x_api_key == \"{{{{env.FERRIC_TEST_UNSET}}}}\"\n}}\n\
                  example.com:80 {{\n{directive} authorized {{\nstatus 403\n}}\n}}"
             ))
             .unwrap_err();
             assert!(
                 error.starts_with(&format!(
-                    "Invalid matcher 'authorized' for `{directive}` block: The environment variable 'FERRON_TEST_UNSET' is not set"
+                    "Invalid matcher 'authorized' for `{directive}` block: The environment variable 'FERRIC_TEST_UNSET' is not set"
                 )),
                 "{error}"
             );
         }
     }
 
-    // Requirement: `ferron validate` refuses what loading refuses.
+    // Requirement: `ferric validate` refuses what loading refuses.
     #[test]
     fn a_client_ip_that_depends_on_a_condition_is_refused() {
         for (directive, valid) in CLIENT_IP_IN_BLOCKS {

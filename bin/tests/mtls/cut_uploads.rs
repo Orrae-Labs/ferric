@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::support::{
-    Ferron, block_on, connect, exchange, free_port, http2_frame, http3_client, wait_until,
+    Ferric, block_on, connect, exchange, free_port, http2_frame, http3_client, wait_until,
 };
 use super::{GLOBAL, Lab};
 
@@ -206,10 +206,10 @@ fn upload_http3(lab: &Lab, port: u16, path: &str, length: Length, end: End, wait
     });
 }
 
-/// Ferron in front of one application or backend of each kind.
+/// Ferric in front of one application or backend of each kind.
 struct Edge {
     /// Stops before the directory of `lab` goes away.
-    ferron: Ferron,
+    ferric: Ferric,
     lab: Lab,
     http1: u16,
     http2: u16,
@@ -251,9 +251,9 @@ impl Edge {
             lab.server.cert.display(),
             lab.server.key.display(),
         );
-        let ferron = Ferron::start(lab.path(), "edge", http1, &config);
+        let ferric = Ferric::start(lab.path(), "edge", http1, &config);
         Self {
-            ferron,
+            ferric,
             lab,
             http1,
             http2,
@@ -275,7 +275,7 @@ impl Edge {
         };
         for (path, events) in &self.applications {
             let case = format!("{case} {path} {length:?} {end:?}");
-            // Ferron finds out the length of a body for a CGI-like program before it starts one.
+            // Ferric finds out the length of a body for a CGI-like program before it starts one.
             let is_measured = length == Length::Unknown && *path != "/http";
             upload(path, &|| {
                 if !is_measured {
@@ -322,7 +322,7 @@ impl Edge {
 
 // Requirement: RFC 9113 section 8.1.1 and RFC 9114 section 4.1.2. A request that ends before its
 // announced length is malformed, and one whose stream or connection breaks off is incomplete.
-// Nothing behind Ferron may take either for a complete one.
+// Nothing behind Ferric may take either for a complete one.
 #[test]
 fn a_cut_upload_never_looks_whole_over_http2() {
     let edge = Edge::new();
@@ -381,10 +381,10 @@ fn a_cut_chunked_upload_gets_a_400() {
     }
 }
 
-// Requirement: a CGI script does not get the end of its input when Ferron is stopped during an
+// Requirement: a CGI script does not get the end of its input when Ferric is stopped during an
 // upload, because it would take the part for the whole.
 #[test]
-fn the_end_of_ferron_does_not_complete_a_cgi_upload() {
+fn the_end_of_ferric_does_not_complete_a_cgi_upload() {
     let mut edge = Edge::new();
     let exists = |name| edge.cgi_dir.join(name).exists();
     let mut stream = connect(edge.http1).unwrap();
@@ -393,17 +393,17 @@ fn the_end_of_ferron_does_not_complete_a_cgi_upload() {
     wait_until("the program has the part", || {
         std::fs::read(edge.cgi_dir.join("got")).is_ok_and(|got| got == PART)
     });
-    edge.ferron.signal("-TERM");
-    wait_until("Ferron has ended", || edge.ferron.has_ended());
+    edge.ferric.signal("-TERM");
+    wait_until("Ferric has ended", || edge.ferric.has_ended());
     std::thread::sleep(QUIET);
     assert!(exists("started"));
     assert!(!exists("whole"));
 }
 
-// Requirement: an SCGI application sees an error when Ferron ends during an upload, however it
+// Requirement: an SCGI application sees an error when Ferric ends during an upload, however it
 // ends. With the normal end, it could take the part for the whole.
 #[test]
-fn the_end_of_ferron_does_not_complete_an_scgi_upload() {
+fn the_end_of_ferric_does_not_complete_an_scgi_upload() {
     for signal in ["TERM", "KILL"] {
         let mut edge = Edge::new();
         let mut stream = connect(edge.http1).unwrap();
@@ -412,8 +412,8 @@ fn the_end_of_ferron_does_not_complete_an_scgi_upload() {
             .unwrap();
         let (_, events) = &edge.applications[1];
         assert_eq!(events.recv_timeout(LIMIT), Ok(Event::Part));
-        edge.ferron.signal(&format!("-{signal}"));
+        edge.ferric.signal(&format!("-{signal}"));
         assert_eq!(events.recv_timeout(LIMIT), Ok(Event::Cut), "{signal}");
-        wait_until("Ferron has ended", || edge.ferron.has_ended());
+        wait_until("Ferric has ended", || edge.ferric.has_ended());
     }
 }

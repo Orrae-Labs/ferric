@@ -11,7 +11,7 @@ use h2::ext::Protocol;
 use h2::{RecvStream, SendStream};
 use http::{Method, Request};
 
-use super::support::{Ferron, Http3Client, block_on, free_port, http3_client, websocket_accept};
+use super::support::{Ferric, Http3Client, block_on, free_port, http3_client, websocket_accept};
 use super::{GLOBAL, Lab};
 
 const LARGE: usize = 20_000_000;
@@ -85,7 +85,7 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
 }
 
 /// Starts an edge with a port for cleartext HTTP/2 and one for HTTP/3.
-fn edge(lab: &Lab) -> (u16, u16, Ferron) {
+fn edge(lab: &Lab) -> (u16, u16, Ferric) {
     let backend = start_backend();
     let (http2, http3) = (free_port(), free_port());
     let config = format!(
@@ -97,8 +97,8 @@ fn edge(lab: &Lab) -> (u16, u16, Ferron) {
         lab.server.cert.display(),
         lab.server.key.display()
     );
-    let ferron = Ferron::start(lab.path(), "edge", http2, &config);
-    (http2, http3, ferron)
+    let ferric = Ferric::start(lab.path(), "edge", http2, &config);
+    (http2, http3, ferric)
 }
 
 type Http2Client = h2::client::SendRequest<Bytes>;
@@ -256,7 +256,7 @@ fn a_late_end_of_a_get_does_not_count_as_latency() {
         "{GLOBAL}\n*:{port} {{\nhttp {{\nprotocols h2c\n}}\nproxy {{\nupstream \"http://{backend}\"\n\
          circuit_breaker {{\nmax_fails 2\nopen_duration \"1h\"\nlatency_threshold \"0.1s\"\n}}\n}}\n}}\n"
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     block_on(async {
         for _ in 0..4 {
             let mut client = http2_client(port).await;

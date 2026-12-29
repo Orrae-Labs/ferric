@@ -63,7 +63,7 @@ const REQUEST_COUNT_UNIT: &str = "{request}";
 /// handling.
 ///
 /// The rejection is reported in the log, the
-/// `ferron.http.server.pre_handler_request_count` metric and a request span.
+/// `ferric.http.server.pre_handler_request_count` metric and a request span.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
@@ -95,12 +95,12 @@ pub(crate) async fn bad_request_handler(
         .and_then(|request_span_key| {
             let emitted = events.emit(Event::Trace(TraceEvent::StartSpan {
                 key: Cow::Owned(request_span_key.clone()),
-                name: Cow::Borrowed("ferron.request"),
+                name: Cow::Borrowed("ferric.request"),
                 parent: None,
                 trace_context: None,
                 builder_attributes: vec![],
                 attributes: vec![(
-                    "ferron.http.request.stage",
+                    "ferric.http.request.stage",
                     TraceAttributeValue::StaticStr("pre_handler"),
                 )],
                 links: convert_control_plane_span_links(control_plane_span_links.as_ref()),
@@ -137,11 +137,11 @@ pub(crate) async fn bad_request_handler(
     .unwrap_or_else(|| builtin_error_response(status_code, None, None, None));
     response
         .headers_mut()
-        .insert(http::header::SERVER, HeaderValue::from_static("Ferron"));
+        .insert(http::header::SERVER, HeaderValue::from_static("Ferric"));
     if let Some(request_span_key) = request_span_key {
         events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(request_span_key),
-            name: Cow::Borrowed("ferron.request"),
+            name: Cow::Borrowed("ferric.request"),
             error: Some(format!("HTTP error {status_code}")),
             attributes: vec![(
                 "http.response.status_code",
@@ -155,14 +155,14 @@ pub(crate) async fn bad_request_handler(
 
 fn emit_pre_handler_metric(events: &CompositeEventSink, status_code: u16) {
     events.emit(Event::Metric(MetricEvent {
-        name: "ferron.http.server.pre_handler_request_count",
+        name: "ferric.http.server.pre_handler_request_count",
         attributes: vec![
             (
                 "http.response.status_code",
                 MetricAttributeValue::I64(i64::from(status_code)),
             ),
             (
-                "ferron.http.request.stage",
+                "ferric.http.request.stage",
                 MetricAttributeValue::StaticStr("pre_handler"),
             ),
             (

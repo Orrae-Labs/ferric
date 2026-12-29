@@ -1,4 +1,4 @@
-//! HTTP context types for Ferron modules.
+//! HTTP context types for Ferric modules.
 //!
 //! This crate defines the core types used throughout the HTTP processing
 //! pipeline. Modules interact with request and response data through

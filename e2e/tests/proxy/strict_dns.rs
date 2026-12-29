@@ -49,13 +49,13 @@ async fn create_bind9_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
     resolv_conf: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(8889)) // Prometheus endpoint
         .with_wait_for(WaitFor::Http(Box::new(
@@ -64,10 +64,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             resolv_conf.to_string_lossy(),
@@ -79,14 +79,14 @@ async fn create_ferron_container(
 
 async fn assert_metrics_have_dns_status(
     client: &reqwest::Client,
-    ferron: &ContainerAsync<GenericImage>,
+    ferric: &ContainerAsync<GenericImage>,
     dns_status: &str,
 ) {
-    let metrics_port = ferron
+    let metrics_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(8889))
         .await
         .unwrap();
-    let label = format!("ferron_proxy_dns_status=\"{dns_status}\"");
+    let label = format!("ferric_proxy_dns_status=\"{dns_status}\"");
     let mut metrics = String::new();
     let labelled = e2e::common::poll_until(async || {
         metrics = client
@@ -97,7 +97,7 @@ async fn assert_metrics_have_dns_status(
             .text()
             .await
             .unwrap();
-        metrics.contains("ferron_proxy_dns_status=").then_some(())
+        metrics.contains("ferric_proxy_dns_status=").then_some(())
     })
     .await;
     assert!(
@@ -131,7 +131,7 @@ async fn assert_dns_status(mode: &str, upstream_options: &str, dns_status: &str)
 
     let zones_dir = e2e::common::create_temp_dir();
     let mut bind9_config = e2e::common::create_temp_file();
-    let mut ferron_config = e2e::common::create_temp_file();
+    let mut ferric_config = e2e::common::create_temp_file();
     let mut resolv_conf = e2e::common::create_temp_file();
 
     let network = &format!("e2e-test-proxy-{mode}");
@@ -176,7 +176,7 @@ backend.dns.test. IN A {backend_ip}
         )
         .unwrap();
 
-    ferron_config
+    ferric_config
         .as_file_mut()
         .write_all(
             format!(
@@ -198,11 +198,11 @@ backend.dns.test. IN A {backend_ip}
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, ferron_config.path(), resolv_conf.path())
+    let ferric = create_ferric_container(network, ferric_config.path(), resolv_conf.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -213,9 +213,9 @@ backend.dns.test. IN A {backend_ip}
         "Failed to proxy a request to a hostname"
     );
 
-    assert_metrics_have_dns_status(&client, &ferron, dns_status).await;
+    assert_metrics_have_dns_status(&client, &ferric, dns_status).await;
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]

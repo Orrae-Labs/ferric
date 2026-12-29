@@ -58,7 +58,7 @@ use crate::proto::opentelemetry::proto::metrics::v1::{
 use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::transport::client::{ExportResult, OtlpTransport};
 
-const METRIC_SCOPE: &str = "ferron";
+const METRIC_SCOPE: &str = "ferric";
 
 /// The bucket layout of histogram series (`native_histograms` directive).
 #[derive(Clone, Copy, Debug)]

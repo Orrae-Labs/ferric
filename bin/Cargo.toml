@@ -1,5 +1,5 @@
 [package]
-name = "ferron"
+name = "ferric"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -17,7 +17,7 @@ ferric-http = { path = "../types/http" }
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 base64 = "0.23"
 bytes = "1"
-ferron-kdl2ferron = { path = "../utils/kdl2ferron" }
+ferric-kdl2ferric = { path = "../utils/kdl2ferric" }
 ferric-tls = { path = "../types/tls" }
 h2 = "0.4"
 h3 = "0.0.8"

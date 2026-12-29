@@ -207,7 +207,7 @@ fn register_subblock_directives(registry: &mut ferric_core::directives::Directiv
                 Directive {
                     name: "request_buffer",
                     usage: "request_buffer <bytes>",
-                    description: "This directive sets the largest request body without a length that Ferron keeps in the memory to find out its length.",
+                    description: "This directive sets the largest request body without a length that Ferric keeps in the memory to find out its length.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

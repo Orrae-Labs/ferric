@@ -13,7 +13,7 @@ pub(super) enum FramingError {
     /// `Transfer-Encoding` in HTTP/1.0, HTTP/2 or HTTP/3.
     CodingInOtherVersion,
     CodingWithContentLength,
-    /// Anything but `chunked` alone. Ferron does not decode other codings.
+    /// Anything but `chunked` alone. Ferric does not decode other codings.
     UnsupportedCoding,
 }
 

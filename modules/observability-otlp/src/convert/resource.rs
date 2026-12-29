@@ -34,8 +34,8 @@ pub(crate) fn build_resource(service_name: String) -> Resource {
     }
 }
 
-/// Build the instrumentation scope for a signal (matches the SDK's `"ferron"`
-/// and `"ferron.access"` logger and tracer names).
+/// Build the instrumentation scope for a signal (matches the SDK's `"ferric"`
+/// and `"ferric.access"` logger and tracer names).
 #[inline]
 #[must_use]
 #[expect(

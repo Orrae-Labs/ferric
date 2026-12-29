@@ -198,7 +198,7 @@ impl<'a> CircuitBreaker<'a> {
             ),
             CircuitTransition::HalfOpened { open_for } => {
                 attributes.push((
-                    "ferron.proxy.circuit.open_duration_ms",
+                    "ferric.proxy.circuit.open_duration_ms",
                     LogAttributeValue::I64(i64::try_from(open_for.as_millis()).unwrap_or(i64::MAX)),
                 ));
                 (
@@ -367,11 +367,11 @@ fn emit_partial_state(
 
     let mut attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     attributes.push((
-        "ferron.proxy.upstream.circuit_state",
+        "ferric.proxy.upstream.circuit_state",
         MetricAttributeValue::StaticStr(state.label()),
     ));
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.circuit.partial_state",
+        name: "ferric.proxy.circuit.partial_state",
         attributes,
         measurement: ferric_observability::Measurement::UpDownCounter(
             ferric_observability::SignedOrFloat::I64(change),
@@ -411,7 +411,7 @@ fn emit_count(
         CircuitStatus::Open => emit_circuit_metric(
             event_sink,
             upstream,
-            "ferron.proxy.circuit.open_total",
+            "ferric.proxy.circuit.open_total",
             ferric_observability::Measurement::UpDownCounter(
                 ferric_observability::SignedOrFloat::I64(change),
             ),
@@ -454,7 +454,7 @@ fn report_trial_timeout(
     emit_circuit_metric(
         event_sink,
         upstream,
-        "ferron.proxy.circuit.half_open_timeouts",
+        "ferric.proxy.circuit.half_open_timeouts",
         ferric_observability::Measurement::Counter(ferric_observability::UnsignedOrFloat::U64(1)),
         trace_context.cloned(),
         metrics_resolved_ip,

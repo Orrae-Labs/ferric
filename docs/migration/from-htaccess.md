@@ -1,19 +1,19 @@
 ---
-title: "Migrating from Apache .htaccess to Ferron 3 (PHP hosting)"
-description: "A practical guide for moving Apache-based PHP, WordPress, and Joomla hosting to Ferron 3 with PHP-FPM."
+title: "Migrating from Apache .htaccess to Ferric 3 (PHP hosting)"
+description: "A practical guide for moving Apache-based PHP, WordPress, and Joomla hosting to Ferric 3 with PHP-FPM."
 ---
 
-The mapping below covers the `.htaccess` patterns you know, translated to Ferron 3, and the differences in how the two servers handle configuration. It targets an Apache + `mod_php`/`mod_rewrite` setup that moves to Ferron 3 in front of [PHP-FPM](/docs/use-cases/content/php).
+The mapping below covers the `.htaccess` patterns you know, translated to Ferric 3, and the differences in how the two servers handle configuration. It targets an Apache + `mod_php`/`mod_rewrite` setup that moves to Ferric 3 in front of [PHP-FPM](/docs/use-cases/content/php).
 
 The examples assume a single WordPress-style site served through PHP-FPM over a Unix socket. The patterns apply equally to Joomla and other PHP applications.
 
-## Before you start: how Ferron differs from `.htaccess`
+## Before you start: how Ferric differs from `.htaccess`
 
-Apache evaluates `.htaccess` per directory, per request, at runtime. Ferron uses a single central configuration file (`ferron.conf`) and validates it at startup. There is no per-directory `.htaccess` file. Changes require a server reload.
+Apache evaluates `.htaccess` per directory, per request, at runtime. Ferric uses a single central configuration file (`ferric.conf`) and validates it at startup. There is no per-directory `.htaccess` file. Changes require a server reload.
 
-| Concept         | Apache `.htaccess`                            | Ferron 3                                    |
+| Concept         | Apache `.htaccess`                            | Ferric 3                                    |
 | --------------- | --------------------------------------------- | ------------------------------------------- |
-| Config location | One `.htaccess` per directory in the web root | One `ferron.conf` for the whole server      |
+| Config location | One `.htaccess` per directory in the web root | One `ferric.conf` for the whole server      |
 | PHP execution   | `mod_php`, `mod_proxy_fcgi` + `SetHandler`    | `fcgi_php` (FastCGI to PHP-FPM)             |
 | URL rewriting   | `RewriteRule`/`RewriteCond`                   | `rewrite` (regex)                           |
 | Path matching   | Directory context + `RewriteBase`             | `location` (prefix) + `match` (expressions) |
@@ -23,33 +23,33 @@ Apache evaluates `.htaccess` per directory, per request, at runtime. Ferron uses
 | Auth            | `AuthType Basic` + `htpasswd`                 | `basic_auth` (hashed passwords)             |
 
 > [!important]
-> Ferron deliberately does not read `.htaccess` files. After migration, leaving an `.htaccess` in the document root has no effect. Move every relevant rule into `ferron.conf`.
+> Ferric deliberately does not read `.htaccess` files. After migration, leaving an `.htaccess` in the document root has no effect. Move every relevant rule into `ferric.conf`.
 
 ### PHP-FPM prerequisites
 
-Install and run PHP-FPM, and point Ferron at its socket. For example, on Debian/Ubuntu:
+Install and run PHP-FPM, and point Ferric at its socket. For example, on Debian/Ubuntu:
 
 ```bash
 sudo apt install php8.4-fpm
 sudo systemctl enable --now php8.4-fpm
 ```
 
-Make the socket reachable by the Ferron process:
+Make the socket reachable by the Ferric process:
 
 ```ini
 ; /etc/php/8.4/fpm/pool.d/www.conf
 listen = /run/php/php8.4-fpm.sock
-listen.owner = ferron
-listen.group = ferron
+listen.owner = ferric
+listen.group = ferric
 ```
 
-Then reference it from Ferron with `fcgi_php unix:///run/php/php8.4-fpm.sock`.
+Then reference it from Ferric with `fcgi_php unix:///run/php/php8.4-fpm.sock`.
 
 ## A complete WordPress example
 
-Here is a full Ferron 3 configuration that reproduces the typical `WordPress` `.htaccess` + Apache vhost setup. It covers PHP-FPM execution, the front-controller rewrite, and HTTPS enforcement. It also covers a www-into-non-www canonical redirect, custom error pages, IP-based admin protection, and baseline security headers.
+Here is a full Ferric 3 configuration that reproduces the typical `WordPress` `.htaccess` + Apache vhost setup. It covers PHP-FPM execution, the front-controller rewrite, and HTTPS enforcement. It also covers a www-into-non-www canonical redirect, custom error pages, IP-based admin protection, and baseline security headers.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -113,9 +113,9 @@ RewriteRule . /index.php [L]
 
 The goal: serve real files directly, and send everything else to `index.php`, which uses the request path to route internally.
 
-In Ferron, `fcgi_php` already sends `.php` files to PHP-FPM, and `root` serves existing static files. The only remaining piece is the fallback for URLs that do not map to real files. Use `rewrite` with `file false` and `directory false`:
+In Ferric, `fcgi_php` already sends `.php` files to PHP-FPM, and `root` serves existing static files. The only remaining piece is the fallback for URLs that do not map to real files. Use `rewrite` with `file false` and `directory false`:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -131,7 +131,7 @@ example.com {
 - `file false`: do not apply this rule when the URL corresponds to an existing file.
 - `directory false`: do not apply when it corresponds to an existing directory.
 
-This produces the same behavior as the Apache rules. Ferron serves existing files (CSS, images, uploaded `.php`) as-is, and clean URLs fall through to `index.php`. WordPress/Joomla read `REQUEST_URI` (set automatically by Ferron to the original request URI), so you do not need query-string juggling.
+This produces the same behavior as the Apache rules. Ferric serves existing files (CSS, images, uploaded `.php`) as-is, and clean URLs fall through to `index.php`. WordPress/Joomla read `REQUEST_URI` (set automatically by Ferric to the original request URI), so you do not need query-string juggling.
 
 > [!tip]
 > If your application expects the original path in `PATH_INFO` instead of `REQUEST_URI`, rewrite to the script plus the captured group: `rewrite "^(.*)$" "/index.php/$1"`.
@@ -140,7 +140,7 @@ This produces the same behavior as the Apache rules. Ferron serves existing file
 
 Joomla uses the same front-controller idea with `index.php` as the entry script, so the rule is identical:
 
-```ferron
+```ferric
 example.com {
     root /var/www/joomla
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -156,7 +156,7 @@ example.com {
 
 If a subtree should be static-only (no PHP execution), disable FastCGI with `fcgi_php false` in a `location` block. This mirrors the `SetHandler none` / `<Files>` exceptions in Apache:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -178,9 +178,9 @@ RewriteCond %{HTTP_HOST} ^www\.(.*)$ [NC]
 RewriteRule ^(.*)$ https://%1/$1 [R=301,L]
 ```
 
-Ferron has no host-rewriting `RewriteRule`. Instead, declare a separate host block for the `www` name that returns a 301 to the canonical host. Use `https_redirect false` on the `www` block so a single redirect goes straight to HTTPS on the canonical host:
+Ferric has no host-rewriting `RewriteRule`. Instead, declare a separate host block for the `www` name that returns a 301 to the canonical host. Use `https_redirect false` on the `www` block so a single redirect goes straight to HTTPS on the canonical host:
 
-```ferron
+```ferric
 www.example.com {
     https_redirect false
     status 301 {
@@ -209,9 +209,9 @@ RewriteCond %{HTTPS} off
 RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
 ```
 
-In Ferron, HTTPS redirection is automatic once a host name has TLS enabled. When you declare a host by name (for example, `example.com`) with no explicit port, Ferron starts two listeners. It listens on HTTP (`:80`) and HTTPS (`:443`). It issues a 308 Permanent Redirect from HTTP to HTTPS by default. Unless you want to disable it, you do not need to configure anything:
+In Ferric, HTTPS redirection is automatic once a host name has TLS enabled. When you declare a host by name (for example, `example.com`) with no explicit port, Ferric starts two listeners. It listens on HTTP (`:80`) and HTTPS (`:443`). It issues a 308 Permanent Redirect from HTTP to HTTPS by default. Unless you want to disable it, you do not need to configure anything:
 
-```ferron
+```ferric
 example.com {
     https_redirect          # default when TLS is present
     root /var/www/html
@@ -240,9 +240,9 @@ Apache (current `Require`):
 Require ip 203.0.113.0/24
 ```
 
-Ferron uses `allow` and `block`. When `allow` is present, Ferron permits only the listed networks. Everything else gets `403 Forbidden`. Add `block` entries to deny specific addresses even within an allowed range (`block` always wins over `allow`):
+Ferric uses `allow` and `block`. When `allow` is present, Ferric permits only the listed networks. Everything else gets `403 Forbidden`. Add `block` entries to deny specific addresses even within an allowed range (`block` always wins over `allow`):
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -256,7 +256,7 @@ example.com {
 Place these inside a `location` or `if` block to protect a single path (such as `/wp-admin` or `/administrator`).
 
 > [!important]
-> If Ferron sits behind a reverse proxy or load balancer, configure `client_ip_from_header` with a `trusted_proxy` list that names every proxy in front of Ferron. The IP rules then evaluate the real client IP rather than the address of the proxy.
+> If Ferric sits behind a reverse proxy or load balancer, configure `client_ip_from_header` with a `trusted_proxy` list that names every proxy in front of Ferric. The IP rules then evaluate the real client IP rather than the address of the proxy.
 
 ### Deny access to sensitive files
 
@@ -268,9 +268,9 @@ Apache commonly blocks dotfiles and config files:
 </FilesMatch>
 ```
 
-In Ferron, use a named matcher with `if` and a custom `403` status:
+In Ferric, use a named matcher with `if` and a custom `403` status:
 
-```ferron
+```ferric
 match sensitive_path {
     request.uri.path ~ r"^/(?:\.|wp-config\.php|\.env)"
 }
@@ -296,9 +296,9 @@ ErrorDocument 404 /404.html
 ErrorDocument 500 /50x.html
 ```
 
-Ferron uses `error_page`, mapping one or more status codes to an absolute file path:
+Ferric uses `error_page`, mapping one or more status codes to an absolute file path:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -308,9 +308,9 @@ example.com {
 }
 ```
 
-When reverse proxying (rather than serving PHP directly), enable `intercept_errors` on the `proxy` block. Ferron then replaces upstream 5xx responses with your custom page:
+When reverse proxying (rather than serving PHP directly), enable `intercept_errors` on the `proxy` block. Ferric then replaces upstream 5xx responses with your custom page:
 
-```ferron
+```ferric
 example.com {
     location / {
         proxy http://127.0.0.1:3000 {
@@ -324,7 +324,7 @@ example.com {
 ```
 
 > [!note]
-> Ferron skips missing error page files silently and uses its built-in page instead, so always verify the paths exist.
+> Ferric skips missing error page files silently and uses its built-in page instead, so always verify the paths exist.
 
 ## Directory listings
 
@@ -336,9 +336,9 @@ Options +Indexes
 Options -Indexes
 ```
 
-Ferron disables `directory_listing` by default. Enable it to mirror `+Indexes`. Leave it off (the default) to mirror `-Indexes`:
+Ferric disables `directory_listing` by default. Enable it to mirror `+Indexes`. Leave it off (the default) to mirror `-Indexes`:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     directory_listing            # mirrors Options +Indexes
@@ -348,7 +348,7 @@ example.com {
 }
 ```
 
-`index` controls the files that Ferron tries when a client requests a directory. Ferron defaults to `index.html index.htm index.xhtml` and also includes `index.php` for PHP entry points when using PHP-FPM.
+`index` controls the files that Ferric tries when a client requests a directory. Ferric defaults to `index.html index.htm index.xhtml` and also includes `index.php` for PHP entry points when using PHP-FPM.
 
 ## Security and other response headers
 
@@ -362,7 +362,7 @@ Header unset X-Powered-By
 
 The `header` directive has three forms: add (`+`), remove (`-`), and replace (bare name):
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -370,7 +370,7 @@ example.com {
     header +X-Content-Type-Options nosniff
     header +Content-Security-Policy "default-src 'self'"
     header -X-Powered-By
-    header Server "Ferron"
+    header Server "Ferric"
 }
 ```
 
@@ -387,9 +387,9 @@ AuthUserFile /etc/apache2/.htpasswd
 Require valid-user
 ```
 
-The `basic_auth` directive does not read `htpasswd` files. It expects hashed passwords (Argon2id recommended). Generate a hash with the `ferron-passwd` tool that ships with Ferron, then list the user in the config:
+The `basic_auth` directive does not read `htpasswd` files. It expects hashed passwords (Argon2id recommended). Generate a hash with the `ferric-passwd` tool that ships with Ferric, then list the user in the config:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -410,7 +410,7 @@ example.com {
 
 Brute-force protection is on by default. You can tune it:
 
-```ferron
+```ferric
 example.com {
     basic_auth {
         realm "Admin Area"
@@ -440,9 +440,9 @@ AddType application/octet-stream .pdf
 </FilesMatch>
 ```
 
-Ferron maps extensions to MIME types with `mime_type`, and you can add a `Content-Disposition` header for a subtree to force download:
+Ferric maps extensions to MIME types with `mime_type`, and you can add a `Content-Disposition` header for a subtree to force download:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     mime_type ".pdf" "application/octet-stream"
@@ -469,9 +469,9 @@ Apache uses `mod_expires`:
 </IfModule>
 ```
 
-Ferron does not compute `Expires` from durations, but you can set `Cache-Control` directly and let the client derive expiry. Use `file_cache_control` for static files:
+Ferric does not compute `Expires` from durations, but you can set `Cache-Control` directly and let the client derive expiry. Use `file_cache_control` for static files:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     file_cache_control "public, max-age=604800"   # 1 week default
@@ -497,9 +497,9 @@ RewriteCond %{HTTP_REFERER} !^https://example\.com/ [NC]
 RewriteRule \.(jpg|png|gif)$ - [F]
 ```
 
-In Ferron, match the `referer` header and return `403`:
+In Ferric, match the `referer` header and return `403`:
 
-```ferron
+```ferric
 match hotlink {
     request.header.referer !~ r"^https://example\.com/"
     request.header.referer != ""
@@ -525,9 +525,9 @@ RewriteCond %{HTTP_USER_AGENT} (BadBot|EvilScraper) [NC]
 RewriteRule ^ - [F]
 ```
 
-Ferron uses a `match` on `user_agent` and a `403` status:
+Ferric uses a `match` on `user_agent` and a `403` status:
 
-```ferron
+```ferric
 match bad_bot {
     request.header.user_agent ~ r"(?i)badbot|evilscraper"
 }
@@ -553,9 +553,9 @@ RewriteCond %{REMOTE_ADDR} !^203\.0\.113\.10
 RewriteRule ^ - [R=503,L]
 ```
 
-Ferron returns a `503` for everyone except an allowed IP:
+Ferric returns a `503` for everyone except an allowed IP:
 
-```ferron
+```ferric
 match not_maintainer {
     remote.ip != "203.0.113.10"
 }
@@ -571,13 +571,13 @@ example.com {
 
 ## Migration checklist
 
-1. Install and start PHP-FPM. Confirm the socket (or TCP port) is reachable by the Ferron user.
-2. Create `ferron.conf` with the `root`, `fcgi_php`, and TLS settings for your domain.
+1. Install and start PHP-FPM. Confirm the socket (or TCP port) is reachable by the Ferric user.
+2. Create `ferric.conf` with the `root`, `fcgi_php`, and TLS settings for your domain.
 3. Recreate each `.htaccess` rule using the mapping above. Use `rewrite` for routing, `allow`/`block` for ACLs, `error_page` for error documents, `header` for headers, and `basic_auth` for password areas.
 4. Move the front-controller rewrite (and any `index`/`directory_listing` settings) to the host block.
-5. Validate the configuration: `ferron validate -c ferron.conf`.
-6. Run `ferron doctor -c ferron.conf` to catch TLS, redirect, and timeout best-practice issues.
-7. Start Ferron and confirm:
+5. Validate the configuration: `ferric validate -c ferric.conf`.
+6. Run `ferric doctor -c ferric.conf` to catch TLS, redirect, and timeout best-practice issues.
+7. Start Ferric and confirm:
    - `https://example.com/` loads the home page (PHP executed).
    - A clean URL (for example, `/sample-post`) renders via `index.php`.
    - `http://` redirects to `https://` (308).
@@ -586,7 +586,7 @@ example.com {
    - Protected areas require a password or allowed IP.
 
 > [!tip]
-> Keep the old Apache config until Ferron has served production traffic successfully. You can then roll back by repointing the service.
+> Keep the old Apache config until Ferric has served production traffic successfully. You can then roll back by repointing the service.
 
 ## See also
 

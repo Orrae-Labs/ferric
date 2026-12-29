@@ -57,12 +57,12 @@ fn assert_dynamic_vary(headers: &HeaderMap) {
     assert!(vary.split(", ").any(|name| name == "origin"), "{vary}");
 }
 
-fn ferron_config(https_directives: &str) -> String {
+fn ferric_config(https_directives: &str) -> String {
     format!(
         r#"
 *:80 {{
   dynamic_compressed
-  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
+  compression_dictionary "/etc/ferric.dict" "{PATTERN}"
   proxy "http://backend:3000"
 }}
 
@@ -76,7 +76,7 @@ fn ferron_config(https_directives: &str) -> String {
     protocols "h1" "h2" "h3"
   }}
   dynamic_compressed
-  compression_dictionary "/etc/ferron.dict" "{PATTERN}"
+  compression_dictionary "/etc/ferric.dict" "{PATTERN}"
   proxy "http://backend:3000"
 {https_directives}
 }}
@@ -102,7 +102,7 @@ async fn start_backend(network: &str) -> ContainerAsync<GenericImage> {
 }
 
 struct Fixture {
-    ferron: ContainerAsync<GenericImage>,
+    ferric: ContainerAsync<GenericImage>,
     _backend: ContainerAsync<GenericImage>,
     _config: tempfile::NamedTempFile,
     _dictionary_file: tempfile::NamedTempFile,
@@ -146,13 +146,13 @@ impl Fixture {
         let mut config = common::create_temp_file();
         config
             .as_file_mut()
-            .write_all(ferron_config(https_directives).as_bytes())
+            .write_all(ferric_config(https_directives).as_bytes())
             .unwrap();
 
         let network = format!("e2e-test-dictionary-dynamic-{test_name}");
         let backend = start_backend(&network).await;
 
-        let ferron = common::build_ferron_image()
+        let ferric = common::build_ferric_image()
             .await
             .unwrap()
             .with_exposed_port(ContainerPort::Tcp(80))
@@ -166,11 +166,11 @@ impl Fixture {
             .with_network(&network)
             .with_mount(Mount::bind_mount(
                 config.path().to_string_lossy(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .with_mount(Mount::bind_mount(
                 dictionary_file.path().to_string_lossy(),
-                "/etc/ferron.dict",
+                "/etc/ferric.dict",
             ))
             .with_mount(Mount::bind_mount(
                 cert_file.path().to_string_lossy(),
@@ -185,7 +185,7 @@ impl Fixture {
             .unwrap();
 
         Self {
-            ferron,
+            ferric,
             _backend: backend,
             _config: config,
             _dictionary_file: dictionary_file,
@@ -217,7 +217,7 @@ impl Fixture {
 
     async fn base_url(&self, scheme: &str, port: u16) -> String {
         let port = self
-            .ferron
+            .ferric
             .get_host_port_ipv4(ContainerPort::Tcp(port))
             .await
             .unwrap();
@@ -308,7 +308,7 @@ async fn dcz_over_http_3() {
     let fixture = Fixture::new("dcz-h3").await;
     let identity_etag = fixture.identity_etag().await;
     let port = fixture
-        .ferron
+        .ferric
         .get_host_port_ipv4(ContainerPort::Udp(443))
         .await
         .unwrap();
@@ -592,7 +592,7 @@ async fn the_dictionary_url_is_behind_the_same_authentication_as_its_location() 
         admin "{password_hash}"
       }}
     }}
-    compression_dictionary "/etc/ferron.dict" "/admin/*"
+    compression_dictionary "/etc/ferric.dict" "/admin/*"
   }}"#
         ),
     )

@@ -32,7 +32,7 @@ updates:
       interval: "weekly"
     target-branch: "develop-2.x"
 
-  # Ferron 3
+  # Ferric 3
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

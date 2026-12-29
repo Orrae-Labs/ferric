@@ -89,7 +89,7 @@ pub(super) fn is_extended_connect(request: &HttpRequest) -> bool {
 /// CONNECT.
 ///
 /// FIXME: `zincio-http` 0.4.17 does not end tunnels over HTTP/3 correctly, so
-/// Ferron refuses them.
+/// Ferric refuses them.
 pub(super) fn is_http3_tunnel(request: &HttpRequest) -> bool {
     request.version() == http::Version::HTTP_3
         && (request.method() == http::Method::CONNECT || is_extended_connect(request))
@@ -448,7 +448,7 @@ pub(super) async fn execute_error_pipeline(
     if let Some(span_key) = span_key.as_ref() {
         events.emit(Event::Trace(TraceEvent::StartSpan {
             key: Cow::Owned(span_key.clone()),
-            name: Cow::Borrowed("ferron.pipeline.execute_error"),
+            name: Cow::Borrowed("ferric.pipeline.execute_error"),
             parent: parent_span_key.map(|key| Parent::ByKey(key.to_string())),
             trace_context: None,
             builder_attributes: vec![],
@@ -482,7 +482,7 @@ pub(super) async fn execute_error_pipeline(
     if let Some(span_key) = span_key {
         events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(span_key),
-            name: Cow::Borrowed("ferron.pipeline.execute_error"),
+            name: Cow::Borrowed("ferric.pipeline.execute_error"),
             error: None,
             attributes: vec![],
             control_plane_metadata: control_plane_metadata.clone(),

@@ -26,7 +26,7 @@ impl StaticTestContext {
             .write_all(
                 r#"
   *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     index "basic.txt"
 
     match PRECOMPRESSED {
@@ -83,7 +83,7 @@ impl StaticTestContext {
         )
         .unwrap();
 
-        let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+        let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
             .await
             .unwrap();
 

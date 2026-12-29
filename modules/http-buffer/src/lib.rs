@@ -1,4 +1,4 @@
-//! HTTP request and response buffering module for Ferron.
+//! HTTP request and response buffering module for Ferric.
 //!
 //! Provides the `buffer_request` and `buffer_response` directives for
 //! configuring body buffering at the HTTP pipeline level. This can serve

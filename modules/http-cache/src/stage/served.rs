@@ -227,14 +227,14 @@ mod tests {
             .insert(header::AGE, HeaderValue::from_static("999"));
         std::sync::Arc::make_mut(&mut entry.headers).insert(
             CACHE_STATUS_HEADER,
-            HeaderValue::from_static("FerronCache; hit"),
+            HeaderValue::from_static("FerricCache; hit"),
         );
         let response = serve(entry, ServedState::Hit, false, false);
         assert!(response.headers().get(&LS_CACHE).is_none());
         assert_eq!(response.headers().get(header::AGE).unwrap(), "5");
         assert_eq!(
             response.headers().get(CACHE_STATUS_HEADER).unwrap(),
-            "FerronCache; hit; detail=public; age=5"
+            "FerricCache; hit; detail=public; age=5"
         );
     }
 
@@ -268,7 +268,7 @@ mod tests {
             HeaderValue::from_static("origin_session=stale"),
         );
         entry.lsc_cookies =
-            std::sync::Arc::new(vec![HeaderValue::from_static("ferron_session=abc")]);
+            std::sync::Arc::new(vec![HeaderValue::from_static("ferric_session=abc")]);
         let response = serve(entry, ServedState::Hit, false, false);
         let set_cookies: Vec<_> = response
             .headers()
@@ -276,7 +276,7 @@ mod tests {
             .iter()
             .map(|value| value.to_str().unwrap().to_string())
             .collect();
-        assert_eq!(set_cookies, vec!["ferron_session=abc"]);
+        assert_eq!(set_cookies, vec!["ferric_session=abc"]);
     }
 
     #[test]

@@ -1,12 +1,12 @@
 ---
 title: FIPS-certified cryptography
-description: "Run Ferron with FIPS-certified cryptography from AWS-LC, and learn which algorithms FIPS builds allow."
+description: "Run Ferric with FIPS-certified cryptography from AWS-LC, and learn which algorithms FIPS builds allow."
 ---
 
-FIPS builds use FIPS-certified cryptography from AWS-LC for all TLS and password hashing. Ferron publishes FIPS artifacts with a `+fips` suffix, and FIPS Docker images with a `-fips` tag suffix. A FIPS build prints `This build is configured to use FIPS-certified cryptography.` in its version output.
+FIPS builds use FIPS-certified cryptography from AWS-LC for all TLS and password hashing. Ferric publishes FIPS artifacts with a `+fips` suffix, and FIPS Docker images with a `-fips` tag suffix. A FIPS build prints `This build is configured to use FIPS-certified cryptography.` in its version output.
 
 > [!note]
-> The following statement describes the self-audited compliance status of Ferron FIPS builds. The certified cryptographic module is AWS-LC. This self-audit is not a CMVP certificate for Ferron itself.
+> The following statement describes the self-audited compliance status of Ferric FIPS builds. The certified cryptographic module is AWS-LC. This self-audit is not a CMVP certificate for Ferric itself.
 
 ## When to use FIPS builds
 
@@ -31,7 +31,7 @@ For Docker, set the `FIPS` build argument to `1`. See [Docker](/docs/installatio
 
 ## Validated platforms
 
-Ferron publishes FIPS artifacts for these targets:
+Ferric publishes FIPS artifacts for these targets:
 
 | Target                       | Notes                            |
 | ---------------------------- | -------------------------------- |
@@ -50,7 +50,7 @@ FIPS Docker images cover `linux/amd64` and `linux/arm64`.
 
 ## Allowed algorithms in FIPS builds
 
-FIPS builds restrict configuration to approved algorithms. Non-approved selections fail closed. Ferron returns an error instead of silently downgrading.
+FIPS builds restrict configuration to approved algorithms. Non-approved selections fail closed. Ferric returns an error instead of silently downgrading.
 
 ### TLS protocol versions
 
@@ -92,7 +92,7 @@ FIPS builds verify only PBKDF2 hashes with approved message digests:
 - `$pbkdf2-sha384$`
 - `$pbkdf2-sha512$`
 
-Argon2 and scrypt hashes are rejected. Password salts come from the operating system random source. The `ferron-passwd` FIPS utility generates `$pbkdf2-sha256$` hashes with 600,000 iterations. If you migrate existing credentials to a FIPS build, re-hash Argon2 and scrypt passwords with PBKDF2 first. See [HTTP basic authentication](/docs/configuration/security/basic-auth).
+Argon2 and scrypt hashes are rejected. Password salts come from the operating system random source. The `ferric-passwd` FIPS utility generates `$pbkdf2-sha256$` hashes with 600,000 iterations. If you migrate existing credentials to a FIPS build, re-hash Argon2 and scrypt passwords with PBKDF2 first. See [HTTP basic authentication](/docs/configuration/security/basic-auth).
 
 > [!warning]
 > In a FIPS build, users with Argon2 or scrypt hashes cannot log in. The server rejects those hashes by design. Plan credential migration before you switch builds.

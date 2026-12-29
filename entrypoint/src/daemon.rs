@@ -248,7 +248,7 @@ mod tests {
     impl PidFile {
         fn in_fresh_dir() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("ferron.pid").to_str().unwrap().to_owned();
+            let path = dir.path().join("ferric.pid").to_str().unwrap().to_owned();
             Self { path, _dir: dir }
         }
 
@@ -297,7 +297,7 @@ mod tests {
         let valid = PidFile::containing(&format!(" {}\n", std::process::id()));
         assert!(check_pid_file(&valid.path).unwrap());
 
-        let malformed = PidFile::containing("ferron\n");
+        let malformed = PidFile::containing("ferric\n");
         let error = check_pid_file(&malformed.path).unwrap_err();
         assert_eq!(
             error.to_string(),

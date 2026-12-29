@@ -24,10 +24,10 @@ usage() {
 	cat <<EOF
 Usage: $(basename "$0") <BINARY> <TARGET> [OPTIONS]
 
-Run PGO training benchmarks against a Ferron binary.
+Run PGO training benchmarks against a Ferric binary.
 
 Arguments:
-  BINARY              Path to the ferron binary
+  BINARY              Path to the ferric binary
   TARGET              Rust target triple
 
 Options:
@@ -62,9 +62,9 @@ log_step() {
 
 cleanup() {
 	log_info "Cleaning up benchmark processes..."
-	if [[ -n "${FERRON_PID:-}" ]] && kill -0 "${FERRON_PID}" 2>/dev/null; then
-		kill -INT "${FERRON_PID}" 2>/dev/null || true
-		wait "${FERRON_PID}" 2>/dev/null || true
+	if [[ -n "${FERRIC_PID:-}" ]] && kill -0 "${FERRIC_PID}" 2>/dev/null; then
+		kill -INT "${FERRIC_PID}" 2>/dev/null || true
+		wait "${FERRIC_PID}" 2>/dev/null || true
 	fi
 	if [[ -n "${BACKEND_PID:-}" ]] && kill -0 "${BACKEND_PID}" 2>/dev/null; then
 		kill "${BACKEND_PID}" 2>/dev/null || true
@@ -180,10 +180,10 @@ create_bench_files() {
 	log_info "Created benchmark files in ${bench_dir}/static/"
 }
 
-create_ferron_config() {
+create_ferric_config() {
 	local config_file="$1"
 	local bench_dir="$2"
-	local ferron_port="$3"
+	local ferric_port="$3"
 	local tls_port="$4"
 	local cert_dir="$5"
 	local backend_port="$6"
@@ -209,7 +209,7 @@ match TO_CACHE {
     request.uri.query.cache == "1"
 }
 
-*:${ferron_port} {
+*:${ferric_port} {
     root ${bench_dir}
     location /proxy {
         proxy http://127.0.0.1:${backend_port}
@@ -249,7 +249,7 @@ match TO_CACHE {
     request.uri.query.cache == "1"
 }
 
-*:${ferron_port} {
+*:${ferric_port} {
     root ${bench_dir}
     location /proxy {
         proxy http://127.0.0.1:${backend_port}
@@ -274,7 +274,7 @@ match TO_CACHE {
 EOF
 	fi
 
-	log_info "Created ferron config: ${config_file}"
+	log_info "Created ferric config: ${config_file}"
 }
 
 start_backend_server() {
@@ -475,7 +475,7 @@ main() {
 	trap cleanup EXIT
 	local bench_dir="${work_dir}/bench"
 	local cert_dir="${work_dir}/certs"
-	local ferron_port="${base_port}"
+	local ferric_port="${base_port}"
 	local backend_port=$((base_port + 1))
 	local tls_port=$((base_port + 2))
 
@@ -488,18 +488,18 @@ main() {
 		pgo_data_dir="${work_dir}/pgo-data"
 	fi
 	mkdir -p "${pgo_data_dir}"
-	export LLVM_PROFILE_FILE="${pgo_data_dir}/ferron-%p-%m.profraw"
+	export LLVM_PROFILE_FILE="${pgo_data_dir}/ferric-%p-%m.profraw"
 
 	log_step "Preparing benchmark environment"
 	generate_self_signed_cert "${cert_dir}"
 	create_bench_files "${bench_dir}"
 
-	local config_file="${work_dir}/ferron.conf"
+	local config_file="${work_dir}/ferric.conf"
 	local cross_compiled="false"
 	if [[ "${host}" != "${target_arch}" ]]; then
 		cross_compiled="true"
 	fi
-	create_ferron_config "${config_file}" "${bench_dir}" "${ferron_port}" "${tls_port}" "${cert_dir}" "${backend_port}" "${cross_compiled}"
+	create_ferric_config "${config_file}" "${bench_dir}" "${ferric_port}" "${tls_port}" "${cert_dir}" "${backend_port}" "${cross_compiled}"
 
     # Raise file descriptor limit to prevent file descriptor exhaustion
     ulimit -n $(ulimit -n -H)
@@ -509,24 +509,24 @@ main() {
 	# Wait for backend to start
 	sleep 1
 
-	log_step "Starting Ferron"
+	log_step "Starting Ferric"
 
 	# shellcheck disable=SC2086
 	if [[ -z "${ld_library_path}" ]]; then
 		${binary} run -c "${config_file}" &
-		FERRON_PID=$!
+		FERRIC_PID=$!
 	else
 		LD_LIBRARY_PATH="${ld_library_path}" ${binary} run -c "${config_file}" &
-		FERRON_PID=$!
+		FERRIC_PID=$!
 	fi
-	log_info "Ferron started (PID: ${FERRON_PID})"
+	log_info "Ferric started (PID: ${FERRIC_PID})"
 
-	# Wait for ferron to start listening
+	# Wait for ferric to start listening
 	sleep 2
 
-	# Verify ferron is running
-	if ! kill -0 "${FERRON_PID}" 2>/dev/null; then
-		log_error "Ferron failed to start"
+	# Verify ferric is running
+	if ! kill -0 "${FERRIC_PID}" 2>/dev/null; then
+		log_error "Ferric failed to start"
 		log_error "Check the binary and configuration"
 		exit 1
 	fi
@@ -544,7 +544,7 @@ main() {
 		log_info "  Scenario: Small static files (1KB) - HTTP/1.1"
 		for i in $(seq 1 200); do
 		    for j in $(seq 1 20); do
-    			curl -s -o /dev/null "http://127.0.0.1:${ferron_port}/static/1k.txt" 2>/dev/null &
+    			curl -s -o /dev/null "http://127.0.0.1:${ferric_port}/static/1k.txt" 2>/dev/null &
     			curl_pids+=($!)
 		    done
 			# Wait for first 5 curl processes to complete in the meantime
@@ -558,7 +558,7 @@ main() {
 		log_info "  Scenario: Large static files (1MB) - HTTP/1.1"
 		for i in $(seq 1 20); do
 		    for j in $(seq 1 20); do
-				curl -s -o /dev/null "http://127.0.0.1:${ferron_port}/static/1m.txt" 2>/dev/null &
+				curl -s -o /dev/null "http://127.0.0.1:${ferric_port}/static/1m.txt" 2>/dev/null &
 			    curl_pids+=($!)
 		    done
 			# Wait for first 5 curl processes to complete in the meantime
@@ -572,7 +572,7 @@ main() {
 		log_info "  Scenario: HTTP cache 1KB - HTTP/1.1"
 		for i in $(seq 1 200); do
 		    for j in $(seq 1 20); do
-				curl -s -o /dev/null "http://127.0.0.1:${ferron_port}/static/1k.txt?cache=1" 2>/dev/null &
+				curl -s -o /dev/null "http://127.0.0.1:${ferric_port}/static/1k.txt?cache=1" 2>/dev/null &
 			    curl_pids+=($!)
 		    done
 			# Wait for first 5 curl processes to complete in the meantime
@@ -586,7 +586,7 @@ main() {
 		log_info "  Scenario: Reverse proxy (HTTP/1.1)"
 		for i in $(seq 1 200); do
 		    for j in $(seq 1 20); do
-				curl -s -o /dev/null "http://127.0.0.1:${ferron_port}/proxy/static/1k.txt" 2>/dev/null &
+				curl -s -o /dev/null "http://127.0.0.1:${ferric_port}/proxy/static/1k.txt" 2>/dev/null &
 			    curl_pids+=($!)
 		    done
 			# Wait for first 5 curl processes to complete in the meantime
@@ -632,28 +632,28 @@ main() {
 	else
 		# Scenario 1: Small static files (HTTP/1.1)
 		run_wrk \
-			"http://127.0.0.1:${ferron_port}/static/1k.txt" \
+			"http://127.0.0.1:${ferric_port}/static/1k.txt" \
 			"${lua_dir}/static-small.lua" \
 			"${duration}" \
 			"Small static files (1KB) - HTTP/1.1"
 
 		# Scenario 2: Large static files (HTTP/1.1)
 		run_wrk \
-			"http://127.0.0.1:${ferron_port}/static/1m.txt" \
+			"http://127.0.0.1:${ferric_port}/static/1m.txt" \
 			"${lua_dir}/static-large.lua" \
 			"${duration}" \
 			"Large static files (1MB) - HTTP/1.1"
 
 		# Scenario 3: HTTP cache (HTTP/1.1)
 		run_wrk \
-			"http://127.0.0.1:${ferron_port}/static/1k.txt?cache=1" \
+			"http://127.0.0.1:${ferric_port}/static/1k.txt?cache=1" \
 			"${lua_dir}/cache-http1.lua" \
 			"${duration}" \
 			"HTTP cache (1KB) - HTTP/1.1"
 
 		# Scenario 4: Reverse proxy (HTTP/1.1)
 		run_wrk \
-			"http://127.0.0.1:${ferron_port}/proxy/static/1k.txt" \
+			"http://127.0.0.1:${ferric_port}/proxy/static/1k.txt" \
 			"${lua_dir}/proxy-http1.lua" \
 			"${duration}" \
 			"Reverse proxy - HTTP/1.1"
@@ -687,10 +687,10 @@ main() {
 
 	log_step "Benchmark complete"
 
-	# Stop ferron
-	if kill -0 "${FERRON_PID}" 2>/dev/null; then
-		kill -INT "${FERRON_PID}" 2>/dev/null || true
-		wait "${FERRON_PID}" 2>/dev/null || true
+	# Stop ferric
+	if kill -0 "${FERRIC_PID}" 2>/dev/null; then
+		kill -INT "${FERRIC_PID}" 2>/dev/null || true
+		wait "${FERRIC_PID}" 2>/dev/null || true
 	fi
 
 	# Stop backend

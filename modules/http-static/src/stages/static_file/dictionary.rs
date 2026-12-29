@@ -1,4 +1,4 @@
-//! Serving RFC 9842 dictionary deltas that `ferron-precompress` wrote next to
+//! Serving RFC 9842 dictionary deltas that `ferric-precompress` wrote next to
 //! a versioned asset.
 //!
 //! A delta is used only when every check passes; each failed check gives a

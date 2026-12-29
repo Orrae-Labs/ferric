@@ -287,7 +287,7 @@ fn only_one_of_many_concurrent_requests_gets_the_trial() {
             fixture.logs("Upstream circuit transitioned to half-open"),
             1
         );
-        assert_eq!(fixture.counter("ferron.proxy.circuit.open_total", None), 0);
+        assert_eq!(fixture.counter("ferric.proxy.circuit.open_total", None), 0);
     }
 }
 
@@ -340,7 +340,7 @@ fn a_circuit_recovers_from_any_interleaving() {
     assert!(fixture.breaker(&config).is_available(&fixture.upstream));
     let status = fixture.status();
     assert_eq!(
-        fixture.counter("ferron.proxy.circuit.open_total", None),
+        fixture.counter("ferric.proxy.circuit.open_total", None),
         i64::from(status == CircuitStatus::Open)
     );
     for state in [
@@ -349,7 +349,7 @@ fn a_circuit_recovers_from_any_interleaving() {
         CircuitStatus::HalfOpen,
     ] {
         assert_eq!(
-            fixture.counter("ferron.proxy.circuit.partial_state", Some(state.label())),
+            fixture.counter("ferric.proxy.circuit.partial_state", Some(state.label())),
             i64::from(status == state),
             "{state:?}"
         );
@@ -493,10 +493,10 @@ fn the_gauges_follow_the_circuit() {
     let config = config(Duration::ZERO);
     let gauges = || {
         [
-            ("ferron.proxy.circuit.open_total", None),
-            ("ferron.proxy.circuit.partial_state", Some("closed")),
-            ("ferron.proxy.circuit.partial_state", Some("open")),
-            ("ferron.proxy.circuit.partial_state", Some("half_open")),
+            ("ferric.proxy.circuit.open_total", None),
+            ("ferric.proxy.circuit.partial_state", Some("closed")),
+            ("ferric.proxy.circuit.partial_state", Some("open")),
+            ("ferric.proxy.circuit.partial_state", Some("half_open")),
         ]
         .map(|(name, state)| fixture.counter(name, state))
     };
@@ -527,9 +527,9 @@ fn a_circuit_leaves_the_gauges_that_have_it() {
     let config = config(Duration::ZERO);
     let gauges = |fixture: &Fixture| {
         [
-            ("ferron.proxy.circuit.open_total", None),
-            ("ferron.proxy.circuit.partial_state", Some("open")),
-            ("ferron.proxy.circuit.partial_state", Some("half_open")),
+            ("ferric.proxy.circuit.open_total", None),
+            ("ferric.proxy.circuit.partial_state", Some("open")),
+            ("ferric.proxy.circuit.partial_state", Some("half_open")),
         ]
         .map(|(name, state)| fixture.counter(name, state))
     };
@@ -554,9 +554,9 @@ fn a_circuit_leaves_the_gauges_that_have_it() {
 fn a_reload_does_not_take_circuits_out_of_the_gauges() {
     let gauges = |fixture: &Fixture| {
         [
-            ("ferron.proxy.circuit.open_total", None),
-            ("ferron.proxy.circuit.partial_state", Some("closed")),
-            ("ferron.proxy.circuit.partial_state", Some("open")),
+            ("ferric.proxy.circuit.open_total", None),
+            ("ferric.proxy.circuit.partial_state", Some("closed")),
+            ("ferric.proxy.circuit.partial_state", Some("open")),
         ]
         .map(|(name, state)| fixture.counter(name, state))
     };

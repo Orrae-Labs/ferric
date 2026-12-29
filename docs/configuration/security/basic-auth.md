@@ -3,7 +3,7 @@ title: "Configuration: HTTP basic authentication"
 description: "HTTP Basic Authentication with hashed passwords, brute-force protection, and forward proxy support."
 ---
 
-The `basic_auth` directive protects a host or location with HTTP Basic Authentication. Ferron accepts only hashed passwords. A plaintext password is a configuration validation error.
+The `basic_auth` directive protects a host or location with HTTP Basic Authentication. Ferric accepts only hashed passwords. A plaintext password is a configuration validation error.
 
 ## basic_auth_concurrency
 
@@ -14,21 +14,21 @@ The `basic_auth` directive protects a host or location with HTTP Basic Authentic
 | `<positive integer>` | Maximum concurrent verification tasks. Default `128`. |
 | `false`             | No limit.                                           |
 
-```ferron
+```ferric
 {
     basic_auth_concurrency 32
 }
 ```
 
 - Values less than `1` are treated as `1`.
-- When Ferron reaches the limit, up to 1024 further authentication requests wait for a free slot. Ferron answers any more with `503 Service Unavailable` and `Retry-After: 5` without checking the password. This doesn't count as a failed login.
-- If a password check can't be completed because of a fault in the server, Ferron answers with `500 Internal Server Error`, logs an error and records the result `error`. This doesn't count as a failed login either.
+- When Ferric reaches the limit, up to 1024 further authentication requests wait for a free slot. Ferric answers any more with `503 Service Unavailable` and `Retry-After: 5` without checking the password. This doesn't count as a failed login.
+- If a password check can't be completed because of a fault in the server, Ferric answers with `500 Internal Server Error`, logs an error and records the result `error`. This doesn't count as a failed login either.
 - A low limit queues authentication under load and increases latency.
 - `false` removes the limit. Set it only when you understand the resource impact.
 
 ## basic_auth
 
-```ferron
+```ferric
 example.com {
     basic_auth {
         realm "Restricted Area"
@@ -48,11 +48,11 @@ example.com {
 
 `basic_auth` needs a block with at least one user, or the value `false`. Otherwise configuration validation fails.
 
-You can define multiple `basic_auth` blocks. Ferron merges the users from all blocks. When two blocks set the same user, `realm` or brute-force setting, the inner scope wins, for example a `location` over its host. Within one scope, the last block wins. A user of an outer block can still log in to an inner scope that has its own `basic_auth` block, unless that block sets the same username.
+You can define multiple `basic_auth` blocks. Ferric merges the users from all blocks. When two blocks set the same user, `realm` or brute-force setting, the inner scope wins, for example a `location` over its host. Within one scope, the last block wins. A user of an outer block can still log in to an inner scope that has its own `basic_auth` block, unless that block sets the same username.
 
 `basic_auth false` turns off the `basic_auth` blocks of the outer scopes, but not those of its own or an inner scope. So the users of another `basic_auth` in the same block still count, before or after the `false`. Use it for a path that everyone can request, such as a health check. Without it, the content of a [`status`](/docs/configuration/routing/response#status-and-authentication) needs the login, too:
 
-```ferron
+```ferric
 example.com {
     basic_auth {
         users {
@@ -84,14 +84,14 @@ An `if` or `if_not` block takes precedence over the `location` blocks next to it
 
 Each entry maps a username to a hashed password:
 
-```ferron
+```ferric
 users {
     alice "$argon2id$v=19$m=19456,t=2,p=1$..."
     bob "$argon2id$v=19$m=19456,t=2,p=1$..."
 }
 ```
 
-Ferron supports these hash formats:
+Ferric supports these hash formats:
 
 | Prefix            | Algorithm              |
 | ----------------- | ---------------------- |
@@ -108,15 +108,15 @@ Ferron supports these hash formats:
 | `$2x$`            | bcrypt (broken PHP)    |
 | `$2y$`            | bcrypt (PHP default)   |
 
-- Use `ferron-passwd`, which ships with Ferron, to create password hashes. `ferron-passwd --stdin` reads one password per line and stops with an error at a line that is blank or not valid UTF-8.
-- Ferron embeds `realm` in the authentication challenge header, so it must not contain control bytes or line breaks. `ferron validate` reports an unusable value.
+- Use `ferric-passwd`, which ships with Ferric, to create password hashes. `ferric-passwd --stdin` reads one password per line and stops with an error at a line that is blank or not valid UTF-8.
+- Ferric embeds `realm` in the authentication challenge header, so it must not contain control bytes or line breaks. `ferric validate` reports an unusable value.
 - Configuration validation fails if any password value is not a recognized hash format.
 - Base64 salt and hash fields accept padded and unpadded encodings.
 - PBKDF2 hashes accept a bare iteration count (`$pbkdf2-sha256$600000$...`) or the PHC parameter form (`$pbkdf2-sha256$i=600000,l=32$...`).
 
 ### brute_force_protection block
 
-Brute-force protection is enabled by default. Each request counts at most once for the same limits, also when a `handle_error` block handles it again. If that block has another password for the user, Ferron checks it as well.
+Brute-force protection is enabled by default. Each request counts at most once for the same limits, also when a `handle_error` block handles it again. If that block has another password for the user, Ferric checks it as well.
 
 | Nested directive   | Type         | Default | Description                                                |
 | ------------------ | ------------ | ------- | ---------------------------------------------------------- |
@@ -129,7 +129,7 @@ Duration strings accept suffixes: `30s`, `15m`, `1h`, `1d`. Plain numbers withou
 When brute-force protection is active:
 
 - The stage records each failed authentication attempt per IP with a timestamp.
-- If `max_attempts` failures occur within `window`, Ferron locks the IP.
+- If `max_attempts` failures occur within `window`, Ferric locks the IP.
 - During lockout, the stage rejects all authentication attempts for that IP and returns `429 Too Many Requests` with a `Retry-After` header. This includes requests whose password check was waiting or running when the lockout began, also when the password is right.
 - After `lockout_duration`, the lockout expires and the stage resets the attempt history.
 
@@ -141,7 +141,7 @@ For a CONNECT request, failed authentication returns `407 Proxy Authentication R
 
 ### Forward proxy with authentication
 
-```ferron
+```ferric
 proxy.example.com {
     basic_auth {
         realm "Proxy Access"
@@ -166,7 +166,7 @@ proxy.example.com {
 
 ### Disable brute-force protection
 
-```ferron
+```ferric
 example.com {
     basic_auth {
         realm "Behind WAF"
@@ -197,21 +197,21 @@ Basic Auth credentials travel in the `Authorization` header as base64, which is 
 
 | Field                     | Type   | Description                                    |
 | ------------------------- | ------ | ---------------------------------------------- |
-| `ferron.basicauth.result` | string | Auth outcome: `skip`, `failure`, `overloaded`, `error`, or `success`. |
+| `ferric.basicauth.result` | string | Auth outcome: `skip`, `failure`, `overloaded`, `error`, or `success`. |
 
 ### Trace spans
 
-The authentication stage sets these attributes on its `ferron.stage.basicauth` span:
+The authentication stage sets these attributes on its `ferric.stage.basicauth` span:
 
 | Attribute                 | Type   | Description                                                                     |
 | ------------------------- | ------ | ------------------------------------------------------------------------------- |
-| `ferron.basicauth.result` | string | Authentication result: `success`, `failure`, `overloaded`, `error`, or `skip`.                         |
+| `ferric.basicauth.result` | string | Authentication result: `success`, `failure`, `overloaded`, `error`, or `skip`.                         |
 | `user.name`               | string | The authenticated username, on success.                                         |
 | `error.type`              | string | Set to `auth_failed` on authentication failure, enabling trace UI highlighting. |
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice checks for directives on this page.
+`ferric doctor` reports the following best-practice checks for directives on this page.
 
 - `basic_auth_concurrency false`: Disabling the global password-verification concurrency limit removes backpressure on expensive hash checks. Keep a bounded limit.
 - Non-Argon2id password hashes: Prefer Argon2id for new Basic Auth credentials. Other hash algorithms are weaker against offline attacks.

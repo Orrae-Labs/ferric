@@ -1,15 +1,15 @@
 ---
 title: "Obtaining the module API docs"
-description: "How to generate and read Ferron 3 module API docs from the 3.x branch."
+description: "How to generate and read Ferric 3 module API docs from the 3.x branch."
 ---
 
-Ferron does not publish its internal API docs on docs.rs for every commit. Generate them locally from the `3.x` branch.
+Ferric does not publish its internal API docs on docs.rs for every commit. Generate them locally from the `3.x` branch.
 
-## Clone Ferron
+## Clone Ferric
 
 ```bash
 git clone https://github.com/ferronweb/ferron -b 3.x
-cd ferron
+cd ferric
 ```
 
 ## Generate Rust docs
@@ -23,8 +23,8 @@ cargo doc --no-deps -p ferric-core -p ferric-http -p ferric-observability -p fer
 Open the docs:
 
 ```bash
-xdg-open target/doc/ferron_core/index.html  # Linux
-open target/doc/ferron_core/index.html      # macOS
+xdg-open target/doc/ferric_core/index.html  # Linux
+open target/doc/ferric_core/index.html      # macOS
 ```
 
 Key entry points:
@@ -48,11 +48,11 @@ Domain crates:
 
 ## User-facing docs
 
-User docs live in `docs/` in the Ferron repository, and the sidebar is `docs/links.json`. Read them on GitHub or locally:
+User docs live in `docs/` in the Ferric repository, and the sidebar is `docs/links.json`. Read them on GitHub or locally:
 
 - `https://github.com/ferronweb/ferron/blob/3.x/docs/module-development/` (this section)
 - `https://github.com/ferronweb/ferron/blob/3.x/docs/configuration/` (directive reference)
 
 ## Keeping docs in sync
 
-When the Ferron API changes, regenerate the docs and update the branch reference in `Cargo.toml`. The reference `branch = "3.x"` always tracks the latest development API.
+When the Ferric API changes, regenerate the docs and update the branch reference in `Cargo.toml`. The reference `branch = "3.x"` always tracks the latest development API.

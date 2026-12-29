@@ -3,7 +3,7 @@ title: "Configuration: local TLS provider"
 description: "Locally trusted certificates for development and testing on loopback addresses."
 ---
 
-The `local` provider generates a local root CA and leaf certificates for development and testing. Ferron selects it automatically for loopback addresses (`localhost`, `127.0.0.1`, `::1`) when no explicit TLS configuration exists.
+The `local` provider generates a local root CA and leaf certificates for development and testing. Ferric selects it automatically for loopback addresses (`localhost`, `127.0.0.1`, `::1`) when no explicit TLS configuration exists.
 
 ## Options
 
@@ -12,7 +12,7 @@ The `local` provider generates a local root CA and leaf certificates for develop
 | `provider` | `local`    | none              | Set to `local`.              |
 | `cache`    | `<string>` | platform data dir | Path for certificate caching |
 
-```ferron
+```ferric
 localhost:443 {
     tls {
         provider local
@@ -23,7 +23,7 @@ localhost:443 {
 
 ## Automatic selection
 
-Ferron selects the `local` provider for a loopback address when all of these conditions hold:
+Ferric selects the `local` provider for a loopback address when all of these conditions hold:
 
 1. You have not configured an explicit `tls` directive.
 2. The host is `localhost`, `127.0.0.1`, or `::1`.
@@ -31,7 +31,7 @@ Ferron selects the `local` provider for a loopback address when all of these con
 
 Development hosts then get HTTPS without TLS configuration:
 
-```ferron
+```ferric
 localhost {
     root /var/www/local-site
 }
@@ -43,11 +43,11 @@ localhost {
 
 ## Certificates
 
-Ferron generates a local root CA on first use and caches the CA certificate in the data directory. The CA is valid for 10 years. You must import it into your OS or browser trust store yourself.
+Ferric generates a local root CA on first use and caches the CA certificate in the data directory. The CA is valid for 10 years. You must import it into your OS or browser trust store yourself.
 
-Ferron generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferron regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferron detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
+Ferric generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferric regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferric detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
 
-Ferron regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. If the CA files exist but Ferron cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferron Local Root CA`.
+Ferric regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. If the CA files exist but Ferric cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferric Local Root CA`.
 
 ## ML-DSA certificates
 
@@ -60,23 +60,23 @@ The local provider issues post-quantum certificates signed with ML-DSA (FIPS 204
 
 Together with the [post-quantum key exchange](/docs/configuration/security/tls), both the key exchange and the certificate signatures on local connections are post-quantum.
 
-A client must support ML-DSA certificate verification to connect. Clients built on rustls 0.23.49 or later with the aws-lc-rs provider verify them, and so do Ferron's own outbound connections. At the time of writing, browsers do not support ML-DSA certificates, so a browser fails the handshake even after you import the CA. Use a client that supports ML-DSA, or configure [manual certificates](/docs/use-cases/https/manual-tls) for browser testing.
+A client must support ML-DSA certificate verification to connect. Clients built on rustls 0.23.49 or later with the aws-lc-rs provider verify them, and so do Ferric's own outbound connections. At the time of writing, browsers do not support ML-DSA certificates, so a browser fails the handshake even after you import the CA. Use a client that supports ML-DSA, or configure [manual certificates](/docs/use-cases/https/manual-tls) for browser testing.
 
 > [!note]
-> Earlier releases cached an ECDSA P-256 CA. On first use, Ferron replaces it and every cached leaf certificate with ML-DSA ones, and logs a warning. Remove the old `Ferron Local Root CA` from your trust store and import the new CA certificate.
+> Earlier releases cached an ECDSA P-256 CA. On first use, Ferric replaces it and every cached leaf certificate with ML-DSA ones, and logs a warning. Remove the old `Ferric Local Root CA` from your trust store and import the new CA certificate.
 
 ## Cache location
 
 | Platform    | Default path                            |
 | ----------- | --------------------------------------- |
-| Linux/macOS | `~/.local/share/ferron-local-tls/`      |
-| Windows     | `%LOCALAPPDATA%\ferron-local-tls\`      |
+| Linux/macOS | `~/.local/share/ferric-local-tls/`      |
+| Windows     | `%LOCALAPPDATA%\ferric-local-tls\`      |
 
-If Ferron cannot use the cache directory, it uses a temporary fallback location. If it cannot write to the default directory, do one of these:
+If Ferric cannot use the cache directory, it uses a temporary fallback location. If it cannot write to the default directory, do one of these:
 
 - Create the directory and set permissions.
 - Set `cache` to a writable path.
-- Run Ferron as a user with write access to the default location.
+- Run Ferric as a user with write access to the default location.
 
 ## Crypto options
 
@@ -84,14 +84,14 @@ The local provider accepts the same TLS crypto directives as other providers: `m
 
 ## Trust the local CA
 
-Your system or browser does not trust the local CA automatically. Ferron logs the CA certificate path at startup.
+Your system or browser does not trust the local CA automatically. Ferric logs the CA certificate path at startup.
 
 1. Find the CA certificate path in the startup log.
 2. Import the certificate into your OS trust store or browser.
 
 If the browser shows a security warning:
 
-1. Check that the certificate issuer is `Ferron Local Root CA`.
+1. Check that the certificate issuer is `Ferric Local Root CA`.
 2. Import the CA certificate.
 3. Clear the browser cache, because some browsers cache certificate trust decisions.
 4. Restart the browser.
@@ -103,7 +103,7 @@ If the browser shows a security warning:
 
 Replace manual localhost certificates with the provider:
 
-```ferron
+```ferric
 # Before: manual certificates
 localhost:443 {
     tls /path/to/localhost.crt /path/to/localhost.key
@@ -123,6 +123,6 @@ localhost {
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice check for directives on this page.
+`ferric doctor` reports the following best-practice check for directives on this page.
 
 - `provider local` on non-loopback hosts: The local TLS provider issues self-signed certificates. Use ACME or manual certificates for production hostnames.

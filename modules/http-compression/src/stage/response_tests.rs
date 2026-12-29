@@ -291,7 +291,7 @@ fn the_same_response_with_status_200_is_encoded() {
         )],
     );
     // Any of the offered codings satisfies the request (RFC 9110 section
-    // 12.5.3); which one is Ferron's preference, not part of this rule.
+    // 12.5.3); which one is Ferric's preference, not part of this rule.
     std::assert_matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd"));
 }
 
@@ -373,7 +373,7 @@ fn a_backend_encoded_response_passes_through_unchanged() {
 fn the_same_response_without_a_content_encoding_is_encoded() {
     // Control for the pass-through test: the same request and response
     // without `Content-Encoding` reach the compression path. Which offered
-    // coding Ferron picks is its preference, not part of this rule.
+    // coding Ferric picks is its preference, not part of this rule.
     let response = respond(
         &DICTIONARY_CLIENT,
         StatusCode::OK,
@@ -397,7 +397,7 @@ fn every_coding_can_be_decoded() {
 
 #[test]
 fn a_compressed_tag_reaches_the_backend_as_the_backend_tag() {
-    // The client revalidates with the tag Ferron gave the compressed
+    // The client revalidates with the tag Ferric gave the compressed
     // response. The backend only knows its own tag, so it can answer 304
     // (RFC 9110 section 13.1.2) only if it gets that one, compared weakly.
     assert_eq!(
@@ -407,7 +407,7 @@ fn a_compressed_tag_reaches_the_backend_as_the_backend_tag() {
         ]),
         [b"W/\"v1\"".to_vec()]
     );
-    // Each coding's suffix, in a list with a tag Ferron did not make.
+    // Each coding's suffix, in a list with a tag Ferric did not make.
     assert_eq!(
         forwarded_if_none_match(&[
             ("accept-encoding", "gzip"),
@@ -423,8 +423,8 @@ fn a_compressed_tag_reaches_the_backend_as_the_backend_tag() {
 
 #[test]
 fn other_if_none_match_values_reach_the_backend_as_sent() {
-    // Controls for the mapping above: tags Ferron did not make, `*`, a
-    // strong tag that happens to end like a suffix (Ferron's are weak), and
+    // Controls for the mapping above: tags Ferric did not make, `*`, a
+    // strong tag that happens to end like a suffix (Ferric's are weak), and
     // a value that is not a tag list are all left alone.
     for value in [
         "\"v1\"",
@@ -589,7 +589,7 @@ fn accept_encoding_is_added_to_vary_once() {
         &[("vary", HeaderValue::from_static("*"))],
     );
     assert_eq!(vary(&response), [&b"*"[..]]);
-    // A non-UTF-8 element doesn't stop Ferron from adding it.
+    // A non-UTF-8 element doesn't stop Ferric from adding it.
     let response = respond(
         &[("accept-encoding", "gzip")],
         StatusCode::OK,
@@ -601,7 +601,7 @@ fn accept_encoding_is_added_to_vary_once() {
 
 #[test]
 fn accept_encoding_joins_the_last_of_several_vary_lines() {
-    // Ferron has always joined the name to the existing field. Every earlier
+    // Ferric has always joined the name to the existing field. Every earlier
     // line is kept as sent and the name goes on the last one.
     let response = respond(
         &[("accept-encoding", "gzip")],

@@ -52,7 +52,7 @@ impl HttpTraceSettings {
     /// False only when `trace_sampling` drops every span.
     ///
     /// Used to stamp the `sampled` flag on a generated trace context so that
-    /// upstream services and access logs agree with what Ferron exports.
+    /// upstream services and access logs agree with what Ferric exports.
     #[inline]
     #[must_use]
     pub(crate) const fn default_sampled(&self) -> bool {
@@ -66,7 +66,7 @@ impl HttpTraceSettings {
         }
     }
 
-    /// The probability that `trace_sampling` applies to traces Ferron starts.
+    /// The probability that `trace_sampling` applies to traces Ferric starts.
     ///
     /// Reported to backends as the W3C `ot` tracestate entry so they can
     /// extrapolate counts from partially sampled traces. `None` when the

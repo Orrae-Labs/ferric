@@ -1,6 +1,6 @@
 //! Provider trait for pluggable implementations of domain-specific functionality.
 //!
-//! Providers are the core abstraction for pluggable services in Ferron.
+//! Providers are the core abstraction for pluggable services in Ferric.
 //! Each provider implements [`Provider<C>`] for a specific context type `C`,
 //! and is registered in the [`Registry`](crate::registry::Registry) by name
 //! and type. Modules discover providers at runtime without compile-time

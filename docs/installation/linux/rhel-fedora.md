@@ -1,13 +1,13 @@
 ---
 title: Installation via package managers (RHEL/Fedora)
-description: "Install Ferron 3 on RHEL/Fedora/openSUSE using official RPM packages: add the yum repo, install the ferron3 package, and manage the systemd service."
+description: "Install Ferric 3 on RHEL/Fedora/openSUSE using official RPM packages: add the yum repo, install the ferric3 package, and manage the systemd service."
 ---
 
 Official packages are available for Red Hat Enterprise Linux (RHEL), Fedora, openSUSE, and derivatives.
 
 ## Installation steps
 
-### 1. Add the Ferron repository
+### 1. Add the Ferric repository
 
 On RHEL or Fedora:
 
@@ -25,33 +25,33 @@ On openSUSE:
 sudo zypper addrepo https://rpm.ferron.sh/ferron.repo
 ```
 
-### 2. Install Ferron
+### 2. Install Ferric
 
 On RHEL or Fedora:
 
 ```bash
-sudo yum install ferron3
+sudo yum install ferric3
 ```
 
 On openSUSE:
 
 ```bash
-sudo zypper install ferron3
+sudo zypper install ferric3
 ```
 
 > [!note]
-> Keep Ferron up to date with `sudo yum update ferron3` or `sudo zypper update ferron3`.
+> Keep Ferric up to date with `sudo yum update ferric3` or `sudo zypper update ferric3`.
 
 #### FIPS-certified cryptography variant
 
-A FIPS-certified variant is available as the `ferron3-fips` package. Install it when you must run Ferron in a FIPS-compliant environment:
+A FIPS-certified variant is available as the `ferric3-fips` package. Install it when you must run Ferric in a FIPS-compliant environment:
 
 ```bash
-sudo yum install ferron3-fips # RHEL/Fedora
-sudo zypper install ferron3-fips # openSUSE
+sudo yum install ferric3-fips # RHEL/Fedora
+sudo zypper install ferric3-fips # openSUSE
 ```
 
-The `ferron3-fips` package conflicts with `ferron3`, so you cannot install both. A FIPS build restricts cryptography to FIPS-approved algorithms:
+The `ferric3-fips` package conflicts with `ferric3`, so you cannot install both. A FIPS build restricts cryptography to FIPS-approved algorithms:
 
 - OCSP stapling, TLS cipher suites, and key exchange groups are filtered.
 - HTTP basic auth password verification accepts only PBKDF2 hashes. Argon2, scrypt, and bcrypt are rejected.
@@ -59,50 +59,50 @@ The `ferron3-fips` package conflicts with `ferron3`, so you cannot install both.
 ### 3. Enable and start the service
 
 ```bash
-sudo systemctl enable ferron
-sudo systemctl start ferron
+sudo systemctl enable ferric
+sudo systemctl start ferric
 ```
 
 ### 4. Access the web server
 
-Ferron serves content from `/var/www/ferron` by default. Open `http://localhost` in a browser to check that the server serves the default `index.html`.
+Ferric serves content from `/var/www/ferric` by default. Open `http://localhost` in a browser to check that the server serves the default `index.html`.
 
-The page shows "Ferron is ready to serve." when the installation works.
+The page shows "Ferric is ready to serve." when the installation works.
 
 > [!tip]
-> If you cannot reach the server from another machine, check that the firewall allows connections on port 80, or on the port you configured. If port 80 is already in use, change the listen port in `/etc/ferron/ferron.conf` and reload the service.
+> If you cannot reach the server from another machine, check that the firewall allows connections on port 80, or on the port you configured. If port 80 is already in use, change the listen port in `/etc/ferric/ferric.conf` and reload the service.
 
 ## File structure
 
 The RHEL/Fedora package installs these files:
 
-- `/usr/sbin/ferron`: Ferron web server
-- `/usr/sbin/ferron-fmt`: configuration formatter
-- `/usr/sbin/ferron-kdl2ferron`: configuration conversion tool
-- `/usr/sbin/ferron-passwd`: user password generation tool
-- `/usr/sbin/ferron-precompress`: static file precompression tool
-- `/usr/sbin/ferron-serve`: zero-configuration static file serving
-- `/var/log/ferron/access.log`: access log in Combined Log Format
-- `/var/log/ferron/error.log`: error log
-- `/var/www/ferron`: web root
-- `/etc/ferron/ferron.conf`: configuration
+- `/usr/sbin/ferric`: Ferric web server
+- `/usr/sbin/ferric-fmt`: configuration formatter
+- `/usr/sbin/ferric-kdl2ferric`: configuration conversion tool
+- `/usr/sbin/ferric-passwd`: user password generation tool
+- `/usr/sbin/ferric-precompress`: static file precompression tool
+- `/usr/sbin/ferric-serve`: zero-configuration static file serving
+- `/var/log/ferric/access.log`: access log in Combined Log Format
+- `/var/log/ferric/error.log`: error log
+- `/var/www/ferric`: web root
+- `/etc/ferric/ferric.conf`: configuration
 
-## Managing the Ferron service
+## Managing the Ferric service
 
 Stop the service:
 
 ```sh
-sudo systemctl stop ferron
+sudo systemctl stop ferric
 ```
 
 Restart the service:
 
 ```sh
-sudo systemctl restart ferron
+sudo systemctl restart ferric
 ```
 
 Reload the configuration without a restart:
 
 ```sh
-sudo systemctl reload ferron
+sudo systemctl reload ferric
 ```

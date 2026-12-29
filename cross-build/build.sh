@@ -36,7 +36,7 @@ usage() {
 	cat <<EOF
 Usage: $(basename "$0") [OPTIONS] <TARGET>
 
-Build Ferron binaries for a specific Linux target with sysroot support.
+Build Ferric binaries for a specific Linux target with sysroot support.
 
 Targets:
 $(printf '  %s\n' "${SUPPORTED_TARGETS[@]}")
@@ -608,7 +608,7 @@ check_rust_target() {
 
 pgo_build() {
 	local target="$1"
-	local pgo_data_dir="/tmp/ferron-pgo-data-$$"
+	local pgo_data_dir="/tmp/ferric-pgo-data-$$"
 	local bench_duration="$2"
 	local debug="$3"
 	local fips="$4"
@@ -659,9 +659,9 @@ pgo_build() {
 
 	log_step "Phase 2: Running PGO training benchmarks"
 
-	local built_binary="${PROJECT_ROOT}/target/${target}/release/ferron"
+	local built_binary="${PROJECT_ROOT}/target/${target}/release/ferric"
 	if [[ "${debug}" == "true" ]]; then
-		built_binary="${PROJECT_ROOT}/target/${target}/debug/ferron"
+		built_binary="${PROJECT_ROOT}/target/${target}/debug/ferric"
 	fi
 	if [[ ! -f "${built_binary}" ]]; then
 		log_error "Built binary not found: ${built_binary}"
@@ -735,7 +735,7 @@ pgo_build() {
 	log_info "PGO build complete"
 
 	# Cleanup PGO data (keep if debug flag is set)
-	if [[ "${FERRON_KEEP_PGO_DATA:-0}" != "1" ]]; then
+	if [[ "${FERRIC_KEEP_PGO_DATA:-0}" != "1" ]]; then
 		log_info "Cleaning up PGO data: ${pgo_data_dir}"
 		rm -rf "${pgo_data_dir}"
 	fi
@@ -746,7 +746,7 @@ regular_build() {
 	local debug="$2"
 	local fips="$3"
 
-	log_step "Building Ferron"
+	log_step "Building Ferric"
 
 	local cargo_fips_flag=""
 	if [[ "${fips}" == "true" ]]; then
@@ -831,7 +831,7 @@ main() {
 		exit 1
 	fi
 
-	log_step "Building Ferron for ${target}"
+	log_step "Building Ferric for ${target}"
 
 	# Detect sysroot
 	if [[ -z "${sysroot_dir}" ]]; then

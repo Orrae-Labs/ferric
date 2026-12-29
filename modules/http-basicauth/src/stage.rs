@@ -209,7 +209,7 @@ impl BasicAuthStage {
         let challenge = format!("Basic realm=\"{realm}\", charset=\"UTF-8\"");
         let mut headers = HeaderMap::new();
         // The realm is operator supplied and is embedded in the challenge, so it
-        // can make the challenge unusable as a header even though `ferron
+        // can make the challenge unusable as a header even though `ferric
         // validate` rejects an unusable configured value. Answer without a
         // challenge rather than failing the response.
         if let Ok(value) = HeaderValue::from_str(&challenge) {
@@ -353,7 +353,7 @@ impl BasicAuthStage {
             attributes: vec![
                 ("user.name", LogAttributeValue::String(username.to_string())),
                 ("client.address", LogAttributeValue::String(client_ip_str)),
-                ("ferron.basicauth.locked", LogAttributeValue::Bool(locked)),
+                ("ferric.basicauth.locked", LogAttributeValue::Bool(locked)),
             ],
             trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
@@ -539,7 +539,7 @@ impl AuthResult {
 /// `error.type` span attribute to `auth_failed`.
 fn record_auth_result(ctx: &mut HttpContext, result: AuthResult) {
     ctx.get_span_attributes().insert(
-        "ferron.basicauth.result",
+        "ferric.basicauth.result",
         TraceAttributeValue::StaticStr(result.as_str()),
     );
     if matches!(result, AuthResult::Failure) {
@@ -547,7 +547,7 @@ fn record_auth_result(ctx: &mut HttpContext, result: AuthResult) {
             .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
     }
     custom_access_log_fields(ctx).insert(
-        "ferron.basicauth.result".into(),
+        "ferric.basicauth.result".into(),
         CustomAccessLogField::String(result.as_str().into()),
     );
 }
@@ -724,7 +724,7 @@ mod tests {
         assert_auth_challenge(&ctx);
     }
 
-    // `ferron validate` rejects these; a request must not get through either.
+    // `ferric validate` rejects these; a request must not get through either.
     #[tokio::test]
     async fn basic_auth_without_a_usable_user_rejects_requests() {
         let bare = ServerConfigurationDirectiveEntry {
@@ -890,7 +890,7 @@ mod tests {
         fn spawn(&self, _task: Box<dyn FnOnce() + Send + 'static>) {}
     }
 
-    // Requirement: a password that Ferron could not check is a server error. It does not
+    // Requirement: a password that Ferric could not check is a server error. It does not
     // count as a failed login.
     #[test]
     fn a_lost_verification_is_not_a_wrong_password() {

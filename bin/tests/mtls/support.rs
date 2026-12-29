@@ -1,4 +1,4 @@
-//! A certificate authority, `ferron` processes and small HTTP peers for the mTLS tests.
+//! A certificate authority, `ferric` processes and small HTTP peers for the mTLS tests.
 
 #![expect(
     unreachable_pub,
@@ -147,15 +147,15 @@ pub fn free_port() -> u16 {
     }
 }
 
-/// A `ferron run` process, stopped on drop.
-pub struct Ferron {
+/// A `ferric run` process, stopped on drop.
+pub struct Ferric {
     child: Child,
     config: PathBuf,
     log: PathBuf,
 }
 
-impl Ferron {
-    /// Starts Ferron with `config` and waits for it to listen on `port`.
+impl Ferric {
+    /// Starts Ferric with `config` and waits for it to listen on `port`.
     pub fn start(dir: &Path, name: &str, port: u16, config: &str) -> Self {
         Self::start_with_roots(dir, name, port, config, None)
     }
@@ -169,16 +169,16 @@ impl Ferron {
         config: &str,
         roots: Option<&Path>,
     ) -> Self {
-        let ferron = Self::spawn(dir, name, config, roots);
-        ferron.wait_for(&format!("{name} listens on {port}"), || {
+        let ferric = Self::spawn(dir, name, config, roots);
+        ferric.wait_for(&format!("{name} listens on {port}"), || {
             TcpStream::connect(("127.0.0.1", port)).is_ok()
         })
     }
 
-    /// Starts Ferron with `config` and waits for it to listen on `socket`.
+    /// Starts Ferric with `config` and waits for it to listen on `socket`.
     pub fn start_unix(dir: &Path, name: &str, socket: &Path, config: &str) -> Self {
-        let ferron = Self::spawn(dir, name, config, None);
-        ferron.wait_for(&format!("{name} listens on {}", socket.display()), || {
+        let ferric = Self::spawn(dir, name, config, None);
+        ferric.wait_for(&format!("{name} listens on {}", socket.display()), || {
             UnixStream::connect(socket).is_ok()
         })
     }
@@ -194,17 +194,17 @@ impl Ferron {
         self
     }
 
-    /// Starts Ferron with a `config` it must refuse, and returns its log.
+    /// Starts Ferric with a `config` it must refuse, and returns its log.
     pub fn refused(dir: &Path, name: &str, config: &str) -> String {
-        let mut ferron = Self::spawn(dir, name, config, None);
+        let mut ferric = Self::spawn(dir, name, config, None);
         wait_until(&format!("{name} refuses its configuration"), || {
-            ferron
+            ferric
                 .child
                 .try_wait()
                 .unwrap()
                 .is_some_and(|status| !status.success())
         });
-        ferron.log()
+        ferric.log()
     }
 
     fn spawn(dir: &Path, name: &str, config: &str, roots: Option<&Path>) -> Self {
@@ -212,7 +212,7 @@ impl Ferron {
         std::fs::write(&config_path, config).unwrap();
         let log = dir.join(format!("{name}.log"));
         let log_file = std::fs::File::create(&log).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferron"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
         if let Some(roots) = roots {
             command
                 .env_remove("SSL_CERT_FILE")
@@ -283,7 +283,7 @@ impl Ferron {
     }
 }
 
-impl Drop for Ferron {
+impl Drop for Ferric {
     fn drop(&mut self) {
         let _already_ended = self.child.kill();
         let _status = self.child.wait();

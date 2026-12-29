@@ -1,4 +1,4 @@
-//! OCSP stapling support for Ferron TLS servers.
+//! OCSP stapling support for Ferric TLS servers.
 //!
 //! This crate provides:
 //! - `OcspStapler`: a `ResolvesServerCert` wrapper that attaches OCSP responses
@@ -234,8 +234,8 @@ impl ResolvesServerCert for OcspStapler {
                 .cloned()
                 .unwrap_or_else(|| "_global".to_string());
             event_sink.emit(Event::Metric(MetricEvent {
-                name: "ferron.ocsp.stapling.hit_total",
-                attributes: vec![("ferron.host", MetricAttributeValue::String(host))],
+                name: "ferric.ocsp.stapling.hit_total",
+                attributes: vec![("ferric.host", MetricAttributeValue::String(host))],
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{hit}"),
                 description: Some("OCSP responses served to clients"),

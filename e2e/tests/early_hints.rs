@@ -22,18 +22,18 @@ async fn test_early_hints_h1() {
     early_hints {
         link "</style.css>; rel=preload; as=style"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     drop(config);
 
-    let ferron = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let ferric = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(testcontainers::core::ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -64,7 +64,7 @@ async fn test_early_hints_h1() {
         "Should contain main response body"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -96,18 +96,18 @@ async fn test_early_hints_host_block_inherits_global_http_settings() {
     early_hints {
         link "</style.css>; rel=preload; as=style"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     drop(config);
 
-    let ferron = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let ferric = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(testcontainers::core::ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -128,5 +128,5 @@ async fn test_early_hints_host_block_inherits_global_http_settings() {
         "expected the main response, got: {response}"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

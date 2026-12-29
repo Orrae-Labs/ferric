@@ -3,7 +3,7 @@ title: Access control
 description: "Protect routes with IP rules, Basic Auth, forwarded authentication, and conditional matchers."
 ---
 
-Ferron has several access control patterns. Use `allow` and `block` for IP rules, `basic_auth` for authenticated areas, or `auth_to` for an external authentication backend.
+Ferric has several access control patterns. Use `allow` and `block` for IP rules, `basic_auth` for authenticated areas, or `auth_to` for an external authentication backend.
 
 > [!tip]
 > Test restrictive rules on a temporary path before you protect a real admin path. A wrong rule can lock you out.
@@ -12,7 +12,7 @@ Ferron has several access control patterns. Use `allow` and `block` for IP rules
 
 List the allowed networks in a `location` block:
 
-```ferron
+```ferric
 example.com {
     location / {
         root /var/www/html
@@ -37,9 +37,9 @@ When a request matches both lists, `block` wins:
 - Matches `allow` and `block`: blocked.
 - Matches only `allow`: allowed.
 - Matches only `block`: blocked.
-- Matches neither: allowed, unless `allow` is present. In that case, Ferron denies clients that do not match an `allow` entry.
+- Matches neither: allowed, unless `allow` is present. In that case, Ferric denies clients that do not match an `allow` entry.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -54,7 +54,7 @@ In this example, `192.168.1.50` is allowed. `192.168.1.100` and `10.0.0.1` are d
 
 Use a global block to deny an address on every host:
 
-```ferron
+```ferric
 * {
     block "198.51.100.10" "203.0.113.0/24"
 }
@@ -62,7 +62,7 @@ Use a global block to deny an address on every host:
 
 ## Protect an area with Basic Auth
 
-```ferron
+```ferric
 example.com {
     location / {
         root /var/www/html
@@ -81,7 +81,7 @@ example.com {
 }
 ```
 
-Ferron accepts only hashed passwords:
+Ferric accepts only hashed passwords:
 
 | Prefix                 | Algorithm              |
 | ---------------------- | ---------------------- |
@@ -100,7 +100,7 @@ Ferron accepts only hashed passwords:
 
 Brute-force protection is enabled by default. To tune it:
 
-```ferron
+```ferric
 example.com {
     location /admin {
         basic_auth {
@@ -125,7 +125,7 @@ To disable it, set `brute_force_protection false`.
 
 Use a named matcher with `if_not` when the rule needs pattern matching:
 
-```ferron
+```ferric
 match internal_network {
     request.header.x_forwarded_for ~ r"^10\.0\.0\."
 }
@@ -147,7 +147,7 @@ This closes the connection for requests outside `10.0.0.0/8`.
 
 Match dotfiles and common private paths, then return `403`:
 
-```ferron
+```ferric
 match sensitive_path {
     request.uri.path ~ r"^/(?:\.|config|private|backup)"
 }
@@ -165,9 +165,9 @@ example.com {
 
 ## Forwarded authentication
 
-`auth_to` sends each request to an authentication backend before Ferron handles it:
+`auth_to` sends each request to an authentication backend before Ferric handles it:
 
-```ferron
+```ferric
 example.com {
     auth_to http://auth.example.com/auth
 
@@ -177,7 +177,7 @@ example.com {
 
 A 2xx response continues the request. A 4xx or 5xx response is returned to the client. To copy headers from the auth response to the original request:
 
-```ferron
+```ferric
 api.example.com {
     auth_to http://auth.example.com/validate {
         copy X-Auth-User X-Auth-Roles

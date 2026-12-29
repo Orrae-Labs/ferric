@@ -87,11 +87,11 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
 
         let dir_path_str = ctx.file_path.to_string_lossy().to_string();
         ctx.get_span_attributes().insert(
-            "ferron.static.dir_path",
+            "ferric.static.dir_path",
             TraceAttributeValue::String(dir_path_str.clone()),
         );
         custom_access_log_fields(&mut ctx.http).insert(
-            "ferron.static.dir_path".into(),
+            "ferric.static.dir_path".into(),
             CustomAccessLogField::String(dir_path_str),
         );
 

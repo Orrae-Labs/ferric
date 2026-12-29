@@ -108,7 +108,7 @@ pub(crate) fn emit_flapping_metric(
 
     let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.circuit.flapping",
+        name: "ferric.proxy.circuit.flapping",
         attributes,
         measurement: Measurement::Gauge(MetricValue::U64(value)),
         unit: Some("{circuit}"),

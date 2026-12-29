@@ -97,7 +97,7 @@ pub(crate) fn emit_timeout(events: &CompositeEventSink, trace_context: Option<Ev
         trace_context: trace_context.clone(),
     }));
     events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cgi.failures",
+        name: "ferric.cgi.failures",
         attributes: vec![("error.type", MetricAttributeValue::StaticStr("timeout"))],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),

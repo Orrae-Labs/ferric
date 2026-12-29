@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Write};
 use std::process::{Command, Output, Stdio};
 
 fn run_with_stdin(input: &[u8]) -> std::io::Result<Output> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferron-passwd"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferric-passwd"))
         .arg("--stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

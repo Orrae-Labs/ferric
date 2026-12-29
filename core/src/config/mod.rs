@@ -1,6 +1,6 @@
 //! Configuration system for server setup with hierarchical structures and value interpolation.
 //!
-//! This module provides the data model for Ferron's configuration. It is
+//! This module provides the data model for Ferric's configuration. It is
 //! protocol-agnostic: the types here represent the parsed configuration
 //! without interpreting any specific directives.
 //!
@@ -118,7 +118,7 @@ pub struct ServerConfigurationHostFilters {
 
 /// A block of configuration directives with optional nested children.
 ///
-/// This is the primary unit of configuration in Ferron. Directives are
+/// This is the primary unit of configuration in Ferric. Directives are
 /// organized by name, with support for:
 ///
 /// - Multiple values per directive (each value is a

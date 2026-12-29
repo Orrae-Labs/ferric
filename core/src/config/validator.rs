@@ -339,7 +339,7 @@ pub enum ConfigurationValidatorDiagnosticKind {
     UnknownDirective,
     /// The configuration works, but may protect less than its author expects.
     /// This does not prevent the server from starting. It is reported on every
-    /// load, and not only by `ferron doctor`.
+    /// load, and not only by `ferric doctor`.
     SecurityWarning,
     /// A best practice violation was detected. This is a soft warning that
     /// does not prevent the server from starting.
@@ -348,7 +348,7 @@ pub enum ConfigurationValidatorDiagnosticKind {
 
 impl ConfigurationValidatorDiagnosticKind {
     /// Whether the diagnostic is advice that leaves the configuration usable.
-    /// Only `ferron doctor` reports advisory diagnostics.
+    /// Only `ferric doctor` reports advisory diagnostics.
     #[must_use]
     pub const fn is_advisory(self) -> bool {
         match self {
@@ -602,8 +602,8 @@ mod tests {
         }
     }
 
-    // Requirement: only best-practice advice is left out of `ferron run` and
-    // `ferron validate`; everything else is always reported.
+    // Requirement: only best-practice advice is left out of `ferric run` and
+    // `ferric validate`; everything else is always reported.
     #[test]
     fn only_best_practice_violations_are_advisory() {
         assert!(ConfigurationValidatorDiagnosticKind::BestPracticeViolation.is_advisory());

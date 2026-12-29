@@ -1,6 +1,6 @@
-# Documentation testing for Ferron
+# Documentation testing for Ferric
 
-This directory contains a program that would test the configuration examples (`ferron` code blocks) in the documentation.
+This directory contains a program that would test the configuration examples (`ferric` code blocks) in the documentation.
 
 To run it, run this command from the project root:
 
@@ -8,8 +8,8 @@ To run it, run this command from the project root:
 cargo run --manifest-path doctest/Cargo.toml
 ```
 
-The program would require a Ferron binary to be built (debug binaries are preferred over release binaries in this program), as it uses the `ferron validate` command to check the configuration examples. You can build the binary with:
+The program would require a Ferric binary to be built (debug binaries are preferred over release binaries in this program), as it uses the `ferric validate` command to check the configuration examples. You can build the binary with:
 
 ```bash
-cargo build -p ferron
+cargo build -p ferric
 ```

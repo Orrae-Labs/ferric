@@ -35,7 +35,7 @@ use self::csr::generate_csr;
 use self::keyed_lock::{ACCOUNT_LOCKS, KeyedLockGuard, NAME_LOCKS};
 use self::validity::check_certificate_validity_or_install_cached;
 
-/// Emits a lock lifecycle counter (`ferron.acme.lock_*_total`).
+/// Emits a lock lifecycle counter (`ferric.acme.lock_*_total`).
 fn emit_lock_metric(
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
     name: &'static str,
@@ -51,11 +51,11 @@ fn emit_lock_metric(
         Some(description),
         vec![
             (
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::MetricAttributeValue::String(domains.to_string()),
             ),
             (
-                "ferron.acme.lock_key",
+                "ferric.acme.lock_key",
                 ferric_observability::MetricAttributeValue::String(lock_key.to_string()),
             ),
         ],
@@ -166,18 +166,18 @@ fn report_stale_lock_broken(
         "ferric-tls-acme",
         vec![
             (
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains_label.to_string()),
             ),
             (
-                "ferron.acme.lock_key",
+                "ferric.acme.lock_key",
                 ferric_observability::LogAttributeValue::String(lock_key.to_string()),
             ),
         ],
     );
     emit_lock_metric(
         event_sink,
-        "ferron.acme.lock_breaks_total",
+        "ferric.acme.lock_breaks_total",
         "Stale ACME provisioning locks broken",
         domains_label,
         lock_key,
@@ -214,7 +214,7 @@ async fn acquire_provisioning_lock(
             }
             emit_lock_metric(
                 event_sink,
-                "ferron.acme.lock_acquired_total",
+                "ferric.acme.lock_acquired_total",
                 "ACME provisioning locks acquired",
                 domains_label,
                 &lock_key,
@@ -237,13 +237,13 @@ async fn acquire_provisioning_lock(
                 ),
                 "ferric-tls-acme",
                 vec![(
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     ferric_observability::LogAttributeValue::String(domains_label.to_string()),
                 )],
             );
             emit_lock_metric(
                 event_sink,
-                "ferron.acme.lock_contention_total",
+                "ferric.acme.lock_contention_total",
                 "ACME provisioning cycles skipped due to peer-held locks",
                 domains_label,
                 &lock_key,
@@ -263,7 +263,7 @@ async fn acquire_provisioning_lock(
                 "ferric-tls-acme",
                 vec![
                     (
-                        "ferron.acme.domains",
+                        "ferric.acme.domains",
                         ferric_observability::LogAttributeValue::String(domains_label.to_string()),
                     ),
                     (
@@ -370,11 +370,11 @@ async fn provision_with_providers(
                     "ferric-tls-acme",
                     vec![
                         (
-                            "ferron.acme.domains",
+                            "ferric.acme.domains",
                             ferric_observability::LogAttributeValue::String(domains.clone()),
                         ),
                         (
-                            "ferron.acme.provider",
+                            "ferric.acme.provider",
                             ferric_observability::LogAttributeValue::String(
                                 provider_name.to_string(),
                             ),
@@ -431,11 +431,11 @@ async fn load_or_create_account(
         "ferric-tls-acme",
         vec![
             (
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains.to_string()),
             ),
             (
-                "ferron.acme.provider",
+                "ferric.acme.provider",
                 ferric_observability::LogAttributeValue::String(provider_name.to_string()),
             ),
         ],
@@ -464,7 +464,7 @@ impl OrderLog<'_> {
             "ferric-tls-acme",
             vec![
                 (
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     ferric_observability::LogAttributeValue::String(self.domains.to_string()),
                 ),
                 (
@@ -472,7 +472,7 @@ impl OrderLog<'_> {
                     ferric_observability::LogAttributeValue::String(error_message),
                 ),
                 (
-                    "ferron.acme.provider",
+                    "ferric.acme.provider",
                     ferric_observability::LogAttributeValue::StaticStr(self.provider_name),
                 ),
             ],
@@ -489,11 +489,11 @@ impl OrderLog<'_> {
             "ferric-tls-acme",
             vec![
                 (
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     ferric_observability::LogAttributeValue::String(self.domains.to_string()),
                 ),
                 (
-                    "ferron.acme.challenge_type",
+                    "ferric.acme.challenge_type",
                     ferric_observability::LogAttributeValue::String(format!(
                         "{:?}",
                         config.challenge_type
@@ -545,7 +545,7 @@ async fn provision_certificate_inner(
         &format!("ACME order created for domains: {domains}"),
         "ferric-tls-acme",
         vec![(
-            "ferron.acme.domains",
+            "ferric.acme.domains",
             ferric_observability::LogAttributeValue::String(domains.clone()),
         )],
     );
@@ -614,11 +614,11 @@ async fn create_order(
                     "ferric-tls-acme",
                     vec![
                         (
-                            "ferron.acme.domains",
+                            "ferric.acme.domains",
                             ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
-                            "ferron.acme.directory",
+                            "ferric.acme.directory",
                             ferric_observability::LogAttributeValue::String(
                                 config.directory.clone(),
                             ),
@@ -690,18 +690,18 @@ async fn complete_authorizations(
                     "ferric-tls-acme",
                     vec![
                         (
-                            "ferron.acme.domains",
+                            "ferric.acme.domains",
                             ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
-                            "ferron.acme.auth_status",
+                            "ferric.acme.auth_status",
                             ferric_observability::LogAttributeValue::String(format!(
                                 "{:?}",
                                 auth.status
                             )),
                         ),
                         (
-                            "ferron.acme.provider",
+                            "ferric.acme.provider",
                             ferric_observability::LogAttributeValue::StaticStr(provider_name),
                         ),
                     ],
@@ -777,18 +777,18 @@ fn unsupported_challenge_type(config: &AcmeConfig, log: &OrderLog<'_>) -> anyhow
         "ferric-tls-acme",
         vec![
             (
-                "ferron.acme.domains",
+                "ferric.acme.domains",
                 ferric_observability::LogAttributeValue::String(domains.to_string()),
             ),
             (
-                "ferron.acme.challenge_type",
+                "ferric.acme.challenge_type",
                 ferric_observability::LogAttributeValue::String(format!(
                     "{:?}",
                     config.challenge_type
                 )),
             ),
             (
-                "ferron.acme.provider",
+                "ferric.acme.provider",
                 ferric_observability::LogAttributeValue::StaticStr(provider_name),
             ),
         ],
@@ -823,18 +823,18 @@ fn authorized_identifier(
                 "ferric-tls-acme",
                 vec![
                     (
-                        "ferron.acme.domains",
+                        "ferric.acme.domains",
                         ferric_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
-                        "ferron.acme.identifier_type",
+                        "ferric.acme.identifier_type",
                         ferric_observability::LogAttributeValue::String(format!(
                             "{:?}",
                             challenge.identifier().identifier
                         )),
                     ),
                     (
-                        "ferron.acme.provider",
+                        "ferric.acme.provider",
                         ferric_observability::LogAttributeValue::StaticStr(provider_name),
                     ),
                 ],
@@ -927,13 +927,13 @@ async fn publish_challenge(
                 "ferric-tls-acme",
                 vec![
                     (
-                        "ferron.acme.dns_challenge_domain",
+                        "ferric.acme.dns_challenge_domain",
                         ferric_observability::LogAttributeValue::String(
                             challenge_domain_log.clone(),
                         ),
                     ),
                     (
-                        "ferron.acme.dns_ttl",
+                        "ferric.acme.dns_ttl",
                         ferric_observability::LogAttributeValue::I64(i64::from(ttl)),
                     ),
                 ],
@@ -991,7 +991,7 @@ async fn wait_until_order_ready(
                 ),
                 "ferric-tls-acme",
                 vec![(
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     ferric_observability::LogAttributeValue::String(domains.to_string()),
                 )],
             );
@@ -1006,11 +1006,11 @@ async fn wait_until_order_ready(
                 "ferric-tls-acme",
                 vec![
                     (
-                        "ferron.acme.domains",
+                        "ferric.acme.domains",
                         ferric_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
-                        "ferron.acme.order_status",
+                        "ferric.acme.order_status",
                         ferric_observability::LogAttributeValue::String(format!(
                             "{order_status:?}"
                         )),
@@ -1163,7 +1163,7 @@ mod tests {
         ]));
         emit_lock_metric(
             &sink,
-            "ferron.acme.lock_breaks_total",
+            "ferric.acme.lock_breaks_total",
             "Stale ACME provisioning locks broken",
             "example.com",
             "lock_certificate_test",
@@ -1172,7 +1172,7 @@ mod tests {
         let metrics = std::mem::take(&mut *recorder.0.lock());
         assert_eq!(metrics.len(), 1);
         let metric = &metrics[0];
-        assert_eq!(metric.name, "ferron.acme.lock_breaks_total");
+        assert_eq!(metric.name, "ferric.acme.lock_breaks_total");
         assert_eq!(
             metric.measurement,
             Measurement::Counter(UnsignedOrFloat::U64(1))
@@ -1186,11 +1186,11 @@ mod tests {
             metric.attributes,
             vec![
                 (
-                    "ferron.acme.domains",
+                    "ferric.acme.domains",
                     MetricAttributeValue::String("example.com".to_string())
                 ),
                 (
-                    "ferron.acme.lock_key",
+                    "ferric.acme.lock_key",
                     MetricAttributeValue::String("lock_certificate_test".to_string())
                 ),
             ]

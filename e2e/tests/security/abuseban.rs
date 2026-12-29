@@ -13,7 +13,7 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   abuse_protection {
     ban_duration "1m"
     rate_limit_threshold {
@@ -29,7 +29,7 @@ async fn test_abuse_protection_does_not_block_normal_traffic() {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -78,7 +78,7 @@ async fn test_abuse_protection_blocks_rate_limit_abusers() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 
   rate_limit {
     rate 2
@@ -101,7 +101,7 @@ async fn test_abuse_protection_blocks_rate_limit_abusers() {
 
     common::write_file(webroot_dir.path().join("data.txt"), b"data").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -148,7 +148,7 @@ async fn test_abuse_protection_blocks_error_rate_abusers() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   abuse_protection {
     ban_duration "1m"
     error_rate_threshold {
@@ -165,7 +165,7 @@ async fn test_abuse_protection_blocks_error_rate_abusers() {
 
     common::write_file(webroot_dir.path().join("exists.txt"), b"content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

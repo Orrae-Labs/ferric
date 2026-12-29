@@ -98,15 +98,15 @@ pub(super) async fn create_new_account(
         "ferric-tls-acme",
         vec![
             (
-                "ferron.acme.directory",
+                "ferric.acme.directory",
                 ferric_observability::LogAttributeValue::String(directory.to_string()),
             ),
             (
-                "ferron.acme.contact",
+                "ferric.acme.contact",
                 ferric_observability::LogAttributeValue::String(contact),
             ),
             (
-                "ferron.acme.profile",
+                "ferric.acme.profile",
                 ferric_observability::LogAttributeValue::String(
                     profile.map_or(String::new(), std::string::ToString::to_string),
                 ),

@@ -25,7 +25,7 @@ Use 307 or 308 when the client must keep the method and body.
 
 Redirect between a `www` subdomain and the apex domain:
 
-```ferron
+```ferric
 www.example.com {
     status 308 {
         location "https://example.com{{request.uri}}"
@@ -41,7 +41,7 @@ example.org {
 
 ## Move to a new domain
 
-```ferron
+```ferric
 old.example.com {
     status 308 {
         location "https://example.com{{request.uri}}"
@@ -57,7 +57,7 @@ example.com {
 
 Use a regex to redirect a group of old paths to new paths:
 
-```ferron
+```ferric
 blog.example.com {
     status 308 {
         regex r"^/blog($|[/?#].*)"
@@ -70,7 +70,7 @@ blog.example.com {
 
 Return `410 Gone` for content that will not come back:
 
-```ferron
+```ferric
 old.example.com {
     status 410 {
         url /posts/some-deleted-content
@@ -82,7 +82,7 @@ old.example.com {
 
 Return `503 Service Unavailable` for the whole host:
 
-```ferron
+```ferric
 example.com {
     status 503
 }

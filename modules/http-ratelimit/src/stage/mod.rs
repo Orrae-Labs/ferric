@@ -523,7 +523,7 @@ impl RateLimitEngine {
             trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.rejected",
+            name: "ferric.ratelimit.rejected",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -533,11 +533,11 @@ impl RateLimitEngine {
         scope.insert_span_attributes(ctx, "rejected");
         let log_fields = custom_access_log_fields(ctx);
         log_fields.insert(
-            "ferron.ratelimit.result".into(),
+            "ferric.ratelimit.result".into(),
             CustomAccessLogField::String("rejected".into()),
         );
         log_fields.insert(
-            "ferron.ratelimit.zone".into(),
+            "ferric.ratelimit.zone".into(),
             CustomAccessLogField::String(scope.zone_id.label().to_string()),
         );
     }
@@ -569,18 +569,18 @@ impl RateLimitEngine {
                     key_type_label(&config.key)
                 ),
                 summary: "Rate limit bucket exhausted".into(),
-                target: "ferron-ratelimit",
+                target: "ferric-ratelimit",
                 attributes: vec![
                     (
-                        "ferron.ratelimit.zone",
+                        "ferric.ratelimit.zone",
                         LogAttributeValue::String(zone_id.label().to_string()),
                     ),
                     (
-                        "ferron.ratelimit.key",
+                        "ferric.ratelimit.key",
                         LogAttributeValue::String(key.to_owned()),
                     ),
                     (
-                        "ferron.ratelimit.key_type",
+                        "ferric.ratelimit.key_type",
                         LogAttributeValue::String(key_type_label(&config.key).to_string()),
                     ),
                 ],
@@ -595,22 +595,22 @@ impl RateLimitEngine {
                     config.rate,
                 ),
                 summary: "Rate limit rejecting key".into(),
-                target: "ferron-ratelimit",
+                target: "ferric-ratelimit",
                 attributes: vec![
                     (
-                        "ferron.ratelimit.zone",
+                        "ferric.ratelimit.zone",
                         LogAttributeValue::String(zone_id.label().to_string()),
                     ),
                     (
-                        "ferron.ratelimit.key_type",
+                        "ferric.ratelimit.key_type",
                         LogAttributeValue::String(key_type_label(&config.key).to_string()),
                     ),
                     (
-                        "ferron.ratelimit.backend",
+                        "ferric.ratelimit.backend",
                         LogAttributeValue::String(scope.backend_label.to_string()),
                     ),
                     (
-                        "ferron.ratelimit.limit",
+                        "ferric.ratelimit.limit",
                         LogAttributeValue::I64(rate_as_i64(config.rate.get())),
                     ),
                 ],
@@ -618,7 +618,7 @@ impl RateLimitEngine {
             }));
         }
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.rejected",
+            name: "ferric.ratelimit.rejected",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -630,20 +630,20 @@ impl RateLimitEngine {
 
         scope.insert_span_attributes(ctx, "rejected");
         ctx.get_span_attributes().insert(
-            "ferron.ratelimit.retry_after_secs",
+            "ferric.ratelimit.retry_after_secs",
             TraceAttributeValue::I64(f64_to_i64_saturating(retry_after.ceil())),
         );
         let log_fields = custom_access_log_fields(ctx);
         log_fields.insert(
-            "ferron.ratelimit.result".into(),
+            "ferric.ratelimit.result".into(),
             CustomAccessLogField::String("rejected".into()),
         );
         log_fields.insert(
-            "ferron.ratelimit.zone".into(),
+            "ferric.ratelimit.zone".into(),
             CustomAccessLogField::String(zone_id.label().to_string()),
         );
         log_fields.insert(
-            "ferron.ratelimit.retry_after_secs".into(),
+            "ferric.ratelimit.retry_after_secs".into(),
             CustomAccessLogField::U64(f64_to_u64_saturating(retry_after.ceil())),
         );
     }
@@ -668,7 +668,7 @@ impl RateLimitEngine {
     /// Records a request that got a token (possibly after throttling).
     fn emit_passed(ctx: &mut HttpContext, scope: &RuleScope<'_>, throttled: bool) {
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.allowed",
+            name: "ferric.ratelimit.allowed",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -677,7 +677,7 @@ impl RateLimitEngine {
         }));
         if throttled {
             ctx.events.emit(Event::Metric(MetricEvent {
-                name: "ferron.ratelimit.throttled",
+                name: "ferric.ratelimit.throttled",
                 attributes: scope.metric_attributes(),
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
@@ -688,16 +688,16 @@ impl RateLimitEngine {
         scope.insert_span_attributes(ctx, if throttled { "throttled" } else { "allowed" });
         let log_fields = custom_access_log_fields(ctx);
         log_fields.insert(
-            "ferron.ratelimit.result".into(),
+            "ferric.ratelimit.result".into(),
             CustomAccessLogField::String("allowed".into()),
         );
         log_fields.insert(
-            "ferron.ratelimit.zone".into(),
+            "ferric.ratelimit.zone".into(),
             CustomAccessLogField::String(scope.zone_id.label().to_string()),
         );
     }
 
-    /// Emit `ferron.ratelimit.backend_errors` and a WARN log for Redis failures.
+    /// Emit `ferric.ratelimit.backend_errors` and a WARN log for Redis failures.
     fn emit_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>, error: &str) {
         let zone_id = scope.zone_id;
         let backend_label = scope.backend_label;
@@ -708,11 +708,11 @@ impl RateLimitEngine {
             summary: "Rate limit backend error".into(),
             attributes: vec![
                 (
-                    "ferron.ratelimit.zone",
+                    "ferric.ratelimit.zone",
                     LogAttributeValue::String(zone_id.label().to_string()),
                 ),
                 (
-                    "ferron.ratelimit.backend",
+                    "ferric.ratelimit.backend",
                     LogAttributeValue::String(backend_label.to_string()),
                 ),
                 (
@@ -723,7 +723,7 @@ impl RateLimitEngine {
             trace_context: current_event_trace_context(ctx),
         }));
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.backend_errors",
+            name: "ferric.ratelimit.backend_errors",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some(ERROR_UNIT),
@@ -732,11 +732,11 @@ impl RateLimitEngine {
         }));
         let sa = ctx.get_span_attributes();
         sa.insert(
-            "ferron.ratelimit.backend",
+            "ferric.ratelimit.backend",
             TraceAttributeValue::String(backend_label.to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.backend_error",
+            "ferric.ratelimit.backend_error",
             TraceAttributeValue::String(error.to_string()),
         );
     }
@@ -746,7 +746,7 @@ impl RateLimitEngine {
         let zone_id = scope.zone_id;
         let backend_label = scope.backend_label;
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.ratelimit.rejected",
+            name: "ferric.ratelimit.rejected",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -755,15 +755,15 @@ impl RateLimitEngine {
         }));
         let sa = ctx.get_span_attributes();
         sa.insert(
-            "ferron.ratelimit.result",
+            "ferric.ratelimit.result",
             TraceAttributeValue::String("rejected".to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.zone",
+            "ferric.ratelimit.zone",
             TraceAttributeValue::String(zone_id.label().to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.backend",
+            "ferric.ratelimit.backend",
             TraceAttributeValue::String(backend_label.to_string()),
         );
     }
@@ -855,15 +855,15 @@ impl RuleScope<'_> {
     fn metric_attributes(&self) -> Vec<(&'static str, MetricAttributeValue)> {
         vec![
             (
-                "ferron.ratelimit.zone",
+                "ferric.ratelimit.zone",
                 MetricAttributeValue::String(self.zone_id.label().to_string()),
             ),
             (
-                "ferron.ratelimit.key_type",
+                "ferric.ratelimit.key_type",
                 MetricAttributeValue::String(key_type_label(&self.config.key).to_string()),
             ),
             (
-                "ferron.ratelimit.backend",
+                "ferric.ratelimit.backend",
                 MetricAttributeValue::String(self.backend_label.to_string()),
             ),
         ]
@@ -873,23 +873,23 @@ impl RuleScope<'_> {
     fn insert_span_attributes(&self, ctx: &mut HttpContext, result: &str) {
         let sa = ctx.get_span_attributes();
         sa.insert(
-            "ferron.ratelimit.result",
+            "ferric.ratelimit.result",
             TraceAttributeValue::String(result.to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.zone",
+            "ferric.ratelimit.zone",
             TraceAttributeValue::String(self.zone_id.label().to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.key_type",
+            "ferric.ratelimit.key_type",
             TraceAttributeValue::String(key_type_label(&self.config.key).to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.backend",
+            "ferric.ratelimit.backend",
             TraceAttributeValue::String(self.backend_label.to_string()),
         );
         sa.insert(
-            "ferron.ratelimit.limit",
+            "ferric.ratelimit.limit",
             TraceAttributeValue::I64(rate_as_i64(self.config.rate.get())),
         );
     }

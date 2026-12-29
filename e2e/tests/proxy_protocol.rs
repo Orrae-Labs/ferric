@@ -10,21 +10,21 @@ use e2e::common;
 
 const PROXY_V2_SIG: &[u8] = b"\x0D\x0A\x0D\x0A\x00\x0D\x0A\x51\x55\x49\x54\x0A";
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &std::path::Path,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::message_on_stdout("HTTP server listening on"))
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -69,18 +69,18 @@ async fn test_proxy_protocol_v1() {
     http {
         protocol_proxy true
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
@@ -88,7 +88,7 @@ async fn test_proxy_protocol_v1() {
     let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
     let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
-    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
+    let response = common::raw_exchange(ferric_port, &[&proxy_header, &http_request[..]].concat())
         .await
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -112,18 +112,18 @@ async fn test_proxy_protocol_v2() {
     http {
         protocol_proxy true
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
@@ -131,7 +131,7 @@ async fn test_proxy_protocol_v2() {
     let proxy_header = make_v2_header_tcp4([10, 0, 0, 1], [10, 0, 0, 2], 54321, 80);
     let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
-    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
+    let response = common::raw_exchange(ferric_port, &[&proxy_header, &http_request[..]].concat())
         .await
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -155,31 +155,31 @@ async fn test_proxy_protocol_malformed_rejected() {
     http {
         protocol_proxy true
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
 
     let http_request = b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
-    let accepted = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
+    let accepted = common::raw_exchange(ferric_port, &[&proxy_header, &http_request[..]].concat())
         .await
         .unwrap();
     assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
 
     // Requirement: a connection without a valid PROXY header is closed without a response.
-    match common::raw_exchange(ferron_port, http_request).await {
+    match common::raw_exchange(ferric_port, http_request).await {
         Ok(response) => assert_eq!(response, ""),
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}"),
     }
@@ -205,18 +205,18 @@ async fn test_proxy_protocol_global_block_without_wildcard_host() {
 }
 
 named.example.com:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#,
         )
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .expect("Failed to create container");
 
-    let ferron_port = container
+    let ferric_port = container
         .get_host_port_ipv4(80)
         .await
         .expect("Failed to get host port");
@@ -224,7 +224,7 @@ named.example.com:80 {
     let proxy_header = make_v1_header("TCP4", "10.0.0.1", "10.0.0.2", 54321, 80);
     let http_request =
         b"GET /index.html HTTP/1.1\r\nHost: named.example.com\r\nConnection: close\r\n\r\n";
-    let response = common::raw_exchange(ferron_port, &[&proxy_header, &http_request[..]].concat())
+    let response = common::raw_exchange(ferric_port, &[&proxy_header, &http_request[..]].concat())
         .await
         .unwrap();
 

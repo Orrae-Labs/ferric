@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
-use super::support::{Ferron, free_port, get, get_path, wait_until};
+use super::support::{Ferric, free_port, get, get_path, wait_until};
 use super::{GLOBAL, Lab};
 
 /// Answers every request to `listener` on a connection of its own.
@@ -31,7 +31,7 @@ struct Edge {
     port: u16,
     metrics: u16,
     config: String,
-    ferron: Ferron,
+    ferric: Ferric,
 }
 
 impl Edge {
@@ -41,12 +41,12 @@ impl Edge {
             "{GLOBAL}\n*:{port} {{\nconsole_log\nobservability {{\nprovider prometheus\n\
              endpoint_listen \"127.0.0.1:{metrics}\"\n}}\nproxy {{\n{proxy}\n}}\n}}\n"
         );
-        let ferron = Ferron::start(dir, "edge", port, &config);
+        let ferric = Ferric::start(dir, "edge", port, &config);
         Self {
             port,
             metrics,
             config,
-            ferron,
+            ferric,
         }
     }
 
@@ -58,8 +58,8 @@ impl Edge {
         };
         let mut count = 0;
         for line in response.text.lines() {
-            if !line.starts_with("ferron_proxy_circuit_partial_state{")
-                && !line.starts_with("ferron_proxy_circuit_open_total{")
+            if !line.starts_with("ferric_proxy_circuit_partial_state{")
+                && !line.starts_with("ferric_proxy_circuit_open_total{")
             {
                 continue;
             }
@@ -92,7 +92,7 @@ fn circuits_stay_right_in_the_metrics_after_a_reload() {
     let config = edge
         .config
         .replacen("proxy {", "header X-Config second\nproxy {", 1);
-    edge.ferron.reload_with(&config);
+    edge.ferric.reload_with(&config);
     wait_until("the new configuration is in use", || {
         get(edge.port, "app.example", &[])
             .text
@@ -132,7 +132,7 @@ fn circuits_stay_in_the_metrics_after_a_reload() {
     let config = edge
         .config
         .replacen("proxy {", "header X-Config second\nproxy {", 1);
-    edge.ferron.reload_with(&config);
+    edge.ferric.reload_with(&config);
     wait_until("the new configuration is in use", || {
         get(edge.port, "app.example", &[])
             .text
@@ -142,7 +142,7 @@ fn circuits_stay_in_the_metrics_after_a_reload() {
     wait_until("the circuits count again", is_counted);
 }
 
-// Requirement: backends that Ferron has forgotten are no longer in the metrics.
+// Requirement: backends that Ferric has forgotten are no longer in the metrics.
 // It forgets them after a minute, so the test takes longer than that.
 #[test]
 fn forgotten_circuits_leave_the_metrics() {

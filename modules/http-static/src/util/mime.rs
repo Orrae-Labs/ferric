@@ -7,7 +7,7 @@ use ferric_core::config::layer::LayeredConfiguration;
 /// A `mime_type` mapping whose value cannot be serialized as an HTTP header is
 /// skipped, so the lookup falls through to the next mapping and then to the
 /// built-in database. The configuration validator rejects such a mapping when
-/// Ferron loads the configuration, so skipping it here is a fallback rather
+/// Ferric loads the configuration, so skipping it here is a fallback rather
 /// than the normal path.
 #[inline]
 #[expect(

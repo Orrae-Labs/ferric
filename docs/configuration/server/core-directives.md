@@ -5,7 +5,7 @@ description: "Top-level directives for runtime, networking, admin API, observabi
 
 These directives belong in top-level global blocks:
 
-```ferron
+```ferric
 {
     # global directives here, for example:
     console_log
@@ -26,7 +26,7 @@ These directives belong in top-level global blocks:
 
 `default_https_port <port: integer | false>` sets the HTTPS port for HTTP-to-HTTPS redirects and URL generation. The value must be a positive integer no larger than `65535`, or `false` to disable the default HTTPS listener. Default: `443`.
 
-```ferron
+```ferric
 {
     default_http_port 8080
     default_https_port 8443
@@ -40,11 +40,11 @@ These directives belong in top-level global blocks:
 >
 > `default_http_port false` disables the automatic HTTP listener. `default_https_port false` disables the automatic HTTPS listener and the HTTP-to-HTTPS redirects.
 >
-> With both directives set to `false`, host blocks without explicit ports create no listeners, and Ferron logs a warning.
+> With both directives set to `false`, host blocks without explicit ports create no listeners, and Ferric logs a warning.
 
 HTTPS only:
 
-```ferron
+```ferric
 {
     default_http_port false
 }
@@ -52,7 +52,7 @@ HTTPS only:
 
 Explicit ports only:
 
-```ferron
+```ferric
 {
     default_http_port false
     default_https_port false
@@ -63,16 +63,16 @@ Explicit ports only:
 
 `strict_hosts <bool>` rejects a host that host blocks define in more than one configuration file.
 
-By default, Ferron merges all host blocks for the same host, meaning the same protocol, port, IP address, and hostname, even across files. With `strict_hosts` on, a second file that defines an existing host makes validation, startup, and reload fail. The error names both files. Blocks for the same host within one file still merge.
+By default, Ferric merges all host blocks for the same host, meaning the same protocol, port, IP address, and hostname, even across files. With `strict_hosts` on, a second file that defines an existing host makes validation, startup, and reload fail. The error names both files. Blocks for the same host within one file still merge.
 
 Default: disabled.
 
-```ferron
+```ferric
 {
     strict_hosts
 }
 
-include "sites/*.ferron"
+include "sites/*.ferric"
 ```
 
 > [!note]
@@ -80,29 +80,29 @@ include "sites/*.ferron"
 >
 > Without it, a second file for an existing domain merges into the first. Directives with one value, such as `root`, use the value from the file loaded last. Directives such as `header` add to the existing value. `basic_auth` accepts users from both files.
 >
-> Ferron loads files matched by an `include` glob in alphabetical order.
+> Ferric loads files matched by an `include` glob in alphabetical order.
 >
 > `example.com` and `example.com:80` are the same host on port `80` and merge as well. There, the block with the port is the more specific one:
 >
 > - Where only one value counts, as for `root`, `proxy`, `tls` or `basic_auth { realm }`, the block with the port wins. A `location` or `if` block still wins over directives directly in either host block.
-> - `forward_proxy`, `cors` and `abuse_protection` of the block with the port replace those of the other one as a whole. For example, `deny_ips` that only the block without a port has does not apply. If both blocks have such a directive, Ferron logs a security warning, also in `ferron validate` and `ferron doctor`, unless the one in the block with the port is `false`.
+> - `forward_proxy`, `cors` and `abuse_protection` of the block with the port replace those of the other one as a whole. For example, `deny_ips` that only the block without a port has does not apply. If both blocks have such a directive, Ferric logs a security warning, also in `ferric validate` and `ferric doctor`, unless the one in the block with the port is `false`.
 > - The settings in `http { ... }` are taken one by one, so a setting that only the block without a port has still applies.
 > - Directives that add up, such as `header` and the `users` of `basic_auth`, come from both blocks.
-> - If both blocks have a `tls` directive, their [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host) settings must be the same. Otherwise Ferron refuses the configuration.
+> - If both blocks have a `tls` directive, their [`client_auth`](/docs/configuration/security/tls#which-client_auth-applies-to-a-host) settings must be the same. Otherwise Ferric refuses the configuration.
 >
 > With `unix` listeners, all blocks for a hostname merge this way, whatever their ports. A higher port wins over a lower one.
 
 ## Runtime
 
-`io_uring <bool>` enables `io_uring` when the system supports it. It can improve static file serving for large files and reverse proxying under very high concurrency. If initialization fails, Ferron falls back to `epoll` and logs a warning.
+`io_uring <bool>` enables `io_uring` when the system supports it. It can improve static file serving for large files and reverse proxying under very high concurrency. If initialization fails, Ferric falls back to `epoll` and logs a warning.
 
 Default: disabled.
 
-`cpu_affinity <core_id> [<core_id> ...]` pins Ferron's primary (data plane) threads to the listed CPU cores, using 0-based IDs. This helps with asymmetric CPU cores (ASMP) and NUMA, where some cores are symmetric with each other or share a NUMA node. The thread count becomes the number of listed cores.
+`cpu_affinity <core_id> [<core_id> ...]` pins Ferric's primary (data plane) threads to the listed CPU cores, using 0-based IDs. This helps with asymmetric CPU cores (ASMP) and NUMA, where some cores are symmetric with each other or share a NUMA node. The thread count becomes the number of listed cores.
 
 Default: all available CPU cores.
 
-```ferron
+```ferric
 {
     runtime {
         io_uring
@@ -115,7 +115,7 @@ Default: all available CPU cores.
 
 The global `tcp` block holds these directives. There can be only one, so put all of them in it.
 
-`listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferron listens on the addresses of all of them. A socket address must use the same port that Ferron starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
+`listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferric listens on the addresses of all of them. A socket address must use the same port that Ferric starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
 
 Default: `[::]:<http-port>`.
 
@@ -125,13 +125,13 @@ Default: `[::]:<http-port>`.
 
 `backlog <size: integer>` sets the maximum number of pending connections on the listener socket. Default: `-1` unlimited on Windows, BSD, and macOS, and `4096` elsewhere.
 
-Ferron turns on TCP keepalive for accepted connections, and for those to backends, so that a client or backend that vanished without closing its connection does not hold it forever. The first probe follows after 60 seconds of silence, then one every 15 seconds, and the system closes the connection after 5 probes without an answer. While sent data is not acknowledged, the system sends no probes, and its retransmission timeout applies instead, which can take longer. OpenBSD uses its system-wide times instead.
+Ferric turns on TCP keepalive for accepted connections, and for those to backends, so that a client or backend that vanished without closing its connection does not hold it forever. The first probe follows after 60 seconds of silence, then one every 15 seconds, and the system closes the connection after 5 probes without an answer. While sent data is not acknowledged, the system sends no probes, and its retransmission timeout applies instead, which can take longer. OpenBSD uses its system-wide times instead.
 
-`multipath <bool>` enables Multipath TCP (MPTCP) on the listener. MPTCP lets one TCP connection use several network interfaces at once, which improves throughput and resilience. If the kernel does not support MPTCP or has it disabled, Ferron logs a warning and falls back to standard TCP.
+`multipath <bool>` enables Multipath TCP (MPTCP) on the listener. MPTCP lets one TCP connection use several network interfaces at once, which improves throughput and resilience. If the kernel does not support MPTCP or has it disabled, Ferric logs a warning and falls back to standard TCP.
 
 Default: disabled.
 
-```ferron
+```ferric
 {
     tcp {
         listen "127.0.0.1"
@@ -146,7 +146,7 @@ Default: disabled.
 
 `unix <path: string> { ... }` creates a Unix domain socket listener. Repeat the directive to listen on several sockets. Each directive takes a filesystem path and an optional block with `backlog`, `mode`, `owner`, and `group`.
 
-The path can be absolute (`/run/ferron.sock`) or relative (`ferron.sock`, `tmp/ferron.sock`). A relative path resolves against the server working directory. The absolute path can have at most 107 bytes. Two `unix` directives cannot name the same socket file, also not through a symbolic link.
+The path can be absolute (`/run/ferric.sock`) or relative (`ferric.sock`, `tmp/ferric.sock`). A relative path resolves against the server working directory. The absolute path can have at most 107 bytes. Two `unix` directives cannot name the same socket file, also not through a symbolic link.
 
 Default: none.
 
@@ -157,9 +157,9 @@ Default: none.
 | `owner`   | `<user: string\|integer>`  | Owner of the socket             | Process user                  |
 | `group`   | `<group: string\|integer>` | Group of the socket             | Process group                 |
 
-```ferron
+```ferric
 {
-    unix /run/ferron.sock {
+    unix /run/ferric.sock {
         backlog 128
         mode "0660"
         # Numeric IDs, or the names of a user and group that exist.
@@ -168,23 +168,23 @@ Default: none.
     }
 
     # Relative path, resolved against the server working directory.
-    # The default Docker image uses /var/log/ferron.
-    unix "ferron.sock" {
+    # The default Docker image uses /var/log/ferric.
+    unix "ferric.sock" {
         mode "0660"
     }
 
-    unix /run/ferron-api.sock {
+    unix /run/ferric-api.sock {
         mode "0660"
     }
 }
 ```
 
-`owner` and `group` take a name or a numeric ID. If Ferron can't apply `mode`, `owner` or `group`, for example because a user doesn't exist or Ferron may not change the owner, it doesn't start. `ferron validate` reports values that are invalid and names that don't exist.
+`owner` and `group` take a name or a numeric ID. If Ferric can't apply `mode`, `owner` or `group`, for example because a user doesn't exist or Ferric may not change the owner, it doesn't start. `ferric validate` reports values that are invalid and names that don't exist.
 
 > [!note]
-> With at least one `unix` directive, Ferron disables all TCP and QUIC (HTTP/3) listeners and serves HTTP only over Unix sockets. Host blocks then use the Unix sockets regardless of their port assignments, except for IP blocks because Unix sockets have no IP address. The `Host` header and TLS SNI still select the virtual host.
+> With at least one `unix` directive, Ferric disables all TCP and QUIC (HTTP/3) listeners and serves HTTP only over Unix sockets. Host blocks then use the Unix sockets regardless of their port assignments, except for IP blocks because Unix sockets have no IP address. The `Host` header and TLS SNI still select the virtual host.
 >
-> Ferron doesn't redirect requests on a Unix socket to HTTPS, and doesn't turn on automatic TLS for it. Only a host block with its own `tls` directive makes the sockets use TLS.
+> Ferric doesn't redirect requests on a Unix socket to HTTPS, and doesn't turn on automatic TLS for it. Only a host block with its own `tls` directive makes the sockets use TLS.
 >
 > To serve TCP and Unix at the same time, do not use `unix`. Run a separate TCP terminator or reverse proxy in front of the Unix socket instead.
 
@@ -193,7 +193,7 @@ Default: none.
 >
 > A socket path must be shorter than 108 bytes (`sun_path` limit), must not contain `NUL`, and must not already exist as a non-socket file.
 >
-> Ferron creates parent directories automatically. It removes the socket file of a previous run that no program listens on. If a program still listens on the socket, or the file is not a socket, Ferron doesn't start, or refuses the reload. The same happens if Ferron may not connect to an existing socket file, for example one that `root` left behind, because it then cannot tell whether the socket is in use. If no program uses it, remove the file.
+> Ferric creates parent directories automatically. It removes the socket file of a previous run that no program listens on. If a program still listens on the socket, or the file is not a socket, Ferric doesn't start, or refuses the reload. The same happens if Ferric may not connect to an existing socket file, for example one that `root` left behind, because it then cannot tell whether the socket is in use. If no program uses it, remove the file.
 
 ## Reverse proxy connection limits
 
@@ -201,7 +201,7 @@ Default: none.
 
 Default: `16384`.
 
-```ferron
+```ferric
 {
     proxy_concurrent_conns 10000
 }
@@ -209,7 +209,7 @@ Default: `16384`.
 
 ## Admin API
 
-The `admin` block configures the built-in administration endpoints. Use only one `admin` block, because a second one is a configuration error. Without an `admin` block, or with `admin false`, Ferron disables the admin API. A bare `admin` or `admin true` enables it with the defaults below.
+The `admin` block configures the built-in administration endpoints. Use only one `admin` block, because a second one is a configuration error. Without an `admin` block, or with `admin false`, Ferric disables the admin API. A bare `admin` or `admin true` enables it with the defaults below.
 
 | Directive     | Arguments            | Default            | Description                                                             |
 | ------------- | -------------------- | ------------------ | ----------------------------------------------------------------------- |
@@ -222,9 +222,9 @@ The `admin` block configures the built-in administration endpoints. Use only one
 | `reload_get`  | `[bool]`             | `true`             | Enables `GET /reload`.                                                  |
 | `runtime`     | `[bool]`             | `true`             | Enables `GET /runtime`.                                                 |
 
-`auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferron validate` and `ferron doctor` too.
+`auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferric validate` and `ferric doctor` too.
 
-If Ferron cannot listen on the address, it logs an error and runs without the admin API, both at startup and after a reload.
+If Ferric cannot listen on the address, it logs an error and runs without the admin API, both at startup and after a reload.
 
 `/health` returns `200 OK`, or `503 Service Unavailable` during shutdown. It is always exempt from authentication, because load balancers and orchestrators require it.
 
@@ -236,7 +236,7 @@ If Ferron cannot listen on the address, it logs an error and runs without the ad
 
 `/runtime` returns runtime information such as thread count and `io_uring` status.
 
-```ferron
+```ferric
 {
     admin {
         listen "127.0.0.1:8081"
@@ -273,7 +273,7 @@ Consequences of an open admin API:
 
 1. Bind to localhost unless you have a specific, secure reason not to:
 
-   ```ferron
+   ```ferric
    {
        admin {
            listen "127.0.0.1:8081"
@@ -287,7 +287,7 @@ Consequences of an open admin API:
 
 2. Disable endpoints that you do not need:
 
-   ```ferron
+   ```ferric
    {
        admin {
            listen "127.0.0.1:8081"
@@ -348,7 +348,7 @@ Returns server metrics as JSON:
 
 ### `GET /config`
 
-Returns the full effective configuration as JSON with sensitive directives redacted. Ferron replaces TLS keys, passwords, and tokens with `"[redacted]"`. Use it for debugging and auditing.
+Returns the full effective configuration as JSON with sensitive directives redacted. Ferric replaces TLS keys, passwords, and tokens with `"[redacted]"`. Use it for debugging and auditing.
 
 ### `GET /reload`
 
@@ -417,7 +417,7 @@ Default: none.
 
 ### provider console
 
-```ferron
+```ferric
 example.com {
     observability {
         provider console
@@ -425,7 +425,7 @@ example.com {
 }
 ```
 
-The `console` provider takes no subdirectives. It writes supported observability events to Ferron logs.
+The `console` provider takes no subdirectives. It writes supported observability events to Ferric logs.
 
 ### provider file
 
@@ -442,13 +442,13 @@ The `file` provider writes observability events to log files:
 | `error_log_rotate_size`  | `<number>` | Maximum error log file size in bytes before rotation.  | disabled        |
 | `error_log_rotate_keep`  | `<number>` | Number of rotated error log files to keep.             | none (no limit) |
 
-```ferron
+```ferric
 example.com {
     observability {
         provider file
 
-        access_log /var/log/ferron/access.log
-        error_log /var/log/ferron/error.log
+        access_log /var/log/ferric/access.log
+        error_log /var/log/ferric/error.log
         format text
         error_format json
     }
@@ -456,25 +456,25 @@ example.com {
 ```
 
 > [!note]
-> Ferron creates log files in append mode when they do not exist.
+> Ferric creates log files in append mode when they do not exist.
 >
-> Ferron buffers writes and flushes them every second and on shutdown.
+> Ferric buffers writes and flushes them every second and on shutdown.
 >
-> Without `access_log`, Ferron ignores access events. Without `error_log`, it ignores error events.
+> Without `access_log`, Ferric ignores access events. Without `error_log`, it ignores error events.
 >
-> With rotation on, Ferron renames the current log file to `<filename>.1`, shifts the rotated files up, and creates a new log file.
+> With rotation on, Ferric renames the current log file to `<filename>.1`, shifts the rotated files up, and creates a new log file.
 >
-> With `access_log_rotate_keep` or `error_log_rotate_keep` set to `0`, Ferron deletes the log file on rotation instead of renaming it.
+> With `access_log_rotate_keep` or `error_log_rotate_keep` set to `0`, Ferric deletes the log file on rotation instead of renaming it.
 
 ## Observability aliases
 
-Ferron has shorthand directives for common observability configurations. It converts them into equivalent `observability` blocks.
+Ferric has shorthand directives for common observability configurations. It converts them into equivalent `observability` blocks.
 
 ### `log`
 
 `log` configures access logging with the `file` provider.
 
-```ferron
+```ferric
 example.com {
     # These are equivalent:
 
@@ -490,7 +490,7 @@ example.com {
 }
 ```
 
-```ferron
+```ferric
 example.com {
     # Access logging with the default format
     log /var/log/access.log
@@ -515,7 +515,7 @@ example.com {
 
 `error_log` configures error logging with the `file` provider.
 
-```ferron
+```ferric
 example.com {
     # These are equivalent:
 
@@ -528,7 +528,7 @@ example.com {
 }
 ```
 
-```ferron
+```ferric
 example.com {
     error_log /var/log/error.log
 
@@ -552,7 +552,7 @@ example.com {
 
 `console_log` configures console-based observability.
 
-```ferron
+```ferric
 example.com {
     # These are equivalent:
 
@@ -569,7 +569,7 @@ example.com {
 
 ## Best practices
 
-`ferron doctor` reports these checks for directives on this page.
+`ferric doctor` reports these checks for directives on this page.
 
 ### Log rotation
 

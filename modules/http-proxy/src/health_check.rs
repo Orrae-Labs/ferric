@@ -317,7 +317,7 @@ async fn execute_probe_request(
     let request = Request::builder()
         .method(config.method.as_str())
         .uri(uri)
-        .header("User-Agent", "Ferron")
+        .header("User-Agent", "Ferric")
         .header("Connection", "close")
         .body(Full::new(Bytes::new()))
         .map_err(ProbeError::BuildRequest)?;
@@ -568,7 +568,7 @@ fn emit_probe_metrics(
     let health_attrs = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.proxy.health.duration",
+        name: "ferric.proxy.health.duration",
         attributes: health_attrs.clone(),
         measurement: Measurement::Histogram {
             buckets: None,
@@ -581,7 +581,7 @@ fn emit_probe_metrics(
 
     if successes == 0 {
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.health.failure",
+            name: "ferric.proxy.health.failure",
             attributes: health_attrs,
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{probe}"),
@@ -597,7 +597,7 @@ fn emit_probe_metrics(
         );
     } else if failures == 0 {
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.health.success",
+            name: "ferric.proxy.health.success",
             attributes: health_attrs,
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{probe}"),
@@ -608,7 +608,7 @@ fn emit_probe_metrics(
         // Both counts are non-zero here, so the denominator is too.
         let ratio = usize_to_f64(successes) / usize_to_f64(successes + failures);
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.proxy.health.partial_success",
+            name: "ferric.proxy.health.partial_success",
             attributes: health_attrs,
             measurement: Measurement::Gauge(MetricValue::F64(ratio)),
             unit: Some("{probe}"),
@@ -768,17 +768,17 @@ fn log_health_check_init(
             target: super::LOG_TARGET,
             attributes: vec![
                 (
-                    "ferron.proxy.health.address",
+                    "ferric.proxy.health.address",
                     ferric_observability::LogAttributeValue::String(upstream_desc),
                 ),
                 (
-                    "ferron.proxy.health.method",
+                    "ferric.proxy.health.method",
                     ferric_observability::LogAttributeValue::String(
                         config.method.as_str().to_string(),
                     ),
                 ),
                 (
-                    "ferron.proxy.health.uri",
+                    "ferric.proxy.health.uri",
                     ferric_observability::LogAttributeValue::String(config.uri.clone()),
                 ),
             ],
@@ -809,11 +809,11 @@ async fn resolve_probe_upstreams(
                     target: super::LOG_TARGET,
                     attributes: vec![
                         (
-                            "ferron.proxy.health_upstream_address",
+                            "ferric.proxy.health_upstream_address",
                             ferric_observability::LogAttributeValue::String(upstream_address),
                         ),
                         (
-                            "ferron.proxy.health_upstream_type",
+                            "ferric.proxy.health_upstream_type",
                             ferric_observability::LogAttributeValue::StaticStr(upstream_type),
                         ),
                     ],

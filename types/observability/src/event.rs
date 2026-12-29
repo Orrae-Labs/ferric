@@ -1,6 +1,6 @@
 //! Event types for the observability subsystem.
 //!
-//! Every observable action in Ferron is represented as an [`Event`].
+//! Every observable action in Ferric is represented as an [`Event`].
 //! Sinks receive events and forward them to their respective backends
 //! (logs to file, metrics to Prometheus, traces to OTLP, etc.).
 
@@ -241,7 +241,7 @@ pub enum TraceEvent {
         attributes: Vec<(&'static str, TraceAttributeValue)>,
         /// Links to causally related spans.
         links: Vec<SpanLink>,
-        /// Control plane metadata to include as `ferron.control_plane.*` attributes.
+        /// Control plane metadata to include as `ferric.control_plane.*` attributes.
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     },
     /// End the span with the given name, optional error description, and final attributes.
@@ -256,7 +256,7 @@ pub enum TraceEvent {
         error: Option<String>,
         /// Final attributes merged with those from `StartSpan` (e.g. response status code).
         attributes: Vec<(&'static str, TraceAttributeValue)>,
-        /// Control plane metadata to include as `ferron.control_plane.*` attributes.
+        /// Control plane metadata to include as `ferric.control_plane.*` attributes.
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     },
 }
@@ -290,7 +290,7 @@ mod tests {
             level: LogLevel::Info,
             message: "full text message".to_string(),
             summary: "short".into(),
-            target: "ferron-test",
+            target: "ferric-test",
             attributes: vec![(
                 "client.address",
                 LogAttributeValue::String("127.0.0.1".to_string()),
@@ -299,7 +299,7 @@ mod tests {
         };
         assert_eq!(event.message, "full text message");
         assert_eq!(event.summary, "short");
-        assert_eq!(event.target, "ferron-test");
+        assert_eq!(event.target, "ferric-test");
         assert_eq!(event.attributes.len(), 1);
         assert_eq!(
             event.attributes[0],

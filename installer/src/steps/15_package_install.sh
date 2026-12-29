@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 
 step_package_install() {
-    case "$FERRON_INSTALL_METHOD" in
+    case "$FERRIC_INSTALL_METHOD" in
         debian)
             log_write "setting up Debian/Ubuntu repository"
 
@@ -31,9 +31,9 @@ step_package_install() {
                 fi
             fi
 
-            _keyring="/usr/share/keyrings/ferron-keyring.gpg"
+            _keyring="/usr/share/keyrings/ferric-keyring.gpg"
             if [ ! -f "$_keyring" ]; then
-                log_write "installing Ferron GPG key"
+                log_write "installing Ferric GPG key"
                 if curl -fsSL https://deb.ferron.sh/signing.pgp | \
                        gpg --dearmor -o "$_keyring" 2>/dev/null; then
                     chmod 0644 "$_keyring"
@@ -43,8 +43,8 @@ step_package_install() {
                 fi
             fi
 
-            _sources_list="/etc/apt/sources.list.d/ferron.list"
-            _codename="${FERRON_DISTRO_CODENAME:-}"
+            _sources_list="/etc/apt/sources.list.d/ferric.list"
+            _codename="${FERRIC_DISTRO_CODENAME:-}"
             if [ -z "$_codename" ] && command -v lsb_release >/dev/null 2>&1; then
                 _codename=$(lsb_release -cs 2>/dev/null || echo "")
             fi
@@ -68,12 +68,12 @@ step_package_install() {
                 log_write "warning: apt update failed"
             fi
 
-            log_write "installing ferron3 package"
-            if ! DEBIAN_FRONTEND=noninteractive apt install -y ferron3; then
-                log_write "error: failed to install ferron3 package"
+            log_write "installing ferric3 package"
+            if ! DEBIAN_FRONTEND=noninteractive apt install -y ferric3; then
+                log_write "error: failed to install ferric3 package"
                 return 1
             fi
-            log_write "installed ferron3 via APT"
+            log_write "installed ferric3 via APT"
             ;;
 
         rhel)
@@ -91,7 +91,7 @@ step_package_install() {
             fi
 
             # Add the repository.
-            _repo_file="/etc/yum.repos.d/ferron.repo"
+            _repo_file="/etc/yum.repos.d/ferric.repo"
             if [ ! -f "$_repo_file" ]; then
                 log_write "adding repository from https://rpm.ferron.sh/ferron.repo"
                 if command -v yum-config-manager >/dev/null 2>&1; then
@@ -101,8 +101,8 @@ step_package_install() {
                 else
                     # Fallback: create the repo file manually.
                     cat > "$_repo_file" <<'REPOEOF'
-[ferron]
-name=Ferron Repository
+[ferric]
+name=Ferric Repository
 baseurl=https://rpm.ferron.sh/ferron.repo
 enabled=1
 gpgcheck=0
@@ -114,13 +114,13 @@ REPOEOF
                 log_write "repository already configured"
             fi
 
-            log_write "installing ferron3 package"
+            log_write "installing ferric3 package"
             if command -v dnf >/dev/null 2>&1; then
-                dnf install -y ferron3 2>/dev/null || yum install -y ferron3 2>/dev/null || (log_write "error: failed to install ferron3 via YUM/DNF" && return 1)
+                dnf install -y ferric3 2>/dev/null || yum install -y ferric3 2>/dev/null || (log_write "error: failed to install ferric3 via YUM/DNF" && return 1)
             else
-                yum install -y ferron3 2>/dev/null || (log_write "error: failed to install ferron3 via YUM/DNF" && return 1)
+                yum install -y ferric3 2>/dev/null || (log_write "error: failed to install ferric3 via YUM/DNF" && return 1)
             fi
-            log_write "installed ferron3 via YUM/DNF"
+            log_write "installed ferric3 via YUM/DNF"
             ;;
 
         *)
@@ -131,8 +131,8 @@ REPOEOF
     esac
 }
 
-if [ "$FERRON_INSTALL_MODE" = "uninstall" ]; then
+if [ "$FERRIC_INSTALL_MODE" = "uninstall" ]; then
     : # uninstall handled by step 80
-elif [ "$FERRON_INSTALL_METHOD" = "debian" ] || [ "$FERRON_INSTALL_METHOD" = "rhel" ]; then
-    run_step "Installing Ferron package" step_package_install
+elif [ "$FERRIC_INSTALL_METHOD" = "debian" ] || [ "$FERRIC_INSTALL_METHOD" = "rhel" ]; then
+    run_step "Installing Ferric package" step_package_install
 fi

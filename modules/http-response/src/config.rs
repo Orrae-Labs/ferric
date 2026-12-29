@@ -13,7 +13,7 @@ use regex::Regex;
 
 use crate::ResponseEngine;
 
-/// Operator-chosen identifier of a status rule, surfaced as the `ferron.rule_id` metric label.
+/// Operator-chosen identifier of a status rule, surfaced as the `ferric.rule_id` metric label.
 /// It is built only from a plain string value, never an interpolated one, so the label set
 /// stays bounded.
 #[expect(

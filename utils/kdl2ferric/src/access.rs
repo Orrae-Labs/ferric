@@ -1,8 +1,8 @@
 //! Logins and address lists, which Ferron 2 sets with properties of `status` and
-//! Ferron 3 with `basic_auth`, `block` and `allow`.
+//! Ferric 3 with `basic_auth`, `block` and `allow`.
 //!
 //! In Ferron 2, the nearest block with a directive replaces the outer ones. In
-//! Ferron 3, the users and addresses of all blocks add up, and a named host does
+//! Ferric 3, the users and addresses of all blocks add up, and a named host does
 //! not get them from `*`. What would let more clients in is reported.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,7 +20,7 @@ use crate::translate::{MigrationDiagnostics, empty_block};
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
-/// Directives about access whose Ferron 3 form a named host does not get from `*`.
+/// Directives about access whose Ferric 3 form a named host does not get from `*`.
 const LOST_IN_NAMED_HOSTS: [&str; 14] = [
     "allow",
     "auth_to",
@@ -85,9 +85,9 @@ pub(crate) struct Access {
     /// The `user` directives that count in Ferron 2.
     users: Vec<User>,
     logins: Vec<Login>,
-    /// Users that can log in with the `basic_auth` of an outer block in Ferron 3.
+    /// Users that can log in with the `basic_auth` of an outer block in Ferric 3.
     admitted: HashSet<String>,
-    /// Addresses in the `allow` of an outer block in Ferron 3.
+    /// Addresses in the `allow` of an outer block in Ferric 3.
     allowed: Vec<String>,
     inherited: Inherited,
     /// Whether `trust_x_forwarded_for` is on for some of the requests to the host.
@@ -171,14 +171,14 @@ impl ServerAccess {
             if let Some((other, _)) = other {
                 diagnostics.report(&format!(
                     "In Ferron 2, a request for `{name}` could get the settings of `{other}` or `*`, \
-                     as blocks with a port or an IP address came first. In Ferron 3, it gets those \
+                     as blocks with a port or an IP address came first. In Ferric 3, it gets those \
                      of `{name}`. Compare the access rules of these blocks."
                 ));
             }
         }
     }
 
-    /// The nodes of the block `name`, with those from `*` that Ferron 3 would not
+    /// The nodes of the block `name`, with those from `*` that Ferric 3 would not
     /// use for it, and the settings around it.
     pub(crate) fn host(
         &self,
@@ -267,7 +267,7 @@ impl ServerAccess {
                          to these hosts."
                 ));
             }
-            // Ferron 3 uses any other `status` of `*` for named hosts.
+            // Ferric 3 uses any other `status` of `*` for named hosts.
             nodes.extend(found.into_iter().filter(|node| {
                 directive != "status" || login(node).is_some() || has_address_list(node)
             }));
@@ -320,7 +320,7 @@ impl Access {
         let lost = inner.logins.iter().find(|login| replaces(login.kind));
         if let Some(lost) = lost.filter(|_| own_logins.is_empty()) {
             diagnostics.report(&format!(
-                "Ferron 3 asks for the login of `{}` in all inner blocks, also in one that has \
+                "Ferric 3 asks for the login of `{}` in all inner blocks, also in one that has \
                      no login in Ferron 2.",
                 lost.source()
             ));
@@ -336,7 +336,7 @@ impl Access {
         } else if has_own_users && !has_login(nodes) {
             // Ferron 2 did not use these users. Whoever wrote them expects a login.
             diagnostics.report(
-                "There is no `status 401` for the `user` directives of a block. Ferron 3 asks for \
+                "There is no `status 401` for the `user` directives of a block. Ferric 3 asks for \
                  a login for everything in this block. Remove the `basic_auth` if this is wrong.",
             );
             statements.push(basic_auth(
@@ -369,7 +369,7 @@ impl Access {
 }
 
 /// Reports where Ferron 2 used one of several blocks in `nodes` for a request, and
-/// Ferron 3 uses all of them, if they differ.
+/// Ferric 3 uses all of them, if they differ.
 fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
     let mut scopes: Vec<(Scope, Settings)> = Vec::new();
     for node in nodes {
@@ -390,7 +390,7 @@ fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnosti
         let own: BTreeSet<_> = children.nodes.iter().filter(own).map(Node::name).collect();
         if !own.is_empty() && children.nodes.iter().any(|node| Scope::of(node).is_some()) {
             diagnostics.report(&format!(
-                "In Ferron 2, the blocks in {scope} did not get its own settings. In Ferron 3, they \
+                "In Ferron 2, the blocks in {scope} did not get its own settings. In Ferric 3, they \
                  do. Review the settings of these blocks: {}.",
                 names_of(own.into_iter())
             ));
@@ -408,7 +408,7 @@ fn report_overlaps(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnosti
                 .collect();
             diagnostics.report(&format!(
                 "For a request that both {scope} and {other_scope} are for, Ferron 2 used only one \
-                 of the two blocks. Ferron 3 uses both, and adds up users and addresses. Review \
+                 of the two blocks. Ferric 3 uses both, and adds up users and addresses. Review \
                  their settings: {}.",
                 names_of(different.into_iter())
             ));
@@ -722,7 +722,7 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
             ),
         };
         for variable in variables {
-            let name = format!("ferron2__status_{:x}", rand::random::<u64>());
+            let name = format!("ferric2__status_{:x}", rand::random::<u64>());
             let variable = variable.iter().map(ToString::to_string).collect();
             statements.push(Statement::MatchBlock(MatchBlock {
                 trailing_comment: None,
@@ -741,7 +741,7 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
     names
 }
 
-/// Ferron 3 compares the decoded path.
+/// Ferric 3 compares the decoded path.
 fn percent_decoded(url: &str) -> String {
     let mut bytes = Vec::with_capacity(url.len());
     let mut rest = url.as_bytes();
@@ -789,7 +789,7 @@ fn basic_auth(users: &[&User], realm: Option<&str>, has_brute_force_protection: 
         let realm = directive("realm", vec![string(realm)], None);
         block.statements.push(realm);
     }
-    // It is on by default in Ferron 3.
+    // It is on by default in Ferric 3.
     if !has_brute_force_protection {
         let off = vec![Value::Boolean(false, NOWHERE)];
         block
@@ -808,7 +808,7 @@ fn basic_auth(users: &[&User], realm: Option<&str>, has_brute_force_protection: 
 }
 
 /// The `basic_auth` for `login`, or what refuses the requests if nobody can log
-/// in: Ferron 3 needs a user in each `basic_auth`.
+/// in: Ferric 3 needs a user in each `basic_auth`.
 fn login_statements(
     login: &Login,
     users: &[&User],
@@ -819,7 +819,7 @@ fn login_statements(
         return vec![basic_auth(users, realm, login.has_brute_force_protection)];
     }
     let consequence = match login.kind {
-        LoginKind::Status => "Ferron 3 refuses all these requests with the status 401",
+        LoginKind::Status => "Ferric 3 refuses all these requests with the status 401",
         LoginKind::ForwardProxy => "The forward proxy is off",
     };
     diagnostics.report(&format!(
@@ -892,7 +892,7 @@ fn write_logins(
             ));
         }
         let content = login_statements(strictest, &for_all, diagnostics);
-        // Ferron 3 adds up the users of all blocks for a request.
+        // Ferric 3 adds up the users of all blocks for a request.
         let content = exceptions.iter().fold(content, |content, matcher| {
             vec![conditional("if_not", matcher, content)]
         });
@@ -925,7 +925,7 @@ fn write_logins(
 }
 
 /// Reports `status` directives on the other side of a login than in Ferron 2, which went
-/// through them in order. Ferron 3 redirects before it asks for a login, and gives content,
+/// through them in order. Ferric 3 redirects before it asks for a login, and gives content,
 /// which is a success or a body, only after it.
 fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDiagnostics) {
     let logins: Vec<(usize, Login)> = nodes
@@ -949,7 +949,7 @@ fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDia
             AnswerKind::Content => {
                 if has_auth_backend {
                     diagnostics.report(&format!(
-                        "Ferron 3 asks the backend of `auth_to` before it answers with `status \
+                        "Ferric 3 asks the backend of `auth_to` before it answers with `status \
                          {code}`. If everyone should get it, move it to a `location` with \
                          `auth_to false`."
                     ));
@@ -962,7 +962,7 @@ fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDia
                 }
                 if let Some((_, login)) = same_requests.find(|(other, _)| *other > position) {
                     diagnostics.report(&format!(
-                        "Ferron 3 asks for the login of `{}` before it answers with `status \
+                        "Ferric 3 asks for the login of `{}` before it answers with `status \
                          {code}`. In Ferron 2, everyone got it. If it is public, move it to a \
                          `location` with `basic_auth false`.",
                         login.source()
@@ -972,7 +972,7 @@ fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDia
             AnswerKind::Redirect => {
                 if let Some((_, login)) = same_requests.find(|(other, _)| *other < position) {
                     diagnostics.report(&format!(
-                        "Ferron 3 answers with `status {code}` before it asks for the login of \
+                        "Ferric 3 answers with `status {code}` before it asks for the login of \
                          `{}`. In Ferron 2, only clients that had logged in got it.",
                         login.source()
                     ));
@@ -985,7 +985,7 @@ fn report_moved_statuses(nodes: &[Node<'static>], diagnostics: &mut MigrationDia
 }
 
 /// Reports a redirect with `code` for the requests of `redirected`, if a block in `nodes` asks
-/// for a login. The `status 401` replaced the redirect in Ferron 2, and Ferron 3 uses both.
+/// for a login. The `status 401` replaced the redirect in Ferron 2, and Ferric 3 uses both.
 fn report_redirect_of_inner_logins(
     code: i128,
     redirected: &[Filter],
@@ -1008,7 +1008,7 @@ fn report_redirect_of_inner_logins(
         };
         if can_be_inside && has_status_login(&children.nodes) {
             diagnostics.report(&format!(
-                "Ferron 3 answers with the `status {code}` around {scope} before it asks for the \
+                "Ferric 3 answers with the `status {code}` around {scope} before it asks for the \
                  login of `status 401` in this block. Ferron 2 did not use this `status {code}` \
                  there."
             ));
@@ -1025,7 +1025,7 @@ fn has_status_login(nodes: &[Node<'static>]) -> bool {
     })
 }
 
-/// What a `status` other than a login does in Ferron 3.
+/// What a `status` other than a login does in Ferric 3.
 enum AnswerKind {
     /// A success or a body, which needs the login.
     Content,
@@ -1068,7 +1068,7 @@ fn can_match_same_request(filters: &[Filter], others: &[Filter]) -> bool {
 
 fn report_extra_users(login: &Login, place: &str, diagnostics: &mut MigrationDiagnostics) {
     diagnostics.report(&format!(
-        "Every configured user of {place} is accepted for `{}`, too, as Ferron 3 adds up the \
+        "Every configured user of {place} is accepted for `{}`, too, as Ferric 3 adds up the \
              users of all `basic_auth` blocks for a request.",
         login.source()
     ));
@@ -1155,7 +1155,7 @@ pub(crate) fn translate_address_status(
     };
     if code == "401" {
         diagnostics.report(
-            "`allowed` and `not_allowed` of `status 401` were left out: Ferron 3 asks clients from \
+            "`allowed` and `not_allowed` of `status 401` were left out: Ferric 3 asks clients from \
              all addresses for a login.",
         );
         return false;
@@ -1164,14 +1164,14 @@ pub(crate) fn translate_address_status(
         ("allow", address_list(node, "allowed"))
     } else if is_403(node) && property(node, "not_allowed").is_some() {
         if property(node, "allowed").is_some() {
-            diagnostics.report("`status 403` with `allowed` and `not_allowed` became `block`: Ferron 3 refuses all \
+            diagnostics.report("`status 403` with `allowed` and `not_allowed` became `block`: Ferric 3 refuses all \
                  addresses in `not_allowed`, also those in `allowed`.",
             );
         }
         ("block", address_list(node, "not_allowed"))
     } else {
         diagnostics.report(&format!(
-            "`allowed` and `not_allowed` of `status {code}` were left out: Ferron 3 sends this \
+            "`allowed` and `not_allowed` of `status {code}` were left out: Ferric 3 sends this \
                  status to clients from all addresses."
         ));
         return false;

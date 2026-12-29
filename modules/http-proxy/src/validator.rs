@@ -115,7 +115,7 @@ fn validate_lb_algorithm(
 }
 
 /// Checks `affinity` with the parser of the requests, which would fail each of
-/// them. Without a type, Ferron ignores it, so it stays unused.
+/// them. Without a type, Ferric ignores it, so it stays unused.
 fn validate_affinity(
     block: &ServerConfigurationBlock,
     sub: &mut std::collections::HashSet<String>,
@@ -435,7 +435,7 @@ fn validate_upstream_block(
     Ok(())
 }
 
-/// Refuses `cert` on an SRV record whose backends Ferron connects to without
+/// Refuses `cert` on an SRV record whose backends Ferric connects to without
 /// TLS.
 fn refuse_unused_srv_client_certificate(
     entry: &ServerConfigurationDirectiveEntry,
@@ -490,7 +490,7 @@ fn validate_ca_bundle(
 /// Refuses a TLS file with unusable contents.
 ///
 /// The file may be absent or unreadable where the configuration is only
-/// checked, so that is advice here. Ferron refuses it when it loads the
+/// checked, so that is advice here. Ferric refuses it when it loads the
 /// configuration.
 fn report_tls_file_problem(
     problem: &TlsFileError,
@@ -512,7 +512,7 @@ fn report_tls_file_problem(
     }
 }
 
-/// Refuses `cert` on an upstream that Ferron connects to without TLS.
+/// Refuses `cert` on an upstream that Ferric connects to without TLS.
 fn refuse_unused_client_certificate(
     entry: &ServerConfigurationDirectiveEntry,
     block: &ServerConfigurationBlock,
@@ -1189,7 +1189,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron doctor` tells that a `proxy` in the same block has no effect.
+    // Requirement: `ferric doctor` tells that a `proxy` in the same block has no effect.
     #[test]
     fn several_proxy_directives_in_a_block_are_reported() {
         for (count, reports) in [(1, 0), (2, 1), (3, 1)] {
@@ -1350,7 +1350,7 @@ mod tests {
         assert!(error.contains("`_https.`"), "{error}");
     }
 
-    // `ferron validate` also runs where the files do not exist, such as on the
+    // `ferric validate` also runs where the files do not exist, such as on the
     // examples in the documentation.
     #[test]
     fn an_absent_client_certificate_is_advice() {

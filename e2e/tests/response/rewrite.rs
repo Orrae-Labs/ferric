@@ -15,7 +15,7 @@ async fn test_url_rewriting() {
             r#"
 *:80 {
   location "/" {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     rewrite "^/($|[?#].*)" "/basic.txt$1" {
       last true
       name "index-to-basic"
@@ -26,7 +26,7 @@ async fn test_url_rewriting() {
     }
   }
   location "/chain/" {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
     rewrite "^/foo$" "/intermediate" {
       name "chain-first"
     }
@@ -42,7 +42,7 @@ async fn test_url_rewriting() {
 
     e2e::common::write_file(webroot_dir.path().join("basic.txt"), b"test content").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

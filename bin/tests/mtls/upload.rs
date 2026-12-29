@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::support::{
-    Ferron, Response, block_on, connect, exchange, free_port, get, get_path, http2_frame,
+    Ferric, Response, block_on, connect, exchange, free_port, get, get_path, http2_frame,
     http3_client, tls_client, wait_until,
 };
 use super::{GLOBAL, Lab, assert_ok, upstream};
@@ -82,7 +82,7 @@ fn serve(mut stream: TcpStream, upload: Upload, started: &AtomicUsize) -> std::i
 
 /// Starts an edge with a port for HTTP/1.1 and one for cleartext HTTP/2, which
 /// share one backend.
-fn edge(lab: &Lab, proxy: &str) -> (u16, u16, Ferron) {
+fn edge(lab: &Lab, proxy: &str) -> (u16, u16, Ferric) {
     let (http1, http2) = (free_port(), free_port());
     let config = format!(
         "{GLOBAL}\n*:{http1} {{\nconsole_log\nproxy {{\n{proxy}\n}}\n}}\n\
@@ -91,7 +91,7 @@ fn edge(lab: &Lab, proxy: &str) -> (u16, u16, Ferron) {
     (
         http1,
         http2,
-        Ferron::start(lab.path(), "edge", http1, &config),
+        Ferric::start(lab.path(), "edge", http1, &config),
     )
 }
 
@@ -156,8 +156,8 @@ fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
 }
 
 /// The settings to reach `backend` over HTTP/1.1, and over HTTP/2 through
-/// another Ferron.
-fn over_both_protocols(lab: &Lab, backend: &Backend) -> (String, String, Ferron) {
+/// another Ferric.
+fn over_both_protocols(lab: &Lab, backend: &Backend) -> (String, String, Ferric) {
     let cleartext = format!("upstream \"http://{}\"", backend.address);
     let (middle_port, middle) = lab.backend(&format!("proxy {{\n{BREAKER}{cleartext}\n}}"));
     let http2 = format!(
@@ -195,7 +195,7 @@ fn slow_clients_do_not_count_as_latency_of_the_backend() {
             "{GLOBAL}\n*:{http1} {{\n{observability}\nproxy {{\n{proxy}\n}}\n}}\n\
              *:{http2} {{\nconsole_log\nhttp {{\nprotocols h2c\n}}\nproxy {{\n{proxy}\n}}\n}}\n"
         );
-        let edge = Ferron::start(lab.path(), "edge", http1, &config);
+        let edge = Ferric::start(lab.path(), "edge", http1, &config);
 
         // HTTP/1.1, with a declared length and without one.
         for (start, end) in [
@@ -221,7 +221,7 @@ fn slow_clients_do_not_count_as_latency_of_the_backend() {
         let text = get_path(metrics, "/metrics").unwrap().text;
         let latency: f64 = text
             .lines()
-            .find(|line| line.starts_with("ferron_proxy_lb_ewma_latency{"))
+            .find(|line| line.starts_with("ferric_proxy_lb_ewma_latency{"))
             .and_then(|line| line.rsplit(' ').next()?.parse().ok())
             .unwrap();
         assert!(latency < 0.1, "{latency}");
@@ -346,7 +346,7 @@ fn requests_that_clients_give_up_are_logged_and_counted() {
             host(protection),
         )
     };
-    let edge = Ferron::start(lab.path(), "edge", tls_port, &config(""));
+    let edge = Ferric::start(lab.path(), "edge", tls_port, &config(""));
 
     // HTTP/2: the client cancels the stream, or closes the connection.
     let cancelled = cancel_http2(http2_port, || backend.wait_for_uploads(1));
@@ -399,7 +399,7 @@ fn requests_that_clients_give_up_are_logged_and_counted() {
         ),
         ("rate_limit {\nrate 1\nburst 1\nkey remote_address\n}", 429),
     ] {
-        let edge = Ferron::start(lab.path(), "edge", tls_port, &config(protection));
+        let edge = Ferric::start(lab.path(), "edge", tls_port, &config(protection));
         let _streams: Vec<_> = (0..4)
             .map(|_| cancel_http2(http2_port, || std::thread::sleep(PAUSE / 9)))
             .collect();

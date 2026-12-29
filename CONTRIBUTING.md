@@ -1,6 +1,6 @@
-# Contributing to Ferron
+# Contributing to Ferric
 
-**Thank you for helping improve Ferron!**
+**Thank you for helping improve Ferric!**
 
 ## Before you start
 
@@ -21,22 +21,22 @@ Contributions are welcome across:
 ## Development setup
 
 1. Fork the repository and clone your fork.
-2. Create a branch from `develop-3.x` (this is the default development branch for Ferron 3 work; CI workflows filter on it and the 3.x docs site syncs from it).
+2. Create a branch from `develop-3.x` (this is the default development branch for Ferric 3 work; CI workflows filter on it and the 3.x docs site syncs from it).
 3. Make your changes in focused commits.
 
 ## Repository layout
 
-Ferron 3 is a Rust workspace (resolver "2"). Key directories include:
+Ferric 3 is a Rust workspace (resolver "2"). Key directories include:
 
-- `core/`: the Ferron core
+- `core/`: the Ferric core
 - `bin/`: thin wrapper around `ferric-entrypoint`
 - `entrypoint/`: the entrypoint binary that wires all modules
 - `modules/*`: where individual module crates are located
 - `types/*`: shared types that can be used by modules
 - `e2e/`: E2E tests via testcontainers (requires Docker and `protoc`)
 - `docs/`: user-facing docs; sidebar in `docs/links.json`
-- `doctest/`: setup for testing Ferron configurations in doc examples
-- `utils/`: CLI utilities (`fmt`, `kdl2ferron`, `passwd`, `precompress`, `serve`)
+- `doctest/`: setup for testing Ferric configurations in doc examples
+- `utils/`: CLI utilities (`fmt`, `kdl2ferric`, `passwd`, `precompress`, `serve`)
 
 ## Build and check locally
 
@@ -50,7 +50,7 @@ Run from the repository root unless noted:
 | `cargo fmt --all --check`                               | Check formatting (the repo uses default `rustfmt` settings, no `.rustfmt.toml`)      |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint; warnings fail the check                                                        |
 | `cargo shear`                                           | Check for unused dependencies (also runs in CI)                                      |
-| `cargo run --manifest-path doctest/Cargo.toml`          | Test Ferron configurations in doc examples                                           |
+| `cargo run --manifest-path doctest/Cargo.toml`          | Test Ferric configurations in doc examples                                           |
 | `cd e2e && cargo test`                                  | Run E2E tests (needs Docker and `protoc`; build the test image first, see below)     |
 | `rumdl fmt docs && rumdl check --fix docs`              | Format and lint docs Markdown (requires `rumdl`)                                     |
 | `npx aislop scan`                                       | Scan for possible AI-generated issues (false positives are possible; requires `npm`) |
@@ -60,10 +60,10 @@ Run from the repository root unless noted:
 ### Run the server from source
 
 ```bash
-cargo run -p ferron -- run -c ferron.conf                         # start
-cargo run -p ferron -- validate -c ferron.conf                    # validate config
-cargo run -p ferron -- doctor -c ferron.conf                      # best-practice check
-cargo run -p ferron -- version                                    # version and build info
+cargo run -p ferric -- run -c ferric.conf                         # start
+cargo run -p ferric -- validate -c ferric.conf                    # validate config
+cargo run -p ferric -- doctor -c ferric.conf                      # best-practice check
+cargo run -p ferric -- version                                    # version and build info
 ```
 
 See `docs/` for details and more commands.
@@ -76,7 +76,7 @@ There are three tiers:
 2. **E2E tests**: `e2e/tests/`, each file declared as `[[test]]` in `e2e/Cargo.toml`. They use `testcontainers` and `reqwest` and need a Docker daemon and `protoc` in `PATH`. Build the test image first:
 
    ```bash
-   docker build -f e2e/Dockerfile.test -t e2e-test-ferron:latest .
+   docker build -f e2e/Dockerfile.test -t e2e-test-ferric:latest .
    cd e2e && cargo test
    ```
 
@@ -94,7 +94,7 @@ Benchmarks live in `modules/http-server/benches/` (Criterion, gated on `features
 
 ## Runtime note
 
-Ferron uses a dual runtime: primary threads run `zincio` (one per CPU, pinned, optional `io_uring`) and a secondary runtime is `tokio`. Most request handling runs on the primary runtime, so when you write HTTP server modules, prefer `zincio` functions over `tokio` equivalents.
+Ferric uses a dual runtime: primary threads run `zincio` (one per CPU, pinned, optional `io_uring`) and a secondary runtime is `tokio`. Most request handling runs on the primary runtime, so when you write HTTP server modules, prefer `zincio` functions over `tokio` equivalents.
 
 ## Code conventions
 
@@ -112,12 +112,12 @@ If behavior, configuration, CLI output, installation steps, or defaults change, 
 - If you change configuration directives, update the matching pages under `docs/configuration/` and validate with:
 
   ```bash
-  cargo run -p ferron -- validate -c ferron.conf
+  cargo run -p ferric -- validate -c ferric.conf
   cargo run --manifest-path doctest/Cargo.toml
   ```
 
 - Keep examples and command snippets aligned with the code and scripts in this repository.
-- Config examples use `.conf` or `.ferron` file extensions. If you show an invalid configuration on purpose, prepend `# INVALID` to exactly the first line. For the full docs style guide, see [docs/README.md](./docs/README.md).
+- Config examples use `.conf` or `.ferric` file extensions. If you show an invalid configuration on purpose, prepend `# INVALID` to exactly the first line. For the full docs style guide, see [docs/README.md](./docs/README.md).
 
 Every `feat:` or `fix:` commit must include updates to documentation (under `docs/`), the changelog (`CHANGELOG.md`, unless the change is a subtle implementation detail with no user-visible effect), and E2E tests (`e2e/tests/`, when applicable). This keeps docs from drifting and keeps changes verified. The `docs:` commit type is the exception: it may update documentation alone without code or tests.
 
@@ -165,4 +165,4 @@ For other guidelines for writing documentation, see [docs/README.md](./docs/READ
 ## Questions and discussion
 
 - Open a GitHub issue for bugs or feature requests.
-- For general help and discussion, use the project community channels listed on the [Ferron website](https://ferron.sh/support).
+- For general help and discussion, use the project community channels listed on the [Ferric website](https://ferron.sh/support).

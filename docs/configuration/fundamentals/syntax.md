@@ -1,13 +1,13 @@
 ---
 title: "Configuration: syntax and file structure"
-description: "Ferron configuration file format, blocks, value types, includes, and the configuration resolution model."
+description: "Ferric configuration file format, blocks, value types, includes, and the configuration resolution model."
 ---
 
-Ferron configuration files use the `.conf` or `.ferron` extension. The `config-ferricconf` adapter parses them. A file contains top-level statements that define global blocks, host blocks, matchers, and snippets.
+Ferric configuration files use the `.conf` or `.ferric` extension. The `config-ferricconf` adapter parses them. A file contains top-level statements that define global blocks, host blocks, matchers, and snippets.
 
-```ferron
+```ferric
 # Uncomment to include additional configuration files
-#include "/etc/ferron/conf.d/**/*.ferron"
+#include "/etc/ferric/conf.d/**/*.ferric"
 
 {
     runtime {
@@ -53,7 +53,7 @@ A configuration file can contain these statements at the top level:
 
 ## Value types
 
-Ferron configuration supports these value types:
+Ferric configuration supports these value types:
 
 - Strings: bare (`example.com`) or quoted (`"example.com"`).
 - Integers: `80`, `443`, `1000`.
@@ -66,7 +66,7 @@ Ferron configuration supports these value types:
 
 A boolean directive with no argument means `true`:
 
-```ferron
+```ferric
 example.com {
     directory_listing
 }
@@ -74,7 +74,7 @@ example.com {
 
 To disable a boolean directive, pass `false`:
 
-```ferron
+```ferric
 example.com {
     directory_listing false
 }
@@ -98,7 +98,7 @@ A number without a suffix counts as seconds. The longest accepted duration is 10
 
 A raw string (`r"..."`) does not process escape sequences. Use one for regex patterns and other values that contain backslashes:
 
-```ferron
+```ferric
 match api_request {
     request.uri.path ~ r"^/files/.+\.(?:png|jpg)$"
 }
@@ -106,7 +106,7 @@ match api_request {
 
 In a normal string, each backslash must be doubled:
 
-```ferron
+```ferric
 match api_request {
     request.uri.path ~ "^/files/.+\\.(?:png|jpg)$"
 }
@@ -124,7 +124,7 @@ The name of a directive starts with a letter and has only letters, digits, `_` a
 
 End a line with `\` to continue a directive on the next line. Indent the continuation:
 
-```ferron
+```ferric
 example.com {
     index index.html \
       index.htm
@@ -133,7 +133,7 @@ example.com {
 
 A continuation line can carry a trailing comment:
 
-```ferron
+```ferric
 example.com {
     index index.html \ # first choice
       index.htm
@@ -146,9 +146,9 @@ Comments start with `#` and run to the end of the line. Multiline comments are n
 
 ## Blocks of a directive
 
-The `{` that starts the block of a directive is on the line of the directive. On the next line, Ferron refuses it, because it can also be a block of its own. A block of its own needs a semicolon at the end of the line before it:
+The `{` that starts the block of a directive is on the line of the directive. On the next line, Ferric refuses it, because it can also be a block of its own. A block of its own needs a semicolon at the end of the line before it:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html;
     {
@@ -173,24 +173,24 @@ Host blocks appear only at the top level. These selectors are supported:
 
 A block can be for several hosts, with commas between them. A line that starts with a comma is an error. If the list goes on in the next line, the line before it ends with the comma, or with a comment after the comma:
 
-```ferron
+```ferric
 example.com, # main site
 www.example.com {
     root /var/www/html
 }
 ```
 
-Ferron refuses a name that stands alone on a line before a host block, because it looks like a host without its comma. If it is a directive without a value, write a semicolon after it. A name at the top level that is neither a directive of a module nor followed by a block, such as `localhost www` before `example.com { ... }` or `localhost` at the end of an included file, is an error too.
+Ferric refuses a name that stands alone on a line before a host block, because it looks like a host without its comma. If it is a directive without a value, write a semicolon after it. A name at the top level that is neither a directive of a module nor followed by a block, such as `localhost www` before `example.com { ... }` or `localhost` at the end of an included file, is an error too.
 
-The protocol defaults to `http`, which also covers HTTPS. Ferron refuses a host block with a protocol that no module serves. A `*` can only be a whole label of a name, so `www*.example.org` is refused as well. An HTTP host block without a port uses port `80`.
+The protocol defaults to `http`, which also covers HTTPS. Ferric refuses a host block with a protocol that no module serves. A `*` can only be a whole label of a name, so `www*.example.org` is refused as well. An HTTP host block without a port uses port `80`.
 
-A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferron refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
+A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferric refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
 
 Hostnames are case-insensitive. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
 
 ## Includes and snippets
 
-`include "path.conf"` at the top level loads another configuration file. The path is relative to the file that contains the directive. It can be a pattern, such as `conf.d/*.conf`. If a file has exactly this name, Ferron loads it instead, also with a `[` in the name. Ferron refuses to load the configuration when a file that is included by name does not exist. A pattern that matches no file is not an error.
+`include "path.conf"` at the top level loads another configuration file. The path is relative to the file that contains the directive. It can be a pattern, such as `conf.d/*.conf`. If a file has exactly this name, Ferric loads it instead, also with a `[` in the name. Ferric refuses to load the configuration when a file that is included by name does not exist. A pattern that matches no file is not an error.
 
 An `include` or `use` ends at the end of its line. So a global block can follow on the next line, and applies whether or not a file matches. A `{` on the line of the `include` or `use` is an error.
 
@@ -203,29 +203,29 @@ An `include` or `use` ends at the end of its line. So a global block can follow 
 >
 > A snippet can apply to several hosts.
 >
-> Ferron merges host blocks for the same host, including blocks from different included files. To reject a host that appears in more than one file, enable [`strict_hosts`](/docs/configuration/server/core-directives#host-definitions).
+> Ferric merges host blocks for the same host, including blocks from different included files. To reject a host that appears in more than one file, enable [`strict_hosts`](/docs/configuration/server/core-directives#host-definitions).
 
 ### Repeated directives
 
 If a directive that takes one value, such as `root`, is in a block several times, the last one counts. So a directive after `use <snippet-name>` overrides the one of the snippet. Other directives, such as `header`, `rewrite` or `index`, add to the earlier ones. The page of a directive says so if it works in another way.
 
-These directives have their settings in a block, and Ferron never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host and port.
+These directives have their settings in a block, and Ferric never merges two such blocks. Because the settings of one of them would be lost, a second one in the same block is a configuration error. This also applies if it comes from a snippet, an included file or another block for the same host and port.
 
 - `admin`, `tcp`, `http` and `abuse_protection`
 - `trace` in `http`
 - `purge_propagation` in `cache`, also if each is in a `cache` block of its own
 - `forward_proxy` and `cors`, except that `forward_proxy false` or `cors false` may follow to turn the directive off
 
-If one block for a host names a port and another one does not, as in `*` and `*:80`, both apply on that port, and the one with the port [is more specific](/docs/configuration/server/core-directives#host-definitions). This is not an error. For `forward_proxy`, `cors` and `abuse_protection`, the block with the port replaces the settings of the other one as a whole, and Ferron logs a security warning.
+If one block for a host names a port and another one does not, as in `*` and `*:80`, both apply on that port, and the one with the port [is more specific](/docs/configuration/server/core-directives#host-definitions). This is not an error. For `forward_proxy`, `cors` and `abuse_protection`, the block with the port replaces the settings of the other one as a whole, and Ferric logs a security warning.
 
 ## Configuration model
 
-Ferron resolves configuration in layers, once per request, before the pipeline stages run:
+Ferric resolves configuration in layers, once per request, before the pipeline stages run:
 
 1. Global configuration from `{ ... }` provides startup and runtime settings.
-2. Ferron selects matching host blocks by local IP and hostname. A block for the hostname takes precedence over a block for the IP address, also for TLS and connection settings.
-3. Ferron merges matching `location` blocks. Matching is prefix only. The settings of all matching blocks apply, and those of a longer path win over those of a shorter one.
-4. Ferron merges matching `if` and `if_not` blocks.
+2. Ferric selects matching host blocks by local IP and hostname. A block for the hostname takes precedence over a block for the IP address, also for TLS and connection settings.
+3. Ferric merges matching `location` blocks. Matching is prefix only. The settings of all matching blocks apply, and those of a longer path win over those of a shorter one.
+4. Ferric merges matching `if` and `if_not` blocks.
 
 `location` uses prefix matching, so `/api` matches both `/api` and `/api/users`. All expressions in a `match` block use AND semantics.
 
@@ -247,42 +247,42 @@ Directives inherit from outer blocks to inner blocks. A `location` block starts 
 
 ## Hot reload
 
-Ferron detects a change to a `.conf` file and reloads the configuration gracefully:
+Ferric detects a change to a `.conf` file and reloads the configuration gracefully:
 
 ```bash
-ferron run --config-params 'watch=1;file=ferron.conf' --config-adapter ferricconf
+ferric run --config-params 'watch=1;file=ferric.conf' --config-adapter ferricconf
 ```
 
 On Unix, a `SIGHUP` signal also reloads it.
 
-Ferron accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
+Ferric accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
 
-- A request that is in progress runs to its end. Then Ferron closes the connection. With HTTP/1.1, the response says so with `Connection: close`, unless Ferron had already started to send it when the reload came.
-- A connection without a request yet gets until 5 seconds after the reload, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules. Ferron closes a connection whose TLS handshake ends later than that without a response.
+- A request that is in progress runs to its end. Then Ferric closes the connection. With HTTP/1.1, the response says so with `Connection: close`, unless Ferric had already started to send it when the reload came.
+- A connection without a request yet gets until 5 seconds after the reload, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules. Ferric closes a connection whose TLS handshake ends later than that without a response.
 - The previous configuration answers only the first request of such a connection. With HTTP/2 and HTTP/3, it also answers the requests that the client has sent together with the first one.
-- An idle HTTP/1 connection can still have one request within 5 seconds after the reload. The response has `Connection: close`. After that time, Ferron closes the connection. With HTTP/2 and HTTP/3, Ferron tells the client at once that it has to open a new connection.
+- An idle HTTP/1 connection can still have one request within 5 seconds after the reload. The response has `Connection: close`. After that time, Ferric closes the connection. With HTTP/2 and HTTP/3, Ferric tells the client at once that it has to open a new connection.
 
-If Ferron cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
+If Ferric cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 
-This includes a new HTTP, HTTPS or HTTP/3 port or a new `unix` socket that Ferron cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
+This includes a new HTTP, HTTPS or HTTP/3 port or a new `unix` socket that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
 
-- If the port still belongs to another listener of Ferron, such as the admin API that moves to a new address in the same reload, Ferron waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
-- If the admin API or the Prometheus endpoint cannot listen on its address, Ferron logs that and runs without it.
+- If the port still belongs to another listener of Ferric, such as the admin API that moves to a new address in the same reload, Ferric waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
+- If the admin API or the Prometheus endpoint cannot listen on its address, Ferric logs that and runs without it.
 
-When Ferron starts, an HTTP, HTTPS or HTTP/3 port or a `unix` socket that it cannot listen on is an error that ends the process.
+When Ferric starts, an HTTP, HTTPS or HTTP/3 port or a `unix` socket that it cannot listen on is an error that ends the process.
 
-`ferron validate` does not report a missing certificate or dictionary file, so that you can check a configuration on another machine. On the server itself, use `ferron doctor`, which reports the files that `cert`, `key` and `ca` of a reverse proxy and `compression_dictionary` name.
+`ferric validate` does not report a missing certificate or dictionary file, so that you can check a configuration on another machine. On the server itself, use `ferric doctor`, which reports the files that `cert`, `key` and `ca` of a reverse proxy and `compression_dictionary` name.
 
 ## Configuration drift hints
 
-With hot reload off (the default), Ferron still detects a changed configuration file that has not been loaded. This state is configuration drift: the running configuration may not match the file on disk.
+With hot reload off (the default), Ferric still detects a changed configuration file that has not been loaded. This state is configuration drift: the running configuration may not match the file on disk.
 
-Ferron compares file modification times on a timer and does not re-parse the file. It emits a WARN log and sets the `ferron.admin.config_drift` gauge to `1`. When a reload resolves the drift, Ferron emits an INFO log and resets the gauge to `0`.
+Ferric compares file modification times on a timer and does not re-parse the file. It emits a WARN log and sets the `ferric.admin.config_drift` gauge to `1`. When a reload resolves the drift, Ferric emits an INFO log and resets the gauge to `0`.
 
 Drift hints are on by default. To disable them:
 
 ```bash
-ferron run --config-params 'drift_hints=false;file=ferron.conf' --config-adapter ferricconf
+ferric run --config-params 'drift_hints=false;file=ferric.conf' --config-adapter ferricconf
 ```
 
 The `GET /status` endpoint of the admin API reports the state in the `config_drift` and `config_drift_hints_enabled` fields.
@@ -290,6 +290,6 @@ The `GET /status` endpoint of the admin API reports the state in the `config_dri
 ## See also
 
 - [Conditionals and variables](/docs/configuration/fundamentals/conditionals)
-- [Formatting a configuration](/docs/configuration/fundamentals/formatting): `ferron-fmt` for formatting
+- [Formatting a configuration](/docs/configuration/fundamentals/formatting): `ferric-fmt` for formatting
 - [Routing and URL processing](/docs/configuration/routing/url-processing) (`location`, `if`, `if_not`)
 - [Directives](/docs/configuration/server/core-directives)

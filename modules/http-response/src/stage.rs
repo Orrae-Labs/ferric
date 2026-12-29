@@ -81,7 +81,7 @@ impl HttpResponseStage {
         if AbortConfig::from_config(&ctx.configuration).abort {
             ctx.res = Some(HttpResponse::Abort);
             ctx.events.emit(Event::Metric(MetricEvent {
-                name: "ferron.response.aborted",
+                name: "ferric.response.aborted",
                 attributes: vec![],
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
@@ -89,11 +89,11 @@ impl HttpResponseStage {
                 trace_context: current_event_trace_context(ctx),
             }));
             ctx.get_span_attributes().insert(
-                "ferron.response.action",
+                "ferric.response.action",
                 TraceAttributeValue::StaticStr("abort"),
             );
             custom_access_log_fields(ctx).insert(
-                "ferron.response.action".into(),
+                "ferric.response.action".into(),
                 CustomAccessLogField::String("abort".into()),
             );
             return ControlFlow::Break(());
@@ -106,7 +106,7 @@ impl HttpResponseStage {
         if IpAccessConfig::from_config(&ctx.configuration).is_blocked(client_ip) {
             ctx.res = Some(HttpResponse::BuiltinError(403, None));
             ctx.events.emit(Event::Metric(MetricEvent {
-                name: "ferron.response.ip_blocked",
+                name: "ferric.response.ip_blocked",
                 attributes: vec![],
                 measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
                 unit: Some("{request}"),
@@ -116,13 +116,13 @@ impl HttpResponseStage {
                 trace_context: current_event_trace_context(ctx),
             }));
             ctx.get_span_attributes().insert(
-                "ferron.response.action",
+                "ferric.response.action",
                 TraceAttributeValue::StaticStr("block"),
             );
             ctx.get_span_attributes()
                 .insert("http.response.status_code", TraceAttributeValue::I64(403));
             custom_access_log_fields(ctx).insert(
-                "ferron.response.action".into(),
+                "ferric.response.action".into(),
                 CustomAccessLogField::String("block".into()),
             );
             return ControlFlow::Break(());
@@ -166,7 +166,7 @@ impl HttpResponseStage {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// Stable identifier for a matched status rule, surfaced as `ferron.rule_id`.
+    /// Stable identifier for a matched status rule, surfaced as `ferric.rule_id`.
     ///
     /// Prefers an explicit `name` when the rule sets one; otherwise falls back
     /// to the status code plus the 1-based position of the rule among the
@@ -235,13 +235,13 @@ impl MatchedStatus {
         ctx.insert::<ConfiguredStatus>(());
 
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.response.status_rule_matched",
+            name: "ferric.response.status_rule_matched",
             attributes: vec![
                 (
                     "http.response.status_code",
                     MetricAttributeValue::I64(i64::from(status_code.as_u16())),
                 ),
-                ("ferron.rule_id", MetricAttributeValue::String(self.rule_id)),
+                ("ferric.rule_id", MetricAttributeValue::String(self.rule_id)),
             ],
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
@@ -250,7 +250,7 @@ impl MatchedStatus {
         }));
 
         ctx.get_span_attributes().insert(
-            "ferron.response.action",
+            "ferric.response.action",
             TraceAttributeValue::StaticStr("status"),
         );
         ctx.get_span_attributes().insert(
@@ -258,7 +258,7 @@ impl MatchedStatus {
             TraceAttributeValue::I64(i64::from(status_code.as_u16())),
         );
         custom_access_log_fields(ctx).insert(
-            "ferron.response.action".into(),
+            "ferric.response.action".into(),
             CustomAccessLogField::String("status".into()),
         );
         Ok(())

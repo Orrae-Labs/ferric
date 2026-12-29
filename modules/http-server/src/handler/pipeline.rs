@@ -222,7 +222,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
 fn end_pipeline_span(ctx: &HttpContext, run: &PipelineRun<'_>, pipeline_span_key: String) {
     run.events.emit(Event::Trace(TraceEvent::EndSpan {
         key: Cow::Owned(pipeline_span_key),
-        name: Cow::Borrowed("ferron.pipeline.execute"),
+        name: Cow::Borrowed("ferric.pipeline.execute"),
         error: ctx.res.as_ref().and_then(|r| match r {
             HttpResponse::BuiltinError(s, _) if *s >= 400 => Some(format!("builtin error {s}")),
             HttpResponse::BuiltinError(..) | HttpResponse::Custom(_) | HttpResponse::Abort => None,
@@ -257,12 +257,12 @@ fn log_pipeline_error(
 fn start_pipeline_span(run: &PipelineRun<'_>, pipeline_span_key: &str, request_span_key: &str) {
     run.events.emit(Event::Trace(TraceEvent::StartSpan {
         key: Cow::Owned(pipeline_span_key.to_string()),
-        name: Cow::Borrowed("ferron.pipeline.execute"),
+        name: Cow::Borrowed("ferric.pipeline.execute"),
         parent: Some(Parent::ByKey(request_span_key.to_string())),
         trace_context: None,
         builder_attributes: vec![],
         attributes: vec![(
-            "ferron.pipeline.log_prefix",
+            "ferric.pipeline.log_prefix",
             TraceAttributeValue::String(run.log_prefix.to_string()),
         )],
         links: vec![],
@@ -284,7 +284,7 @@ fn handle_pipeline_timeout(
     // the timeout (e.g. proxy backend selection) to that span.
     if let Some(timeout) = run.timeout_duration {
         ctx.get_span_attributes().insert(
-            "ferron.pipeline.timeout_secs",
+            "ferric.pipeline.timeout_secs",
             TraceAttributeValue::F64(timeout.as_secs_f64()),
         );
     }

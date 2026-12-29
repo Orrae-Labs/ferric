@@ -629,7 +629,7 @@ fn tickets_stay_decryptable_for_max_keys_minus_one_rotations() {
 // rotation too.
 #[test]
 fn keys_are_persisted_to_a_file_name_without_a_directory() {
-    let name = format!("ferron-test-{}.keys", std::process::id());
+    let name = format!("ferric-test-{}.keys", std::process::id());
     let _removed_on_drop = tempfile::TempPath::try_from_path(&name).unwrap();
     let key = create_test_ticket_key();
     persist_ticket_keys(&name, std::slice::from_ref(&key)).unwrap();
@@ -769,7 +769,7 @@ fn servers_that_start_together_create_one_key_file() {
     }
 }
 
-// Requirement: a lock that nobody releases does not keep Ferron from starting.
+// Requirement: a lock that nobody releases does not keep Ferric from starting.
 #[test]
 fn creating_a_key_file_does_not_wait_forever() {
     let dir = tempfile::tempdir().unwrap();
@@ -836,7 +836,7 @@ fn a_rotation_is_put_off_while_the_key_file_is_locked() {
 }
 
 // Requirement: the operator learns once that a lock which nobody releases keeps
-// the keys from being rotated. Ferron does not rotate them without the lock.
+// the keys from being rotated. Ferric does not rotate them without the lock.
 #[test]
 fn a_rotation_that_is_put_off_for_long_is_reported_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -1023,7 +1023,7 @@ fn an_unreadable_rotation_interval_is_refused() {
         ServerConfigurationValue::InterpolatedString(
             vec![
                 ServerConfigurationInterpolatedStringPart::Variable(
-                    "env.FERRON_TEST_UNSET_INTERVAL".to_owned(),
+                    "env.FERRIC_TEST_UNSET_INTERVAL".to_owned(),
                 ),
                 ServerConfigurationInterpolatedStringPart::String(suffix.to_owned()),
             ],
@@ -1096,7 +1096,7 @@ fn ticket_keys_without_a_usable_file_are_refused() {
     let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
     let unset = ServerConfigurationValue::InterpolatedString(
         vec![ServerConfigurationInterpolatedStringPart::Variable(
-            "env.FERRON_TEST_UNSET_TICKET_KEYS".to_owned(),
+            "env.FERRIC_TEST_UNSET_TICKET_KEYS".to_owned(),
         )],
         None,
     );

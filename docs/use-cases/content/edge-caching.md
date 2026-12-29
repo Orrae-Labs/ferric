@@ -1,22 +1,22 @@
 ---
 title: Edge caching (CDN)
-description: "Deploy Ferron as a CDN edge node with HTTP caching, ACME TLS with fallback providers, cache purging, and GeoDNS routing."
+description: "Deploy Ferric as a CDN edge node with HTTP caching, ACME TLS with fallback providers, cache purging, and GeoDNS routing."
 ---
 
-Ferron can act as a CDN edge node. It caches responses close to users, terminates TLS, and receives cache purges from a central control plane.
+Ferric can act as a CDN edge node. It caches responses close to users, terminates TLS, and receives cache purges from a central control plane.
 
 ## Automatic TLS with ACME fallback
 
-If the primary CA is down or unreachable, certificate issuance and renewal fail. An edge node that serves hundreds of domains then loses TLS. Ferron can try fallback ACME providers when the primary provider fails.
+If the primary CA is down or unreachable, certificate issuance and renewal fail. An edge node that serves hundreds of domains then loses TLS. Ferric can try fallback ACME providers when the primary provider fails.
 
-```ferron
+```ferric
 *.customer.example.com {
     tls {
         provider acme
         directory https://acme-v02.api.letsencrypt.org/directory
         challenge dns-01
         contact admin@example.com
-        cache /var/cache/ferron-acme
+        cache /var/cache/ferric-acme
 
         fallback {
             directory https://dv.acme-v02.api.pki.goog/directory
@@ -38,20 +38,20 @@ If the primary CA is down or unreachable, certificate issuance and renewal fail.
 }
 ```
 
-Ferron tries the primary provider first, then each `fallback` block. A fallback starts when account creation with the previous provider fails. After a provider succeeds, later operations use the same provider.
+Ferric tries the primary provider first, then each `fallback` block. A fallback starts when account creation with the previous provider fails. After a provider succeeds, later operations use the same provider.
 
 ## On-demand TLS for wildcard domains
 
 Wildcard certificates normally require the DNS-01 challenge, so every edge node needs DNS provider credentials. On-demand mode defers issuance until the first TLS handshake for a hostname. You can then use HTTP-01 and avoid DNS credentials on each edge node.
 
-```ferron
+```ferric
 *.customer.example.com {
     tls {
         provider acme
         directory https://acme-v02.api.letsencrypt.org/directory
         challenge http-01
         contact admin@example.com
-        cache /var/cache/ferron-acme
+        cache /var/cache/ferric-acme
         on_demand
         on_demand_ask https://internal-api.example.com/check-cert
 
@@ -71,7 +71,7 @@ Wildcard certificates normally require the DNS-01 challenge, so every edge node 
 ```
 
 > [!warning]
-> Always configure `on_demand_ask` in production. Without an approval endpoint, Ferron issues certificates for any hostname under the wildcard. Attackers can exploit this for abuse.
+> Always configure `on_demand_ask` in production. Without an approval endpoint, Ferric issues certificates for any hostname under the wildcard. Attackers can exploit this for abuse.
 
 The approval endpoint receives `?domain=<sni>` and must return `200` to approve issuance. You control which subdomains receive certificates, and you do not need DNS provider keys on the edge.
 
@@ -79,7 +79,7 @@ The approval endpoint receives `?domain=<sni>` and must return `200` to approve 
 
 A `PURGE` request clears one edge node. To clear all nodes, configure purge propagation through an external control plane:
 
-```ferron
+```ferric
 *.customer.example.com {
     proxy http://origin.example.com:3000
     cache {
@@ -101,7 +101,7 @@ When a client sends a `PURGE` request or an `X-LiteSpeed-Purge` header, the edge
 
 ## GeoDNS for traffic routing
 
-To direct users to the nearest edge node, use GeoDNS (geographic DNS) in front of your Ferron instances. A GeoDNS provider like Amazon Route 53, Google Cloud DNS, or DNS Made Easy returns different `A`/`AAAA` records. It uses the location of the requester to select the response.
+To direct users to the nearest edge node, use GeoDNS (geographic DNS) in front of your Ferric instances. A GeoDNS provider like Amazon Route 53, Google Cloud DNS, or DNS Made Easy returns different `A`/`AAAA` records. It uses the location of the requester to select the response.
 
 ```text
 us-east.example.com  A  203.0.113.10   (North America)
@@ -109,12 +109,12 @@ eu-west.example.com  A  198.51.100.20  (Europe)
 ap-southeast.example.com  A  192.0.2.30  (Asia-Pacific)
 ```
 
-You can deploy the same Ferron configuration and cache store on every node. GeoDNS handles routing. Ferron handles TLS termination, caching, and origin proxying at each location.
+You can deploy the same Ferric configuration and cache store on every node. GeoDNS handles routing. Ferric handles TLS termination, caching, and origin proxying at each location.
 
 ## Full edge node configuration
 
-```ferron
-# /etc/ferron/ferron.conf
+```ferric
+# /etc/ferric/ferric.conf
 {
     admin {
         listen "127.0.0.1:2080"
@@ -131,7 +131,7 @@ You can deploy the same Ferron configuration and cache store on every node. GeoD
         directory https://acme-v02.api.letsencrypt.org/directory
         challenge dns-01
         contact admin@example.com
-        cache /var/cache/ferron-acme
+        cache /var/cache/ferric-acme
 
         fallback {
             directory https://dv.acme-v02.api.pki.goog/directory

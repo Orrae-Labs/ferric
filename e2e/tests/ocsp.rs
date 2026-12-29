@@ -122,26 +122,26 @@ async fn create_ocsp_container(
     match signature {
         OcspSignature::Valid => {}
         OcspSignature::Forged => {
-            builder = builder.with_env_var("FERRON_E2E_OCSP_FORGE_SIGNATURE", "1");
+            builder = builder.with_env_var("FERRIC_E2E_OCSP_FORGE_SIGNATURE", "1");
         }
     }
     match signer {
         OcspSigner::Ca => {}
         OcspSigner::Separate => {
-            builder = builder.with_env_var("FERRON_E2E_OCSP_SEPARATE_SIGNER", "1");
+            builder = builder.with_env_var("FERRIC_E2E_OCSP_SEPARATE_SIGNER", "1");
         }
     }
     builder.start().await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
     cert_file: &Path,
     key_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_exposed_port(ContainerPort::Tcp(443))
         .with_exposed_port(ContainerPort::Udp(443)) // QUIC
@@ -153,7 +153,7 @@ async fn create_ferron_container(
         .with_network(network)
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             cert_file.to_string_lossy().to_string(),
@@ -175,7 +175,7 @@ fn client_config_with_verifier(verifier: OcspRecorder) -> rustls::ClientConfig {
 }
 
 struct OcspTest {
-    ferron: ContainerAsync<GenericImage>,
+    ferric: ContainerAsync<GenericImage>,
     responder: ContainerAsync<GenericImage>,
     cert_dir: tempfile::TempDir,
     _config_file: tempfile::NamedTempFile,
@@ -202,7 +202,7 @@ impl OcspTest {
 }}
 
 *:80 {{
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 
 *:443 {{
@@ -214,7 +214,7 @@ impl OcspTest {
   http {{
     protocols {protocols}
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
         )
@@ -224,7 +224,7 @@ impl OcspTest {
         let responder = create_ocsp_container(&network, cert_dir.path(), signature, signer)
             .await
             .unwrap();
-        let ferron = create_ferron_container(
+        let ferric = create_ferric_container(
             &network,
             config_file.path(),
             &cert_dir.path().join("server.crt"),
@@ -234,7 +234,7 @@ impl OcspTest {
         .unwrap();
 
         Self {
-            ferron,
+            ferric,
             responder,
             cert_dir,
             _config_file: config_file,
@@ -242,7 +242,7 @@ impl OcspTest {
     }
 
     async fn https_port(&self) -> u16 {
-        self.ferron
+        self.ferric
             .get_host_port_ipv4(ContainerPort::Tcp(443))
             .await
             .unwrap()
@@ -381,17 +381,17 @@ async fn test_ocsp_stapling_quic() {
     )
     .await;
     let port = test
-        .ferron
+        .ferric
         .get_host_port_ipv4(ContainerPort::Udp(443))
         .await
         .unwrap();
 
     let staple = common::poll_until(async || quic_handshake_staple(port).await)
         .await
-        .expect("Ferron stapled no OCSP response");
+        .expect("Ferric stapled no OCSP response");
     test.assert_good_staple(&staple, "ca.crt");
 
-    test.ferron.stop().await.unwrap();
+    test.ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -401,10 +401,10 @@ async fn test_ocsp_stapling_tcp() {
 
     let staple = common::poll_until(async || request_staple(port).await)
         .await
-        .expect("Ferron stapled no OCSP response");
+        .expect("Ferric stapled no OCSP response");
     test.assert_good_staple(&staple, "ca.crt");
 
-    test.ferron.stop().await.unwrap();
+    test.ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -414,11 +414,11 @@ async fn test_ocsp_stapling_down() {
 
     test.responder.stop_with_timeout(Some(0)).await.unwrap();
 
-    // Requirement: HTTPS works without the responder. A response that Ferron fetched before the
+    // Requirement: HTTPS works without the responder. A response that Ferric fetched before the
     // responder stopped may still be stapled.
     request_staple(port).await;
 
-    test.ferron.stop().await.unwrap();
+    test.ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -432,19 +432,19 @@ async fn test_ocsp_stapling_signature_forgery() {
     .await;
     let port = test.https_port().await;
 
-    // The first handshake may be what makes Ferron fetch the OCSP response.
+    // The first handshake may be what makes Ferric fetch the OCSP response.
     assert_eq!(request_staple(port).await, None);
     common::poll_until(async || {
-        common::stdout_text(&test.ferron)
+        common::stdout_text(&test.ferric)
             .await
             .contains("Signature verification failed")
             .then_some(())
     })
     .await
-    .expect("Ferron did not reject the forged OCSP response");
+    .expect("Ferric did not reject the forged OCSP response");
     assert_eq!(request_staple(port).await, None);
 
-    test.ferron.stop().await.unwrap();
+    test.ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -460,8 +460,8 @@ async fn test_ocsp_stapling_intermediate_signer() {
 
     let staple = common::poll_until(async || request_staple(port).await)
         .await
-        .expect("Ferron stapled no OCSP response");
+        .expect("Ferric stapled no OCSP response");
     test.assert_good_staple(&staple, "ocsp.crt");
 
-    test.ferron.stop().await.unwrap();
+    test.ferric.stop().await.unwrap();
 }

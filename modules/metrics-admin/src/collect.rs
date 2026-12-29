@@ -37,7 +37,7 @@ fn emit_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
 
 fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.uptime",
+        name: "ferric.admin.uptime",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::F64(
             metrics.start_time.elapsed().as_secs_f64(),
@@ -48,7 +48,7 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.connections_active",
+        name: "ferric.admin.connections_active",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             metrics
@@ -61,7 +61,7 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.requests_total",
+        name: "ferric.admin.requests_total",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             metrics
@@ -76,7 +76,7 @@ fn emit_core_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
 
 fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.reloads",
+        name: "ferric.admin.reloads",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             metrics.reloads.load(std::sync::atomic::Ordering::Relaxed),
@@ -87,7 +87,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.observability_events_dropped",
+        name: "ferric.admin.observability_events_dropped",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             metrics
@@ -100,7 +100,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.observability_event_queue_len",
+        name: "ferric.admin.observability_event_queue_len",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             metrics
@@ -116,7 +116,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         let reload_metrics = metrics.reload_metrics.read();
 
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.reload.successful",
+            name: "ferric.admin.reload.successful",
             attributes: vec![],
             measurement: Measurement::Gauge(MetricValue::U64(u64::from(
                 reload_metrics.last_reload_error.is_none(),
@@ -127,7 +127,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         }));
 
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.reload.active_generation",
+            name: "ferric.admin.reload.active_generation",
             attributes: vec![],
             measurement: Measurement::Gauge(MetricValue::U64(reload_metrics.active_generation)),
             unit: Some("{generation}"),
@@ -141,7 +141,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     let runtime_metrics = metrics.runtime_metrics.read();
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.runtime.primary_threads",
+        name: "ferric.admin.runtime.primary_threads",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(
             u64::try_from(runtime_metrics.primary_threads).unwrap_or(u64::MAX),
@@ -152,7 +152,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.runtime.io_uring_supported",
+        name: "ferric.admin.runtime.io_uring_supported",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(u64::from(
             runtime_metrics.io_uring.was_attempted(),
@@ -163,7 +163,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
     }));
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.runtime.io_uring_runtime_enabled",
+        name: "ferric.admin.runtime.io_uring_runtime_enabled",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(u64::from(
             runtime_metrics.io_uring.is_enabled(),
@@ -184,7 +184,7 @@ fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         });
 
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.config_mtime",
+            name: "ferric.admin.config_mtime",
             attributes: vec![],
             measurement: Measurement::Gauge(MetricValue::F64(mtime_epoch)),
             unit: Some("s"),
@@ -196,7 +196,7 @@ fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
     }
 
     event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferron.admin.config_drift",
+        name: "ferric.admin.config_drift",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(u64::from(
             metrics

@@ -1,22 +1,22 @@
 ---
-title: "Creating a Ferron 3 module"
-description: "Step-by-step guide to create a Ferron 3 ModuleLoader crate and wire it into a custom binary."
+title: "Creating a Ferric 3 module"
+description: "Step-by-step guide to create a Ferric 3 ModuleLoader crate and wire it into a custom binary."
 ---
 
-A Ferron module is a Rust library crate that implements `ModuleLoader`. You add it to a custom binary that depends on `ferric-entrypoint`. Ferron calls the loader during start-up to register stages, providers, validators, and directives.
+A Ferric module is a Rust library crate that implements `ModuleLoader`. You add it to a custom binary that depends on `ferric-entrypoint`. Ferric calls the loader during start-up to register stages, providers, validators, and directives.
 
 ## 1. Create the crate
 
 ```bash
-cargo new ferron-http-example --lib
-cd ferron-http-example
+cargo new ferric-http-example --lib
+cd ferric-http-example
 ```
 
 `Cargo.toml`:
 
 ```toml
 [package]
-name = "ferron-http-example"
+name = "ferric-http-example"
 version = "0.1.0"
 edition = "2021"
 
@@ -27,7 +27,7 @@ ferric-http = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
 ```
 
 > [!tip]
-> For local development inside a clone of `ferron`, add a patch that redirects the git source to the local checkout, so `cargo build` works offline. The example modules repository (`https://github.com/ferronweb/ferron3-example-modules`) has a complete workspace example.
+> For local development inside a clone of `ferric`, add a patch that redirects the git source to the local checkout, so `cargo build` works offline. The example modules repository (`https://github.com/ferronweb/ferron3-example-modules`) has a complete workspace example.
 
 ## 2. Implement `ModuleLoader`
 
@@ -65,7 +65,7 @@ impl ModuleLoader for ExampleModuleLoader {
 
 ### Registration order
 
-Ferron calls `ModuleLoader` methods in this order:
+Ferric calls `ModuleLoader` methods in this order:
 
 1. `register_configuration_adapters`
 2. `register_per_protocol_configuration_blocks`
@@ -139,7 +139,7 @@ Create a binary crate that depends on `ferric-entrypoint` and the module:
 ```toml
 [dependencies]
 ferric-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
-ferron-http-example = { path = "../ferron-http-example" }
+ferric-http-example = { path = "../ferric-http-example" }
 ```
 
 `src/main.rs`:
@@ -148,19 +148,19 @@ ferron-http-example = { path = "../ferron-http-example" }
 fn main() {
     ferric_entrypoint::init();
     let mut profile = ferric_entrypoint::default_profile();
-    profile.push(Box::new(ferron_http_example::ExampleModuleLoader::default()));
+    profile.push(Box::new(ferric_http_example::ExampleModuleLoader::default()));
     ferric_entrypoint::main(profile);
 }
 ```
 
 > [!note]
-> Modules are statically linked, so the binary must recompile when the module list changes. Build with `cargo build -r -p your-binary` and run with `./target/release/your-binary run -c ferron.conf`.
+> Modules are statically linked, so the binary must recompile when the module list changes. Build with `cargo build -r -p your-binary` and run with `./target/release/your-binary run -c ferric.conf`.
 
 ## 5. Test the module
 
-- Unit tests: test `Stage::run` with a synthetic `HttpContext`. The `ferron-http-header-append` tests in the example repository show the pattern.
-- `ferron validate -c ferron.conf`: checks validation without starting the server.
-- `ferron directives | jq .`: confirms that the directives appear in the schema.
+- Unit tests: test `Stage::run` with a synthetic `HttpContext`. The `ferric-http-header-append` tests in the example repository show the pattern.
+- `ferric validate -c ferric.conf`: checks validation without starting the server.
+- `ferric directives | jq .`: confirms that the directives appear in the schema.
 - End-to-end: build an image with `e2e/Dockerfile.test` and run `testcontainers` tests that send real HTTP requests.
 
 ## Choosing the right extension point

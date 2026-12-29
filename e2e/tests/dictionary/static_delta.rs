@@ -1,7 +1,7 @@
 //! RFC 9842 dictionary deltas served by the static file module, over
 //! HTTPS with HTTP/1.1, HTTP/2 and HTTP/3.
 //!
-//! The deltas are built by the real `ferron-precompress` binary. Each
+//! The deltas are built by the real `ferric-precompress` binary. Each
 //! response body must equal the sidecar byte for byte and must decode, with
 //! the `zstd` and `brotli-decompressor` crates, to the new file.
 
@@ -84,7 +84,7 @@ impl Fixture {
             .write_all(
                 br#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   precompressed
   precompressed_dictionaries
 }
@@ -98,7 +98,7 @@ impl Fixture {
   http {
     protocols "h1" "h2" "h3"
   }
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   precompressed
   precompressed_dictionaries
 }
@@ -106,7 +106,7 @@ impl Fixture {
             )
             .unwrap();
 
-        let container = common::build_ferron_image()
+        let container = common::build_ferric_image()
             .await
             .unwrap()
             .with_exposed_port(ContainerPort::Tcp(80))
@@ -120,11 +120,11 @@ impl Fixture {
             .with_network("bridge")
             .with_mount(Mount::bind_mount(
                 webroot.path().to_string_lossy(),
-                "/var/www/ferron",
+                "/var/www/ferric",
             ))
             .with_mount(Mount::bind_mount(
                 config.path().to_string_lossy(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .with_mount(Mount::bind_mount(
                 cert_file.path().to_string_lossy(),
@@ -218,7 +218,7 @@ fn run_precompress(webroot: &Path) {
     let status = std::process::Command::new(cargo)
         .args(["run", "--quiet", "--manifest-path"])
         .arg(&manifest)
-        .args(["-p", "ferron-precompress", "--", "--dictionaries"])
+        .args(["-p", "ferric-precompress", "--", "--dictionaries"])
         .arg(webroot)
         .stdout(std::process::Stdio::null())
         .status()

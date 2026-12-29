@@ -4,7 +4,7 @@ use serde_json::Value;
 /// (OTLP/HTTP JSON encoding).
 ///
 /// `pbjson` follows the standard Protobuf JSON mapping. OTLP/HTTP JSON
-/// deviates from it in one way relevant to the messages Ferron emits: the
+/// deviates from it in one way relevant to the messages Ferric emits: the
 /// `traceId`, `spanId`, and `parentSpanId` byte fields must be hex-encoded
 /// strings instead of base64 (see the OTLP specification, "JSON Protobuf
 /// Encoding"). [`hexify_id_fields`] rewrites those fields after serialization.
@@ -30,7 +30,7 @@ pub fn request_to_json<T: serde::Serialize>(message: &T) -> Result<Value, serde_
 /// from base64 (standard Protobuf JSON mapping) to uppercase hex (OTLP JSON
 /// mapping).
 ///
-/// These are the only `bytes` fields in the OTLP telemetry messages Ferron
+/// These are the only `bytes` fields in the OTLP telemetry messages Ferric
 /// emits, so any string value under one of these keys was base64-encoded by
 /// `pbjson`. Strings that cannot be base64-decoded are left untouched.
 ///

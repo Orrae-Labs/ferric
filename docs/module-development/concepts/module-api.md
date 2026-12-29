@@ -1,9 +1,9 @@
 ---
 title: "Module API"
-description: "Introduction to the Ferron 3 module API: ModuleLoader, Stage, Provider, Module, ConfigurationAdapter and helpers."
+description: "Introduction to the Ferric 3 module API: ModuleLoader, Stage, Provider, Module, ConfigurationAdapter and helpers."
 ---
 
-A Ferron module implements a few traits from `ferric-core` and registers them. The sections below list each trait, its purpose, and the source file with full details.
+A Ferric module implements a few traits from `ferric-core` and registers them. The sections below list each trait, its purpose, and the source file with full details.
 
 ## `ModuleLoader`
 
@@ -17,9 +17,9 @@ Typical overrides:
 - `register_providers`: call `registry.with_provider::<C, _>(|| Arc::new(MyProvider))`.
 - `register_directives`: call `registry.register(Directive { ... }, subblock)`.
 - `register_*_validators`: push validators or insert scoped validators.
-- `validate_configuration`: check rules that span several blocks, such as two hosts on one listener. Return `Err` to refuse the configuration on load, on reload, and in `ferron validate`, or return `SecurityWarning` diagnostics to report a configuration that can be used.
+- `validate_configuration`: check rules that span several blocks, such as two hosts on one listener. Return `Err` to refuse the configuration on load, on reload, and in `ferric validate`, or return `SecurityWarning` diagnostics to report a configuration that can be used.
 - `register_configuration_adapters`: insert `Box<dyn ConfigurationAdapter>`.
-- `prepare_configuration`: do the part of `register_modules` that can fail, such as reading certificate files, and keep the result in the loader. Ferron calls it for every module before the first `register_modules`, so a refused reload changes nothing. Do not change anything here that requests use.
+- `prepare_configuration`: do the part of `register_modules` that can fail, such as reading certificate files, and keep the result in the loader. Ferric calls it for every module before the first `register_modules`, so a refused reload changes nothing. Do not change anything here that requests use.
 - `register_modules`: read `ServerConfiguration`, create `Arc<dyn Module>`, and push it into `modules`. Return `Err` to abort start-up.
 
 ## `Stage<C>`
@@ -47,13 +47,13 @@ Without it, the HTTP server replaces a success by `501` and logs a warning. Othe
 A stage that keeps responses or other results for later requests needs to know which configuration they belong to. `HttpContext` has two fields for this:
 
 - `configuration_id: Option<ConfigurationId>`: equal for two requests exactly when the same host, `location`, `if`, `if_not` and `handle_error` blocks match them. It stays the same after a reload. It does not cover the directives in the blocks or the values of interpolated strings.
-- `listener_port: Option<u16>`: the port that Ferron accepted the connection on, or `None` for a Unix socket. The port in `local_address` can come from a PROXY header instead.
+- `listener_port: Option<u16>`: the port that Ferric accepted the connection on, or `None` for a Unix socket. The port in `local_address` can come from a PROXY header instead.
 
 ## `Provider<C>` and `DnsClient`, `TlsResolver`, `EventSink`
 
 Traits: `ferric_core::providers::Provider<C>` (`core/src/providers.rs`), plus domain types in `types/tls`, `types/dns`, and `types/observability`.
 
-Ferron discovers providers by type and name at runtime:
+Ferric discovers providers by type and name at runtime:
 
 ```rust
 registry.with_provider::<TlsContext, _>(|| Arc::new(MyTlsProvider));
@@ -79,11 +79,11 @@ Trait: `ferric_core::Module` (`core/src/lib.rs`).
 - `runtime.spawn_secondary_task(async { ... })` for tokio tasks.
 - `runtime.spawn_primary_task_on(idx, ...)` to pin a task to a specific CPU.
 
-If your module accepts requests from clients, return `true` from `Module::accepts_clients`. Ferron starts these modules last, so that the other modules are ready for the first request.
+If your module accepts requests from clients, return `true` from `Module::accepts_clients`. Ferric starts these modules last, so that the other modules are ready for the first request.
 
-An error from `start` ends the process when the server starts. After a reload, the new configuration is in use already, so Ferron logs the error and keeps running. Do everything that can fail in `register_modules`, where an error refuses the reload. To listen on a TCP port, use the functions in `core/src/listeners.rs`, so that a port can move from one module to another.
+An error from `start` ends the process when the server starts. After a reload, the new configuration is in use already, so Ferric logs the error and keeps running. Do everything that can fail in `register_modules`, where an error refuses the reload. To listen on a TCP port, use the functions in `core/src/listeners.rs`, so that a port can move from one module to another.
 
-Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferron can still refuse, so don't stop work because of it.
+Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferric can still refuse, so don't stop work because of it.
 
 ## `ConfigurationAdapter` and `ConfigurationWatcher`
 
@@ -104,7 +104,7 @@ Drift detection uses `ConfigurationMetadata` (`config_hash`, `config_mtime`, `co
 
 ## Observability
 
-Ferron has two observability channels. Use the right one for each situation.
+Ferric has two observability channels. Use the right one for each situation.
 
 ### Application logging macros
 
@@ -136,4 +136,4 @@ The `Event` enum has these variants:
 
 - The source files listed above. Each has module-level docs and examples.
 - Generated Rust docs via `cargo doc --no-deps`. See [Obtaining API docs](/docs/module-development/guides/obtaining-api-docs).
-- Runnable examples in the `ferron3-example-modules` repository at `https://github.com/ferronweb/ferron3-example-modules`. Each crate is about 150 lines and has inline comments.
+- Runnable examples in the `ferric3-example-modules` repository at `https://github.com/ferronweb/ferron3-example-modules`. Each crate is about 150 lines and has inline comments.

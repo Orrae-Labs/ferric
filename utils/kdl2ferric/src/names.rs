@@ -1,4 +1,4 @@
-//! Checks that Ferron 3 reads the names in a converted configuration as they are.
+//! Checks that Ferric 3 reads the names in a converted configuration as they are.
 //! They are written without quotes, so other text could become a shorter name, more
 //! values or other directives.
 
@@ -13,7 +13,7 @@ use ferricconf::{
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
 
-/// A name that Ferron 3 would not read back as one.
+/// A name that Ferric 3 would not read back as one.
 #[derive(Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -25,7 +25,7 @@ impl fmt::Display for UnusableName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{:?} cannot be a name in Ferron 3, as it would be read in another way. Names have letters, \
+            "{:?} cannot be a name in Ferric 3, as it would be read in another way. Names have letters, \
              digits, `-` and `_`, and start with a letter. Change it in the Ferron 2 configuration first",
             self.0
         )
@@ -57,7 +57,7 @@ pub(crate) fn check(statements: &[Statement]) -> Result<(), UnusableName> {
 
 fn check_directive(directive: &Directive) -> Result<(), UnusableName> {
     check_name(&directive.name)?;
-    // Ferron 3 looks for a snippet then.
+    // Ferric 3 looks for a snippet then.
     if matches!(directive.name.as_str(), "use" | "include") {
         return Err(UnusableName(directive.name.clone()));
     }
@@ -169,7 +169,7 @@ fn check_name(name: &str) -> Result<(), UnusableName> {
     }
 }
 
-/// What Ferron 3 reads for `statement`, if this is one statement.
+/// What Ferric 3 reads for `statement`, if this is one statement.
 fn read_back(statement: &Statement) -> Option<Statement> {
     let config = Config::from_str(&statement.to_string()).ok()?;
     let [statement] = <[Statement; 1]>::try_from(config.statements).ok()?;

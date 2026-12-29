@@ -1,5 +1,5 @@
-//! Mutual TLS across `ferron` processes: Ferron as the load balancer (the
-//! "edge") in front of Ferron or a raw TLS server as the backend.
+//! Mutual TLS across `ferric` processes: Ferric as the load balancer (the
+//! "edge") in front of Ferric or a raw TLS server as the backend.
 
 #![cfg(unix)]
 #![allow(
@@ -44,7 +44,7 @@ use rcgen::{
 use tempfile::TempDir;
 
 use support::{
-    Ca, Ferron, Identity, RawBackend, Response, SlowPost, Validity, free_port, get, get_tls,
+    Ca, Ferric, Identity, RawBackend, Response, SlowPost, Validity, free_port, get, get_tls,
     upgrade_and_echo, wait_until,
 };
 
@@ -68,7 +68,7 @@ const GLOBAL: &str = r#"
 }
 "#;
 
-/// A Ferron backend on `port` that requires a client certificate from `ca`.
+/// A Ferric backend on `port` that requires a client certificate from `ca`.
 fn backend_config(port: u16, server: &Identity, ca: &Ca, directives: &str) -> String {
     format!(
         r#"
@@ -146,17 +146,17 @@ impl Lab {
     }
 
     /// Starts a backend that requires a certificate from this lab's CA.
-    fn backend(&self, directives: &str) -> (u16, Ferron) {
+    fn backend(&self, directives: &str) -> (u16, Ferric) {
         let port = free_port();
         let config = backend_config(port, &self.server, &self.ca, directives);
-        (port, Ferron::start(self.path(), "backend", port, &config))
+        (port, Ferric::start(self.path(), "backend", port, &config))
     }
 
     /// Starts an edge whose `proxy` block holds `proxy`.
-    fn edge(&self, proxy: &str) -> (u16, Ferron) {
+    fn edge(&self, proxy: &str) -> (u16, Ferric) {
         let port = free_port();
         let config = edge_config(port, proxy);
-        (port, Ferron::start(self.path(), "edge", port, &config))
+        (port, Ferric::start(self.path(), "edge", port, &config))
     }
 }
 
@@ -309,7 +309,7 @@ fn a_broken_system_certificate_does_not_drop_the_others() {
             identity.key.display(),
         ),
     );
-    let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
+    let edge = Ferric::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
     for _ in 0..3 {
         assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
     }
@@ -332,7 +332,7 @@ fn forwarded_authentication_trusts_the_system_certificates() {
         server.cert.display(),
         server.key.display(),
     );
-    let _backend = Ferron::start(lab.path(), "backend", backend_port, &backend);
+    let _backend = Ferric::start(lab.path(), "backend", backend_port, &backend);
 
     let site = lab.path().join("site");
     std::fs::create_dir(&site).unwrap();
@@ -354,7 +354,7 @@ fn forwarded_authentication_trusts_the_system_certificates() {
             "{GLOBAL}\n*:{port} {{\nauth_to \"https://localhost:{backend_port}\"\nroot \"{}\"\n}}\n",
             site.display(),
         );
-        let edge = Ferron::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
+        let edge = Ferric::start_with_roots(lab.path(), "edge", port, &config, Some(&roots));
         let status = || get(port, "app.example", &[]).status;
         let (before, after) = if trusted { (200, 500) } else { (500, 200) };
         assert_eq!(status(), before, "{}", edge.log());
@@ -376,7 +376,7 @@ fn the_documented_single_page_application_keeps_its_api() {
         .split_once("## Serve a single-page application")
         .unwrap()
         .1;
-    let example = section.split_once("```ferron\n").unwrap().1;
+    let example = section.split_once("```ferric\n").unwrap().1;
     let example = example.split_once("```").unwrap().0;
 
     let site = lab.path().join("site");
@@ -388,12 +388,12 @@ fn the_documented_single_page_application_keeps_its_api() {
     let backend = format!(
         "{GLOBAL}\n*:{backend_port} {{\nstatus 200 {{\nbody \"api {{{{request.uri}}}}\"\n}}\n}}\n"
     );
-    let _backend = Ferron::start(lab.path(), "backend", backend_port, &backend);
+    let _backend = Ferric::start(lab.path(), "backend", backend_port, &backend);
     let config = example
         .replace("example.com {", &format!("*:{port} {{"))
         .replace("localhost:3000", &format!("127.0.0.1:{backend_port}"))
         .replace("/var/www/html", &site.display().to_string());
-    let _ferron = Ferron::start(lab.path(), "spa", port, &format!("{GLOBAL}\n{config}"));
+    let _ferric = Ferric::start(lab.path(), "spa", port, &format!("{GLOBAL}\n{config}"));
     for (path, expected) in [
         ("/", "file index.html"),
         ("/app.js", "file app.js"),
@@ -424,7 +424,7 @@ fn the_last_of_a_repeated_directive_counts() {
         "{GLOBAL}\nsnippet common {{\nroot \"{first}\"\nforward_proxy {{\nallow_domains \"a.example\"\n}}\n}}\n\
          *:{port} {{\nuse common\nroot \"{second}\"\nforward_proxy false\n}}\n"
     );
-    let _ferron = Ferron::start(lab.path(), "repeated", port, &config);
+    let _ferric = Ferric::start(lab.path(), "repeated", port, &config);
     assert_ok(&get(port, "app.example", &[]), "second");
     let request = "GET http://b.example/ HTTP/1.1\r\nHost: b.example\r\nConnection: close\r\n\r\n";
     let answer = support::exchange(support::connect(port).unwrap(), request).unwrap();
@@ -457,7 +457,7 @@ fn connections_are_not_shared_between_different_tls_settings() {
     for (host, proxy) in &hosts {
         writeln!(config, "{host}:{port} {{\nproxy {{\n{proxy}\n}}\n}}").unwrap();
     }
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
 
     for _ in 0..3 {
         assert_ok(&get(port, "one.example", &[]), "cn=<one>");
@@ -500,7 +500,7 @@ fn hosts_share_the_health_of_a_backend_only_with_equal_settings() {
         ("wrong.example", wrong.clone()),
         ("also-wrong.example", wrong),
     ];
-    let ferron = Ferron::start(
+    let ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -516,7 +516,7 @@ fn hosts_share_the_health_of_a_backend_only_with_equal_settings() {
     // A reload keeps the state of the settings that stay.
     let [_, (_, corrected), _] = &mut hosts;
     *corrected = right;
-    ferron.reload_with(&hosts_config(port, "second", &hosts));
+    ferric.reload_with(&hosts_config(port, "second", &hosts));
     wait_until("the second configuration is in use", || {
         get(port, "load.example", &[]).text.contains("second")
     });
@@ -544,7 +544,7 @@ fn a_failing_probe_affects_only_the_hosts_that_configure_it() {
         ("unchecked.example", upstream(&url, &lab.ca, &edge, "")),
     ];
     let port = free_port();
-    let _ferron = Ferron::start(
+    let _ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -613,7 +613,7 @@ fn idle_connections_make_room_for_other_clients() {
         "runtime {",
         &format!("proxy_concurrent_conns {}\nruntime {{", concurrent_conns(4)),
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     for round in 0..2 {
         for client in 1..=20 {
             let address = format!("192.0.2.{client}");
@@ -637,7 +637,7 @@ fn idle_connections_make_room_for_other_upstreams() {
         &format!("proxy_concurrent_conns {}\nruntime {{", concurrent_conns(1)),
         1,
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     for _ in 0..3 {
         for (host, _) in &hosts {
             assert_ok(&get(port, host, &[]), &format!("host: {host}"));
@@ -725,7 +725,7 @@ fn active_health_checks_accept_what_answers_requests() {
         "{GLOBAL}\n*:{http2} {{\nhttp {{\nprotocols h2c\n}}\n\
          status 200 {{\nbody \"version=<{{{{request.version}}}}>\"\n}}\n}}"
     );
-    let _backend = Ferron::start(lab.path(), "backend", http2, &config);
+    let _backend = Ferric::start(lab.path(), "backend", http2, &config);
     for (port, setting, probed, expected) in [
         (
             cleartext_backend(),
@@ -783,7 +783,7 @@ fn a_request_waits_only_briefly_for_a_connection() {
         "first",
         &[("busy.example", busy), ("spare.example", spare)],
     );
-    let edge = Ferron::start(lab.path(), "edge", port, &config);
+    let edge = Ferric::start(lab.path(), "edge", port, &config);
 
     let first = std::thread::spawn(move || get(port, "busy.example", &[]));
     arrived.recv().unwrap();
@@ -940,7 +940,7 @@ fn a_reload_stops_the_probes_of_the_old_configuration() {
         hosts_config(port, load, &[("app.example", proxy)])
             .replace("console_log\n", "console_log\nbuffer_request 1024\n")
     };
-    let edge = Ferron::start(lab.path(), "edge", port, &config("first", "/old-probe"));
+    let edge = Ferric::start(lab.path(), "edge", port, &config("first", "/old-probe"));
 
     // This request reaches the proxy after the reload, with the old configuration.
     let mut slow = SlowPost::start(port, "app.example");
@@ -1028,7 +1028,7 @@ fn an_unusable_credential_stops_the_load() {
     };
     let port = free_port();
     let config = edge_config(port, &upstream("https://localhost:1", &lab.ca, &mixed, ""));
-    let log = Ferron::refused(lab.path(), "edge", &config);
+    let log = Ferric::refused(lab.path(), "edge", &config);
     assert!(log.contains("one.crt") && log.contains("two.key"), "{log}");
 }
 
@@ -1045,7 +1045,7 @@ fn a_client_ca_without_a_value_stops_the_load() {
         "client_auth_ca \"\"",
         "client_auth_ca true",
     ] {
-        let log = Ferron::refused(lab.path(), "backend", &config.replace(&named, unusable));
+        let log = Ferric::refused(lab.path(), "backend", &config.replace(&named, unusable));
         assert!(log.contains("`client_auth_ca`"), "{unusable}: {log}");
     }
 }
@@ -1073,7 +1073,7 @@ fn unusable_ca_files(dir: &Path) -> Vec<(std::path::PathBuf, &'static str)> {
     files
 }
 
-// Requirement: Ferron never runs without the client CA that it was told to use.
+// Requirement: Ferric never runs without the client CA that it was told to use.
 #[test]
 fn a_client_ca_file_that_cannot_be_used_stops_the_load() {
     let lab = Lab::new();
@@ -1083,7 +1083,7 @@ fn a_client_ca_file_that_cannot_be_used_stops_the_load() {
         let config = config.replace("client_auth\n", &format!("client_auth\n{required}"));
         for (unusable, error) in unusable_ca_files(lab.path()) {
             let unusable = unusable.display().to_string();
-            let log = Ferron::refused(lab.path(), "backend", &config.replace(&ca, &unusable));
+            let log = Ferric::refused(lab.path(), "backend", &config.replace(&ca, &unusable));
             let names_the_file = log.contains(&format!("`client_auth_ca` file {unusable:?}"));
             assert!(names_the_file && log.contains(error), "{unusable}: {log}");
         }
@@ -1095,7 +1095,7 @@ fn a_reload_with_an_unusable_client_ca_file_keeps_the_old_one() {
     let lab = Lab::new();
     let port = free_port();
     let config = backend_config(port, &lab.server, &lab.ca, ECHO);
-    let backend = Ferron::start(lab.path(), "backend", port, &config);
+    let backend = Ferric::start(lab.path(), "backend", port, &config);
     let identity = lab.ca.client("edge");
     let other = Ca::new(lab.path(), "other-ca").client("other");
     let ca = lab.ca.cert.display().to_string();
@@ -1176,7 +1176,7 @@ fn a_refused_reload_changes_nothing() {
         ),
     ];
     let first = hosts_config(port, "first", &[("app.example", good.clone())]);
-    let edge = Ferron::start(lab.path(), "edge", port, &first);
+    let edge = Ferric::start(lab.path(), "edge", port, &first);
     assert_ok(&get(port, "app.example", &[]), "cn=<edge>");
 
     for (refusals, config) in (1..).zip(&refused) {
@@ -1220,7 +1220,7 @@ fn a_credential_that_fails_for_a_request_does_not_fall_through() {
         lab.ca.cert.display(),
         identity.key.display(),
     );
-    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", port, &config);
     assert_ok(
         &get(port, "app.example", &[("X-Tenant", "edge")]),
         "cn=<edge>",
@@ -1238,13 +1238,13 @@ fn an_upstream_with_a_certificate_is_never_used_without_tls() {
     let edge = lab.ca.client("edge");
     let (tls_port, _backend) = lab.backend(ECHO);
     let plain_port = free_port();
-    let _plain = Ferron::start(
+    let _plain = Ferric::start(
         lab.path(),
         "plain",
         plain_port,
         &format!("{GLOBAL}\n*:{plain_port} {{\nstatus 200\n}}"),
     );
-    let (port, _ferron) = lab.edge(&upstream(
+    let (port, _ferric) = lab.edge(&upstream(
         "{{request.header.x-backend}}",
         &lab.ca,
         &edge,
@@ -1267,7 +1267,7 @@ fn an_upstream_with_a_certificate_is_never_used_without_tls() {
 
     let url = format!("127.0.0.1:{plain_port}");
     let config = edge_config(free_port(), &upstream(&url, &lab.ca, &edge, ""));
-    let log = Ferron::refused(lab.path(), "without-scheme", &config);
+    let log = Ferric::refused(lab.path(), "without-scheme", &config);
     assert!(log.contains("`https://` URL"), "{log}");
 }
 
@@ -1289,7 +1289,7 @@ fn mtls_on_both_hops_keeps_the_identities_apart() {
             upstream(&url, &lab.ca, &lab.ca.client("edge"), "")
         ),
     );
-    let edge = Ferron::start(lab.path(), "edge", port, &config);
+    let edge = Ferric::start(lab.path(), "edge", port, &config);
 
     let roots = visitor_ca.roots();
     let visit = |identity: Option<&Identity>, headers: &[(&str, &str)]| {

@@ -1,14 +1,14 @@
 ---
 title: "Configuration validation"
-description: "Using ferron validate to check your configuration, understanding diagnostics, and working with JSON validation output."
+description: "Using ferric validate to check your configuration, understanding diagnostics, and working with JSON validation output."
 ---
 
-`ferron validate` checks a configuration without starting the server. It reports the diagnostic kinds below and can write JSON output.
+`ferric validate` checks a configuration without starting the server. It reports the diagnostic kinds below and can write JSON output.
 
 ## The validate command
 
 ```bash
-ferron validate -c ferron.conf
+ferric validate -c ferric.conf
 ```
 
 The command exits with code `0` for a valid configuration and `1` for errors.
@@ -20,15 +20,15 @@ The command exits with code `0` for a valid configuration and `1` for errors.
 
 By default, validation prints diagnostics as log messages:
 
-```ferron
+```ferric
 *:443 {
     tlss
 }
 ```
 
 ```text
-$ ferron validate -c ferron.conf
-[2026-05-30 07:18:34.372 WARN] Unknown directive (block 'http port 443' in file '/home/.../ferron.conf' at line 1, column 7): `tlss` is unused in the block
+$ ferric validate -c ferric.conf
+[2026-05-30 07:18:34.372 WARN] Unknown directive (block 'http port 443' in file '/home/.../ferric.conf' at line 1, column 7): `tlss` is unused in the block
 ```
 
 The configuration above is still structurally valid. `tlss` is unknown, so it does not prevent startup, and validation exits with code `0`.
@@ -38,7 +38,7 @@ The configuration above is still structurally valid. `tlss` is unknown, so it do
 Use the `--json` (or `-j`) flag for machine-readable output:
 
 ```bash
-ferron validate -c ferron.conf --json
+ferric validate -c ferric.conf --json
 ```
 
 ```json
@@ -51,7 +51,7 @@ ferron validate -c ferron.conf --json
       "span": {
         "line": 1,
         "column": 7,
-        "file": "/home/.../ferron.conf"
+        "file": "/home/.../ferric.conf"
       },
       "scope": "http port 443"
     }
@@ -83,11 +83,11 @@ Each diagnostic entry contains:
 
 ### Unknown directive
 
-A directive in the configuration belongs to no loaded module, or has no effect where it is. In a host block, Ferron reports this as a warning, and the server can still start.
+A directive in the configuration belongs to no loaded module, or has no effect where it is. In a host block, Ferric reports this as a warning, and the server can still start.
 
-In a global block or at the top level, a directive that no module knows is an [invalid configuration](#invalid-configuration). It can be a host without its comma, as in `localhost www` on the line before `example.com { ... }`. Without the error, `localhost` would get the settings of another block. If the directive belongs to a module that your build of Ferron does not have, remove it.
+In a global block or at the top level, a directive that no module knows is an [invalid configuration](#invalid-configuration). It can be a host without its comma, as in `localhost www` on the line before `example.com { ... }`. Without the error, `localhost` would get the settings of another block. If the directive belongs to a module that your build of Ferric does not have, remove it.
 
-```ferron
+```ferric
 example.com {
     non_existent_directive
 }
@@ -100,7 +100,7 @@ example.com {
     {
       "kind": "Unknown directive",
       "message": "`non_existent_directive` is unused in the block",
-      "span": { "line": 2, "column": 3, "file": "ferron.conf" },
+      "span": { "line": 2, "column": 3, "file": "ferric.conf" },
       "scope": "http example.com"
     }
   ]
@@ -109,9 +109,9 @@ example.com {
 
 ### Invalid configuration
 
-A recognized directive has invalid arguments or a misconfigured value, or no module knows a directive at the top level. Ferron reports this as an error. Validation fails and the server does not start.
+A recognized directive has invalid arguments or a misconfigured value, or no module knows a directive at the top level. Ferric reports this as an error. Validation fails and the server does not start.
 
-```ferron
+```ferric
 # INVALID: bogus TLS provider
 example.com {
     tls {
@@ -127,7 +127,7 @@ example.com {
     {
       "kind": "Invalid configuration",
       "message": "unknown tls provider: `bogus`",
-      "span": { "line": 3, "column": 5, "file": "ferron.conf" },
+      "span": { "line": 3, "column": 5, "file": "ferric.conf" },
       "scope": "http example.com"
     }
   ]
@@ -138,13 +138,13 @@ When `valid` is `false`, the command exits with code 1.
 
 ### Security warning
 
-The configuration works, but it may protect less than you expect. An example is a block for an IP address that doesn't ask for the client certificate that the `*` block asks for. Ferron reports this on every start and reload, and in `ferron validate` and `ferron doctor`. The server can still start, and `valid` stays `true`.
+The configuration works, but it may protect less than you expect. An example is a block for an IP address that doesn't ask for the client certificate that the `*` block asks for. Ferric reports this on every start and reload, and in `ferric validate` and `ferric doctor`. The server can still start, and `valid` stays `true`.
 
 ### Best practice violation
 
-A configuration pattern is valid but differs from recommended practice. The diagnostic is advisory. `ferron validate` suppresses it and `ferron doctor` reports it. The server can start with these patterns.
+A configuration pattern is valid but differs from recommended practice. The diagnostic is advisory. `ferric validate` suppresses it and `ferric doctor` reports it. The server can start with these patterns.
 
-```ferron
+```ferric
 example.com {
     directory_listing
 }
@@ -157,7 +157,7 @@ example.com {
     {
       "kind": "Best practice violation",
       "message": "`directory_listing` exposes generated indexes for directories without index files; enable it only for intentionally public file listings",
-      "span": { "line": 2, "column": 5, "file": "ferron.conf" },
+      "span": { "line": 2, "column": 5, "file": "ferric.conf" },
       "scope": "http example.com"
     }
   ]
@@ -185,40 +185,40 @@ Each protocol registers its own validators through the module system. Without a 
 
 ## Configuration adapters and validation
 
-The `validate` command works with any configuration adapter. Ferron detects the adapter from the file extension:
+The `validate` command works with any configuration adapter. Ferric detects the adapter from the file extension:
 
 ```bash
-ferron validate -c ferron.conf    # uses config-ferricconf adapter
-ferron validate -c config.json    # uses config-json adapter
+ferric validate -c ferric.conf    # uses config-ferricconf adapter
+ferric validate -c config.json    # uses config-json adapter
 ```
 
 You can also name the adapter:
 
 ```bash
-ferron validate -c config.json --config-adapter json
+ferric validate -c config.json --config-adapter json
 ```
 
 Validation runs after the adapter loads and parses the configuration. A parse error is reported directly.
 
 ## Related commands
 
-### ferron doctor
+### ferric doctor
 
 The `doctor` command adds best-practice checks for security, reliability, and operational hygiene. It reports advisory diagnostics for patterns that are valid but differ from recommended practice:
 
 ```bash
-ferron doctor -c ferron.conf
+ferric doctor -c ferric.conf
 ```
 
 > [!info]
 > See [Configuration doctor](/docs/configuration/fundamentals/doctor) for the full list of checks.
 
-### ferron adapt
+### ferric adapt
 
-The `adapt` command writes the parsed configuration as JSON and runs no validators. Use it to inspect how Ferron reads a configuration:
+The `adapt` command writes the parsed configuration as JSON and runs no validators. Use it to inspect how Ferric reads a configuration:
 
 ```bash
-ferron adapt -c ferron.conf
+ferric adapt -c ferric.conf
 ```
 
 > [!tip]
@@ -227,7 +227,7 @@ ferron adapt -c ferron.conf
 > [!info]
 > See [JSON configuration and adapt command](/docs/configuration/fundamentals/json-config) for details.
 
-### ferron run
+### ferric run
 
 The `run` command runs the same validation during startup. If validation fails, the server exits with an error.
 
@@ -237,6 +237,6 @@ The `run` command runs the same validation during startup. If validation fails, 
 ## See also
 
 - [JSON configuration and adapt command](/docs/configuration/fundamentals/json-config)
-- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferron-fmt` for formatting `.conf` files
+- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferric-fmt` for formatting `.conf` files
 - [Syntax and file structure](/docs/configuration/fundamentals/syntax)
 - [Core directives](/docs/configuration/server/core-directives)

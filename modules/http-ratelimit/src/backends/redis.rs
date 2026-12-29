@@ -1,7 +1,7 @@
 //! Redis/Valkey distributed token-bucket backend.
 //!
 //! Implements the same token-bucket semantics as the in-memory backend via
-//! an atomic Lua script, so multiple Ferron instances share the same limits.
+//! an atomic Lua script, so multiple Ferric instances share the same limits.
 //! All Redis I/O runs on the secondary Tokio runtime (the `redis` crate
 //! requires Tokio); callers on primary `zincio` threads are bridged via the
 //! captured handle in `super::runtime`.
@@ -646,7 +646,7 @@ mod tests {
         connection: &mut redis::aio::MultiplexedConnection,
         denied: &str,
     ) -> String {
-        let user = format!("ferron-test-{}", unique_suffix());
+        let user = format!("ferric-test-{}", unique_suffix());
         redis::cmd("ACL")
             .arg(&["SETUSER", &user, "on", ">secret", "~*", "+@all", denied])
             .query_async::<()>(connection)

@@ -127,7 +127,7 @@ fn sanitize_tag_value(s: &str) -> String {
 /// Render the metric attributes as `DogStatsD` tags (`|#key:value,key:value`).
 ///
 /// Returns `None` when there are no attributes. Control plane metadata is
-/// included with the `ferron_control_plane_` key prefix. Promoted W3C Baggage
+/// included with the `ferric_control_plane_` key prefix. Promoted W3C Baggage
 /// keys are added as tags using `tracker` to cap distinct values.
 fn format_tags(
     event: &MetricEvent,
@@ -170,7 +170,7 @@ fn format_tags(
     if let Some(metadata) = control_plane_metadata {
         for (key, value) in metadata.iter() {
             tags.push((
-                format!("ferron_control_plane_{key}"),
+                format!("ferric_control_plane_{key}"),
                 sanitize_tag_value(value),
             ));
         }
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn counter_formats_as_delta() {
         let event = metric(
-            "ferron.http.server.request_count",
+            "ferric.http.server.request_count",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             Some("{request}"),
             vec![],
@@ -639,13 +639,13 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.http.server.request_count:1|c");
+        assert_eq!(datagram, "ferric.http.server.request_count:1|c");
     }
 
     #[test]
     fn counter_float_value() {
         let event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::F64(1.5)),
             None,
             vec![],
@@ -657,13 +657,13 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.counter:1.5|c");
+        assert_eq!(datagram, "ferric.test.counter:1.5|c");
     }
 
     #[test]
     fn gauge_formats_absolute() {
         let event = metric(
-            "ferron.admin.connections_active",
+            "ferric.admin.connections_active",
             Measurement::Gauge(MetricValue::I64(42)),
             None,
             vec![],
@@ -675,13 +675,13 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.admin.connections_active:42|g");
+        assert_eq!(datagram, "ferric.admin.connections_active:42|g");
     }
 
     #[test]
     fn up_down_counter_uses_signed_delta() {
         let pos = metric(
-            "ferron.test.updown",
+            "ferric.test.updown",
             Measurement::UpDownCounter(SignedOrFloat::I64(3)),
             None,
             vec![],
@@ -693,10 +693,10 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.updown:+3|g");
+        assert_eq!(datagram, "ferric.test.updown:+3|g");
 
         let neg = metric(
-            "ferron.test.updown",
+            "ferric.test.updown",
             Measurement::UpDownCounter(SignedOrFloat::I64(-3)),
             None,
             vec![],
@@ -708,10 +708,10 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.updown:-3|g");
+        assert_eq!(datagram, "ferric.test.updown:-3|g");
 
         let zero = metric(
-            "ferron.test.updown",
+            "ferric.test.updown",
             Measurement::UpDownCounter(SignedOrFloat::I64(0)),
             None,
             vec![],
@@ -723,7 +723,7 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.updown:0|g");
+        assert_eq!(datagram, "ferric.test.updown:0|g");
     }
 
     #[test]
@@ -750,7 +750,7 @@ mod tests {
     #[test]
     fn histogram_without_seconds_unit_is_not_scaled() {
         let event = metric(
-            "ferron.test.histogram",
+            "ferric.test.histogram",
             Measurement::Histogram {
                 buckets: None,
                 sample: UnsignedOrFloat::F64(12.5),
@@ -765,7 +765,7 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.histogram:12.5|ms");
+        assert_eq!(datagram, "ferric.test.histogram:12.5|ms");
     }
 
     #[test]
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn prefix_is_prepended() {
         let event = metric(
-            "ferron.http.server.request_count",
+            "ferric.http.server.request_count",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
@@ -804,13 +804,13 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "myapp.ferron.http.server.request_count:1|c");
+        assert_eq!(datagram, "myapp.ferric.http.server.request_count:1|c");
     }
 
     #[test]
     fn non_finite_values_are_skipped() {
         let nan = metric(
-            "ferron.test.gauge",
+            "ferric.test.gauge",
             Measurement::Gauge(MetricValue::F64(f64::NAN)),
             None,
             vec![],
@@ -826,7 +826,7 @@ mod tests {
         );
 
         let inf = metric(
-            "ferron.test.gauge",
+            "ferric.test.gauge",
             Measurement::Gauge(MetricValue::F64(f64::INFINITY)),
             None,
             vec![],
@@ -845,10 +845,10 @@ mod tests {
     #[test]
     fn no_tags_in_vanilla_mode() {
         let event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
-            vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
+            vec![("ferric.host", MetricAttributeValue::StaticStr("localhost"))],
         );
         let datagram = format_metric_datagram(
             &event,
@@ -857,19 +857,19 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.counter:1|c");
+        assert_eq!(datagram, "ferric.test.counter:1|c");
     }
 
     #[test]
     fn tags_rendered_in_datadog_mode() {
         let event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![
-                ("ferron.host", MetricAttributeValue::StaticStr("localhost")),
+                ("ferric.host", MetricAttributeValue::StaticStr("localhost")),
                 ("http.response.status_code", MetricAttributeValue::I64(200)),
-                ("ferron.upstream.is_tls", MetricAttributeValue::Bool(true)),
+                ("ferric.upstream.is_tls", MetricAttributeValue::Bool(true)),
             ],
         );
         let datagram = format_metric_datagram(
@@ -881,14 +881,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             datagram,
-            "ferron.test.counter:1|c|#ferron.host:localhost,http.response.status_code:200,ferron.upstream.is_tls:true"
+            "ferric.test.counter:1|c|#ferric.host:localhost,http.response.status_code:200,ferric.upstream.is_tls:true"
         );
     }
 
     #[test]
     fn control_plane_metadata_becomes_tags() {
         let event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
@@ -905,18 +905,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             datagram,
-            "ferron.test.counter:1|c|#ferron_control_plane_region:eu-west"
+            "ferric.test.counter:1|c|#ferric_control_plane_region:eu-west"
         );
     }
 
     #[test]
     fn tag_values_are_sanitized() {
         let event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![(
-                "ferron.host",
+                "ferric.host",
                 MetricAttributeValue::String("a,b#c:d|e".to_string()),
             )],
         );
@@ -927,7 +927,7 @@ mod tests {
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
-        assert_eq!(datagram, "ferron.test.counter:1|c|#ferron.host:a?b?c?d?e");
+        assert_eq!(datagram, "ferric.test.counter:1|c|#ferric.host:a?b?c?d?e");
     }
 
     #[test]
@@ -949,10 +949,10 @@ mod tests {
         };
 
         let mut event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
-            vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
+            vec![("ferric.host", MetricAttributeValue::StaticStr("localhost"))],
         );
         event.trace_context = Some(ferric_observability::EventTraceContext {
             trace_id: "0".repeat(32).parse().unwrap(),
@@ -966,7 +966,7 @@ mod tests {
         let datagram = format_metric_datagram(&event, &cfg, None, &mut tracker).unwrap();
         assert_eq!(
             datagram,
-            "ferron.test.counter:1|c|#ferron.host:localhost,tenant.id:acme"
+            "ferric.test.counter:1|c|#ferric.host:localhost,tenant.id:acme"
         );
     }
 
@@ -982,7 +982,7 @@ mod tests {
         std::assert_matches!(cfg.dialect, Dialect::Vanilla);
 
         let mut event = metric(
-            "ferron.test.counter",
+            "ferric.test.counter",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
             vec![],
@@ -997,7 +997,7 @@ mod tests {
 
         let mut tracker = DistinctValueTracker::new();
         let datagram = format_metric_datagram(&event, &cfg, None, &mut tracker).unwrap();
-        assert_eq!(datagram, "ferron.test.counter:1|c");
+        assert_eq!(datagram, "ferric.test.counter:1|c");
     }
 
     fn servers(port: u16) -> Arc<PerConfiguration<Targets<Server>>> {
@@ -1114,10 +1114,10 @@ mod tests {
         };
 
         sink.emit(Event::Metric(metric(
-            "ferron.http.server.request_count",
+            "ferric.http.server.request_count",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             None,
-            vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
+            vec![("ferric.host", MetricAttributeValue::StaticStr("localhost"))],
         )));
 
         let mut buf = [0u8; 512];
@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(from.ip(), target.ip());
         assert_eq!(
             &buf[..len],
-            b"e2e.ferron.http.server.request_count:1|c|#ferron.host:localhost"
+            b"e2e.ferric.http.server.request_count:1|c|#ferric.host:localhost"
         );
 
         drop(sink);

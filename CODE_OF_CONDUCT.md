@@ -1,4 +1,4 @@
-# Ferron Code of Conduct
+# Ferric Code of Conduct
 
 This project welcomes contributions from anyone, regardless of background, personal characteristics, or political beliefs. Our goal is to maintain a respectful, productive, and focused environment for building and improving the project.
 

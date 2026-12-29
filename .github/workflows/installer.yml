@@ -1,4 +1,4 @@
-name: Build installer (Ferron 3.x)
+name: Build installer (Ferric 3.x)
 
 on:
   push:
@@ -31,15 +31,15 @@ jobs:
         with:
           ORIGIN: ${{ secrets.SSH_HOSTNAME }}
           SSHKEY: ${{ secrets.SSH_KEY }}
-          NAME: ferron-servers
+          NAME: ferric-servers
           PORT: ${{ secrets.SSH_PORT }}
           USER: ${{ secrets.SSH_USERNAME }}
 
       - name: Upload the installer
         shell: bash
         run: |
-          ssh ferron-servers "mkdir -p ferron3 || true"
-          scp dist/install.sh ferron-servers:ferron3/install-v3.sh
+          ssh ferric-servers "mkdir -p ferric3 || true"
+          scp dist/install.sh ferric-servers:ferric3/install-v3.sh
 
-          # Call the internal "deploy-ferron3" shell script
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 installer ferron3/install-v3.sh"
+          # Call the internal "deploy-ferric3" shell script
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 installer ferric3/install-v3.sh"

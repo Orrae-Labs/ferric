@@ -47,7 +47,7 @@ impl Default for CookieAffinityConfig {
     #[inline]
     fn default() -> Self {
         Self {
-            name: "ferron_sticky".to_string(),
+            name: "ferric_sticky".to_string(),
             ttl: None,
             path: "/".to_string(),
             domain: None,

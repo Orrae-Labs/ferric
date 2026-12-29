@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::support::{Ca, Ferron, Identity, free_port, get, wait_until};
+use crate::support::{Ca, Ferric, Identity, free_port, get, wait_until};
 use crate::{Lab, backend_config, hosts_config};
 
 const CLIENTS: usize = 40;
@@ -17,9 +17,9 @@ struct Client {
 fn clients(edge_port: u16) -> Vec<Client> {
     let cookie = |_| {
         let answer = get(edge_port, "cookie.example", &[]).text;
-        let (_, cookie) = answer.split_once("ferron_sticky=").unwrap();
+        let (_, cookie) = answer.split_once("ferric_sticky=").unwrap();
         let (value, _) = cookie.split_once(';').unwrap();
-        ("cookie.example", "Cookie", format!("ferron_sticky={value}"))
+        ("cookie.example", "Cookie", format!("ferric_sticky={value}"))
     };
     let header = |id| ("header.example", "X-Tenant", format!("tenant-{id}"));
     let ip = |id| ("ip.example", "X-Forwarded-For", format!("192.0.2.{id}"));
@@ -74,7 +74,7 @@ fn clients_stick_to_a_backend_of_the_tier_in_use() {
     let start = |name: &str, port: u16, server: &Identity| {
         let body = format!("status 200 {{\nbody \"backend-{name}\"\n}}");
         let config = backend_config(port, server, &lab.ca, &body);
-        Ferron::start(lab.path(), name, port, &config)
+        Ferric::start(lab.path(), name, port, &config)
     };
     let ports = [(); 5].map(|()| free_port());
     let [a, b, refused, d, e] = ports;
@@ -102,7 +102,7 @@ fn clients_stick_to_a_backend_of_the_tier_in_use() {
         "console_log\n",
         "console_log\nclient_ip_from_header x-forwarded-for {\ntrusted_proxy \"127.0.0.1\"\n}\n",
     );
-    let _edge = Ferron::start(lab.path(), "edge", edge_port, &config);
+    let _edge = Ferric::start(lab.path(), "edge", edge_port, &config);
     let clients = clients(edge_port);
     // Each type of affinity has to use every backend of the tier.
     let assert_spread = |backends: &[String], tier: [&str; 2]| {

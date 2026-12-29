@@ -294,7 +294,7 @@ pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     let max_age = first_lifetime(directives, "max-age");
     let min_fresh = first_delta_seconds(directives, "min-fresh");
     let only_if_cached = has_directive(directives, "only-if-cached");
-    // `no-transform` is accepted and has no effect: Ferron never transforms
+    // `no-transform` is accepted and has no effect: Ferric never transforms
     // stored responses. `max-stale` is not supported; without it, stale
     // responses are not served to the request, which RFC 9111 allows.
 
@@ -451,7 +451,7 @@ fn is_private(standard: &StandardCacheControl, overriding: Option<&LiteSpeedCach
     overriding.map_or(standard.private, |control| control.private)
 }
 
-/// The response directives of RFC 9111 section 5.2.2 that Ferron uses.
+/// The response directives of RFC 9111 section 5.2.2 that Ferric uses.
 ///
 /// Directives are used in two ways, and malformed forms only count for one:
 ///
@@ -472,7 +472,7 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     StandardCacheControl {
         public: has_bare_directive(directives, "public"),
         // RFC 9111 section 5.2.2.7: the qualified form, `private="field"`,
-        // lets a shared cache store the rest of the response. Ferron treats
+        // lets a shared cache store the rest of the response. Ferric treats
         // it as unqualified, which is always allowed and never leaks the
         // listed fields.
         private: has_directive(directives, "private"),
@@ -617,7 +617,7 @@ fn choose_ttl(
         return Some(ttl);
     }
 
-    // Ferron's choice, not an RFC requirement: with must-revalidate,
+    // Ferric's choice, not an RFC requirement: with must-revalidate,
     // proxy-revalidate or s-maxage and no explicit lifetime, no heuristic
     // lifetime is generated (RFC 9111 section 4.2.2 would allow one), so the
     // response is not stored. The origin asked for revalidation but gave no

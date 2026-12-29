@@ -1,40 +1,40 @@
 # shellcheck shell=sh
 
 step_install_service() {
-    if [ "$FERRON_INSTALL_METHOD" != "archive" ]; then
+    if [ "$FERRIC_INSTALL_METHOD" != "archive" ]; then
         step_skip "package manager handles service setup"
         return 0
     fi
 
     _enable_default="yes"
-    if [ "$FERRON_UI_STDIN" != 1 ]; then
-        FERRON_ENABLE_SERVICE="$_enable_default"
-        log_write "non-interactive mode: defaulting to enable=$FERRON_ENABLE_SERVICE"
+    if [ "$FERRIC_UI_STDIN" != 1 ]; then
+        FERRIC_ENABLE_SERVICE="$_enable_default"
+        log_write "non-interactive mode: defaulting to enable=$FERRIC_ENABLE_SERVICE"
     else
         ui_spinner_pause
-        if ask_choice FERRON_ENABLE_SERVICE \
-            "Enable and start the Ferron service now?" \
+        if ask_choice FERRIC_ENABLE_SERVICE \
+            "Enable and start the Ferric service now?" \
             "yes" "no"; then
-            log_write "user chose to enable service: $FERRON_ENABLE_SERVICE"
+            log_write "user chose to enable service: $FERRIC_ENABLE_SERVICE"
         else
             log_write "user declined to enable service"
         fi
         ui_spinner_resume
     fi
 
-    if [ "$FERRON_HAS_SYSTEMD" = 1 ]; then
+    if [ "$FERRIC_HAS_SYSTEMD" = 1 ]; then
         _unit_content=$(cat <<'UNIT_EOF'
 [Unit]
-Description=Ferron web server
+Description=Ferric web server
 After=network.target
 
 [Service]
 Type=forking
-User=ferron
-ExecStart=/usr/sbin/ferron daemon -c /etc/ferron/ferron.conf --pid-file /run/ferron/ferron.pid
+User=ferric
+ExecStart=/usr/sbin/ferric daemon -c /etc/ferric/ferric.conf --pid-file /run/ferric/ferric.pid
 ExecReload=/bin/kill -HUP $MAINPID
-PIDFile=/run/ferron/ferron.pid
-RuntimeDirectory=ferron
+PIDFile=/run/ferric/ferric.pid
+RuntimeDirectory=ferric
 Restart=on-failure
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 
@@ -43,7 +43,7 @@ WantedBy=multi-user.target
 UNIT_EOF
 )
 
-        _unit_dst="/usr/lib/systemd/system/ferron.service"
+        _unit_dst="/usr/lib/systemd/system/ferric.service"
         log_write "writing systemd unit file to $_unit_dst"
         printf '%s\n' "$_unit_content" > "$_unit_dst"
         chmod 0644 "$_unit_dst"
@@ -55,22 +55,22 @@ UNIT_EOF
             log_write "warning: systemctl daemon-reload failed"
         fi
 .
-        if [ "${FERRON_ENABLE_SERVICE:-no}" = "yes" ]; then
-            log_write "enabling and starting ferron service"
-            if ! systemctl enable --now ferron; then
-                log_write "warning: systemctl enable --now ferron failed"
+        if [ "${FERRIC_ENABLE_SERVICE:-no}" = "yes" ]; then
+            log_write "enabling and starting ferric service"
+            if ! systemctl enable --now ferric; then
+                log_write "warning: systemctl enable --now ferric failed"
                 # Try enable and start separately for better diagnostics.
-                if ! systemctl enable ferron; then
-                    log_write "warning: systemctl enable ferron failed"
+                if ! systemctl enable ferric; then
+                    log_write "warning: systemctl enable ferric failed"
                 fi
-                if ! systemctl start ferron; then
-                    log_write "warning: systemctl start ferron failed"
+                if ! systemctl start ferric; then
+                    log_write "warning: systemctl start ferric failed"
                 fi
             fi
         else
             log_write "skipping service enable/start per user choice"
         fi
-    elif [ "$FERRON_HAS_OPENRC" -eq 1 ]; then
+    elif [ "$FERRIC_HAS_OPENRC" -eq 1 ]; then
         # Even though OpenRC uses init scripts in /etc/init.d,
         # it would need to be invoked via /sbin/openrc-run, not a regular shell
         # like sysv init, so to be able to be "installed" on OpenRC.
@@ -78,9 +78,9 @@ UNIT_EOF
 #!/sbin/openrc-run
 
 name=$RC_SVCNAME
-command="/usr/sbin/ferron"
-command_args="daemon -c /etc/ferron/ferron.conf --pid-file /run/$RC_SVCNAME/$RC_SVCNAME.pid"
-command_user="ferron"
+command="/usr/sbin/ferric"
+command_args="daemon -c /etc/ferric/ferric.conf --pid-file /run/$RC_SVCNAME/$RC_SVCNAME.pid"
+command_user="ferric"
 start_stop_daemon_args="--capabilities ^cap_net_bind_service"
 extra_started_commands="reload"
 
@@ -102,22 +102,22 @@ reload() {
 INIT_EOF
 )
 
-        _init_dst="/etc/init.d/ferron"
+        _init_dst="/etc/init.d/ferric"
         log_write "writing OpenRC init script to $_init_dst"
         printf '%s\n' "$_init_content" > "$_init_dst"
         chmod 0755 "$_init_dst"
         log_write "installed init script (mode 0755)"
 
         log_write "enabling init script via rc-update"
-        if ! rc-update add ferron default; then
-            log_write "warning: rc-update add ferron default failed"
+        if ! rc-update add ferric default; then
+            log_write "warning: rc-update add ferric default failed"
         fi
 
-        if [ "${FERRON_ENABLE_SERVICE:-no}" = "yes" ]; then
-            log_write "starting ferron via init script"
-            if ! rc-service ferron start; then
-                log_write "warning: rc-service ferron start failed"
-                log_write "you can start the service manually with: /etc/init.d/ferron start"
+        if [ "${FERRIC_ENABLE_SERVICE:-no}" = "yes" ]; then
+            log_write "starting ferric via init script"
+            if ! rc-service ferric start; then
+                log_write "warning: rc-service ferric start failed"
+                log_write "you can start the service manually with: /etc/init.d/ferric start"
             fi
         else
             log_write "skipping service start per user choice"
@@ -126,20 +126,20 @@ INIT_EOF
         _init_content=$(cat <<'INIT_EOF'
 #!/bin/sh
 ### BEGIN INIT INFO
-# Provides:          ferron
+# Provides:          ferric
 # Required-Start:    $network $syslog
 # Required-Stop:     $network $syslog
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
-# Description:       Ferron web server
+# Description:       Ferric web server
 ### END INIT INFO
 
-NAME=ferron
-DAEMON=/usr/sbin/ferron
-PIDFILE=/run/ferron/${NAME}.pid
-RUNTIME_DIR=/run/ferron
-CONF=/etc/ferron/${NAME}.conf
-USER=ferron
+NAME=ferric
+DAEMON=/usr/sbin/ferric
+PIDFILE=/run/ferric/${NAME}.pid
+RUNTIME_DIR=/run/ferric
+CONF=/etc/ferric/${NAME}.conf
+USER=ferric
 
 case "$1" in
     start)
@@ -179,14 +179,14 @@ exit 0
 INIT_EOF
 )
 
-        _init_dst="/etc/init.d/ferron"
+        _init_dst="/etc/init.d/ferric"
         log_write "writing SysV init script to $_init_dst"
         printf '%s\n' "$_init_content" > "$_init_dst"
         chmod 0755 "$_init_dst"
         log_write "installed init script (mode 0755)"
 
         # Enable the init script per distro (there are different commands).
-        case "$FERRON_DISTRO" in
+        case "$FERRIC_DISTRO" in
             debian|ubuntu|devuan|mx|pop|elementary|linuxmint)\
                 if ! type setcap >/dev/null 2>&1; then
                     log_write "setcap not found, installing via apt"
@@ -195,8 +195,8 @@ INIT_EOF
                     fi
                 fi
                 log_write "enabling init script via update-rc.d"
-                if ! update-rc.d ferron defaults; then
-                    log_write "warning: update-rc.d ferron defaults failed"
+                if ! update-rc.d ferric defaults; then
+                    log_write "warning: update-rc.d ferric defaults failed"
                 fi
                 ;;
             rhel|fedora|centos|rocky|almalinux|amzn|oracle|scientific|sles|opensuse)
@@ -207,9 +207,9 @@ INIT_EOF
                     fi
                 fi
                 log_write "enabling init script via chkconfig"
-                if ! chkconfig --add ferron; then
-                    log_write "warning: chkconfig --add ferron failed, trying chkconfig --level"
-                    chkconfig --level 35 ferron on 2>/dev/null || true
+                if ! chkconfig --add ferric; then
+                    log_write "warning: chkconfig --add ferric failed, trying chkconfig --level"
+                    chkconfig --level 35 ferric on 2>/dev/null || true
                 fi
                 ;;
             alpine)
@@ -220,8 +220,8 @@ INIT_EOF
                     fi
                 fi
                 log_write "enabling init script via rc-update"
-                if ! rc-update add ferron default; then
-                    log_write "warning: rc-update add ferron default failed"
+                if ! rc-update add ferric default; then
+                    log_write "warning: rc-update add ferric default failed"
                 fi
                 ;;
             arch)
@@ -232,8 +232,8 @@ INIT_EOF
                     fi
                 fi
                 log_write "enabling init script via rc-update"
-                if ! rc-update add ferron default; then
-                    log_write "warning: rc-update add ferron default failed"
+                if ! rc-update add ferric default; then
+                    log_write "warning: rc-update add ferric default failed"
                 fi
                 ;;
             freebsd)
@@ -242,23 +242,23 @@ INIT_EOF
                 if [ ! -d /etc/rc.d ]; then
                     mkdir -p /etc/rc.d
                 fi
-                if [ ! -f /etc/rc.d/ferron ]; then
-                    cp "$_init_dst" /etc/rc.d/ferron
+                if [ ! -f /etc/rc.d/ferric ]; then
+                    cp "$_init_dst" /etc/rc.d/ferric
                 fi
-                chmod 0755 /etc/rc.d/ferron
-                log_write "enabled via /etc/rc.d/ferron"
+                chmod 0755 /etc/rc.d/ferric
+                log_write "enabled via /etc/rc.d/ferric"
                 ;;
             *)
-                log_write "warning: unknown distro $FERRON_DISTRO, cannot enable init script automatically"
+                log_write "warning: unknown distro $FERRIC_DISTRO, cannot enable init script automatically"
                 log_write "please run the appropriate command to enable the service manually"
                 ;;
         esac
 
-        if [ "${FERRON_ENABLE_SERVICE:-no}" = "yes" ]; then
-            log_write "starting ferron via init script"
-            if ! /etc/init.d/ferron start; then
-                log_write "warning: /etc/init.d/ferron start failed"
-                log_write "you can start the service manually with: /etc/init.d/ferron start"
+        if [ "${FERRIC_ENABLE_SERVICE:-no}" = "yes" ]; then
+            log_write "starting ferric via init script"
+            if ! /etc/init.d/ferric start; then
+                log_write "warning: /etc/init.d/ferric start failed"
+                log_write "you can start the service manually with: /etc/init.d/ferric start"
             fi
         else
             log_write "skipping service start per user choice"
@@ -266,8 +266,8 @@ INIT_EOF
     fi
 }
 
-if [ "$FERRON_INSTALL_MODE" = "uninstall" ]; then
+if [ "$FERRIC_INSTALL_MODE" = "uninstall" ]; then
     : # not applicable in uninstall mode
-elif [ "$FERRON_INSTALL_METHOD" = "archive" ]; then
+elif [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
     run_step "Installing service configuration" step_install_service
 fi

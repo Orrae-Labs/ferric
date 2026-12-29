@@ -9,7 +9,7 @@ The `observability-otlp` module exports logs, metrics, and traces to OpenTelemet
 
 Configure OTLP export in an `observability` block with `provider otlp`:
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
@@ -64,7 +64,7 @@ Durations accept a number in seconds, a float in seconds, or a quoted string suc
 
 Example with per-signal tuning:
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
@@ -87,18 +87,18 @@ example.com {
 > If the collector connection fails, check reachability with `curl -v https://collector:4317` and check the firewall rules.
 
 > [!note]
-> Exemplar export follows the OpenTelemetry convention. Ferron keeps only the last sample per series, and only when the sample carries a trace ID and span ID.
+> Exemplar export follows the OpenTelemetry convention. Ferric keeps only the last sample per series, and only when the sample carries a trace ID and span ID.
 
 ### Global options
 
 | Directive         | Arguments  | Description                                                                                                                           | Default    |
 | ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `service_name`    | `<string>` | OTLP resource service name.                                                                                                           | `"ferron"` |
-| `no_verification` | `[bool]`   | Disable TLS certificate verification. Use with caution. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                                                                               | `false`    |
+| `service_name`    | `<string>` | OTLP resource service name.                                                                                                           | `"ferric"` |
+| `no_verification` | `[bool]`   | Disable TLS certificate verification. Use with caution. Without it, Ferric trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                                                                               | `false`    |
 | `log_style`       | `<string>` | Log record style. `legacy` keeps the `message` body. `modern` publishes a `summary` with typed attributes and remaps fields.           | `"modern"` |
 | `authorization`   | `<string>` | Fallback HTTP `Authorization` header (HTTP) or gRPC metadata (gRPC), when a signal has no value of its own.                           | none       |
 
-After a configuration reload, an `otlp` block with the same settings as before keeps its connection and counters. If a block was changed or removed, Ferron sends the telemetry collected so far to the old endpoint, with the old credentials, and then stops using them. Requests that belong to the old block and end after that point are not reported.
+After a configuration reload, an `otlp` block with the same settings as before keeps its connection and counters. If a block was changed or removed, Ferric sends the telemetry collected so far to the old endpoint, with the old credentials, and then stops using them. Requests that belong to the old block and end after that point are not reported.
 
 > [!tip]
 > OTLP resources include `process.pid` and `process.start_time` attributes. Backends use them to separate process lifetimes, so counters from different lifetimes do not mix.
@@ -107,7 +107,7 @@ After a configuration reload, an `otlp` block with the same settings as before k
 
 The `baggage` sub-directive promotes W3C Baggage keys into telemetry attributes for logs, metrics, and traces. Use it to add request-scoped context, such as tenant IDs or user roles, without custom instrumentation.
 
-```ferron
+```ferric
 {
     observability {
         provider otlp
@@ -135,7 +135,7 @@ Each `key` entry configures one baggage key:
 | `max_distinct` | `<number> \| false` | Maximum distinct values for metrics before dropping. Prevents high-cardinality label explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
 
 > [!tip]
-> Ferron parses the `baggage` header and attaches it to spans. Use `baggage` to promote specific keys into telemetry attributes.
+> Ferric parses the `baggage` header and attaches it to spans. Use `baggage` to promote specific keys into telemetry attributes.
 
 > [!info]
 > Configure trace sampling in the `http` block. See [Tracing](/docs/configuration/observability/tracing#trace-sampling) for sampling modes, ratio-based sampling, and attribute-based sampling.
@@ -170,11 +170,11 @@ The most common remappings:
 | `res_header_<name>`                        | `http.response.header.<name>`                                      |
 | `timestamp`, `trace_id`, `span_id`, `*_ip` | dropped. Use the record timestamp and standard attributes instead. |
 | fields with `.`                            | `<field_name>`                                                     |
-| other fields                               | `ferron.custom.<field_name>`                                       |
+| other fields                               | `ferric.custom.<field_name>`                                       |
 
 Example:
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
@@ -195,11 +195,11 @@ example.com {
 
 ### Basic OTLP configuration
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
-        service_name my-ferron-instance
+        service_name my-ferric-instance
 
         traces https://otlp-collector:4317/v1/traces
     }
@@ -208,11 +208,11 @@ example.com {
 
 ### Complete observability setup
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
-        service_name ferron-production
+        service_name ferric-production
 
         logs https://logs-collector:4318/v1/logs {
             protocol http/protobuf
@@ -230,11 +230,11 @@ example.com {
 
 ### Disable TLS verification (development only)
 
-```ferron
+```ferric
 example.com {
     observability {
         provider otlp
-        service_name ferron-dev
+        service_name ferric-dev
         no_verification
 
         traces https://localhost:4317/v1/traces
@@ -247,7 +247,7 @@ example.com {
 
 ### Production trace sampling
 
-```ferron
+```ferric
 example.com {
     http {
         trace_sampling parentbased_traceidratio {
@@ -257,7 +257,7 @@ example.com {
 
     observability {
         provider otlp
-        service_name ferron-production
+        service_name ferric-production
 
         traces https://collector:4317/v1/traces
     }
@@ -277,11 +277,11 @@ example.com {
 
 ## Signal correlation
 
-Traces, request-scoped logs, and access logs from the same request share one span context when Ferron has a request trace. Ferron attaches values from the incoming `baggage` header to the span context. Backends can then query by baggage key, for example `userId`.
+Traces, request-scoped logs, and access logs from the same request share one span context when Ferric has a request trace. Ferric attaches values from the incoming `baggage` header to the span context. Backends can then query by baggage key, for example `userId`.
 
 ### Trace context propagation
 
-Ferron does the following for each request:
+Ferric does the following for each request:
 
 1. Generates a trace ID when the request has no trace context.
 2. Propagates trace context in the W3C headers `traceparent` and `tracestate`.
@@ -289,7 +289,7 @@ Ferron does the following for each request:
 4. Creates one local request span and nests pipeline, stage, and error-pipeline spans under it.
 5. Adds the request span context to OTLP logs and access logs.
 
-When a request carries a `baggage` header, Ferron parses it and attaches the key-value pairs to the OpenTelemetry span context. Downstream spans and the backend can then read the baggage.
+When a request carries a `baggage` header, Ferric parses it and attaches the key-value pairs to the OpenTelemetry span context. Downstream spans and the backend can then read the baggage.
 
 > [!note]
 > All signals from the same request share the same trace context.
@@ -308,10 +308,10 @@ Each provider logs a warning when an export error occurs:
 
 ## Best practices
 
-`ferron doctor` reports these checks for directives on this page:
+`ferric doctor` reports these checks for directives on this page:
 
 - **`max_distinct false` in baggage**: do not set high-cardinality attributes in baggage. They can increase memory use and reduce performance.
-- **Service name not set**: without `service_name`, Ferron uses `"ferron"`. This can attribute data incorrectly.
+- **Service name not set**: without `service_name`, Ferric uses `"ferric"`. This can attribute data incorrectly.
 - **`log_style legacy`**: OpenTelemetry log reports are harder to filter or aggregate in legacy mode.
 - **`no_verification` enabled**: disable TLS verification only for testing.
 

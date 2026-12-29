@@ -229,7 +229,7 @@ impl ZonePersistState {
     fn report_overflow(&self, dropped: usize) {
         self.dropped.fetch_add(dropped as u64, Ordering::Relaxed);
         self.emit_metric(
-            "ferron.cache.persistence_dropped_records",
+            "ferric.cache.persistence_dropped_records",
             Measurement::Counter(UnsignedOrFloat::U64(dropped as u64)),
             Some(RECORD_UNIT),
             "Journal records dropped because a zone's write queue overflowed under backpressure.",
@@ -246,7 +246,7 @@ impl ZonePersistState {
             "Journal records dropped because the write queue exceeded capacity",
             vec![
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     LogAttributeValue::String(self.label.clone()),
                 ),
                 (
@@ -419,13 +419,13 @@ impl ZonePersistState {
     fn on_flush_error(&self, error: &io::Error) {
         let was_active = self.disable_reason.set(error.to_string()).is_ok();
         self.emit_metric(
-            "ferron.cache.persistence_errors",
+            "ferric.cache.persistence_errors",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
             Some(ERROR_UNIT),
             "Cache persistence errors (journal flush or snapshot compaction failures).",
         );
         self.emit_metric(
-            "ferron.cache.persistence_active",
+            "ferric.cache.persistence_active",
             Measurement::Gauge(MetricValue::U64(0)),
             None,
             "Whether the zone's on-disk persistence is currently active (1) or disabled after a flush failure (0).",
@@ -441,7 +441,7 @@ impl ZonePersistState {
                 "Cache persistence journal flush failed",
                 vec![
                     (
-                        "ferron.cache.zone",
+                        "ferric.cache.zone",
                         LogAttributeValue::String(self.label.clone()),
                     ),
                     ("error", LogAttributeValue::String(format!("{error}"))),
@@ -744,7 +744,7 @@ impl PersistManager {
         events.emit(Event::Metric(MetricEvent {
             name,
             attributes: vec![(
-                "ferron.cache.zone",
+                "ferric.cache.zone",
                 MetricAttributeValue::String(zone_label),
             )],
             measurement,
@@ -847,7 +847,7 @@ impl PersistManager {
                         ),
                         "Snapshot compaction completed",
                         vec![(
-                            "ferron.cache.zone",
+                            "ferric.cache.zone",
                             LogAttributeValue::String(zone.label().to_string()),
                         )],
                     );
@@ -858,7 +858,7 @@ impl PersistManager {
                     // of truth: the journal keeps working, so warn and retry
                     // on the next cycle instead of disabling the zone.
                     zone.emit_metric(
-                        "ferron.cache.persistence_errors",
+                        "ferric.cache.persistence_errors",
                         Measurement::Counter(UnsignedOrFloat::U64(1)),
                         Some(ERROR_UNIT),
                         "Cache persistence errors (journal flush or snapshot compaction failures).",
@@ -871,7 +871,7 @@ impl PersistManager {
                         ),
                         "Snapshot compaction failed",
                         vec![(
-                            "ferron.cache.zone",
+                            "ferric.cache.zone",
                             LogAttributeValue::String(zone.label().to_string()),
                         )],
                     );

@@ -265,7 +265,7 @@ pub fn get_ocsp_handle_if_enabled(ocsp_config: &OcspConfig) -> OcspHandle {
 
 /// Builds a `ServerConfig` for the TLS-ALPN-01 challenge response.
 ///
-/// Fails only if rustls rejects Ferron's post-quantum crypto provider.
+/// Fails only if rustls rejects Ferric's post-quantum crypto provider.
 fn build_challenge_config(certified_key: Arc<CertifiedKey>) -> Result<ServerConfig, rustls::Error> {
     let mut config = ferric_tls::builder::server_config_builder()?
         .with_no_client_auth()

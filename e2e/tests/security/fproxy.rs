@@ -11,17 +11,17 @@ use e2e::common;
 
 use crate::{send_raw, status_code};
 
-/// Ferron and a backend on an isolated Docker network, reached over raw TCP.
+/// Ferric and a backend on an isolated Docker network, reached over raw TCP.
 struct ForwardProxySecurityContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
-    ferron_port: u16,
+    _ferric: ContainerAsync<GenericImage>,
+    ferric_port: u16,
     // Dropped after the container that mounts it.
     _config_file: tempfile::NamedTempFile,
 }
 
 impl ForwardProxySecurityContext {
-    async fn new(test_name: &str, ferron_config: &[u8]) -> Self {
+    async fn new(test_name: &str, ferric_config: &[u8]) -> Self {
         // Required by testcontainers' HTTP wait strategy (reqwest with
         // rustls-no-provider needs a process-wide crypto provider).
         common::ensure_crypto_provider();
@@ -43,11 +43,11 @@ impl ForwardProxySecurityContext {
             .unwrap();
 
         let mut config_file = common::create_temp_file();
-        config_file.as_file_mut().write_all(ferron_config).unwrap();
+        config_file.as_file_mut().write_all(ferric_config).unwrap();
         config_file.flush().unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let ferron = ferron_image
+        let ferric_image = common::build_ferric_image().await.unwrap();
+        let ferric = ferric_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(
                 HttpWaitStrategy::new("/__ready")
@@ -55,30 +55,30 @@ impl ForwardProxySecurityContext {
                     .with_response_matcher(|_| true),
             )))
             .with_network(&network)
-            .with_hostname("ferron")
+            .with_hostname("ferric")
             .with_mount(Mount::bind_mount(
                 config_file.path().to_string_lossy().to_string(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .start()
             .await
             .unwrap();
 
-        let ferron_port = ferron
+        let ferric_port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
         Self {
             _backend: backend,
-            _ferron: ferron,
-            ferron_port,
+            _ferric: ferric,
+            ferric_port,
             _config_file: config_file,
         }
     }
 
     async fn tcp(&self) -> tokio::net::TcpStream {
-        tokio::net::TcpStream::connect(("127.0.0.1", self.ferron_port))
+        tokio::net::TcpStream::connect(("127.0.0.1", self.ferric_port))
             .await
             .unwrap()
     }
@@ -95,7 +95,7 @@ async fn test_forward_proxy_dns_rebinding_protection() {
         allow_domains "*"
         allow_ports 3000
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 
@@ -163,7 +163,7 @@ async fn test_forward_proxy_allow_ports_not_additive() {
         allow_ports 3000
         deny_ips "255.255.255.255"
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#;
 

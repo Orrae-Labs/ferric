@@ -200,8 +200,8 @@ impl Compression {
     }
 }
 
-/// A tag from `If-None-Match` that Ferron gave an encoded response, split
-/// into the backend tag it was made from and the suffix Ferron added.
+/// A tag from `If-None-Match` that Ferric gave an encoded response, split
+/// into the backend tag it was made from and the suffix Ferric added.
 struct RevalidatedTag {
     backend_opaque: Vec<u8>,
     suffix: Vec<u8>,
@@ -418,7 +418,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                 parts.headers.append(header::LINK, link.clone());
             }
             if let Some(hash) = dictionaries.unchecked_offer_hash() {
-                log_field(ctx, "ferron.compression.dictionary_hash", hash);
+                log_field(ctx, "ferric.compression.dictionary_hash", hash);
             }
             match dictionaries.delta(parts.headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN)) {
                 DeltaDecision::Delta(delta) => {
@@ -482,14 +482,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
     }
 }
 
-/// Maps each tag in `If-None-Match` that Ferron gave a compressed response,
+/// Maps each tag in `If-None-Match` that Ferric gave a compressed response,
 /// such as `W/"v1-dynamic-gzip"`, back to the backend's tag, `W/"v1"`, and
 /// returns what it mapped.
 ///
 /// The backend only knows its own tag, so without this it never answers a
 /// revalidation of a compressed response with 304. `If-None-Match` uses
 /// weak comparison (RFC 9110 section 13.1.2), so `W/"v1"` matches the
-/// backend's `"v1"`. Ferron's tags are always weak, so a strong tag is not
+/// backend's `"v1"`. Ferric's tags are always weak, so a strong tag is not
 /// one of them and is left alone, as is a value that is not a tag list.
 fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
     let mut revalidated = Vec::new();
@@ -527,7 +527,7 @@ fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
     )
 }
 
-/// The backend tag and suffix of `tag`, when `tag` is a weak tag Ferron
+/// The backend tag and suffix of `tag`, when `tag` is a weak tag Ferric
 /// made by adding a coding's suffix or a delta's.
 fn backend_tag(tag: &EntityTag<'_>) -> Option<RevalidatedTag> {
     if !tag.is_weak() {
@@ -577,7 +577,7 @@ fn delta_etag_suffix(delta: &Delta) -> String {
 /// Gives a backend 304 for a mapped tag the encoded tag and `Vary` a 200
 /// would have had (RFC 9110 section 15.4.5). When the client sent tags for
 /// several codings or dictionaries, the one with the `preferred` suffix,
-/// the one Ferron would choose now, wins.
+/// the one Ferric would choose now, wins.
 fn restore_revalidated_tag(
     headers: &mut http::HeaderMap,
     revalidated: &[RevalidatedTag],
@@ -726,15 +726,15 @@ fn content_length(headers: &http::HeaderMap) -> Option<u64> {
 
 fn log_algorithm(ctx: &mut HttpContext, algorithm: &str) {
     ctx.get_span_attributes().insert(
-        "ferron.compression.algorithm",
+        "ferric.compression.algorithm",
         TraceAttributeValue::String(algorithm.to_string()),
     );
     ctx.get_span_attributes().insert(
-        "ferron.compression.precompressed",
+        "ferric.compression.precompressed",
         TraceAttributeValue::Bool(false),
     );
     custom_access_log_fields(ctx).insert(
-        "ferron.compression.algorithm".into(),
+        "ferric.compression.algorithm".into(),
         CustomAccessLogField::String(algorithm.to_string()),
     );
 }
@@ -748,7 +748,7 @@ fn log_field(ctx: &mut HttpContext, name: &'static str, value: String) {
 fn log_dictionary_skip(ctx: &mut HttpContext, skip: DeltaSkip) {
     log_field(
         ctx,
-        "ferron.compression.dictionary_skip",
+        "ferric.compression.dictionary_skip",
         skip.as_str().to_owned(),
     );
 }
@@ -799,9 +799,9 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
 /// Adds `name` to `Vary` unless the field already names it or is `*`.
 /// `Vary` is a token list (RFC 9110 section 12.5.5) read from every line as
 /// bytes, so a second line or a non-UTF-8 element doesn't hide an existing
-/// name or stop Ferron from adding one.
+/// name or stop Ferric from adding one.
 ///
-/// The name is joined to the last line with a comma, as Ferron has always
+/// The name is joined to the last line with a comma, as Ferric has always
 /// joined `Accept-Encoding` to the existing field, so a one-line `Vary` stays
 /// one line. A line of its own would mean the same (RFC 9110 section 5.3).
 fn update_vary_header(headers: &mut http::HeaderMap, name: &'static str) {

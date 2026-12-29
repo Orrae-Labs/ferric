@@ -25,12 +25,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = e2e::common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = e2e::common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/%")
@@ -38,17 +38,17 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
 }
 
 const LB_ALGORITHMS_CONFIG: &[u8] = br#"
-ferron-random:80 {
+ferric-random:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -57,7 +57,7 @@ ferron-random:80 {
   }
 }
 
-ferron-round-robin:80 {
+ferric-round-robin:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -66,7 +66,7 @@ ferron-round-robin:80 {
   }
 }
 
-ferron-least-conn:80 {
+ferric-least-conn:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -75,7 +75,7 @@ ferron-least-conn:80 {
   }
 }
 
-ferron-two-random:80 {
+ferric-two-random:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -84,7 +84,7 @@ ferron-two-random:80 {
   }
 }
 
-ferron-p2c-ewma:80 {
+ferric-p2c-ewma:80 {
   proxy {
     upstream "http://backend-1:3000"
     upstream "http://backend-2:3000"
@@ -93,7 +93,7 @@ ferron-p2c-ewma:80 {
   }
 }
 
-ferron-weighted-round-robin:80 {
+ferric-weighted-round-robin:80 {
   proxy {
     upstream "http://backend-1:3000" {
       weight 2
@@ -138,11 +138,11 @@ async fn test_lb() {
         .write_all(LB_ALGORITHMS_CONFIG)
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -185,17 +185,17 @@ async fn test_lb() {
         }
     };
 
-    test_algo("ferron-random", 3, BackendOrder::Any).await;
-    test_algo("ferron-round-robin", 3, BackendOrder::Alternating).await;
-    test_algo("ferron-least-conn", 3, BackendOrder::Any).await;
-    test_algo("ferron-two-random", 3, BackendOrder::Any).await;
-    test_algo("ferron-p2c-ewma", 33, BackendOrder::Any).await; // 10 samples per backend would be warmup...
+    test_algo("ferric-random", 3, BackendOrder::Any).await;
+    test_algo("ferric-round-robin", 3, BackendOrder::Alternating).await;
+    test_algo("ferric-least-conn", 3, BackendOrder::Any).await;
+    test_algo("ferric-two-random", 3, BackendOrder::Any).await;
+    test_algo("ferric-p2c-ewma", 33, BackendOrder::Any).await; // 10 samples per backend would be warmup...
 
     let mut requests_per_backend = std::collections::BTreeMap::new();
     for _ in 0..5 {
         let response = client
             .get(format!("http://localhost:{port}/whoami"))
-            .header("Host", "ferron-weighted-round-robin")
+            .header("Host", "ferric-weighted-round-robin")
             .send()
             .await
             .unwrap();
@@ -242,11 +242,11 @@ async fn test_lb_retry_connection() {
         )
         .unwrap();
 
-    let ferron = create_ferron_container(network, config_file.path())
+    let ferric = create_ferric_container(network, config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -262,5 +262,5 @@ async fn test_lb_retry_connection() {
         assert_eq!(resp.text().await.unwrap(), "backend-ok");
     }
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

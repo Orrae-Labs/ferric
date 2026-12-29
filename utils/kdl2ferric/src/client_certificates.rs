@@ -1,4 +1,4 @@
-//! Client certificates, which Ferron 2 sets for the whole server and Ferron 3
+//! Client certificates, which Ferron 2 sets for the whole server and Ferric 3
 //! for each host with TLS.
 
 use ferricconf::{Block, Directive, HostBlock, HostLabels, Span, Statement, Value};
@@ -30,7 +30,7 @@ impl ClientCertificates {
 }
 
 /// Adds the client certificate settings to the `tls` blocks that supply the
-/// certificates of the hosts, as only those count in Ferron 3.
+/// certificates of the hosts, as only those count in Ferric 3.
 ///
 /// Ferron 2 ignored the setting in other places than `globals` and `*`. If only
 /// a host has it, it applies to this host, as whoever wrote it wanted client
@@ -78,7 +78,7 @@ pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnos
             && !has_shared_tls
             && tls_blocks(block).next().is_none()
         {
-            // Ferron 3 would get a certificate without a `tls` block, too, but
+            // Ferric 3 would get a certificate without a `tls` block, too, but
             // not ask for one of the client.
             let mut tls = empty_block();
             push(&mut tls, "provider", Value::String("acme".into(), NOWHERE));

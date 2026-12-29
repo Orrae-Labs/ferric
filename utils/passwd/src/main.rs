@@ -9,7 +9,7 @@ use password_auth_fips::generate_hash as hash_password;
 use rpassword::prompt_password;
 use std::process;
 
-/// A password tool for Ferron
+/// A password tool for Ferric
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
@@ -84,6 +84,6 @@ fn main() {
 
     println!("The generated password hash: {password_hash}");
     println!(
-        "Refer to the Ferron configuration documentation for information on how to configure the users with passwords"
+        "Refer to the Ferric configuration documentation for information on how to configure the users with passwords"
     );
 }

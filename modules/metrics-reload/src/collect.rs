@@ -60,14 +60,14 @@ pub(crate) async fn collect_reload_metrics(
         }
 
         let mut attributes = vec![(
-            "ferron.reload.successful",
+            "ferric.reload.successful",
             MetricAttributeValue::Bool(error.is_none()),
         )];
         if let Some(error) = error {
             attributes.push(("error.message", MetricAttributeValue::String(error)));
         }
         event_sink.emit(Event::Metric(MetricEvent {
-            name: "ferron.reloads",
+            name: "ferric.reloads",
             attributes,
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{reload}"),

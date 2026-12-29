@@ -44,13 +44,13 @@ async fn create_fcgiwrap_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     wwwroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -64,7 +64,7 @@ async fn create_ferron_container(
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -105,11 +105,11 @@ echo "Hello, World!";
         .await
         .unwrap();
 
-    let ferron = create_ferron_container(network, wwwroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, wwwroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -121,7 +121,7 @@ echo "Hello, World!";
     let body = response.text().await.unwrap();
     assert_eq!(body.trim(), "Hello, World!");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -172,11 +172,11 @@ echo "Hello, World!"
         .await
         .unwrap();
 
-    let ferron = create_ferron_container(network, wwwroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, wwwroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -188,7 +188,7 @@ echo "Hello, World!"
     let body = response.text().await.unwrap();
     assert_eq!(body.trim(), "Hello, World!");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -229,11 +229,11 @@ echo "Hello after sleep";
         .await
         .unwrap();
 
-    let ferron = create_ferron_container(network, wwwroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, wwwroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -267,5 +267,5 @@ echo "Hello after sleep";
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

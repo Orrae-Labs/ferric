@@ -59,7 +59,7 @@ impl HttpEncoding {
     }
 }
 
-const USER_AGENT: &str = concat!("Ferron/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Ferric/", env!("CARGO_PKG_VERSION"));
 
 #[inline]
 fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {

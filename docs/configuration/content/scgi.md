@@ -3,11 +3,11 @@ title: "Configuration: SCGI support"
 description: "Forward requests to SCGI backends over TCP or Unix sockets."
 ---
 
-`scgi` forwards requests to an external application server with the SCGI protocol. Ferron does not start local processes for SCGI.
+`scgi` forwards requests to an external application server with the SCGI protocol. Ferric does not start local processes for SCGI.
 
 A named host does not inherit `scgi` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits `scgi` from its host.
 
-```ferron
+```ferric
 example.com {
     scgi {
         backend tcp://127.0.0.1:4000
@@ -29,7 +29,7 @@ example.com {
 | ---------------- | --------------- | ------------------------------------------------------------------ | ------- |
 | `backend`        | `<url: string>` | Backend URL: `tcp://host:port` or `unix:///path/to/socket`.        | none    |
 
-```ferron
+```ferric
 example.com {
     scgi {
         backend unix:///var/run/app.sock
@@ -39,11 +39,11 @@ example.com {
 
 TCP URLs must include a host and a port. Unix socket paths must be absolute.
 
-When the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
+When the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
 
-Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
 
-If an upload ends early, Ferron resets a TCP connection, so that the application gets an error instead of the end of the body. This covers a client that disconnects or cancels the request, an upload that stalls or reaches the [`timeout`](/docs/configuration/server/host#timeout) of the request, and the end of Ferron itself.
+If an upload ends early, Ferric resets a TCP connection, so that the application gets an error instead of the end of the body. This covers a client that disconnects or cancels the request, an upload that stalls or reaches the [`timeout`](/docs/configuration/server/host#timeout) of the request, and the end of Ferric itself.
 
 A Unix socket has no reset: the application gets the normal end of the connection in all of these cases. It must compare the length of the body with `CONTENT_LENGTH` before it uses the upload.
 
@@ -53,7 +53,7 @@ A Unix socket has no reset: the application gets the normal end of the connectio
 | ---------------- | -------------------------------- | -------------------------------------------------------------- | ------- |
 | `environment`    | `<name: string> <value: string>` | Set an environment variable for the backend. Repeatable.        | none    |
 
-```ferron
+```ferric
 example.com {
     scgi {
         backend tcp://127.0.0.1:4000
@@ -66,17 +66,17 @@ example.com {
 
 Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name.
 
-Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. It sets `SERVER_SOFTWARE`, `SERVER_NAME`, `SERVER_ADDR`, `SERVER_PORT`, `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN` automatically.
+Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. It sets `SERVER_SOFTWARE`, `SERVER_NAME`, `SERVER_ADDR`, `SERVER_PORT`, `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN` automatically.
 
-Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
+Ferric also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
 ### `request_buffer`
 
 | Nested directive | Arguments         | Description                                                                          | Default   |
 | ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
-| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferric accepts, in bytes.       | `1048576` |
 
-```ferron
+```ferric
 example.com {
     scgi {
         backend tcp://127.0.0.1:4000
@@ -85,17 +85,17 @@ example.com {
 }
 ```
 
-SCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+SCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferric then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
 
-Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferric passes it on as it arrives.
 
 ## Environment variables
 
-Ferron sets these SCGI environment variables automatically.
+Ferric sets these SCGI environment variables automatically.
 
 | Variable          | Description                                                        |
 | ----------------- | ------------------------------------------------------------------ |
-| `SERVER_SOFTWARE` | Always `Ferron`.                                                   |
+| `SERVER_SOFTWARE` | Always `Ferric`.                                                   |
 | `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                              |
 | `SERVER_PORT`     | Server port.                                                       |
@@ -115,9 +115,9 @@ SCGI applications receive `REMOTE_USER` and `AUTH_TYPE` only with a module that 
 
 ## Authentication
 
-With an authentication module such as `http-basicauth`, Ferron fills `AUTH_TYPE` and `REMOTE_USER` in the SCGI request. It takes the authentication type from the `Authorization` header, for example `Basic` or `Bearer`.
+With an authentication module such as `http-basicauth`, Ferric fills `AUTH_TYPE` and `REMOTE_USER` in the SCGI request. It takes the authentication type from the `Authorization` header, for example `Basic` or `Bearer`.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -133,7 +133,7 @@ example.com {
 
 ## Trace context injection
 
-When a trace context exists, Ferron injects the W3C Trace Context headers into the SCGI request and maps them to CGI-style variables.
+When a trace context exists, Ferric injects the W3C Trace Context headers into the SCGI request and maps them to CGI-style variables.
 
 | Header        | SCGI environment variable |
 | ------------- | ------------------------- |
@@ -157,22 +157,22 @@ This gives end-to-end distributed tracing for SCGI backend applications. No per-
 
 | Metric                          | Type      | Attributes                                                        | Description                                       |
 | ------------------------------- | --------- | ----------------------------------------------------------------- | ------------------------------------------------- |
-| `ferron.scgi.requests`          | Counter   | none                                                              | SCGI requests processed.                          |
-| `ferron.scgi.failures`          | Counter   | `error.type` (`service_unavailable`), `ferron.scgi.backend_url`   | Requests that failed before the backend responded. |
-| `ferron.scgi.upstream.duration` | Histogram | `ferron.scgi.backend_url`                                         | Backend request processing time.                  |
+| `ferric.scgi.requests`          | Counter   | none                                                              | SCGI requests processed.                          |
+| `ferric.scgi.failures`          | Counter   | `error.type` (`service_unavailable`), `ferric.scgi.backend_url`   | Requests that failed before the backend responded. |
+| `ferric.scgi.upstream.duration` | Histogram | `ferric.scgi.backend_url`                                         | Backend request processing time.                  |
 
 ### Access log fields
 
 | Field                     | Type   | Description       |
 | ------------------------- | ------ | ----------------- |
-| `ferron.scgi.backend_url` | string | SCGI backend URL. |
+| `ferric.scgi.backend_url` | string | SCGI backend URL. |
 
 ### Trace spans
 
-The SCGI stage sets these attributes on its `ferron.stage.scgi` span.
+The SCGI stage sets these attributes on its `ferric.stage.scgi` span.
 
 | Attribute                   | Type   | Description                                            |
 | --------------------------- | ------ | ------------------------------------------------------ |
 | `http.response.status_code` | int    | Status code returned by the SCGI backend.              |
-| `ferron.scgi.backend_url`   | string | SCGI backend URL.                                      |
+| `ferric.scgi.backend_url`   | string | SCGI backend URL.                                      |
 | `error.type`                | string | Error type on failure. Highlights the span in the trace UI. |

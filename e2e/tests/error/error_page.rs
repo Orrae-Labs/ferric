@@ -26,7 +26,7 @@ async fn test_error_page_cascading() {
         .write_all(
             br#"
 *:80 {
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 
     handle_error 404 {
         status 302 {
@@ -38,7 +38,7 @@ async fn test_error_page_cascading() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

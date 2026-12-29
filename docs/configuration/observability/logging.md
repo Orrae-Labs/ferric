@@ -3,7 +3,7 @@ title: "Configuration: logging"
 description: "Access logs, application logs, log formats, log fields, and trace IDs in log output."
 ---
 
-Ferron writes two log signals:
+Ferric writes two log signals:
 
 | Signal           | Records                                                            |
 | ---------------- | ------------------------------------------------------------------ |
@@ -16,7 +16,7 @@ There is no separate error log signal. The `error_log` directive is the file sin
 
 ## Access logs
 
-```ferron
+```ferric
 example.com {
     log access.log {
         format json
@@ -31,7 +31,7 @@ example.com {
 | `fields`  | `<string>...` | Fields to include. When you omit this, the server emits all fields.  | all fields |
 
 > [!tip]
-> If Ferron does not write log files, check the file path and the write permissions of the Ferron process. For global settings, see [Core directives](/docs/configuration/server/core-directives#observability).
+> If Ferric does not write log files, check the file path and the write permissions of the Ferric process. For global settings, see [Core directives](/docs/configuration/server/core-directives#observability).
 
 ### Access log fields
 
@@ -68,9 +68,9 @@ Active pipeline modules can add access log fields. A field appears only when its
 Each request gets one line, when its response starts. A request that ends before that has the status `499`, no `content_length`, and the time until its end in `duration_secs`. The client never sees this status. It means one of these:
 
 - The client cancelled the request, or closed its HTTP/2 or HTTP/3 connection.
-- The client broke off an upload, or sent an invalid body, over HTTP/1.1. If the connection still works, Ferron answers with `400`.
+- The client broke off an upload, or sent an invalid body, over HTTP/1.1. If the connection still works, Ferric answers with `400`.
 
-Ferron doesn't notice when an HTTP/1.1 client leaves without an upload. Such a request goes on, and is logged with the status of its response.
+Ferric doesn't notice when an HTTP/1.1 client leaves without an upload. Such a request goes on, and is logged with the status of its response.
 
 Metrics and request spans have the same status. [Rate limits](/docs/configuration/content/rate-limit) count these requests like others. To ban clients that cancel many requests, add `499` to the `status_codes` of an [error rate threshold](/docs/configuration/content/abuse-ban#error-rate-threshold). The circuit breaker doesn't count a cancelled request as a failure of the backend.
 
@@ -80,7 +80,7 @@ Metrics and request spans have the same status. [Rate limits](/docs/configuratio
 
 The `json` formatter writes one JSON object per line. It requires the `logformat-json` module.
 
-```ferron
+```ferric
 example.com {
     log access.log {
         format json
@@ -105,7 +105,7 @@ Use `fields` to limit the output. Without `fields`, the server emits all availab
 
 The `text` formatter writes a plain text line from a pattern. It requires the `logformat-text` module. The default pattern is Enhanced Combined Log Format (ECLF): CLF with the `Host` header and trace ID fields.
 
-```ferron
+```ferric
 example.com {
     log access.log {
         format text
@@ -121,7 +121,7 @@ example.com {
 
 The `access_pattern` directive sets the text pattern. Common patterns:
 
-**Enhanced Combined Log Format (Ferron default):**
+**Enhanced Combined Log Format (Ferric default):**
 
 ```text
 %client_ip - %auth_user [%t] "%method %path_and_query %version" %status %content_length "%{Referer}i" "%{User-Agent}i" "%{Host}i" "%trace_id"
@@ -153,15 +153,15 @@ The `access_pattern` directive sets the text pattern. Common patterns:
 
 `%{format}t` and `timestamp_format` use strftime syntax. An invalid format is a configuration error.
 
-Header names are case-insensitive. Ferron converts hyphens to underscores internally. Use `%{Header-Name}o` for response headers.
+Header names are case-insensitive. Ferric converts hyphens to underscores internally. Use `%{Header-Name}o` for response headers.
 
 ## Application log formats
 
 The `error_format` directive sets the format of application log messages. It works in the `observability { provider file ... }` block and in the `error_log` shorthand block. Supported values are `text` (default) and `json`.
 
-```ferron
+```ferric
 example.com {
-    error_log /var/log/ferron/error.log {
+    error_log /var/log/ferric/error.log {
         error_format json
     }
 }
@@ -178,8 +178,8 @@ Text example:
 JSON example:
 
 ```json
-{"timestamp":1781327817042,"summary":"Request processed successfully","level":"INFO","target":"ferron::http","attributes":{},"trace_context":null}
-{"timestamp":1781327818364,"summary":"Upstream connection refused","level":"ERROR","target":"ferron::proxy","attributes":{"upstream":"http://10.0.0.1:3000"},"trace_context":{"trace_id":"abc123def456","span_id":"789012345678","sampled":true}}
+{"timestamp":1781327817042,"summary":"Request processed successfully","level":"INFO","target":"ferric::http","attributes":{},"trace_context":null}
+{"timestamp":1781327818364,"summary":"Upstream connection refused","level":"ERROR","target":"ferric::proxy","attributes":{"upstream":"http://10.0.0.1:3000"},"trace_context":{"trace_id":"abc123def456","span_id":"789012345678","sampled":true}}
 ```
 
 | Field           | Description                                                     |
@@ -213,7 +213,7 @@ The `metrics-reload` module emits application log events during configuration re
 | `INFO` | `Reloading configuration...`             | A reload starts                                                                  |
 | `WARN` | `The reload reported an error: {error}`  | The reload was refused, or a part of the new configuration could not be started |
 
-The main log of Ferron tells the two cases apart. After `The configuration reload was refused`, the previous configuration stays in use. After `A part of the new configuration does not work`, the rest of the new configuration is in use.
+The main log of Ferric tells the two cases apart. After `The configuration reload was refused`, the previous configuration stays in use. After `A part of the new configuration does not work`, the rest of the new configuration is in use.
 
 These events use the `ferric-metrics-reload` target.
 
@@ -239,7 +239,7 @@ The server attaches these attributes to structured error logs:
 
 `error.type` values include `bad_request`, `request_framing_error`, `timeout`, `tcp_connection_error`, `tcp_tls_handshake_error`, `tcp_stream_error`, and `quic_stream_error`.
 
-Ferron includes `client.address` and `server.address` in:
+Ferric includes `client.address` and `server.address` in:
 
 - Bad request (400), timeout (408) and unsupported transfer coding (501) logs. These requests fail before handler execution.
 - TLS handshake failure logs, when a TLS connection fails to establish or negotiate a protocol.
@@ -254,9 +254,9 @@ Connection-level errors, such as accept failures and PROXY protocol errors, do n
 
 The `log` and `error_log` directives support `{{variable}}` interpolation in file paths. Use it for per-host access logs or per-target error logs.
 
-```ferron
+```ferric
 example.com {
-    log "/var/log/ferron/{{accesslog.header_host}}/access.log"
+    log "/var/log/ferric/{{accesslog.header_host}}/access.log"
 }
 ```
 
@@ -310,22 +310,22 @@ Common attribute keys include `error.type`, `error.message`, `client.address`, `
 
 ### Values in paths
 
-A client can choose many of these values, so each one stays inside one part of the path. Ferron replaces `/`, `\`, control characters, and dots at the start or end of a value with `_`, replaces an empty value with `_`, and cuts a value after 128 bytes. It also cuts each file or directory name in the path after 240 bytes, so that several long values next to each other still give a valid name. For example, `{{accesslog.path}}` for `/blog/post` gives `_blog_post`, not nested directories. On Windows, Ferron also replaces the characters that file names cannot contain.
+A client can choose many of these values, so each one stays inside one part of the path. Ferric replaces `/`, `\`, control characters, and dots at the start or end of a value with `_`, replaces an empty value with `_`, and cuts a value after 128 bytes. It also cuts each file or directory name in the path after 240 bytes, so that several long values next to each other still give a valid name. For example, `{{accesslog.path}}` for `/blog/post` gives `_blog_post`, not nested directories. On Windows, Ferric also replaces the characters that file names cannot contain.
 
 ### Environment variables
 
 Use environment variables in log filenames with the `env.` prefix:
 
-```ferron
+```ferric
 example.com {
-    log "/var/log/ferron/{{env.CUSTOMER_NAME}}/access.log"
+    log "/var/log/ferric/{{env.CUSTOMER_NAME}}/access.log"
 }
 ```
 
-Ferron uses environment values as they are, including `/`.
+Ferric uses environment values as they are, including `/`.
 
 > [!warning]
-> High-cardinality variables such as `{{accesslog.client_ip}}` or `{{accesslog.timestamp}}` create one file per unique value, which can fill the disk. Ferron keeps at most 128 log files open and closes the least recently used one. Use variables with bounded value sets, such as `{{log.level}}`. `{{accesslog.header_host}}` is bounded only when the host block names its hostnames: with a wildcard or a catch-all host, the client chooses the value.
+> High-cardinality variables such as `{{accesslog.client_ip}}` or `{{accesslog.timestamp}}` create one file per unique value, which can fill the disk. Ferric keeps at most 128 log files open and closes the least recently used one. Use variables with bounded value sets, such as `{{log.level}}`. `{{accesslog.header_host}}` is bounded only when the host block names its hostnames: with a wildcard or a catch-all host, the client chooses the value.
 
 ## Trace IDs in logs
 
@@ -337,7 +337,7 @@ Console and file loggers prefix each message with `[trace=<trace_id>]` when a tr
 ```
 
 > [!tip]
-> Ferron always enables trace context. Trace IDs appear in console and file logs without extra configuration.
+> Ferric always enables trace context. Trace IDs appear in console and file logs without extra configuration.
 
 ## See also
 

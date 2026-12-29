@@ -9,7 +9,7 @@ Use manual TLS when you already have a certificate and private key. Automatic AC
 
 Set the `manual` provider and the certificate and key paths:
 
-```ferron
+```ferric
 manual-tls.example.com {
     tls {
         provider manual
@@ -23,7 +23,7 @@ manual-tls.example.com {
 
 The short form takes the certificate and key paths directly:
 
-```ferron
+```ferric
 manual-tls.example.com {
     tls /etc/ssl/certs/manual-tls.example.com.crt /etc/ssl/private/manual-tls.example.com.key
 
@@ -33,7 +33,7 @@ manual-tls.example.com {
 
 Paths support environment variable interpolation:
 
-```ferron
+```ferric
 manual-tls.example.com {
     tls {
         provider manual
@@ -46,14 +46,14 @@ manual-tls.example.com {
 ```
 
 > [!important]
-> Ferron must read both files. The certificate file must include the intermediate certificates that the CA requires. The certificate and key must match. A mismatch makes every TLS handshake fail.
+> Ferric must read both files. The certificate file must include the intermediate certificates that the CA requires. The certificate and key must match. A mismatch makes every TLS handshake fail.
 
 > [!note]
-> If another system rotates the files, reload or restart Ferron. Ferron does not read the files again on its own.
+> If another system rotates the files, reload or restart Ferric. Ferric does not read the files again on its own.
 
 ## One certificate per host
 
-```ferron
+```ferric
 example.com {
     tls /etc/ssl/certs/example.com.crt /etc/ssl/private/example.com.key
 
@@ -71,7 +71,7 @@ api.example.com {
 
 Combine manual TLS with cipher suites and post-quantum key exchange groups:
 
-```ferron
+```ferric
 api.example.com {
     tls {
         provider manual

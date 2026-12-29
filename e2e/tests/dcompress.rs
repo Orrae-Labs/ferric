@@ -19,7 +19,7 @@ async fn test_dynamic_compression_gzip() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 
   compressed false
   dynamic_compressed true
@@ -31,7 +31,7 @@ async fn test_dynamic_compression_gzip() {
 
     common::write_file(webroot_dir.path().join("small.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -70,7 +70,7 @@ async fn test_dynamic_compression_deflate() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 
   compressed false
   dynamic_compressed true
@@ -82,7 +82,7 @@ async fn test_dynamic_compression_deflate() {
 
     common::write_file(webroot_dir.path().join("small.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -121,7 +121,7 @@ async fn test_dynamic_compression_brotli() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 
   compressed false
   dynamic_compressed true
@@ -133,7 +133,7 @@ async fn test_dynamic_compression_brotli() {
 
     common::write_file(webroot_dir.path().join("small.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -171,7 +171,7 @@ async fn test_dynamic_compression_zstd() {
         config_file.path().to_path_buf(),
         r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 
   compressed false
   dynamic_compressed true
@@ -183,7 +183,7 @@ async fn test_dynamic_compression_zstd() {
 
     common::write_file(webroot_dir.path().join("small.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -247,7 +247,7 @@ async fn test_dynamic_compression_passes_partial_content_through() {
 "#,
         )
         .unwrap();
-    let ferron: ContainerAsync<GenericImage> = common::build_ferron_image()
+    let ferric: ContainerAsync<GenericImage> = common::build_ferric_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -259,12 +259,12 @@ async fn test_dynamic_compression_passes_partial_content_through() {
         .with_network(network)
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
         .unwrap();
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -306,7 +306,7 @@ async fn test_dynamic_compression_passes_partial_content_through() {
     let body = response.bytes().await.unwrap();
     assert_eq!(body.as_ref(), &page.as_bytes()[100..200]);
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     backend.stop().await.unwrap();
 }
 
@@ -346,7 +346,7 @@ async fn test_dynamic_compression_honors_no_transform() {
 "#,
         )
         .unwrap();
-    let ferron: ContainerAsync<GenericImage> = common::build_ferron_image()
+    let ferric: ContainerAsync<GenericImage> = common::build_ferric_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -358,12 +358,12 @@ async fn test_dynamic_compression_honors_no_transform() {
         .with_network(network)
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
         .unwrap();
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -406,7 +406,7 @@ async fn test_dynamic_compression_honors_no_transform() {
         .unwrap();
     assert_eq!(decompressed, page.as_bytes());
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     backend.stop().await.unwrap();
 }
 
@@ -445,7 +445,7 @@ async fn test_dynamic_compression_revalidates_through_the_backend() {
 "#,
         )
         .unwrap();
-    let ferron: ContainerAsync<GenericImage> = common::build_ferron_image()
+    let ferric: ContainerAsync<GenericImage> = common::build_ferric_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -457,12 +457,12 @@ async fn test_dynamic_compression_revalidates_through_the_backend() {
         .with_network(network)
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
         .unwrap();
-    let port = ferron
+    let port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -496,6 +496,6 @@ async fn test_dynamic_compression_revalidates_through_the_backend() {
         "Vary: {vary}"
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     backend.stop().await.unwrap();
 }

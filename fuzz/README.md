@@ -1,6 +1,6 @@
-# Ferron fuzz targets
+# Ferric fuzz targets
 
-Fuzzing setup for Ferron's HTTP pipeline and core parsers, powered by [`cargo-fuzz`](https://rust-fuzz.github.io/book/cargo-fuzz.html).
+Fuzzing setup for Ferric's HTTP pipeline and core parsers, powered by [`cargo-fuzz`](https://rust-fuzz.github.io/book/cargo-fuzz.html).
 
 ## Prerequisites
 

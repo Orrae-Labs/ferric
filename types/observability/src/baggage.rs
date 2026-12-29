@@ -271,7 +271,7 @@ mod tests {
             },
             BaggageKeyPromotion {
                 baggage_key: "user.role".to_string(),
-                attribute_name: Some("ferron.user_role".to_string()),
+                attribute_name: Some("ferric.user_role".to_string()),
                 signals: SignalSet::ALL,
                 max_distinct: None,
             },
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(extracted.len(), 2);
         assert_eq!(extracted[0].attribute_name, "tenant.id");
         assert_eq!(extracted[0].value, "acme");
-        assert_eq!(extracted[1].attribute_name, "ferron.user_role");
+        assert_eq!(extracted[1].attribute_name, "ferric.user_role");
         assert_eq!(extracted[1].value, "admin");
     }
 

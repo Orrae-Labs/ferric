@@ -3,11 +3,11 @@ title: Error pages
 description: "Serve custom error pages for local errors and proxied upstream failures."
 ---
 
-Ferron can serve custom pages for local errors and, with error interception, for proxy errors.
+Ferric can serve custom pages for local errors and, with error interception, for proxy errors.
 
 ## Map status codes to a page
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
 
@@ -18,13 +18,13 @@ example.com {
 
 One directive can map several status codes to the same file.
 
-The path is absolute or relative to the working directory of Ferron. If the file does not exist, Ferron skips the directive and uses its built-in page.
+The path is absolute or relative to the working directory of Ferric. If the file does not exist, Ferric skips the directive and uses its built-in page.
 
 ## Include trace information
 
 Set `error_page_placeholders` to replace `{{trace.id}}` and `{{trace.spanid}}` in the error page:
 
-```ferron
+```ferric
 example.com {
     error_page 500 /custom/50x.html
     error_page_placeholders
@@ -49,9 +49,9 @@ For example, this `50x.html` shows the trace ID:
 
 ## Handle upstream failures
 
-Enable `intercept_errors` on the proxy so Ferron can replace backend error responses:
+Enable `intercept_errors` on the proxy so Ferric can replace backend error responses:
 
-```ferron
+```ferric
 app.example.com {
     location / {
         proxy http://127.0.0.1:3000 {
@@ -69,7 +69,7 @@ app.example.com {
 
 For an API, use `json_errors` to return a JSON body:
 
-```ferron
+```ferric
 api.example.com {
     json_errors
 }

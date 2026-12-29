@@ -408,7 +408,7 @@ impl<S: SendableStreamPoll> Drop for SendStreamPoll<S> {
 }
 
 // SAFETY: the inner zincio stream holds thread-local state (`Rc`), so only the
-// thread that created it, `thread_id`, may use or drop it. Ferron polls a
+// thread that created it, `thread_id`, may use or drop it. Ferric polls a
 // connection on the thread that opened it, but this type is public and hyper
 // may move it, so nothing here relies on that. Every use compares the current
 // thread with `thread_id` first: `ready_inner` and `Drop` rebuild the stream

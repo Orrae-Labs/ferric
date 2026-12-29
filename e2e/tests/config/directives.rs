@@ -5,7 +5,7 @@ use e2e::common;
 async fn get(client: &reqwest::Client, port: u16, path: &str) -> reqwest::Response {
     client
         .get(format!("http://localhost:{port}{path}"))
-        .header("Host", "ferron")
+        .header("Host", "ferric")
         .send()
         .await
         .unwrap()
@@ -44,8 +44,8 @@ async fn test_host_configuration() {
         status 403
       }
 
-      ferron:80 {
-        root {{env.FERRON_ROOT}}
+      ferric:80 {
+        root {{env.FERRIC_ROOT}}
 
         location /phpmyadmin {
           status 403
@@ -72,7 +72,7 @@ async fn test_host_configuration() {
         )
         .unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container.get_host_port_ipv4(80).await.unwrap();
@@ -106,7 +106,7 @@ async fn test_host_configuration() {
 
     let response = client
         .get(format!("http://localhost:{port}/basic.txt"))
-        .header("Host", "ferron")
+        .header("Host", "ferric")
         .header("User-Agent", "somescanner/0.0.0")
         .send()
         .await

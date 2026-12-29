@@ -3,12 +3,12 @@ name = "ferricconf"
 version = "0.5.4"
 edition = "2024"
 authors = ["Dorian Niemiec <dorian@ferron.sh>"]
-description = "A Rust library for parsing `ferron.conf` configuration files — a domain-specific language for Ferron web server configurations."
+description = "A Rust library for parsing `ferric.conf` configuration files — a domain-specific language for Ferric web server configurations."
 license = "MIT"
 readme = "README.md"
 keywords = ["config"]
 documentation = "https://docs.rs/ferricconf"
-repository = "https://github.com/ferronweb/ferricconf"
+repository = "https://github.com/ferronweb/ferronconf"
 publish = false
 
 [lints]

@@ -106,7 +106,7 @@ impl<T: Clone> PerConfiguration<T> {
     }
 
     /// Sets the value for the configuration that is being loaded. It has no
-    /// effect before Ferron uses this configuration, nor if Ferron refuses it.
+    /// effect before Ferric uses this configuration, nor if Ferric refuses it.
     pub fn set(&self, value: T) {
         let token = CONFIGURATION_TOKEN.load_full();
         let mut values = self.values.lock();

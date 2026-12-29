@@ -1,4 +1,4 @@
-name: Run E2E tests (Ferron 3.x)
+name: Run E2E tests (Ferric 3.x)
 
 on:
   push:
@@ -55,14 +55,14 @@ jobs:
       - name: Set up protoc
         uses: arduino/setup-protoc@v3
 
-      # Build the test Ferron image to cache it for the test suite
-      - name: Build the test Ferron image
+      # Build the test Ferric image to cache it for the test suite
+      - name: Build the test Ferric image
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: e2e/Dockerfile.test
           load: true
-          tags: e2e-test-ferron:latest
+          tags: e2e-test-ferric:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

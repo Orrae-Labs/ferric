@@ -1,5 +1,5 @@
 //! Pieces of RFC 9842 (Compression Dictionary Transport) shared by
-//! `ferron-precompress`, which builds dictionary-compressed sidecar files,
+//! `ferric-precompress`, which builds dictionary-compressed sidecar files,
 //! and the static file module, which serves them.
 //!
 //! Nothing here touches the filesystem or the network. Every function takes

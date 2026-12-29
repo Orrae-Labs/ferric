@@ -99,7 +99,7 @@ fn now_nanos() -> u128 {
 /// Builds a unique owner token for this acquisition.
 #[must_use]
 pub fn owner_token() -> String {
-    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "ferron".to_string());
+    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "ferric".to_string());
     let host: String = host
         .chars()
         .map(|c| {

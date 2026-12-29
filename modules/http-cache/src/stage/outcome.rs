@@ -174,46 +174,46 @@ fn record_outcome_span_attributes(ctx: &mut HttpContext, outcome: &CacheOutcome<
 
     let sa = ctx.get_span_attributes();
     sa.insert(
-        "ferron.cache.result",
+        "ferric.cache.result",
         TraceAttributeValue::String(result.label().to_string()),
     );
     sa.insert(
-        "ferron.cache.zone",
+        "ferric.cache.zone",
         TraceAttributeValue::String(zone_id.label().to_string()),
     );
     if let Some(scope) = scope {
         sa.insert(
-            "ferron.cache.scope",
+            "ferric.cache.scope",
             TraceAttributeValue::String(scope.as_str().to_string()),
         );
     }
     if let Some(detail) = detail {
         sa.insert(
-            "ferron.cache.detail",
+            "ferric.cache.detail",
             TraceAttributeValue::String(detail.to_string()),
         );
     }
     if let Some(uri) = key_uri {
         sa.insert(
-            "ferron.cache.key.uri",
+            "ferric.cache.key.uri",
             TraceAttributeValue::String(uri.to_string()),
         );
     }
     if let Some(method) = key_method {
         sa.insert(
-            "ferron.cache.key.method",
+            "ferric.cache.key.method",
             TraceAttributeValue::String(method.to_string()),
         );
     }
     if let Some(reason) = bypass_reason {
         sa.insert(
-            "ferron.cache.bypass_reason",
+            "ferric.cache.bypass_reason",
             TraceAttributeValue::String(reason.to_string()),
         );
     }
     if let Some(cookies) = evaluated_cookies {
         sa.insert(
-            "ferron.cache.key.evaluated_cookies",
+            "ferric.cache.key.evaluated_cookies",
             TraceAttributeValue::String(cookies.join(";")),
         );
     }
@@ -233,45 +233,45 @@ fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcom
 
     let log_fields = custom_access_log_fields(ctx);
     log_fields.insert(
-        "ferron.cache.result".into(),
+        "ferric.cache.result".into(),
         CustomAccessLogField::String(result.label().into()),
     );
     log_fields.insert(
-        "ferron.cache.zone".into(),
+        "ferric.cache.zone".into(),
         CustomAccessLogField::String(zone_id.label().to_string()),
     );
     log_fields.insert(
-        "ferron.cache.key_fingerprint".into(),
+        "ferric.cache.key_fingerprint".into(),
         CustomAccessLogField::String(cache_key_fingerprint(key)),
     );
     if let Some(detail) = detail {
         log_fields.insert(
-            "ferron.cache.detail".into(),
+            "ferric.cache.detail".into(),
             CustomAccessLogField::String(detail.to_string()),
         );
     }
     if let Some(reason) = bypass_reason {
         log_fields.insert(
-            "ferron.cache.bypass_reason".into(),
+            "ferric.cache.bypass_reason".into(),
             CustomAccessLogField::String(reason.to_string()),
         );
     }
     if let Some(wait_ms) = coalesced_wait_ms {
         log_fields.insert(
-            "ferron.cache.coalesced".into(),
+            "ferric.cache.coalesced".into(),
             CustomAccessLogField::Bool(true),
         );
         log_fields.insert(
-            "ferron.cache.coalesce_wait_duration_ms".into(),
+            "ferric.cache.coalesce_wait_duration_ms".into(),
             CustomAccessLogField::F64(wait_ms),
         );
     } else if mark_uncoalesced {
         log_fields.insert(
-            "ferron.cache.coalesced".into(),
+            "ferric.cache.coalesced".into(),
             CustomAccessLogField::Bool(false),
         );
         log_fields.insert(
-            "ferron.cache.coalesce_wait_duration_ms".into(),
+            "ferric.cache.coalesce_wait_duration_ms".into(),
             CustomAccessLogField::F64(0.0),
         );
     }
@@ -288,17 +288,17 @@ pub(super) fn emit_request_metric(
 ) {
     let mut attrs = vec![
         (
-            "ferron.cache.zone",
+            "ferric.cache.zone",
             MetricAttributeValue::String(zone_id.label().to_string()),
         ),
         (
-            "ferron.cache.result",
+            "ferric.cache.result",
             MetricAttributeValue::StaticStr(result.metric_label()),
         ),
     ];
     if let Some(scope) = scope {
         attrs.push((
-            "ferron.cache.scope",
+            "ferric.cache.scope",
             MetricAttributeValue::StaticStr(scope.as_str()),
         ));
     }
@@ -307,12 +307,12 @@ pub(super) fn emit_request_metric(
     // this cannot blow up cardinality the way a raw key or URL would.
     if let Some(reason) = reason {
         attrs.push((
-            "ferron.cache.reason",
+            "ferric.cache.reason",
             MetricAttributeValue::String(reason.to_string()),
         ));
     }
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.requests",
+        name: "ferric.cache.requests",
         attributes: attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
@@ -320,9 +320,9 @@ pub(super) fn emit_request_metric(
         trace_context: trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.entries",
+        name: "ferric.cache.entries",
         attributes: vec![(
-            "ferron.cache.zone",
+            "ferric.cache.zone",
             MetricAttributeValue::String(zone_id.label().to_string()),
         )],
         measurement: Measurement::Gauge(MetricValue::U64(items as u64)),
@@ -340,14 +340,14 @@ pub(super) fn emit_store_metric(
     status_code: u16,
 ) {
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.stores",
+        name: "ferric.cache.stores",
         attributes: vec![
             (
-                "ferron.cache.zone",
+                "ferric.cache.zone",
                 MetricAttributeValue::String(zone_id.label().to_string()),
             ),
             (
-                "ferron.cache.scope",
+                "ferric.cache.scope",
                 MetricAttributeValue::StaticStr(scope.as_str()),
             ),
             (
@@ -367,7 +367,7 @@ pub(super) fn emit_store_metric(
 #[inline]
 pub(super) fn emit_singleflight_metrics(ctx: &HttpContext, store: &CacheStore) {
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.coalesced_requests",
+        name: "ferric.cache.coalesced_requests",
         attributes: Vec::new(),
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
@@ -377,7 +377,7 @@ pub(super) fn emit_singleflight_metrics(ctx: &HttpContext, store: &CacheStore) {
         trace_context: trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cache.singleflight_active_locks",
+        name: "ferric.cache.singleflight_active_locks",
         attributes: Vec::new(),
         measurement: Measurement::Gauge(MetricValue::U64(store.active_locks() as u64)),
         unit: Some("{lock}"),
@@ -392,14 +392,14 @@ pub(super) fn emit_singleflight_metrics(ctx: &HttpContext, store: &CacheStore) {
 pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, stats: StoreStats) {
     if stats.expired_evictions > 0 {
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.cache.evictions",
+            name: "ferric.cache.evictions",
             attributes: vec![
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     MetricAttributeValue::String(zone_id.label().to_string()),
                 ),
                 (
-                    "ferron.cache.reason",
+                    "ferric.cache.reason",
                     MetricAttributeValue::StaticStr("expired"),
                 ),
             ],
@@ -429,7 +429,7 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                     ),
                 ),
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     LogAttributeValue::String(zone_id.label().to_string()),
                 ),
             ],
@@ -438,14 +438,14 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
     }
     if stats.size_evictions > 0 {
         ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.cache.evictions",
+            name: "ferric.cache.evictions",
             attributes: vec![
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     MetricAttributeValue::String(zone_id.label().to_string()),
                 ),
                 (
-                    "ferron.cache.reason",
+                    "ferric.cache.reason",
                     MetricAttributeValue::StaticStr("size"),
                 ),
             ],
@@ -473,7 +473,7 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                     LogAttributeValue::I64(i64::try_from(stats.size_evictions).unwrap_or(i64::MAX)),
                 ),
                 (
-                    "ferron.cache.zone",
+                    "ferric.cache.zone",
                     LogAttributeValue::String(zone_id.label().to_string()),
                 ),
             ],

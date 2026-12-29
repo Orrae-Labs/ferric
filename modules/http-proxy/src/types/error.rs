@@ -272,7 +272,7 @@ impl ProxyError {
 
     /// Whether the request failed because of itself, or because it asks for an
     /// upgrade that the backend does not do. That says nothing about the health
-    /// of the backend, and Ferron tries no other one.
+    /// of the backend, and Ferric tries no other one.
     #[inline]
     #[must_use]
     pub(crate) const fn is_request_at_fault(&self) -> bool {

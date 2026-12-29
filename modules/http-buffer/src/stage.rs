@@ -181,7 +181,7 @@ impl Stage<HttpContext> for HttpBufferStage {
             .unwrap_or(0)
             .max(response_directive.unwrap_or(0));
         ctx.get_span_attributes()
-            .insert("ferron.buffer.capacity", TraceAttributeValue::I64(capacity));
+            .insert("ferric.buffer.capacity", TraceAttributeValue::I64(capacity));
 
         if let Some(max_size) = request_buffer_size {
             if ctx.req.as_ref().is_some_and(|req| {
@@ -391,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_buffering_stops_reading_at_limit() {
-        // Requirement (buffering.md): Ferron buffers up to the limit and then
+        // Requirement (buffering.md): Ferric buffers up to the limit and then
         // streams the rest. The error frame after the limit must not be read
         // by the stage; it reaches the consumer of the remaining stream.
         let req = make_request_with_frames(
@@ -414,7 +414,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_buffering_stops_at_trailers() {
-        // Requirement (buffering.md): Ferron keeps non-data frames such as
+        // Requirement (buffering.md): Ferric keeps non-data frames such as
         // trailing headers and stops further collection.
         let mut trailers = http::HeaderMap::new();
         trailers.insert("x-checksum", http::HeaderValue::from_static("abc"));
@@ -460,7 +460,7 @@ mod tests {
     #[tokio::test]
     async fn incremental_request_is_refused_with_501() {
         // Requirement (buffering.md): if the request has an `Incremental: ?1`
-        // header, Ferron returns `501 Not Implemented`.
+        // header, Ferric returns `501 Not Implemented`.
         let req = make_request_with_frames(vec![Ok(data_frame("body"))], &[("incremental", "?1")]);
         let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
@@ -549,7 +549,7 @@ mod tests {
     #[tokio::test]
     async fn skip_headers_skip_response_buffering() {
         // Requirement (buffering.md): if the response has an `Incremental: ?1`
-        // or `X-Accel-Buffering: no` header, Ferron skips buffering.
+        // or `X-Accel-Buffering: no` header, Ferric skips buffering.
         for header in [("x-accel-buffering", "no"), ("incremental", "?1")] {
             let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
             let stage = HttpBufferStage::new();

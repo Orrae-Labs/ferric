@@ -30,7 +30,7 @@ pub(crate) struct ForwardedAuthenticationStage {
     client: Arc<ForwardedAuthClient>,
 }
 
-/// Headers that describe the original request. Ferron sets the first four itself. Some auth
+/// Headers that describe the original request. Ferric sets the first four itself. Some auth
 /// backends prefer the others, which `request_header` can set.
 const ORIGINAL_REQUEST_HEADERS: &[&str] = &[
     "x-forwarded-host",
@@ -169,7 +169,7 @@ impl ForwardedAuthenticationStage {
         };
         Self::copy_client_headers(original_request.headers(), headers);
         let from_trusted_proxy = Self::client_ip_from_header_enabled(ctx);
-        // The backend trusts these headers, and Ferron has no value of its own
+        // The backend trusts these headers, and Ferric has no value of its own
         // for some of them on every listener (a Unix socket has no addresses).
         Self::remove_client_headers(headers, ORIGINAL_REQUEST_HEADERS);
         if !from_trusted_proxy {
@@ -418,20 +418,20 @@ fn on_auth_success<B>(
     }));
 
     ctx.get_span_attributes().insert(
-        "ferron.fauth.result",
+        "ferric.fauth.result",
         TraceAttributeValue::StaticStr("success"),
     );
     ctx.get_span_attributes().insert(
-        "ferron.fauth.backend_url",
+        "ferric.fauth.backend_url",
         TraceAttributeValue::String(config.backend_url.clone()),
     );
     let log_fields = custom_access_log_fields(ctx);
     log_fields.insert(
-        "ferron.fauth.result".into(),
+        "ferric.fauth.result".into(),
         CustomAccessLogField::String("success".into()),
     );
     log_fields.insert(
-        "ferron.fauth.backend_url".into(),
+        "ferric.fauth.backend_url".into(),
         CustomAccessLogField::String(config.backend_url.clone()),
     );
     Ok(())
@@ -508,7 +508,7 @@ fn on_auth_failure(
     }));
 
     ctx.get_span_attributes().insert(
-        "ferron.fauth.result",
+        "ferric.fauth.result",
         TraceAttributeValue::StaticStr("failure"),
     );
     ctx.get_span_attributes().insert(
@@ -518,7 +518,7 @@ fn on_auth_failure(
     ctx.get_span_attributes()
         .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
     custom_access_log_fields(ctx).insert(
-        "ferron.fauth.result".into(),
+        "ferric.fauth.result".into(),
         CustomAccessLogField::String("failure".into()),
     );
 }

@@ -42,7 +42,7 @@ async fn test_rate_limiting_redis_basic() {
         burst 0
         key uri
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -50,8 +50,8 @@ async fn test_rate_limiting_redis_basic() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let ferron_image = common::build_ferron_image().await.unwrap();
-    let container = ferron_image
+    let ferric_image = common::build_ferric_image().await.unwrap();
+    let container = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -61,15 +61,15 @@ async fn test_rate_limiting_redis_basic() {
         .with_network(&network)
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
-        .expect("Failed to create ferron");
+        .expect("Failed to create ferric");
 
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))
@@ -120,7 +120,7 @@ async fn test_rate_limiting_redis_fail_open() {
         rate 1
         burst 0
     }
-    root "/var/www/ferron"
+    root "/var/www/ferric"
 }
 "#
             .as_bytes(),
@@ -128,9 +128,9 @@ async fn test_rate_limiting_redis_fail_open() {
         .unwrap();
     config_file.flush().unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
-        .expect("Failed to create ferron");
+        .expect("Failed to create ferric");
 
     let port = container
         .get_host_port_ipv4(ContainerPort::Tcp(80))

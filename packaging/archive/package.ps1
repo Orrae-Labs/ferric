@@ -2,19 +2,19 @@ param(
     [string]$TargetTriple = $null
 )
 
-# Get Ferron version from Cargo.toml
-$CargoTomlPath = Join-Path $PSScriptRoot '../../ferron/Cargo.toml'
+# Get Ferric version from Cargo.toml
+$CargoTomlPath = Join-Path $PSScriptRoot '../../ferric/Cargo.toml'
 if (Test-Path $CargoTomlPath)
 {
     $CargoContent = Get-Content $CargoTomlPath -Raw
-    $FERRON_VERSION_CARGO = [regex]::Match($CargoContent, 'version\s*=\s*"([^"]+)"').Groups[1].Value
+    $FERRIC_VERSION_CARGO = [regex]::Match($CargoContent, 'version\s*=\s*"([^"]+)"').Groups[1].Value
 } else
 {
-    $FERRON_VERSION_CARGO = $null
+    $FERRIC_VERSION_CARGO = $null
 }
 
 # Get version from most recent git tag
-$FERRON_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
+$FERRIC_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
 {
     $tags = git tag --sort=-committerdate | Select-Object -First 1
     if ($tags)
@@ -27,17 +27,17 @@ $FERRON_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
 }
 
 # Determine final version
-if ([string]::IsNullOrEmpty($FERRON_VERSION_CARGO))
+if ([string]::IsNullOrEmpty($FERRIC_VERSION_CARGO))
 {
-    $FERRON_VERSION = $FERRON_VERSION_GIT
+    $FERRIC_VERSION = $FERRIC_VERSION_GIT
 } else
 {
-    $FERRON_VERSION = $FERRON_VERSION_CARGO
+    $FERRIC_VERSION = $FERRIC_VERSION_CARGO
 }
 
 $TargetDir = Join-Path $PSScriptRoot "../../target/$TargetTriple"
 
-Write-Host "Using version: $FERRON_VERSION"
+Write-Host "Using version: $FERRIC_VERSION"
 
 # Get target triple from argument or use host triple
 if ([string]::IsNullOrEmpty($TargetTriple))
@@ -91,10 +91,10 @@ if (Test-Path $ReleasePath)
 }
 
 # Copy configuration file
-$ConfigPath = Join-Path $PSScriptRoot '../../configs/ferron.release.conf'
+$ConfigPath = Join-Path $PSScriptRoot '../../configs/ferric.release.conf'
 if (Test-Path $ConfigPath)
 {
-    Copy-Item $ConfigPath -Destination (Join-Path $TempDir 'ferron.conf')
+    Copy-Item $ConfigPath -Destination (Join-Path $TempDir 'ferric.conf')
 }
 
 # Copy wwwroot directory
@@ -112,7 +112,7 @@ $DistDir = Join-Path $PreviousDir 'dist'
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
 # Determine filename and create archive
-$FilenameNoExt = Join-Path $DistDir "ferron-$FERRON_VERSION-$TargetTriple"
+$FilenameNoExt = Join-Path $DistDir "ferric-$FERRIC_VERSION-$TargetTriple"
 
 if ($TargetTriple -match 'windows')
 {

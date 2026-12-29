@@ -3,8 +3,8 @@
 //!
 //! The event loop (see `crate::OtlpObservabilityModule::start`) pushes
 //! finished log records into the [`LogBuffer`], tagged with their
-//! instrumentation scope name (`"ferron"` for application logs,
-//! `"ferron.access"` for access logs).
+//! instrumentation scope name (`"ferric"` for application logs,
+//! `"ferric.access"` for access logs).
 //! The `BatchLogExporter` task flushes the buffer when it reaches
 //! `batch_size` or when `interval` elapses, wraps each batch into an
 //! `ExportLogsServiceRequest` (resource + one scope group per scope), and
@@ -48,8 +48,8 @@ impl LogScope {
     #[must_use]
     const fn name(self) -> &'static str {
         match self {
-            Self::Application => "ferron",
-            Self::Access => "ferron.access",
+            Self::Application => "ferric",
+            Self::Access => "ferric.access",
         }
     }
 }
@@ -504,7 +504,7 @@ mod tests {
             .iter()
             .map(|scope_logs| scope_logs.scope.as_ref().unwrap().name.as_str())
             .collect();
-        assert_eq!(names, ["ferron", "ferron.access"]);
+        assert_eq!(names, ["ferric", "ferric.access"]);
         let counts: Vec<usize> = scope_logs
             .iter()
             .map(|scope_logs| scope_logs.log_records.len())

@@ -127,7 +127,7 @@ fn register_status_directives(registry: &mut ferric_core::directives::DirectiveR
                 Directive {
                     name: "name",
                     usage: "name <label>",
-                    description: "This directive sets an operator-chosen identifier for a custom status rule, surfaced as the `ferron.rule_id` metric label. Must be a plain string.",
+                    description: "This directive sets an operator-chosen identifier for a custom status rule, surfaced as the `ferric.rule_id` metric label. Must be a plain string.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

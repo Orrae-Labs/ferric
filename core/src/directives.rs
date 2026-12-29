@@ -1,4 +1,4 @@
-//! Directive metadata for the `ferron directives` CLI subcommand.
+//! Directive metadata for the `ferric directives` CLI subcommand.
 //!
 //! Directives are descriptive metadata that the server exposes as JSON for
 //! editor support (autocomplete, validation). Modules register their
@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-/// A subblock grouping for directives in the `ferron directives` output.
+/// A subblock grouping for directives in the `ferric directives` output.
 ///
 /// Directives are organized into subblocks for the JSON output. The
 /// [`Default`] variant is the top-level group. Use
@@ -66,7 +66,7 @@ impl serde::Serialize for DirectiveSubblock {
 
 /// Descriptive metadata for a single directive.
 ///
-/// Used by the `ferron directives` CLI subcommand to produce JSON output
+/// Used by the `ferric directives` CLI subcommand to produce JSON output
 /// for editor integration. Modules register instances via
 /// [`DirectiveRegistry::register`].
 #[derive(Default, serde::Serialize)]
@@ -87,7 +87,7 @@ pub struct Directive {
 ///
 /// Modules populate this in
 /// [`ModuleLoader::register_directives`](crate::loader::ModuleLoader::register_directives).
-/// The server serializes it as JSON for the `ferron directives` subcommand.
+/// The server serializes it as JSON for the `ferric directives` subcommand.
 #[derive(Default)]
 pub struct DirectiveRegistry {
     pub directives: HashMap<DirectiveSubblock, Vec<Directive>>,

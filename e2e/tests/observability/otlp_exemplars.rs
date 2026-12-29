@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use super::{create_ferron_container, create_otlp_container, create_test_files, poll_received};
+use super::{create_ferric_container, create_otlp_container, create_test_files, poll_received};
 
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const SPAN_ID: &str = "00f067aa0ba902b7";
@@ -26,7 +26,7 @@ async fn test_otlp_exemplars() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-exemplars"
@@ -50,11 +50,11 @@ async fn test_otlp_exemplars() {
 
     let network = "e2e-test-otlp-exemplars";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -97,6 +97,6 @@ async fn test_otlp_exemplars() {
         panic!("OTLP collector did not export metric exemplars; /received: {dump}");
     }
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

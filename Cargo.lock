@@ -1061,6 +1061,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "ferric"
+version = "3.0.0-rc.11"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bytes",
+ "ferric-core",
+ "ferric-entrypoint",
+ "ferric-http",
+ "ferric-kdl2ferric",
+ "ferric-tls",
+ "h2",
+ "h3",
+ "h3-quinn",
+ "http",
+ "parking_lot",
+ "rcgen",
+ "rustls",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "winresource",
+]
+
+[[package]]
 name = "ferric-admin-api"
 version = "3.0.0-rc.11"
 dependencies = [
@@ -1234,6 +1260,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows-service",
+]
+
+[[package]]
+name = "ferric-fmt"
+version = "3.0.0-rc.11"
+dependencies = [
+ "clap",
+ "ferricconf",
+ "winresource",
 ]
 
 [[package]]
@@ -1795,6 +1830,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferric-kdl2ferric"
+version = "3.0.0-rc.11"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ferricconf",
+ "glob",
+ "kdlite",
+ "rand 0.10.4",
+ "regex",
+ "regex-syntax",
+ "urlencoding",
+ "winresource",
+]
+
+[[package]]
 name = "ferric-logformat-json"
 version = "3.0.0-rc.11"
 dependencies = [
@@ -1988,6 +2039,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferric-passwd"
+version = "3.0.0-rc.11"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "clap",
+ "getrandom 0.4.3",
+ "password-auth",
+ "rpassword",
+ "winresource",
+]
+
+[[package]]
+name = "ferric-precompress"
+version = "3.0.0-rc.11"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+ "clap",
+ "ferric-compression-dictionary",
+ "flate2",
+ "rayon",
+ "tempfile",
+ "winresource",
+ "zstd",
+]
+
+[[package]]
+name = "ferric-serve"
+version = "3.0.0-rc.11"
+dependencies = [
+ "clap",
+ "tempfile",
+ "winresource",
+]
+
+[[package]]
 name = "ferric-tls"
 version = "3.0.0-rc.11"
 dependencies = [
@@ -2121,94 +2209,6 @@ dependencies = [
 [[package]]
 name = "ferricconf"
 version = "0.5.4"
-
-[[package]]
-name = "ferron"
-version = "3.0.0-rc.11"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "bytes",
- "ferric-core",
- "ferric-entrypoint",
- "ferric-http",
- "ferric-tls",
- "ferron-kdl2ferron",
- "h2",
- "h3",
- "h3-quinn",
- "http",
- "parking_lot",
- "rcgen",
- "rustls",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "winresource",
-]
-
-[[package]]
-name = "ferron-fmt"
-version = "3.0.0-rc.11"
-dependencies = [
- "clap",
- "ferricconf",
- "winresource",
-]
-
-[[package]]
-name = "ferron-kdl2ferron"
-version = "3.0.0-rc.11"
-dependencies = [
- "anyhow",
- "clap",
- "ferricconf",
- "glob",
- "kdlite",
- "rand 0.10.4",
- "regex",
- "regex-syntax",
- "urlencoding",
- "winresource",
-]
-
-[[package]]
-name = "ferron-passwd"
-version = "3.0.0-rc.11"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "clap",
- "getrandom 0.4.3",
- "password-auth",
- "rpassword",
- "winresource",
-]
-
-[[package]]
-name = "ferron-precompress"
-version = "3.0.0-rc.11"
-dependencies = [
- "brotli",
- "brotli-decompressor",
- "clap",
- "ferric-compression-dictionary",
- "flate2",
- "rayon",
- "tempfile",
- "winresource",
- "zstd",
-]
-
-[[package]]
-name = "ferron-serve"
-version = "3.0.0-rc.11"
-dependencies = [
- "clap",
- "tempfile",
- "winresource",
-]
 
 [[package]]
 name = "file-id"

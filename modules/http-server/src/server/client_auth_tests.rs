@@ -915,7 +915,7 @@ fn validation_warnings(config: &str) -> Vec<String> {
         .collect()
 }
 
-// Requirement: when Ferron merges blocks of one host, only one `tls` directive
+// Requirement: when Ferric merges blocks of one host, only one `tls` directive
 // applies to the content of all of them. If they disagree about client
 // certificates, the configuration is refused with the names of both blocks.
 #[test]
@@ -1980,7 +1980,7 @@ fn hosts_with_different_suppliers() -> Vec<(String, Vec<&'static str>)> {
             format!("{{\n {open}\n}}\n * {{\n {mtls}\n}}\n 192.0.2.2 {{\n}}"),
             vec!["192.0.2.2", "*", "tls"],
         ),
-        // Only one of two loopback addresses, which Ferron cannot tell apart.
+        // Only one of two loopback addresses, which Ferric cannot tell apart.
         (
             format!("127.0.0.1:8443 {{\n {mtls}\n}}\n [::1]:8443 {{\n}}"),
             vec!["[::1]:8443", "127.0.0.1:8443"],
@@ -2179,7 +2179,7 @@ fn a_block_on_two_ports_with_different_client_auth_is_refused() {
     }
 }
 
-/// The error of the validator that `ferron validate`, a start and a reload run
+/// The error of the validator that `ferric validate`, a start and a reload run
 /// for each block, without that of the whole configuration.
 fn block_error(block: &ServerConfigurationBlock, is_global: bool) -> Option<String> {
     struct Accepting;
@@ -2326,8 +2326,8 @@ fn unusable_client_auth_values_are_refused() {
         ("5", "takes a file path"),
         ("1.5", "takes a file path"),
         (
-            "\"{{env.FERRON_TEST_UNSET_CA}}\"",
-            "env.FERRON_TEST_UNSET_CA",
+            "\"{{env.FERRIC_TEST_UNSET_CA}}\"",
+            "env.FERRIC_TEST_UNSET_CA",
         ),
         ("\"/etc/{{no.such.variable}}.pem\"", "no.such.variable"),
     ] {
@@ -2824,7 +2824,7 @@ fn suppliers_that_protect_every_host_are_accepted() {
 }
 
 // Requirement: the ports in a PROXY header are those of the load balancer. They
-// do not decide where Ferron redirects to, and which port it advertises.
+// do not decide where Ferric redirects to, and which port it advertises.
 #[test]
 fn ports_of_a_proxy_header_change_no_redirect() {
     let config = format!(

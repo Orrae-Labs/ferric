@@ -123,7 +123,7 @@ struct HttpServerConfig {
     /// Whether PROXY protocol v1/v2 parsing is enabled for this listener.
     ///
     /// The PROXY header is read while accepting the connection, before the
-    /// request (and therefore the host) exists. Ferron reads the setting from
+    /// request (and therefore the host) exists. Ferric reads the setting from
     /// the global `http` block or from the host block without a hostname for
     /// this port. A named host block cannot enable it.
     pub proxy_protocol_enabled: bool,
@@ -598,7 +598,7 @@ fn resolve_http3_settings(
 
 /// Check the `http` block settings that have protocol-mandated value ranges.
 ///
-/// Called from the configuration validator so that `ferron validate` reports
+/// Called from the configuration validator so that `ferric validate` reports
 /// out-of-range values instead of leaving them to fail at server start.
 ///
 /// # Errors
@@ -632,7 +632,7 @@ pub(crate) fn validate_http_settings(
 /// Connection options are read from host scope before routing, so the two
 /// `http` blocks are layered per directive here. A directive that `config`
 /// does not set keeps the value of `base`, which matches how directives in
-/// every other Ferron block inherit. Replacing the whole block would silently
+/// every other Ferric block inherit. Replacing the whole block would silently
 /// drop the settings that `config` does not mention.
 fn layered_http_config(
     base: &ServerConfigurationBlock,
@@ -1666,7 +1666,7 @@ impl BasicHttpModule {
 
     /// Binds the sockets for `start`, so that a port that cannot be used
     /// refuses the configuration. Leaves this to `start` if another listener of
-    /// Ferron still has the port.
+    /// Ferric still has the port.
     ///
     /// # Errors
     ///
@@ -2019,7 +2019,7 @@ mod tests {
         ServerConfigurationValue::Number(value, None)
     }
 
-    // Requirement: Ferron listens on the addresses of every `listen`, whether they are in one
+    // Requirement: Ferric listens on the addresses of every `listen`, whether they are in one
     // directive or in several.
     #[test]
     fn repeated_listen_directives_add_up() {

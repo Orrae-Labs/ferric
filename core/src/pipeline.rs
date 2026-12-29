@@ -67,7 +67,7 @@ impl std::error::Error for PipelineError {}
 
 /// A processing step in the execution pipeline.
 ///
-/// Stages are the core abstraction for request/response processing in Ferron.
+/// Stages are the core abstraction for request/response processing in Ferric.
 /// Each stage receives a mutable reference to a context `C` and decides
 /// whether to continue, stop, or error.
 ///

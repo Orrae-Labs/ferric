@@ -1,9 +1,9 @@
 ---
 title: "Configuration: metrics"
-description: "Process, admin API, HTTP, and TLS metrics emitted by Ferron."
+description: "Process, admin API, HTTP, and TLS metrics emitted by Ferric."
 ---
 
-Ferron emits OpenTelemetry-style metrics through the observability event system. Each module documents its own metrics:
+Ferric emits OpenTelemetry-style metrics through the observability event system. Each module documents its own metrics:
 
 | Area              | Metrics                                                              | Page                                                                                                              |
 | ----------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -20,7 +20,7 @@ For export setup, see [Prometheus metrics](/docs/configuration/observability/pro
 
 ## Metric types
 
-Ferron uses OpenTelemetry metric types. The type determines the correct PromQL or OTLP query:
+Ferric uses OpenTelemetry metric types. The type determines the correct PromQL or OTLP query:
 
 | Type            | Behavior                                                   | Typical use                                 |
 | --------------- | ---------------------------------------------------------- | ------------------------------------------- |
@@ -43,7 +43,7 @@ The Prometheus backend also supports native exponential histograms with `endpoin
 
 ## Metric exemplars
 
-An exemplar connects a metric observation to the trace that produced it. Ferron adds exemplars in the Prometheus and OTLP backends when the request carries a W3C trace ID and span ID.
+An exemplar connects a metric observation to the trace that produced it. Ferric adds exemplars in the Prometheus and OTLP backends when the request carries a W3C trace ID and span ID.
 
 Each exemplar contains:
 
@@ -77,14 +77,14 @@ The `metrics-admin` module collects these metrics when you configure an observab
 
 | Metric                                       | Type    | Attributes | Description                                                    |
 | -------------------------------------------- | ------- | ---------- | -------------------------------------------------------------- |
-| `ferron.admin.uptime`                        | Gauge   | None       | Time since the server started                                  |
-| `ferron.admin.connections_active`            | Gauge   | None       | Open TCP connections across all HTTP listeners                 |
-| `ferron.admin.requests_total`                | Counter | None       | HTTP requests served across all listeners                      |
-| `ferron.admin.reloads`                       | Counter | None       | Configuration reloads performed                                |
-| `ferron.admin.observability_events_dropped`  | Counter | None       | Observability events dropped due to backpressure               |
-| `ferron.admin.observability_event_queue_len` | Gauge   | None       | Approximate current length of the observability event queue    |
-| `ferron.admin.config_mtime`                  | Gauge   | None       | Last modification time of the configuration source, in epoch seconds |
-| `ferron.admin.config_drift`                  | Gauge   | None       | Configuration drift detected: `1` is drift, `0` is no drift    |
+| `ferric.admin.uptime`                        | Gauge   | None       | Time since the server started                                  |
+| `ferric.admin.connections_active`            | Gauge   | None       | Open TCP connections across all HTTP listeners                 |
+| `ferric.admin.requests_total`                | Counter | None       | HTTP requests served across all listeners                      |
+| `ferric.admin.reloads`                       | Counter | None       | Configuration reloads performed                                |
+| `ferric.admin.observability_events_dropped`  | Counter | None       | Observability events dropped due to backpressure               |
+| `ferric.admin.observability_event_queue_len` | Gauge   | None       | Approximate current length of the observability event queue    |
+| `ferric.admin.config_mtime`                  | Gauge   | None       | Last modification time of the configuration source, in epoch seconds |
+| `ferric.admin.config_drift`                  | Gauge   | None       | Configuration drift detected: `1` is drift, `0` is no drift    |
 
 ### Admin API request metrics
 
@@ -92,9 +92,9 @@ The admin API emits per-request metrics for all endpoints except `/health`. `/he
 
 | Metric                          | Type      | Attributes                                                     | Description                                     |
 | ------------------------------- | --------- | -------------------------------------------------------------- | ----------------------------------------------- |
-| `ferron.admin.request.duration` | Histogram | `http.request.method`, `url.path`, `http.response.status_code` | Admin API request duration in seconds           |
-| `ferron.admin.request.count`    | Counter   | `http.request.method`, `url.path`, `http.response.status_code` | Total admin API requests                        |
-| `ferron.admin.reload.count`     | Counter   | `http.response.status_code`                                    | Config reload attempts (`POST /reload` only)    |
+| `ferric.admin.request.duration` | Histogram | `http.request.method`, `url.path`, `http.response.status_code` | Admin API request duration in seconds           |
+| `ferric.admin.request.count`    | Counter   | `http.request.method`, `url.path`, `http.response.status_code` | Total admin API requests                        |
+| `ferric.admin.reload.count`     | Counter   | `http.response.status_code`                                    | Config reload attempts (`POST /reload` only)    |
 
 For `url.path`, a path that is not an admin API endpoint is reported as `_other`.
 
@@ -102,9 +102,9 @@ For `url.path`, a path that is not an admin API endpoint is reported as `_other`
 
 The module also collects runtime status metrics:
 
-- `ferron.admin.runtime.primary_threads` (Gauge): number of primary threads, usually the CPU count.
-- `ferron.admin.runtime.io_uring_supported` (Gauge): whether the system supports `io_uring` (`1` is yes, `0` is no).
-- `ferron.admin.runtime.io_uring_runtime_enabled` (Gauge): whether `io_uring` is enabled at runtime (`1` is yes, `0` is no).
+- `ferric.admin.runtime.primary_threads` (Gauge): number of primary threads, usually the CPU count.
+- `ferric.admin.runtime.io_uring_supported` (Gauge): whether the system supports `io_uring` (`1` is yes, `0` is no).
+- `ferric.admin.runtime.io_uring_runtime_enabled` (Gauge): whether `io_uring` is enabled at runtime (`1` is yes, `0` is no).
 
 These metrics expose the same data as the admin API `GET /status` endpoint.
 
@@ -114,19 +114,19 @@ The `metrics-reload` module emits a counter around configuration reload lifecycl
 
 | Metric           | Type    | Attributes                                                              | Description                                                   |
 | ---------------- | ------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `ferron.reloads` | Counter | `ferron.reload.successful` (bool), `error.message` (string, on failure) | Configuration reloads, annotated with success or failure      |
+| `ferric.reloads` | Counter | `ferric.reload.successful` (bool), `error.message` (string, on failure) | Configuration reloads, annotated with success or failure      |
 
 ## HTTP metrics
 
-Ferron also emits these request-path metrics:
+Ferric also emits these request-path metrics:
 
 | Metric                                         | Type    | Attributes                                        | Description                                                                   |
 | ---------------------------------------------- | ------- | ------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `ferron.http.server.pre_handler_request_count` | Counter | None                                              | Malformed or timed-out requests rejected before the HTTP handler completes    |
-| `ferron.http.server.redirects`                 | Counter | None                                              | Core server redirects, including trailing-slash and HTTP-to-HTTPS redirects   |
-| `ferron.http.server.client_ip_rewrites`        | Counter | None                                              | Requests whose client IP was rewritten from a trusted proxy header            |
-| `ferron.http.server.cors_preflights`           | Counter | None                                              | CORS preflight requests handled before the main pipeline                      |
-| `ferron.http.server.connection_errors`         | Counter | `network.transport`, `ferron.connection.stage`    | Listener and handshake failures                                               |
+| `ferric.http.server.pre_handler_request_count` | Counter | None                                              | Malformed or timed-out requests rejected before the HTTP handler completes    |
+| `ferric.http.server.redirects`                 | Counter | None                                              | Core server redirects, including trailing-slash and HTTP-to-HTTPS redirects   |
+| `ferric.http.server.client_ip_rewrites`        | Counter | None                                              | Requests whose client IP was rewritten from a trusted proxy header            |
+| `ferric.http.server.cors_preflights`           | Counter | None                                              | CORS preflight requests handled before the main pipeline                      |
+| `ferric.http.server.connection_errors`         | Counter | `network.transport`, `ferric.connection.stage`    | Listener and handshake failures                                               |
 
 ## Prometheus scrape metrics
 
@@ -134,23 +134,23 @@ The Prometheus endpoint registers self-referential metrics in the same registry 
 
 | Metric                                      | Type      | Attributes | Description                        |
 | ------------------------------------------- | --------- | ---------- | ---------------------------------- |
-| `ferron_prometheus_scrape_duration_seconds` | Histogram | None       | Prometheus scrape request duration |
-| `ferron_prometheus_scrape_total`            | Counter   | None       | Total Prometheus scrape requests   |
-| `ferron_prometheus_scrape_errors_total`     | Counter   | None       | Failed Prometheus scrape requests  |
+| `ferric_prometheus_scrape_duration_seconds` | Histogram | None       | Prometheus scrape request duration |
+| `ferric_prometheus_scrape_total`            | Counter   | None       | Total Prometheus scrape requests   |
+| `ferric_prometheus_scrape_errors_total`     | Counter   | None       | Failed Prometheus scrape requests  |
 
 > [!tip]
-> Use `ferron_prometheus_scrape_duration_seconds` to monitor scrape latency. If p99 exceeds your Prometheus `scrape_timeout`, reduce the number of registered metrics or increase the timeout.
+> Use `ferric_prometheus_scrape_duration_seconds` to monitor scrape latency. If p99 exceeds your Prometheus `scrape_timeout`, reduce the number of registered metrics or increase the timeout.
 
 ## TLS metrics
 
-The core server emits per-host TLS metrics for every HTTPS connection. Each metric carries `ferron.host`: the SNI hostname, or `"_global"` when the connection has no SNI.
+The core server emits per-host TLS metrics for every HTTPS connection. Each metric carries `ferric.host`: the SNI hostname, or `"_global"` when the connection has no SNI.
 
 | Metric                             | Type          | Attributes                                                                               | Description                       |
 | ---------------------------------- | ------------- | ---------------------------------------------------------------------------------------- | --------------------------------- |
-| `ferron.tls.certificate_not_after` | Gauge         | `ferron.host`, `ferron.tls.provider`, `crypto.certificate.serial_number`                 | Certificate `notAfter` in epoch seconds |
-| `ferron.tls.handshake.duration`    | Histogram     | `ferron.host`, `tls.protocol.version`, `tls.cipher_suite`, `ferron.tls.handshake.result` | TLS handshake latency             |
-| `ferron.tls.handshake.total`       | Counter       | `ferron.host`, `ferron.tls.handshake.result`                                             | TLS handshake attempts            |
-| `ferron.tls.connections.active`    | UpDownCounter | `ferron.host`                                                                            | Open TLS connections              |
+| `ferric.tls.certificate_not_after` | Gauge         | `ferric.host`, `ferric.tls.provider`, `crypto.certificate.serial_number`                 | Certificate `notAfter` in epoch seconds |
+| `ferric.tls.handshake.duration`    | Histogram     | `ferric.host`, `tls.protocol.version`, `tls.cipher_suite`, `ferric.tls.handshake.result` | TLS handshake latency             |
+| `ferric.tls.handshake.total`       | Counter       | `ferric.host`, `ferric.tls.handshake.result`                                             | TLS handshake attempts            |
+| `ferric.tls.connections.active`    | UpDownCounter | `ferric.host`                                                                            | Open TLS connections              |
 
 ## Alerting patterns
 
@@ -158,19 +158,19 @@ Suggested thresholds for core metrics. Adjust them for your deployment size and 
 
 | Alert                  | Metric                                                 | Suggested threshold            |
 | ---------------------- | ------------------------------------------------------ | ------------------------------ |
-| High error rate        | `ferron.http.server.connection_errors`                 | Rate > 10/s for 1m             |
-| Connection saturation  | `ferron.admin.connections_active`                      | Approaching configured limit   |
-| Config reload failures | `ferron.admin.reloads`                                 | Count > 0 with error attribute |
-| Config drift detected  | `ferron.admin.config_drift`                            | Value = 1 for > 1m             |
-| Export backpressure    | `ferron.admin.observability_events_dropped`            | Rate > 0                       |
-| Queue buildup          | `ferron.admin.observability_event_queue_len`           | > 1000                         |
+| High error rate        | `ferric.http.server.connection_errors`                 | Rate > 10/s for 1m             |
+| Connection saturation  | `ferric.admin.connections_active`                      | Approaching configured limit   |
+| Config reload failures | `ferric.admin.reloads`                                 | Count > 0 with error attribute |
+| Config drift detected  | `ferric.admin.config_drift`                            | Value = 1 for > 1m             |
+| Export backpressure    | `ferric.admin.observability_events_dropped`            | Rate > 0                       |
+| Queue buildup          | `ferric.admin.observability_event_queue_len`           | > 1000                         |
 | Memory growth          | `process.memory.usage`                                 | Sustained increase over hours  |
 | CPU saturation         | `process.cpu.utilization`                              | > 0.9 sustained                |
-| TLS handshake failures | `ferron.tls.handshake.total{ferron.tls.handshake.result="error"}` | Rate > 5/s for 1m   |
-| Slow TLS handshakes    | `ferron.tls.handshake.duration` p99                    | > 500ms                        |
+| TLS handshake failures | `ferric.tls.handshake.total{ferric.tls.handshake.result="error"}` | Rate > 5/s for 1m   |
+| Slow TLS handshakes    | `ferric.tls.handshake.duration` p99                    | > 500ms                        |
 
 ## Cardinality guidance
 
-Observability sinks can drop events under load. Use `ferron.admin.observability_events_dropped` and `ferron.admin.observability_event_queue_len` to detect drops and tune exporter queues.
+Observability sinks can drop events under load. Use `ferric.admin.observability_events_dropped` and `ferric.admin.observability_event_queue_len` to detect drops and tune exporter queues.
 
 With Prometheus or OTLP baggage promotion, monitor label cardinality. High-cardinality labels, such as user IDs or request IDs, degrade Prometheus performance and increase memory use. Set `max_distinct` on baggage keys to cap distinct label values. Values above the cap are dropped.

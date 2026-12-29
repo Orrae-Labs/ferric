@@ -3,11 +3,11 @@ title: "Configuration: FastCGI support"
 description: "Forward requests to FastCGI backends over TCP or Unix sockets, with pooling and keepalive."
 ---
 
-`fcgi` forwards requests to an external FastCGI application server. Ferron supports TCP and Unix socket backends, connection pooling, and keepalive.
+`fcgi` forwards requests to an external FastCGI application server. Ferric supports TCP and Unix socket backends, connection pooling, and keepalive.
 
 A named host does not inherit `fcgi` or `fcgi_php` from the wildcard `*` host. Both still inherit from global defaults, and a `location` block inherits them from its host.
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:4000
@@ -33,7 +33,7 @@ You can repeat `fcgi` and `fcgi_php` directives to configure several backends.
 | ---------------- | --------------- | ------------------------------------------------------------------ | ------- |
 | `backend`        | `<url: string>` | Backend URL: `tcp://host:port` or `unix:///path/to/socket`.        | none    |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend unix:///run/php/php8.4-fpm.sock
@@ -43,9 +43,9 @@ example.com {
 
 The URL supports interpolation. TCP URLs must include a host and a port. Unix socket paths must be absolute.
 
-If the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`. If the application writes to stderr, Ferron logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
+If the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. If the application writes to stderr, Ferric logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
 
-Ferron returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
+Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Content-Length` that is not a number, or several that differ.
 
 ### `extension`
 
@@ -53,7 +53,7 @@ Ferron returns `500 Internal Server Error` for a response whose headers are not 
 | ---------------- | ---------- | ------------------------------------------------------------------------ | ------- |
 | `extension`      | `<string>` | Register a file extension for the backend. Repeatable, accepts several.   | none    |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -71,7 +71,7 @@ Extensions match case-insensitively. The backend processes matching files anywhe
 | ---------------- | -------------------------------- | -------------------------------------------------------------- | ------- |
 | `environment`    | `<name: string> <value: string>` | Set a FastCGI environment variable for the backend. Repeatable. | none    |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -84,9 +84,9 @@ example.com {
 
 Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name.
 
-Ferron removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. It sets `SERVER_SOFTWARE`, `SERVER_NAME`, `SERVER_ADDR`, `SERVER_PORT`, `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN` automatically. The working directory is the directory that contains the script file.
+Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. It sets `SERVER_SOFTWARE`, `SERVER_NAME`, `SERVER_ADDR`, `SERVER_PORT`, `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN` automatically. The working directory is the directory that contains the script file.
 
-Ferron also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
+Ferric also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
 ### `pass`
 
@@ -94,7 +94,7 @@ Ferron also drops request headers whose name contains a character other than let
 | ---------------- | --------------------- | -------------------------------------------------------------------- | ------- |
 | `pass`           | `<boolean: optional>` | Send all requests to the backend, or only files that match `extension`. | `true`  |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -104,7 +104,7 @@ example.com {
 }
 ```
 
-With `pass true`, Ferron forwards every request to the backend. With `pass false`, requests go through the file pipeline, and only files with a registered extension reach the backend. This is how you send one file type to FastCGI and serve the rest statically.
+With `pass true`, Ferric forwards every request to the backend. With `pass false`, requests go through the file pipeline, and only files with a registered extension reach the backend. This is how you send one file type to FastCGI and serve the rest statically.
 
 ### `keepalive`
 
@@ -112,7 +112,7 @@ With `pass true`, Ferron forwards every request to the backend. With `pass false
 | ---------------- | --------------------- | -------------------------------------------------------- | ------- |
 | `keepalive`      | `<boolean: optional>` | Reuse backend connections across requests.               | `false` |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -121,26 +121,26 @@ example.com {
 }
 ```
 
-Ferron keeps idle connections in a pool. Combine keepalive with `limit` to cap the pool for each upstream. Keepalive helps high-traffic sites where connection setup is expensive.
+Ferric keeps idle connections in a pool. Combine keepalive with `limit` to cap the pool for each upstream. Keepalive helps high-traffic sites where connection setup is expensive.
 
-A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferron closes the connection, with or without `keepalive`. It also closes a connection on which the application sends something between two requests.
+A connection is used again only after the application has ended the last request and has read all of its body. If the client disconnects before the end of the response, Ferric closes the connection, with or without `keepalive`. It also closes a connection on which the application sends something between two requests.
 
-An application may close an idle connection at any time. PHP-FPM does it when a worker has reached `pm.max_requests`. If this happens just when Ferron uses the connection, Ferron sends the request once more, on a new connection, in these cases:
+An application may close an idle connection at any time. PHP-FPM does it when a worker has reached `pm.max_requests`. If this happens just when Ferric uses the connection, Ferric sends the request once more, on a new connection, in these cases:
 
-- Ferron had not sent anything of the request yet. The method doesn't matter.
+- Ferric had not sent anything of the request yet. The method doesn't matter.
 - The request was sent, but its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`), nothing of its body was sent, and no part of a response has arrived.
 
 Otherwise, the client gets `500 Internal Server Error`. This is on purpose for methods such as `POST` and `PATCH`: the application may have processed the request before it closed the connection, and must not process it twice ([RFC 9110, section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)). An application that does something on `GET` that must not happen twice should run without `keepalive`.
 
-The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got. If it always answers with 1, every second request on a connection gets a `500`, and Ferron logs `the application answered with the ID of another request`. Correct the application, or turn `keepalive` off.
+The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got. If it always answers with 1, every second request on a connection gets a `500`, and Ferric logs `the application answered with the ID of another request`. Correct the application, or turn `keepalive` off.
 
 ### `request_buffer`
 
 | Nested directive | Arguments         | Description                                                                          | Default   |
 | ---------------- | ----------------- | ------------------------------------------------------------------------------------ | --------- |
-| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferron accepts, in bytes.       | `1048576` |
+| `request_buffer` | `<bytes: number>` | Largest request body without a `Content-Length` that Ferric accepts, in bytes.       | `1048576` |
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -149,9 +149,9 @@ example.com {
 }
 ```
 
-FastCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferron then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
+FastCGI applications need the length of a request body in `CONTENT_LENGTH`. Some clients don't send it, for example with `Transfer-Encoding: chunked` or when they stream an upload over HTTP/2 or HTTP/3. Ferric then reads the whole body into memory first and sets `CONTENT_LENGTH` itself. If the body is longer than `request_buffer`, the client gets `411 Length Required`. With `0`, this applies to every body without a length.
 
-Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferron passes it on as it arrives.
+Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferric passes it on as it arrives.
 
 `request_buffer` also works in an `fcgi_php` block.
 
@@ -159,7 +159,7 @@ Each such request can take this much memory, so choose the value with the number
 
 `fcgi_php` is a shortcut for PHP FastCGI backends. It enables FastCGI and registers the `.php` extension. Use it for PHP-FPM applications.
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php unix:///run/php/php8.4-fpm.sock
@@ -174,7 +174,7 @@ example.com {
 
 This is roughly equivalent to the following configuration:
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi {
@@ -187,22 +187,22 @@ example.com {
 }
 ```
 
-```ferron
+```ferric
 example.com {
     root /var/www/html
     fcgi_php tcp://127.0.0.1:9000
 }
 ```
 
-For a Unix socket, check that the Ferron process can access the socket. Check the owner, group, and mode in the PHP-FPM pool configuration.
+For a Unix socket, check that the Ferric process can access the socket. Check the owner, group, and mode in the PHP-FPM pool configuration.
 
 ## Request bodies
 
-Ferron passes the request body on as fast as the backend reads it. If an upload breaks off, for example because the client disconnects, Ferron sends `FCGI_ABORT_REQUEST` and closes the connection. An application that doesn't look for this must compare the length of the body with `CONTENT_LENGTH` before it uses the upload: PHP, for example, runs the script with the part that arrived.
+Ferric passes the request body on as fast as the backend reads it. If an upload breaks off, for example because the client disconnects, Ferric sends `FCGI_ABORT_REQUEST` and closes the connection. An application that doesn't look for this must compare the length of the body with `CONTENT_LENGTH` before it uses the upload: PHP, for example, runs the script with the part that arrived.
 
 ## Connection pooling
 
-Ferron reuses backend connections through a pool.
+Ferric reuses backend connections through a pool.
 
 ### `fcgi_concurrent_conns`
 
@@ -210,7 +210,7 @@ Ferron reuses backend connections through a pool.
 | ----------------------- | ------------------------------- | -------------------------------------------------------- | ------- |
 | `fcgi_concurrent_conns` | `<number: positive>` or `false` | Global concurrent connection limit. `false` means no limit. | `16384` |
 
-```ferron
+```ferric
 {
     fcgi_concurrent_conns 8192
 }
@@ -222,7 +222,7 @@ This is a global setting for all FastCGI backends. Setting it to `false` removes
 
 Set `limit` inside an `fcgi` block to cap concurrent connections for that backend. The number must be at least 1:
 
-```ferron
+```ferric
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
@@ -233,11 +233,11 @@ example.com {
 
 ## Environment variables
 
-Ferron sets these FastCGI environment variables automatically.
+Ferric sets these FastCGI environment variables automatically.
 
 | Variable          | Description                                                     |
 | ----------------- | --------------------------------------------------------------- |
-| `SERVER_SOFTWARE` | Always `Ferron`.                                                |
+| `SERVER_SOFTWARE` | Always `Ferric`.                                                |
 | `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                           |
 | `SERVER_PORT`     | Server port.                                                    |
@@ -258,11 +258,11 @@ FastCGI applications receive `REMOTE_USER` and `AUTH_TYPE` only when used with `
 
 ## Authentication
 
-With an authentication module such as `http-basicauth`, Ferron fills `AUTH_TYPE` and `REMOTE_USER` in the FastCGI request. It takes the authentication type from the `Authorization` header, for example `Basic` or `Bearer`.
+With an authentication module such as `http-basicauth`, Ferric fills `AUTH_TYPE` and `REMOTE_USER` in the FastCGI request. It takes the authentication type from the `Authorization` header, for example `Basic` or `Bearer`.
 
 ## Trace context injection
 
-When a trace context exists, Ferron injects the W3C Trace Context headers into the FastCGI request and maps them to CGI-style variables.
+When a trace context exists, Ferric injects the W3C Trace Context headers into the FastCGI request and maps them to CGI-style variables.
 
 | Header        | FastCGI environment variable |
 | ------------- | ---------------------------- |
@@ -290,25 +290,25 @@ No per-module configuration is required. Trace context injection depends on whet
 
 | Metric                          | Type      | Attributes                                                        | Description                                                    |
 | ------------------------------- | --------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| `ferron.fcgi.requests`          | Counter   | none                                                              | FastCGI requests processed.                                    |
-| `ferron.fcgi.failures`          | Counter   | `error.type` (`service_unavailable`), `ferron.fcgi.backend_url`   | Requests that failed before the backend responded.             |
-| `ferron.fcgi.upstream.duration` | Histogram | `ferron.fcgi.backend_url`                                         | Backend request processing time.                               |
-| `ferron.fcgi.stderr_errors`     | Counter   | none                                                              | Requests with non-empty stderr output.                         |
+| `ferric.fcgi.requests`          | Counter   | none                                                              | FastCGI requests processed.                                    |
+| `ferric.fcgi.failures`          | Counter   | `error.type` (`service_unavailable`), `ferric.fcgi.backend_url`   | Requests that failed before the backend responded.             |
+| `ferric.fcgi.upstream.duration` | Histogram | `ferric.fcgi.backend_url`                                         | Backend request processing time.                               |
+| `ferric.fcgi.stderr_errors`     | Counter   | none                                                              | Requests with non-empty stderr output.                         |
 
 ### Access log fields
 
 | Field                         | Type   | Description                  |
 | ----------------------------- | ------ | ---------------------------- |
-| `ferron.fcgi.backend_url`     | string | FastCGI backend URL.         |
-| `ferron.fcgi.script_filename` | string | Script filename in file mode. |
+| `ferric.fcgi.backend_url`     | string | FastCGI backend URL.         |
+| `ferric.fcgi.script_filename` | string | Script filename in file mode. |
 
 ### Trace spans
 
-The FastCGI stage sets these attributes on its `ferron.stage.fcgi_pass` span.
+The FastCGI stage sets these attributes on its `ferric.stage.fcgi_pass` span.
 
 | Attribute                     | Type   | Description                                                                    |
 | ----------------------------- | ------ | ------------------------------------------------------------------------------ |
 | `http.response.status_code`   | int    | Status code returned by the backend.                                           |
-| `ferron.fcgi.backend_url`     | string | Backend URL.                                                                   |
-| `ferron.fcgi.script_filename` | string | Absolute script path on the backend filesystem, when available.                |
+| `ferric.fcgi.backend_url`     | string | Backend URL.                                                                   |
+| `ferric.fcgi.script_filename` | string | Absolute script path on the backend filesystem, when available.                |
 | `error.type`                  | string | Error type on failure, such as `service_unavailable`. Highlights the span in the trace UI. |

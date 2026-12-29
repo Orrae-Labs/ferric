@@ -22,7 +22,7 @@ use crate::error::{ConnectErrorKind, ForwardErrorKind, ForwardProxyError};
 
 const LOG_TARGET: &str = "ferric-http-fproxy";
 
-/// Type alias for the HTTP request body used by Ferron's HTTP pipeline.
+/// Type alias for the HTTP request body used by Ferric's HTTP pipeline.
 type HttpBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
 /// Result of a forward proxy operation.
@@ -51,7 +51,7 @@ pub(crate) enum ForwardProxyMode {
 }
 
 impl ForwardProxyMode {
-    /// The `ferron.fproxy.mode` value on spans and access logs.
+    /// The `ferric.fproxy.mode` value on spans and access logs.
     pub(crate) const fn span_name(self) -> &'static str {
         match self {
             Self::Tunnel => "tunnel",
@@ -59,7 +59,7 @@ impl ForwardProxyMode {
         }
     }
 
-    /// The `ferron.forward_proxy.mode` value on metrics.
+    /// The `ferric.forward_proxy.mode` value on metrics.
     const fn metric_name(self) -> &'static str {
         match self {
             Self::Tunnel => "connect",
@@ -999,11 +999,11 @@ fn emit_forward_proxy_metric_to_events(
 ) {
     let mut attributes = vec![
         (
-            "ferron.forward_proxy.mode",
+            "ferric.forward_proxy.mode",
             MetricAttributeValue::StaticStr(mode.metric_name()),
         ),
         (
-            "ferron.forward_proxy.result",
+            "ferric.forward_proxy.result",
             MetricAttributeValue::StaticStr(result),
         ),
         (
@@ -1016,7 +1016,7 @@ fn emit_forward_proxy_metric_to_events(
     }
 
     events.emit(Event::Metric(MetricEvent {
-        name: "ferron.forward_proxy.requests",
+        name: "ferric.forward_proxy.requests",
         attributes,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),

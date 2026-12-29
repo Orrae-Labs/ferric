@@ -53,7 +53,7 @@ impl Stage<HttpContext> for HttpTraceIdStage {
         if trace_id_config.reflect_request
             && ctx.req.as_ref().is_none_or(|req| {
                 req.headers()
-                    .get("x-ferron-trace-reflect")
+                    .get("x-ferric-trace-reflect")
                     .and_then(|h| str::from_utf8(h.as_bytes()).ok())
                     != Some("1")
             })
@@ -78,7 +78,7 @@ impl Stage<HttpContext> for HttpTraceIdStage {
         };
 
         if ctx.res.is_none() {
-            // In Ferron's pipeline execution, no response = 404 Not Found built-in error
+            // In Ferric's pipeline execution, no response = 404 Not Found built-in error
             ctx.res = Some(HttpResponse::BuiltinError(404, None));
         }
 
@@ -97,7 +97,7 @@ impl Stage<HttpContext> for HttpTraceIdStage {
         // FIXME: the attribute is recorded even when the response is an abort
         // and no header was injected.
         ctx.get_span_attributes()
-            .insert("ferron.traceid.injected", TraceAttributeValue::Bool(true));
+            .insert("ferric.traceid.injected", TraceAttributeValue::Bool(true));
 
         Ok(())
     }

@@ -1,4 +1,4 @@
-//! Core library for the Ferron web server.
+//! Core library for the Ferric web server.
 //!
 //! This crate defines the extension points that module authors use to plug
 //! into the server. It is protocol-agnostic: it knows nothing about HTTP, TLS,
@@ -51,7 +51,7 @@ pub mod tcp;
 
 /// A server component that can be registered and started at runtime.
 ///
-/// Modules are the primary extension point in Ferron. Each module provides
+/// Modules are the primary extension point in Ferric. Each module provides
 /// a [`ModuleLoader`](crate::loader::ModuleLoader) (during initialization) and a `Module` instance (at
 /// runtime). The module's [`start`](Self::start) method receives a mutable
 /// reference to the [`runtime::Runtime`], which it uses to spawn primary or

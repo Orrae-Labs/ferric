@@ -1,12 +1,12 @@
-; Ferron Inno Setup Script
-#define MyAppName "Ferron"
+; Ferric Inno Setup Script
+#define MyAppName "Ferric"
 #ifndef MyAppVersion
 #define MyAppVersion "3.0.0"
 #endif
-#define MyAppPublisher "Ferron"
+#define MyAppPublisher "Ferric"
 #define MyAppURL "https://ferron.sh"
 #define MyAppSupportURL "https://ferron.sh/support"
-#define MyAppExeName "ferron.exe"
+#define MyAppExeName "ferric.exe"
 
 #if "x86_64-pc-windows-msvc" == MyAppTargetTriple
 #define MyAppSetupArchitecture "x64"
@@ -34,7 +34,7 @@ DefaultGroupName={#MyAppName}
 DisableWelcomePage=no
 LicenseFile=..\..\LICENSE
 OutputDir=..\..\dist
-OutputBaseFilename=ferron-{#MyAppVersion}-{#MyAppTargetTriple}-setup
+OutputBaseFilename=ferric-{#MyAppVersion}-{#MyAppTargetTriple}-setup
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern dynamic
@@ -51,25 +51,25 @@ ArchitecturesInstallIn64BitMode={#MyAppInstallIn64BitMode}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "path"; Description: "Add Ferron to the system PATH"; GroupDescription: "Additional tasks:"
-Name: "service"; Description: "Install Ferron as a Windows service"; GroupDescription: "Additional tasks:"
+Name: "path"; Description: "Add Ferric to the system PATH"; GroupDescription: "Additional tasks:"
+Name: "service"; Description: "Install Ferric as a Windows service"; GroupDescription: "Additional tasks:"
 
 [Files]
 Source: "staging\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferron-fmt.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferron-kdl2ferron.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferron-passwd.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferron-precompress.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferron-serve.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\ferric-fmt.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\ferric-kdl2ferric.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\ferric-passwd.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\ferric-precompress.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\ferric-serve.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\wwwroot\*"; DestDir: "{app}\wwwroot"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "staging\ferron.conf"; DestDir: "{commonappdata}\Ferron"; Flags: ignoreversion onlyifdoesntexist
+Source: "staging\ferric.conf"; DestDir: "{commonappdata}\Ferric"; Flags: ignoreversion onlyifdoesntexist
 
 [Dirs]
-Name: "{commonappdata}\Ferron"; Permissions: users-modify
+Name: "{commonappdata}\Ferric"; Permissions: users-modify
 
 [Run]
 ; Install the service if requested
-Filename: "{app}\{#MyAppExeName}"; Parameters: "winservice install -c ""{commonappdata}\Ferron\ferron.conf"""; StatusMsg: "Installing Windows Service..."; Tasks: service; Flags: runhidden
+Filename: "{app}\{#MyAppExeName}"; Parameters: "winservice install -c ""{commonappdata}\Ferric\ferric.conf"""; StatusMsg: "Installing Windows Service..."; Tasks: service; Flags: runhidden
 
 [UninstallRun]
 ; Stop and uninstall the service

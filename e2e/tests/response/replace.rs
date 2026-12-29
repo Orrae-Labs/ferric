@@ -13,8 +13,8 @@ async fn test_string_replacement() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
-  replace "World" "Ferron"
+  root "/var/www/ferric"
+  replace "World" "Ferric"
   replace_filter_types "*"
 }
 "#
@@ -24,7 +24,7 @@ async fn test_string_replacement() {
 
     e2e::common::write_file(webroot_dir.path().join("test.txt"), b"Hello, World!").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -41,7 +41,7 @@ async fn test_string_replacement() {
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "Hello, Ferron!");
+    assert_eq!(response.text().await.unwrap(), "Hello, Ferric!");
 
     container.stop().await.unwrap();
 }

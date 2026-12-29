@@ -12,7 +12,7 @@ pub(crate) const TEST_REDIS_URL: &str = "redis://127.0.0.1:6379/0";
 
 /// A random value that keeps keys from different test runs apart.
 pub(crate) fn unique_suffix() -> u64 {
-    std::hash::RandomState::new().hash_one("ferron-http-ratelimit-test")
+    std::hash::RandomState::new().hash_one("ferric-http-ratelimit-test")
 }
 
 /// A Redis URL for a local port that was just bound and released, so nothing listens on it.

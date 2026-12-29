@@ -8,14 +8,14 @@ use crate::field_list::token_list_of_lines;
 /// Removes the header fields that the `Connection` header names, and their
 /// names from `Connection`.
 ///
-/// Call this on a received message before Ferron adds fields of its own, so
+/// Call this on a received message before Ferric adds fields of its own, so
 /// that the sender cannot name those. These stay in both places:
 ///
 /// - options and fields that whoever handles the connection reads itself, such
 ///   as `close`, `Upgrade` and `Proxy-Authorization`;
 /// - fields that are never meant for one connection, because removing them
 ///   changes where the message ends, which host it is for, or which client it
-///   came from. A proxy in front of Ferron could pass on a `Connection` header
+///   came from. A proxy in front of Ferric could pass on a `Connection` header
 ///   that its client made up.
 pub fn remove_connection_fields(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = token_list_of_lines(headers.get_all(header::CONNECTION).iter())

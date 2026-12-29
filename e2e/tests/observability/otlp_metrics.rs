@@ -3,7 +3,7 @@ use std::io::Write;
 use testcontainers::core::ContainerPort;
 
 use super::{
-    create_ferron_container, create_otlp_container, create_test_files, find_metric, poll_received,
+    create_ferric_container, create_otlp_container, create_test_files, find_metric, poll_received,
 };
 
 fn latest_metric<'a>(payload: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
@@ -23,7 +23,7 @@ async fn test_otlp_metrics_exported() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-metrics"
@@ -42,11 +42,11 @@ async fn test_otlp_metrics_exported() {
 
     let network = "e2e-test-otlp-metrics";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -68,13 +68,13 @@ async fn test_otlp_metrics_exported() {
 
     let received_url = format!("http://localhost:{otlp_port}/received");
     let payload = poll_received(&client, &received_url, |json| {
-        find_metric(json, "ferron.http.server.request_count").is_some()
+        find_metric(json, "ferric.http.server.request_count").is_some()
     })
     .await
     .expect("OTLP collector did not export metrics");
 
     // Counter: sum of the request count with a positive summed value.
-    let request_count = find_metric(&payload, "ferron.http.server.request_count").unwrap();
+    let request_count = find_metric(&payload, "ferric.http.server.request_count").unwrap();
     assert_eq!(request_count["kind"], "sum");
     assert_eq!(request_count["is_monotonic"], serde_json::Value::Bool(true));
     let point = &request_count["points"][0];
@@ -110,6 +110,6 @@ async fn test_otlp_metrics_exported() {
     assert_eq!(active["kind"], "sum");
     assert_eq!(active["is_monotonic"], serde_json::Value::Bool(false));
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

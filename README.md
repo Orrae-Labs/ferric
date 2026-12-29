@@ -1,11 +1,11 @@
 <a href="https://ferron.sh" target="_blank">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="wwwroot/assets/logodark.svg">
-    <img alt="Ferron logo" src="wwwroot/assets/logo.svg" width="192">
+    <img alt="Ferric logo" src="wwwroot/assets/logo.svg" width="192">
   </picture>
 </a>
 
-# **Ferron** - a fast, modern web server built for production debugging.
+# **Ferric** - a fast, modern web server built for production debugging.
 
 [![Static Badge](https://img.shields.io/badge/Documentation-orange?style=flat-square)](https://ferron.sh/docs)
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fferron.sh&style=flat-square)](https://ferron.sh)
@@ -16,7 +16,7 @@
 
 English | [Polski](./README.pl.md)
 
-## Why Ferron?
+## Why Ferric?
 
 Built to set up quickly, behave predictably, and hold up reliably in production.
 
@@ -24,17 +24,17 @@ Built to set up quickly, behave predictably, and hold up reliably in production.
 - **Automatic TLS**: certificates are issued and renewed automatically. You get clear signals when it works (or doesn't).
 - **First-class observability**: see exactly what happened with any request, even without having to do much configuration. Traces cover every layer and link directly to the relevant logs. You can even search for trace IDs inside log files to see what happened in each request.
 - **Predictable performance**: fast and consistent under load, right out of the box. No runtime tuning required.
-- **Memory-safe**: entire categories of memory-related security holes simply don't exist in Ferron (it's built with [Rust](https://rust-lang.org/)).
+- **Memory-safe**: entire categories of memory-related security holes simply don't exist in Ferric (it's built with [Rust](https://rust-lang.org/)).
 - **Reliable in production**: handles messy real-world traffic, upstream failures, and protocol edge cases predictably.
 
 > [!tip]
-> Ferron is designed around two core principles: **ease of setup** (get a working config in minutes) and **ease of debugging** (when something goes wrong, find the root cause fast).
+> Ferric is designed around two core principles: **ease of setup** (get a working config in minutes) and **ease of debugging** (when something goes wrong, find the root cause fast).
 
 ## Configuration examples
 
 ### Static file serving
 
-```ferron
+```ferric
 example.com {
     root "/var/www/html"
 
@@ -45,7 +45,7 @@ example.com {
 
 ### Reverse proxy
 
-```ferron
+```ferric
 api.example.com {
     proxy http://localhost:8080
 }
@@ -53,9 +53,9 @@ api.example.com {
 
 More examples are available in the [configuration documentation](https://ferron.sh/docs/configuration/fundamentals/syntax).
 
-## Installing Ferron (pre-built)
+## Installing Ferric (pre-built)
 
-The most convenient way to get started with Ferron is to use the installer script for Linux:
+The most convenient way to get started with Ferric is to use the installer script for Linux:
 
 ```sh
 sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
@@ -67,7 +67,7 @@ See the full instructions in the [Linux installation documentation](https://ferr
 
 ```sh
 git clone https://github.com/ferronweb/ferron -b develop-3.x
-cd ferron
+cd ferric
 git submodule update --init --recursive
 cargo build --workspace
 ```
@@ -75,16 +75,16 @@ cargo build --workspace
 Run the server:
 
 ```sh
-cargo run -p ferron -- run -c ferron.conf
-cargo run -p ferron -- run -c ferron.conf --verbose  # with debug logging
+cargo run -p ferric -- run -c ferric.conf
+cargo run -p ferric -- run -c ferric.conf --verbose  # with debug logging
 ```
 
 Other CLI commands:
 
 ```sh
-cargo run -p ferron -- validate -c ferron.conf   # validate without starting
-cargo run -p ferron -- adapt -c ferron.conf      # output config as JSON
-cargo run -p ferron -- daemon -c ferron.conf --pid-file /var/run/ferron.pid  # Unix daemon
+cargo run -p ferric -- validate -c ferric.conf   # validate without starting
+cargo run -p ferric -- adapt -c ferric.conf      # output config as JSON
+cargo run -p ferric -- daemon -c ferric.conf --pid-file /var/run/ferric.pid  # Unix daemon
 ```
 
 Run tests and checks:
@@ -95,7 +95,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Package Ferron for distribution (requires `just`):
+Package Ferric for distribution (requires `just`):
 
 ```sh
 just package # Archive (.zip for Windows, .tar.gz for Unix)
@@ -105,7 +105,7 @@ just package-windows # Windows installer
 just installer # Linux installer
 ```
 
-Cross-build optimized binaries for Ferron (see [README for the build files](./cross-build/README.md); available on Linux only):
+Cross-build optimized binaries for Ferric (see [README for the build files](./cross-build/README.md); available on Linux only):
 
 ```sh
 just cross-build

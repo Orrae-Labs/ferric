@@ -28,17 +28,17 @@ fn cache_outcome(response: &reqwest::Response) -> &str {
         .trim()
 }
 
-/// A revalidated response does not count, because Ferron asked the origin for it.
+/// A revalidated response does not count, because Ferric asked the origin for it.
 fn is_cache_hit(response: &reqwest::Response) -> bool {
     cache_outcome(response) == "hit"
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     webroot_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -48,11 +48,11 @@ async fn create_ferron_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -70,7 +70,7 @@ async fn test_cache_hit() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache true
       }
@@ -79,7 +79,7 @@ async fn test_cache_hit() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -131,7 +131,7 @@ async fn test_private_scope_requires_identity_not_ip() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "private, max-age=60"
         cache true
       }
@@ -140,7 +140,7 @@ async fn test_private_scope_requires_identity_not_ip() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let base_url = format!(
@@ -209,7 +209,7 @@ async fn test_cache_expiry() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=2"
         cache true
       }
@@ -218,7 +218,7 @@ async fn test_cache_expiry() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -275,7 +275,7 @@ async fn test_cache_only_if_cached() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache true
       }
@@ -284,7 +284,7 @@ async fn test_cache_only_if_cached() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -345,7 +345,7 @@ async fn test_cache_request_max_age_revalidates() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache true
       }
@@ -354,7 +354,7 @@ async fn test_cache_request_max_age_revalidates() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -406,7 +406,7 @@ async fn test_cache_request_no_store() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache true
       }
@@ -415,7 +415,7 @@ async fn test_cache_request_no_store() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -491,7 +491,7 @@ async fn test_cache_purge_authorization() {
         .write_all(
             r#"
       a.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -504,7 +504,7 @@ async fn test_cache_purge_authorization() {
       }
 
       b.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -512,7 +512,7 @@ async fn test_cache_purge_authorization() {
       }
 
       c.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -524,7 +524,7 @@ async fn test_cache_purge_authorization() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -608,7 +608,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
         .write_all(
             r#"
       a.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           zone "shared"
@@ -618,7 +618,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
       }
 
       b.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           zone "shared"
@@ -631,7 +631,7 @@ async fn test_cache_purge_scoped_to_requesting_host() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -697,7 +697,7 @@ async fn test_cache_is_separate_per_listener() {
         .write_all(
             br#"
       a.test:80 {
-        root "/var/www/ferron/open"
+        root "/var/www/ferric/open"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -706,7 +706,7 @@ async fn test_cache_is_separate_per_listener() {
       }
 
       a.test:8080 {
-        root "/var/www/ferron/protected"
+        root "/var/www/ferric/protected"
         file_cache_control "public, max-age=60"
         cache
         basic_auth {
@@ -719,7 +719,7 @@ async fn test_cache_is_separate_per_listener() {
         )
         .unwrap();
 
-    let container = common::build_ferron_image()
+    let container = common::build_ferric_image()
         .await
         .unwrap()
         .with_exposed_port(ContainerPort::Tcp(80))
@@ -732,11 +732,11 @@ async fn test_cache_is_separate_per_listener() {
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.path().to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.path().to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -799,7 +799,7 @@ async fn test_cache_is_separate_per_if_branch() {
       }
 
       a.test:80 {
-        root "/var/www/ferron/desktop"
+        root "/var/www/ferric/desktop"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -807,14 +807,14 @@ async fn test_cache_is_separate_per_if_branch() {
         }
 
         if mobile {
-          root "/var/www/ferron/mobile"
+          root "/var/www/ferric/mobile"
         }
       }
   "#,
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
     let port = container
@@ -874,7 +874,7 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
         .write_all(
             r#"
       a.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           purge_method
@@ -889,7 +889,7 @@ async fn test_cache_propagation_purge_requires_shared_secret() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -969,7 +969,7 @@ async fn test_cache_vary() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           vary "X-Test-Header"
@@ -980,7 +980,7 @@ async fn test_cache_vary() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -1058,7 +1058,7 @@ async fn test_cache_vary_cookies() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           vary_cookies "session_id"
@@ -1069,7 +1069,7 @@ async fn test_cache_vary_cookies() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -1165,7 +1165,7 @@ async fn test_cache_vary_cookies_multiple() {
         .write_all(
             r#"
       *:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=60"
         cache {
           vary_cookies "lang"
@@ -1177,7 +1177,7 @@ async fn test_cache_vary_cookies_multiple() {
         )
         .unwrap();
 
-    let container = create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -1280,7 +1280,7 @@ async fn create_backend_container(
 
 struct CacheRevalidationTestContext {
     backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _config_file: tempfile::NamedTempFile,
@@ -1309,8 +1309,8 @@ impl CacheRevalidationTestContext {
             )
             .unwrap();
 
-        let ferron_image = common::build_ferron_image().await.unwrap();
-        let ferron = ferron_image
+        let ferric_image = common::build_ferric_image().await.unwrap();
+        let ferric = ferric_image
             .with_exposed_port(ContainerPort::Tcp(80))
             .with_wait_for(WaitFor::Http(Box::new(
                 HttpWaitStrategy::new("/")
@@ -1318,23 +1318,23 @@ impl CacheRevalidationTestContext {
                     .with_response_matcher(|_| true),
             )))
             .with_network(&network)
-            .with_hostname("ferron")
+            .with_hostname("ferric")
             .with_mount(Mount::bind_mount(
                 config_file.path().to_string_lossy().to_string(),
-                "/etc/ferron.conf",
+                "/etc/ferric.conf",
             ))
             .start()
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
         Self {
             backend,
-            _ferron: ferron,
+            _ferric: ferric,
             base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
             _config_file: config_file,
@@ -1366,7 +1366,7 @@ impl CacheRevalidationTestContext {
     }
 
     async fn update_backend_version(&self, id: &str) {
-        // Access the backend container directly (not through Ferron) to update
+        // Access the backend container directly (not through Ferric) to update
         // the stored version counter. Both containers are on the same network.
         let backend_port = self
             .backend

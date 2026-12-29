@@ -3,7 +3,7 @@
 //! The `command` provider runs an external program for every DNS record change
 //! and passes the record details through environment variables. The program must
 //! exit with status `0` to signal success. This lets operators delegate DNS
-//! updates to any DNS server or automation that Ferron does not support natively.
+//! updates to any DNS server or automation that Ferric does not support natively.
 
 #![forbid(unsafe_code)]
 

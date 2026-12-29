@@ -37,7 +37,7 @@ async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), read)
         .await
-        .expect("timed out waiting for Ferron response");
+        .expect("timed out waiting for Ferric response");
     String::from_utf8_lossy(&buf).into_owned()
 }
 

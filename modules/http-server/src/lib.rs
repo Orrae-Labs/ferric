@@ -1,4 +1,4 @@
-//! HTTP server module for Ferron.
+//! HTTP server module for Ferric.
 //!
 //! Provides the core HTTP serving functionality including:
 //! - TCP/TLS listener management

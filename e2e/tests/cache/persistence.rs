@@ -14,8 +14,8 @@ async fn create_persist_container(
     persist_dir: &Path,
     config_file: &Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -25,15 +25,15 @@ async fn create_persist_container(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             persist_dir.to_string_lossy(),
-            "/var/cache/ferron",
+            "/var/cache/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -54,13 +54,13 @@ async fn test_cache_persistence_survives_restart() {
       {
         cache {
           max_entries 1024
-          persist "/var/cache/ferron"
+          persist "/var/cache/ferric"
           persist_interval "1s"
         }
       }
 
       persist-test.example.com:80 {
-        root "/var/www/ferron"
+        root "/var/www/ferric"
         file_cache_control "public, max-age=600"
         cache true
       }

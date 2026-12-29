@@ -129,11 +129,11 @@ mod tests {
     fn sorted(input: &str) -> String {
         let mut config = Config::from_str(input).unwrap();
         sort_directives(&mut config);
-        let format = crate::Cli::parse_from(["ferron-fmt"]).format_config();
+        let format = crate::Cli::parse_from(["ferric-fmt"]).format_config();
         crate::formatter::format_config_with_analysis(&config, &format, None)
     }
 
-    // Requirement: `ferron-fmt` writes nothing that means something else, or that Ferron
+    // Requirement: `ferric-fmt` writes nothing that means something else, or that Ferric
     // can't read. Blank lines can change.
     #[test]
     fn a_changed_configuration_does_not_read_back() {

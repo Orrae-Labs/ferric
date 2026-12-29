@@ -54,7 +54,7 @@ ask_input() {
         return 0
     fi
 
-    if [ "$FERRON_UI_STDIN" != 1 ]; then
+    if [ "$FERRIC_UI_STDIN" != 1 ]; then
         if [ -n "$_default" ]; then
             log_write "ask_input $_varname: non-interactive, using default: $_default"
             _prompt_assign "$_varname" "$_default"
@@ -71,10 +71,10 @@ ask_input() {
     printf '\033[2K\r' >&3
     if [ -n "$_default" ]; then
         printf '%s? %s%s [%s]: ' \
-            "$FERRON_UI_C_BOLD" "$_question" "$FERRON_UI_C_RESET" "$_default" >&3
+            "$FERRIC_UI_C_BOLD" "$_question" "$FERRIC_UI_C_RESET" "$_default" >&3
     else
         printf '%s? %s%s: ' \
-            "$FERRON_UI_C_BOLD" "$_question" "$FERRON_UI_C_RESET" >&3
+            "$FERRIC_UI_C_BOLD" "$_question" "$FERRIC_UI_C_RESET" >&3
     fi
     IFS= read -r _answer || _answer=''
     if [ -z "$_answer" ]; then
@@ -120,20 +120,20 @@ ask_choice() {
         exit 2
     fi
 
-    if [ "$FERRON_UI_STDIN" != 1 ]; then
+    if [ "$FERRIC_UI_STDIN" != 1 ]; then
         log_write "ask_choice $_varname: non-interactive, using default: $1"
         _prompt_assign "$_varname" "$1"
         return 0
     fi
 
     ui_spinner_pause
-    if [ "$FERRON_UI_ANSI" = 1 ]; then
+    if [ "$FERRIC_UI_ANSI" = 1 ]; then
         printf '\033[2K\r' >&3
     else
         printf '\n' >&3
     fi
     printf '%s? %s%s\n' \
-        "$FERRON_UI_C_BOLD" "$_question" "$FERRON_UI_C_RESET" >&3
+        "$FERRIC_UI_C_BOLD" "$_question" "$FERRIC_UI_C_RESET" >&3
     _i=1
     for _opt in "$@"; do
         printf '  %s) %s\n' "$_i" "$_opt" >&3

@@ -1,4 +1,4 @@
-//! OCSP stapler module for Ferron.
+//! OCSP stapler module for Ferric.
 //!
 //! This module initializes the OCSP stapling service on the secondary tokio
 //! runtime during server startup.

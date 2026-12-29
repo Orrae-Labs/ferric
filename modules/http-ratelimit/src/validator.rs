@@ -628,7 +628,7 @@ mod tests {
         Ok(ctx.diagnostics.into_iter().map(|d| d.message).collect())
     }
 
-    // Requirement: `ferron doctor` tells that a zone of a block is not used.
+    // Requirement: `ferric doctor` tells that a zone of a block is not used.
     #[test]
     fn a_second_zone_in_a_block_is_reported() {
         for (zones, reports) in [
@@ -667,7 +667,7 @@ mod tests {
         }
     }
 
-    // Requirement: `ferron validate` tells that the lines of a header with
+    // Requirement: `ferric validate` tells that the lines of a header with
     // client addresses are no good keys.
     #[test]
     fn a_header_with_client_addresses_as_key_is_reported() {

@@ -1,18 +1,18 @@
 # shellcheck shell=sh
 
 # Exported variables:
-#   FERRON_DISTRO            distro name (debian, rhel, alpine, freebsd, unknown)
-#   FERRON_DISTRO_VERSION    distro version or codename
-#   FERRON_DISTRO_CODENAME   distro codename or version
-#   FERRON_ARCH              normalized architecture (x86_64, aarch64, armv7, …)
-#   FERRON_LIBC              libc variant for Linux (gnu, musl, or empty)
-#   FERRON_TARGET_TRIPLE     full triple used in download URLs
-#   FERRON_HAS_SYSTEMD       1 if systemd is active, 0 otherwise
-#   FERRON_HAS_OPENRC        1 if OpenRC is active, 0 otherwise
-#   FERRON_INSTALL_METHOD    archive, debian, rhel, alpine, freebsd
-#   FERRON_INSTALL_MODE      install, update, uninstall
-#   FERRON_INSTALL_LTS       1 if LTS channel is requested
-#   FERRON_ARCHIVE_PATH      path to downloaded or local archive (archive mode)
+#   FERRIC_DISTRO            distro name (debian, rhel, alpine, freebsd, unknown)
+#   FERRIC_DISTRO_VERSION    distro version or codename
+#   FERRIC_DISTRO_CODENAME   distro codename or version
+#   FERRIC_ARCH              normalized architecture (x86_64, aarch64, armv7, …)
+#   FERRIC_LIBC              libc variant for Linux (gnu, musl, or empty)
+#   FERRIC_TARGET_TRIPLE     full triple used in download URLs
+#   FERRIC_HAS_SYSTEMD       1 if systemd is active, 0 otherwise
+#   FERRIC_HAS_OPENRC        1 if OpenRC is active, 0 otherwise
+#   FERRIC_INSTALL_METHOD    archive, debian, rhel, alpine, freebsd
+#   FERRIC_INSTALL_MODE      install, update, uninstall
+#   FERRIC_INSTALL_LTS       1 if LTS channel is requested
+#   FERRIC_ARCHIVE_PATH      path to downloaded or local archive (archive mode)
 
 step_preflight() {
     # The installer might not work if it isn't run as root!
@@ -25,9 +25,9 @@ step_preflight() {
     log_write "root check passed"
 
     # Detect the distro family, for example to determine the system package manager.
-    FERRON_DISTRO="unknown"
-    FERRON_DISTRO_VERSION=""
-    FERRON_DISTRO_CODENAME=""
+    FERRIC_DISTRO="unknown"
+    FERRIC_DISTRO_VERSION=""
+    FERRIC_DISTRO_CODENAME=""
 
     # Try /etc/os-release first (systemd-based distros, modern distros).
     if [ -r /etc/os-release ]; then
@@ -35,78 +35,78 @@ step_preflight() {
         . /etc/os-release
         case "${ID:-}" in
             debian|ubuntu|devuan|mx|pop|elementary|linuxmint)
-                FERRON_DISTRO="debian" ;;
+                FERRIC_DISTRO="debian" ;;
             rhel|fedora|centos|rocky|almalinux|amzn|oracle|scientific)
-                FERRON_DISTRO="rhel" ;;
+                FERRIC_DISTRO="rhel" ;;
             alpine)
-                FERRON_DISTRO="alpine" ;;
+                FERRIC_DISTRO="alpine" ;;
             arch)
-                FERRON_DISTRO="arch" ;;
+                FERRIC_DISTRO="arch" ;;
             freebsd)
-                FERRON_DISTRO="freebsd" ;;
+                FERRIC_DISTRO="freebsd" ;;
         esac
-        FERRON_DISTRO_VERSION="${VERSION_ID:-${VERSION_CODENAME:-}}"
-        FERRON_DISTRO_CODENAME="${VERSION_CODENAME:-${VERSION_ID:-}}"
+        FERRIC_DISTRO_VERSION="${VERSION_ID:-${VERSION_CODENAME:-}}"
+        FERRIC_DISTRO_CODENAME="${VERSION_CODENAME:-${VERSION_ID:-}}"
     fi
 
     # Fallback: check /etc/redhat-release.
-    if [ "$FERRON_DISTRO" = "unknown" ] && [ -r /etc/redhat-release ]; then
+    if [ "$FERRIC_DISTRO" = "unknown" ] && [ -r /etc/redhat-release ]; then
         if grep -qi 'red hat\|rhel\|enterprise' /etc/redhat-release 2>/dev/null; then
-            FERRON_DISTRO="rhel"
+            FERRIC_DISTRO="rhel"
         elif grep -qi 'fedora' /etc/redhat-release 2>/dev/null; then
-            FERRON_DISTRO="fedora"
+            FERRIC_DISTRO="fedora"
         elif grep -qi 'centos' /etc/redhat-release 2>/dev/null; then
-            FERRON_DISTRO="centos"
+            FERRIC_DISTRO="centos"
         fi
-        FERRON_DISTRO_VERSION=$(grep -oE '[0-9]+(\.[0-9]+)*' /etc/redhat-release 2>/dev/null | head -1)
-        FERRON_DISTRO_CODENAME="$FERRON_DISTRO_VERSION"
+        FERRIC_DISTRO_VERSION=$(grep -oE '[0-9]+(\.[0-9]+)*' /etc/redhat-release 2>/dev/null | head -1)
+        FERRIC_DISTRO_CODENAME="$FERRIC_DISTRO_VERSION"
     fi
 
     # Fallback: check lsb_release.
-    if [ "$FERRON_DISTRO" = "unknown" ] && command -v lsb_release >/dev/null 2>&1; then
+    if [ "$FERRIC_DISTRO" = "unknown" ] && command -v lsb_release >/dev/null 2>&1; then
         _lsb_id=$(lsb_release -si 2>/dev/null | tr '[:upper:]' '[:lower:]')
         case "$_lsb_id" in
-            debian|ubuntu|devuan) FERRON_DISTRO="debian" ;;
-            redhat|fedora|centos) FERRON_DISTRO="rhel" ;;
-            alpine)               FERRON_DISTRO="alpine" ;;
-            arch)                 FERRON_DISTRO="arch" ;;
-            freebsd)              FERRON_DISTRO="freebsd" ;;
+            debian|ubuntu|devuan) FERRIC_DISTRO="debian" ;;
+            redhat|fedora|centos) FERRIC_DISTRO="rhel" ;;
+            alpine)               FERRIC_DISTRO="alpine" ;;
+            arch)                 FERRIC_DISTRO="arch" ;;
+            freebsd)              FERRIC_DISTRO="freebsd" ;;
         esac
         _lsb_rel=$(lsb_release -sr 2>/dev/null)
         _lsb_cdn=$(lsb_release -cs 2>/dev/null)
-        [ -n "$_lsb_rel" ] && FERRON_DISTRO_VERSION="$_lsb_rel"
-        [ -n "$_lsb_cdn" ] && FERRON_DISTRO_CODENAME="$_lsb_cdn"
+        [ -n "$_lsb_rel" ] && FERRIC_DISTRO_VERSION="$_lsb_rel"
+        [ -n "$_lsb_cdn" ] && FERRIC_DISTRO_CODENAME="$_lsb_cdn"
     fi
 
     # Fallback check if arch_release exists (Arch Linux).
-    if [ "$FERRON_DISTRO" = "unknown" ] && [ -f /etc/arch-release ]; then
-        FERRON_DISTRO="arch"
+    if [ "$FERRIC_DISTRO" = "unknown" ] && [ -f /etc/arch-release ]; then
+        FERRIC_DISTRO="arch"
     fi
 
-    if [ "$FERRON_DISTRO" = "unknown" ]; then
+    if [ "$FERRIC_DISTRO" = "unknown" ]; then
         log_write "warning: could not detect distro, defaulting to unknown"
     else
-        log_write "detected distro: $FERRON_DISTRO $FERRON_DISTRO_VERSION"
+        log_write "detected distro: $FERRIC_DISTRO $FERRIC_DISTRO_VERSION"
     fi
 
     _uname_arch=$(uname -m 2>/dev/null || echo "unknown")
     case "$_uname_arch" in
-        x86_64|amd64)    FERRON_ARCH="x86_64" ;;
-        aarch64|arm64)    FERRON_ARCH="aarch64" ;;
-        armv7l|armv7)     FERRON_ARCH="armv7" ;;
-        armv6l)           FERRON_ARCH="armv6" ;;
-        riscv64)          FERRON_ARCH="riscv64" ;;
-        s390x)            FERRON_ARCH="s390x" ;;
-        ppc64le)          FERRON_ARCH="powerpc64le" ;;
-        ppc64)            FERRON_ARCH="powerpc64" ;;
-        i686|i586|i486|i386) FERRON_ARCH="i686" ;;
-        *)                FERRON_ARCH="$_uname_arch" ;;
+        x86_64|amd64)    FERRIC_ARCH="x86_64" ;;
+        aarch64|arm64)    FERRIC_ARCH="aarch64" ;;
+        armv7l|armv7)     FERRIC_ARCH="armv7" ;;
+        armv6l)           FERRIC_ARCH="armv6" ;;
+        riscv64)          FERRIC_ARCH="riscv64" ;;
+        s390x)            FERRIC_ARCH="s390x" ;;
+        ppc64le)          FERRIC_ARCH="powerpc64le" ;;
+        ppc64)            FERRIC_ARCH="powerpc64" ;;
+        i686|i586|i486|i386) FERRIC_ARCH="i686" ;;
+        *)                FERRIC_ARCH="$_uname_arch" ;;
     esac
-    log_write "detected architecture: $FERRON_ARCH (uname: $_uname_arch)"
+    log_write "detected architecture: $FERRIC_ARCH (uname: $_uname_arch)"
 
-    FERRON_LIBC=""
-    FERRON_OS=$(uname -s 2>/dev/null || echo "unknown")
-    case "$FERRON_OS" in
+    FERRIC_LIBC=""
+    FERRIC_OS=$(uname -s 2>/dev/null || echo "unknown")
+    case "$FERRIC_OS" in
         Linux)
             # Detect glibc version via ldd.
             _glibc_version=""
@@ -117,29 +117,29 @@ step_preflight() {
             # If glibc >= 2.31, use "gnu"; otherwise musl.
             if [ -n "$_glibc_version" ]; then
                 if printf '%s\n' "2.31" "$_glibc_version" | sort -V | head -1 | grep -q '^2\.31$'; then
-                    FERRON_LIBC="gnu"
+                    FERRIC_LIBC="gnu"
                 else
-                    FERRON_LIBC="musl"
+                    FERRIC_LIBC="musl"
                 fi
             else
                 # Try to detect musl explicitly.
                 if command -v musl-gcc >/dev/null 2>&1 || \
                    ldd --version 2>&1 | grep -qi musl; then
-                    FERRON_LIBC="musl"
+                    FERRIC_LIBC="musl"
                 else
                     # Default to glibc if we can't determine.
-                    FERRON_LIBC="gnu"
+                    FERRIC_LIBC="gnu"
                 fi
             fi
-            log_write "detected libc: $FERRON_LIBC (ldd version: $_glibc_version)"
+            log_write "detected libc: $FERRIC_LIBC (ldd version: $_glibc_version)"
             ;;
         FreeBSD)
             # FreeBSD binaries are built without a libc suffix in the triple.
-            FERRON_LIBC=""
+            FERRIC_LIBC=""
             ;;
         Darwin)
             # macOS binaries are built without a libc suffix.
-            FERRON_LIBC=""
+            FERRIC_LIBC=""
             ;;
     esac
 
@@ -149,176 +149,176 @@ step_preflight() {
     #   x86_64-unknown-linux-musl
     #   aarch64-unknown-freebsd
     #   aarch64-apple-darwin
-    if [ -n "$FERRON_LIBC" ]; then
-        FERRON_TARGET_TRIPLE="${FERRON_ARCH}-unknown-$(echo $FERRON_OS | tr '[:upper:]' '[:lower:]')-${FERRON_LIBC}"
+    if [ -n "$FERRIC_LIBC" ]; then
+        FERRIC_TARGET_TRIPLE="${FERRIC_ARCH}-unknown-$(echo $FERRIC_OS | tr '[:upper:]' '[:lower:]')-${FERRIC_LIBC}"
     else
-        FERRON_TARGET_TRIPLE="${FERRON_ARCH}-unknown-$(echo $FERRON_OS | tr '[:upper:]' '[:lower:]')"
+        FERRIC_TARGET_TRIPLE="${FERRIC_ARCH}-unknown-$(echo $FERRIC_OS | tr '[:upper:]' '[:lower:]')"
     fi
 
     # For FreeBSD, normalize the OS name in the triple.
-    case "$FERRON_OS" in
-        FreeBSD) FERRON_TARGET_TRIPLE="${FERRON_ARCH}-unknown-freebsd" ;;
-        Darwin)  FERRON_TARGET_TRIPLE="${FERRON_ARCH}-apple-darwin" ;;
+    case "$FERRIC_OS" in
+        FreeBSD) FERRIC_TARGET_TRIPLE="${FERRIC_ARCH}-unknown-freebsd" ;;
+        Darwin)  FERRIC_TARGET_TRIPLE="${FERRIC_ARCH}-apple-darwin" ;;
     esac
 
-    log_write "target triple: $FERRON_TARGET_TRIPLE"
+    log_write "target triple: $FERRIC_TARGET_TRIPLE"
 
     # systemd is "active" if /run/systemd/system exists. This is the same
     # check used by systemd itself to determine whether it is PID 1.
     if [ -d /run/systemd/system ] 2>/dev/null; then
-        FERRON_HAS_SYSTEMD=1
-        FERRON_HAS_OPENRC=0
+        FERRIC_HAS_SYSTEMD=1
+        FERRIC_HAS_OPENRC=0
         log_write "active init system: systemd"
     elif [ -d /run/openrc ] 2>/dev/null; then
-        FERRON_HAS_SYSTEMD=0
-        FERRON_HAS_OPENRC=1
+        FERRIC_HAS_SYSTEMD=0
+        FERRIC_HAS_OPENRC=1
         log_write "active init system: OpenRC"
     else
-        FERRON_HAS_SYSTEMD=0
-        FERRON_HAS_OPENRC=0
+        FERRIC_HAS_SYSTEMD=0
+        FERRIC_HAS_OPENRC=0
         log_write "active init system: SysV (systemd and OpenRC not active)"
     fi
 
-    FERRON_EXISTING_INSTALL=0
-    FERRON_EXISTING_METHOD=""
+    FERRIC_EXISTING_INSTALL=0
+    FERRIC_EXISTING_METHOD=""
 
     # Check if installed via this installer.
-    if [ -f /etc/.ferron-installer.version ]; then
-        FERRON_EXISTING_INSTALL=1
-        FERRON_EXISTING_METHOD="installer"
-        FERRON_PREVIOUS_VERSION=$(cat /etc/.ferron-installer.version 2>/dev/null || echo "unknown")
-        log_write "existing install detected: via installer (version $FERRON_PREVIOUS_VERSION)"
+    if [ -f /etc/.ferric-installer.version ]; then
+        FERRIC_EXISTING_INSTALL=1
+        FERRIC_EXISTING_METHOD="installer"
+        FERRIC_PREVIOUS_VERSION=$(cat /etc/.ferric-installer.version 2>/dev/null || echo "unknown")
+        log_write "existing install detected: via installer (version $FERRIC_PREVIOUS_VERSION)"
     fi
 
     # Check if installed via package manager.
-    if [ "$FERRON_EXISTING_INSTALL" = 0 ]; then
-        if command -v dpkg >/dev/null 2>&1 && dpkg -l ferron3 >/dev/null 2>&1; then
-            FERRON_EXISTING_INSTALL=1
-            FERRON_EXISTING_METHOD="debian"
-            FERRON_PREVIOUS_VERSION=$(dpkg -s ferron3 2>/dev/null | awk '/^Version:/{print $2}')
-            log_write "existing install detected: via Debian package (version $FERRON_PREVIOUS_VERSION)"
-        elif command -v rpm >/dev/null 2>&1 && rpm -q ferron3 >/dev/null 2>&1; then
-            FERRON_EXISTING_INSTALL=1
-            FERRON_EXISTING_METHOD="rhel"
-            FERRON_PREVIOUS_VERSION=$(rpm -q --queryformat '%{VERSION}' ferron3 2>/dev/null)
-            log_write "existing install detected: via RPM package (version $FERRON_PREVIOUS_VERSION)"
+    if [ "$FERRIC_EXISTING_INSTALL" = 0 ]; then
+        if command -v dpkg >/dev/null 2>&1 && dpkg -l ferric3 >/dev/null 2>&1; then
+            FERRIC_EXISTING_INSTALL=1
+            FERRIC_EXISTING_METHOD="debian"
+            FERRIC_PREVIOUS_VERSION=$(dpkg -s ferric3 2>/dev/null | awk '/^Version:/{print $2}')
+            log_write "existing install detected: via Debian package (version $FERRIC_PREVIOUS_VERSION)"
+        elif command -v rpm >/dev/null 2>&1 && rpm -q ferric3 >/dev/null 2>&1; then
+            FERRIC_EXISTING_INSTALL=1
+            FERRIC_EXISTING_METHOD="rhel"
+            FERRIC_PREVIOUS_VERSION=$(rpm -q --queryformat '%{VERSION}' ferric3 2>/dev/null)
+            log_write "existing install detected: via RPM package (version $FERRIC_PREVIOUS_VERSION)"
         fi
     fi
 
     # Check if the binary exists but wasn't detected via package manager.
-    if [ "$FERRON_EXISTING_INSTALL" = 0 ] && [ -x /usr/sbin/ferron ]; then
-        FERRON_EXISTING_INSTALL=1
-        FERRON_EXISTING_METHOD="binary"
-        FERRON_PREVIOUS_VERSION=$(/usr/sbin/ferron --version 2>/dev/null | head -1 || echo "unknown")
-        log_write "existing binary detected: /usr/sbin/ferron"
+    if [ "$FERRIC_EXISTING_INSTALL" = 0 ] && [ -x /usr/sbin/ferric ]; then
+        FERRIC_EXISTING_INSTALL=1
+        FERRIC_EXISTING_METHOD="binary"
+        FERRIC_PREVIOUS_VERSION=$(/usr/sbin/ferric --version 2>/dev/null | head -1 || echo "unknown")
+        log_write "existing binary detected: /usr/sbin/ferric"
     fi
 
-    if [ "$FERRON_EXISTING_INSTALL" = 1 ]; then
+    if [ "$FERRIC_EXISTING_INSTALL" = 1 ]; then
         # Existing install: offer update or uninstall.
         ui_spinner_pause
-        if [ "$FERRON_EXISTING_METHOD" = "installer" ]; then
-            if ask_choice FERRON_INSTALL_MODE \
-                "Ferron is already installed via the installer. What would you like to do?" \
+        if [ "$FERRIC_EXISTING_METHOD" = "installer" ]; then
+            if ask_choice FERRIC_INSTALL_MODE \
+                "Ferric is already installed via the installer. What would you like to do?" \
                 "update" "uninstall"; then
-                log_write "user chose: $FERRON_INSTALL_MODE"
+                log_write "user chose: $FERRIC_INSTALL_MODE"
             fi
-        elif [ "$FERRON_EXISTING_METHOD" = "debian" ] || [ "$FERRON_EXISTING_METHOD" = "rhel" ]; then
-            if ask_choice FERRON_INSTALL_MODE \
-                "Ferron is already installed via the package manager. Manage via package manager?" \
+        elif [ "$FERRIC_EXISTING_METHOD" = "debian" ] || [ "$FERRIC_EXISTING_METHOD" = "rhel" ]; then
+            if ask_choice FERRIC_INSTALL_MODE \
+                "Ferric is already installed via the package manager. Manage via package manager?" \
                 "update" "uninstall" "skip"; then
-                log_write "user chose: $FERRON_INSTALL_MODE"
+                log_write "user chose: $FERRIC_INSTALL_MODE"
                 # If they chose to manage via package manager, set the method.
-                if [ "${FERRON_INSTALL_MODE:-}" = "update" ] || \
-                   [ "${FERRON_INSTALL_MODE:-}" = "uninstall" ]; then
-                    FERRON_INSTALL_METHOD="$FERRON_EXISTING_METHOD"
-                    log_write "using existing package method: $FERRON_INSTALL_METHOD"
+                if [ "${FERRIC_INSTALL_MODE:-}" = "update" ] || \
+                   [ "${FERRIC_INSTALL_MODE:-}" = "uninstall" ]; then
+                    FERRIC_INSTALL_METHOD="$FERRIC_EXISTING_METHOD"
+                    log_write "using existing package method: $FERRIC_INSTALL_METHOD"
                 fi
             fi
         else
             # Binary install: offer to replace or skip.
-            if ask_choice FERRON_INSTALL_MODE \
-                "A Ferron binary was detected. What would you like to do?" \
+            if ask_choice FERRIC_INSTALL_MODE \
+                "A Ferric binary was detected. What would you like to do?" \
                 "update" "skip"; then
-                log_write "user chose: $FERRON_INSTALL_MODE"
+                log_write "user chose: $FERRIC_INSTALL_MODE"
             fi
         fi
         ui_spinner_resume
 
         # If the user chose to skip, we still need a method for the remaining
         # steps (like the service management). Default to the existing method.
-        if [ "${FERRON_INSTALL_MODE:-skip}" = "skip" ]; then
-            FERRON_INSTALL_METHOD="skip"
-            log_write "user chose to skip; FERRON_INSTALL_METHOD=skip"
+        if [ "${FERRIC_INSTALL_MODE:-skip}" = "skip" ]; then
+            FERRIC_INSTALL_METHOD="skip"
+            log_write "user chose to skip; FERRIC_INSTALL_METHOD=skip"
             return 0
         fi
 
         # If they chose update/uninstall for a package-based install, we can
         # short-circuit: set the method and skip the rest of preflight.
-        if [ "$FERRON_EXISTING_METHOD" = "debian" ] || \
-           [ "$FERRON_EXISTING_METHOD" = "rhel" ]; then
-            FERRON_INSTALL_METHOD="$FERRON_EXISTING_METHOD"
-            log_write "using existing package method: $FERRON_INSTALL_METHOD"
+        if [ "$FERRIC_EXISTING_METHOD" = "debian" ] || \
+           [ "$FERRIC_EXISTING_METHOD" = "rhel" ]; then
+            FERRIC_INSTALL_METHOD="$FERRIC_EXISTING_METHOD"
+            log_write "using existing package method: $FERRIC_INSTALL_METHOD"
             return 0
         fi
     fi
 
     # Fresh install: only ask for method if we haven't already set it.
-    if [ -z "${FERRON_INSTALL_METHOD:-}" ]; then
+    if [ -z "${FERRIC_INSTALL_METHOD:-}" ]; then
         AVAILABLE_METHODS="archive"
-        if [ "$FERRON_DISTRO" = "debian" ] || \
-           [ "$FERRON_DISTRO" = "rhel" ]; then
-            AVAILABLE_METHODS="$AVAILABLE_METHODS $FERRON_DISTRO"
+        if [ "$FERRIC_DISTRO" = "debian" ] || \
+           [ "$FERRIC_DISTRO" = "rhel" ]; then
+            AVAILABLE_METHODS="$AVAILABLE_METHODS $FERRIC_DISTRO"
         fi
         ui_spinner_pause
-        if ask_choice FERRON_INSTALL_METHOD \
+        if ask_choice FERRIC_INSTALL_METHOD \
             "Choose your install method" \
             $AVAILABLE_METHODS; then
-            log_write "user chose install method: $FERRON_INSTALL_METHOD"
+            log_write "user chose install method: $FERRIC_INSTALL_METHOD"
         fi
         ui_spinner_resume
 
-        FERRON_INSTALL_MODE="install"
+        FERRIC_INSTALL_MODE="install"
     else
         # Existing installer-managed install (update/uninstall chosen).
-        if [ "${FERRON_INSTALL_MODE:-}" = "uninstall" ]; then
+        if [ "${FERRIC_INSTALL_MODE:-}" = "uninstall" ]; then
             # For uninstall, set method so archive-specific steps skip.
-            FERRON_INSTALL_METHOD="uninstall"
+            FERRIC_INSTALL_METHOD="uninstall"
             log_write "uninstall mode: skipping rest of preflight"
             return 0
         else
             # Update: default to archive method so the archive-specific steps run.
-            FERRON_INSTALL_METHOD="archive"
-            log_write "update mode: defaulting to archive method for existing $FERRON_EXISTING_METHOD install"
+            FERRIC_INSTALL_METHOD="archive"
+            log_write "update mode: defaulting to archive method for existing $FERRIC_EXISTING_METHOD install"
         fi
     fi
 
-    if [ "$FERRON_INSTALL_METHOD" = "archive" ]; then
-        if [ -z "${FERRON_VERSION:-}" ]; then
+    if [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
+        if [ -z "${FERRIC_VERSION:-}" ]; then
             # These lines would be uncommented, once the LTS channel is available.
 
             #ui_spinner_pause
-            #if ask_choice FERRON_INSTALL_CHANNEL \
+            #if ask_choice FERRIC_INSTALL_CHANNEL \
             #    "Which release channel?" \
             #    "stable" "lts"; then
-            #    log_write "user chose channel: $FERRON_INSTALL_CHANNEL"
+            #    log_write "user chose channel: $FERRIC_INSTALL_CHANNEL"
             #fi
             #ui_spinner_resume
 
-            #case "${FERRON_INSTALL_CHANNEL:-stable}" in
-            #    lts) FERRON_INSTALL_LTS=1 ;;
-            #    *)   FERRON_INSTALL_LTS=0 ;;
+            #case "${FERRIC_INSTALL_CHANNEL:-stable}" in
+            #    lts) FERRIC_INSTALL_LTS=1 ;;
+            #    *)   FERRIC_INSTALL_LTS=0 ;;
             #esac
 
-            FERRON_INSTALL_LTS=0
+            FERRIC_INSTALL_LTS=0
         else
-            log_write "using user-specified version: $FERRON_VERSION"
-            FERRON_INSTALL_LTS=0
+            log_write "using user-specified version: $FERRIC_VERSION"
+            FERRIC_INSTALL_LTS=0
         fi
     fi
 
     # Package manager setup (repo + install) is handled by 15_package_install.sh.
 
-    log_write "preflight complete: method=$FERRON_INSTALL_METHOD"
+    log_write "preflight complete: method=$FERRIC_INSTALL_METHOD"
 }
 
 run_step "Running preflight checks" step_preflight

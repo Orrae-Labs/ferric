@@ -16,7 +16,7 @@ async fn test_rate_limiting_basic() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   rate_limit {
     rate 2
     burst 2
@@ -30,7 +30,7 @@ async fn test_rate_limiting_basic() {
     common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
     common::write_file(webroot_dir.path().join("basic.txt"), b"basic content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -76,7 +76,7 @@ async fn test_rate_limiting_basic_throttle() {
         .write_all(
             r#"
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   rate_limit {
     rate 2
     burst 2
@@ -90,7 +90,7 @@ async fn test_rate_limiting_basic_throttle() {
 
     common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
-    let container = common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

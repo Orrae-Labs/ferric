@@ -2,7 +2,7 @@ use std::io::Write;
 
 use testcontainers::core::ContainerPort;
 
-use super::{create_ferron_container, create_otlp_container, poll_received};
+use super::{create_ferric_container, create_otlp_container, poll_received};
 
 #[tokio::test]
 async fn test_control_plane_global_metadata_in_traces() {
@@ -24,7 +24,7 @@ async fn test_control_plane_global_metadata_in_traces() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-cross-plane"
@@ -41,11 +41,11 @@ async fn test_control_plane_global_metadata_in_traces() {
 
     let network = "e2e-test-cross-plane";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, webroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -67,15 +67,15 @@ async fn test_control_plane_global_metadata_in_traces() {
         json["spans"].as_array().is_some_and(|spans| {
             spans.iter().any(|span| {
                 let attributes = &span["attributes"];
-                attributes["ferron.control_plane.org_id"] == "12345"
-                    && attributes["ferron.control_plane.team"] == "platform"
+                attributes["ferric.control_plane.org_id"] == "12345"
+                    && attributes["ferric.control_plane.team"] == "platform"
             })
         })
     })
     .await
     .expect("Control plane metadata not found in OTLP trace spans");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }
 
@@ -99,7 +99,7 @@ async fn test_control_plane_per_host_metadata_precedence() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-cross-plane"
@@ -124,11 +124,11 @@ example.com:80 {
 
     let network = "e2e-test-cross-plane-host";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, webroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -151,13 +151,13 @@ example.com:80 {
         json["spans"].as_array().is_some_and(|spans| {
             spans
                 .iter()
-                .any(|span| span["attributes"]["ferron.control_plane.org_id"] == "host-specific")
+                .any(|span| span["attributes"]["ferric.control_plane.org_id"] == "host-specific")
         })
     })
     .await
     .expect("Per-host control plane metadata should override global");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }
 
@@ -182,7 +182,7 @@ async fn test_control_plane_span_links_in_traces() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-cross-plane"
@@ -199,11 +199,11 @@ async fn test_control_plane_span_links_in_traces() {
 
     let network = "e2e-test-cross-plane-links";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, webroot_dir.path(), config_file.path())
+    let ferric = create_ferric_container(network, webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -235,6 +235,6 @@ async fn test_control_plane_span_links_in_traces() {
     .await
     .expect("OTLP collector did not receive spans with the configured span link");
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

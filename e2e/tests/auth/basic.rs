@@ -23,7 +23,7 @@ async fn test_http_auth_success() {
       test "{password_hash}"
     }}
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
             )
@@ -33,7 +33,7 @@ async fn test_http_auth_success() {
 
     e2e::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -77,7 +77,7 @@ async fn test_http_auth_failure() {
       test "{password_hash}"
     }}
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
             )
@@ -87,7 +87,7 @@ async fn test_http_auth_failure() {
 
     e2e::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 
@@ -136,7 +136,7 @@ async fn test_http_auth_too_many_attempts() {
         window "5m"
     }}
   }}
-  root "/var/www/ferron"
+  root "/var/www/ferric"
 }}
 "#
             )
@@ -146,7 +146,7 @@ async fn test_http_auth_too_many_attempts() {
 
     e2e::common::write_file(webroot_dir.path().join("test.txt"), b"test content").unwrap();
 
-    let container = e2e::common::create_ferron_container(webroot_dir.path(), config_file.path())
+    let container = e2e::common::create_ferric_container(webroot_dir.path(), config_file.path())
         .await
         .unwrap();
 

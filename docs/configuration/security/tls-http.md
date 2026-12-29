@@ -10,7 +10,7 @@ The `http` provider fetches a certificate chain and private key from a remote HT
 | Polling (default)     | Fetches one URL at a fixed interval.                            | Known domains.                    |
 | On-demand             | Fetches on the first TLS handshake for each SNI hostname.       | Wildcards and multi-tenant hosts. |
 
-```ferron
+```ferric
 example.com {
     tls {
         provider http
@@ -26,13 +26,13 @@ example.com {
 | `provider`                      | `http`       | none    | Must be `http`.                                    |
 | `url`                           | `<string>`   | none    | URL to fetch the certificate from (required).      |
 | `refresh_interval`              | `<duration>` | `1h`    | How often to poll or refresh certificates.         |
-| `no_verification`               | `<bool>`     | `false` | Skip TLS verification for the certificate endpoint. Without it, Ferron trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. |
+| `no_verification`               | `<bool>`     | `false` | Skip TLS verification for the certificate endpoint. Without it, Ferric trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. |
 | `on_demand`                     | `<bool>`     | `false` | Fetch certificates lazily on the first handshake.  |
 | `on_demand_ask`                 | `<string>`   | none    | Approval endpoint URL for on-demand requests.      |
 | `on_demand_ask_auth`            | `<string>`   | none    | Authorization header for the approval endpoint.    |
 | `on_demand_ask_no_verification` | `<bool>`     | `false` | Skip TLS verification for the approval endpoint.   |
 
-```ferron
+```ferric
 example.com {
     tls {
         provider http
@@ -46,7 +46,7 @@ example.com {
 
 ## Polling mode
 
-The provider fetches the certificate at startup and then at every `refresh_interval`. When the certificate changes, Ferron updates the in-memory TLS configuration. Polling continues until the server shuts down.
+The provider fetches the certificate at startup and then at every `refresh_interval`. When the certificate changes, Ferric updates the in-memory TLS configuration. Polling continues until the server shuts down.
 
 The HTTP client supports HTTP/1.1 and HTTP/2. TLS verification is enabled by default.
 
@@ -54,7 +54,7 @@ The HTTP client supports HTTP/1.1 and HTTP/2. TLS verification is enabled by def
 
 On-demand mode defers fetching until the first TLS handshake for a hostname. Use it for wildcard domains, multi-tenant hosting, or domains that are unknown at startup.
 
-```ferron
+```ferric
 *.example.com {
     tls {
         provider http
@@ -72,13 +72,13 @@ When a handshake arrives for a hostname without a cached certificate:
 4. The module fetches `url` with `?domain=<encoded>` appended.
 5. The module caches the certificate per SNI hostname in memory and starts a per-SNI refresh task.
 
-The hostname uses the `url` and `on_demand_ask` of the host block that matches the handshake, and the certificate serves only that host block. A reload keeps the certificates of host blocks whose settings for on-demand mode did not change. For a changed host block, Ferron asks and fetches again.
+The hostname uses the `url` and `on_demand_ask` of the host block that matches the handshake, and the certificate serves only that host block. A reload keeps the certificates of host blocks whose settings for on-demand mode did not change. For a changed host block, Ferric asks and fetches again.
 
 ### Approval endpoint
 
-An approval endpoint prevents certificate fetching for arbitrary hostnames. Ferron sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes the fetch.
+An approval endpoint prevents certificate fetching for arbitrary hostnames. Ferric sends an HTTP GET request to the endpoint with `?domain=<sni>`. A `200` response authorizes the fetch.
 
-```ferron
+```ferric
 *.example.com {
     tls {
         provider http
@@ -113,17 +113,17 @@ The endpoint must return a JSON object:
 
 ## Refresh behavior
 
-Ferron compares each newly fetched chain with the loaded one. Identical certificates do not update the TLS configuration, so clients are not disconnected unnecessarily.
+Ferric compares each newly fetched chain with the loaded one. Identical certificates do not update the TLS configuration, so clients are not disconnected unnecessarily.
 
 A shorter `refresh_interval` applies certificate changes sooner but sends more requests. A longer interval reduces load on the certificate service but delays rotation.
 
-If a fetch fails, Ferron logs a warning and retries at the next interval. The loaded certificate stays in effect until a fetch succeeds.
+If a fetch fails, Ferric logs a warning and retries at the next interval. The loaded certificate stays in effect until a fetch succeeds.
 
 ### Certificate not updating
 
 1. Look for `TLS certificate refreshed successfully` in the logs. If it is absent, the fetch is failing.
 2. Check that the endpoint URL is correct and reachable.
-3. Read `ferron.tls.certificate_not_after` with `ferron.tls.provider="http"` to see when the loaded certificate expires.
+3. Read `ferric.tls.certificate_not_after` with `ferric.tls.provider="http"` to see when the loaded certificate expires.
 4. Check that `refresh_interval` is not too long for your rotation schedule.
 
 ### On-demand fetch not triggered
@@ -135,13 +135,13 @@ If a fetch fails, Ferron logs a warning and retries at the next interval. The lo
 
 ## Security considerations
 
-- Ferron never logs private keys or exposes them in error messages.
+- Ferric never logs private keys or exposes them in error messages.
 - The provider loads the private key into memory for TLS only. It never writes the key to disk.
 - Protect the certificate endpoint with authentication, such as API keys or mTLS.
 - Use `no_verification` only for internal endpoints with self-signed certificates.
-- Ferron uses a fetched chain even when it is not trusted. Make sure the endpoint returns certificates from trusted CAs.
+- Ferric uses a fetched chain even when it is not trusted. Make sure the endpoint returns certificates from trusted CAs.
 - In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error.
-- The approval endpoint must answer within 10 seconds, and the certificate endpoint within 30 seconds. In on-demand mode, Ferron handles up to 16 hostnames at the same time. After a refusal or an error, Ferron waits one minute before it tries the hostname again.
+- The approval endpoint must answer within 10 seconds, and the certificate endpoint within 30 seconds. In on-demand mode, Ferric handles up to 16 hostnames at the same time. After a refusal or an error, Ferric waits one minute before it tries the hostname again.
 - The endpoint receives the domain in `?domain=`. It must validate and authenticate requests.
 
 ## Observability
@@ -170,7 +170,7 @@ In OTLP `log_style modern`, the `summary` field becomes the log body. The `attri
 
 | Summary                                 | Level | Attributes                                                        |
 | --------------------------------------- | ----- | ----------------------------------------------------------------- |
-| TLS-HTTP polling started                | INFO  | `ferron.tls_http.url` (string): certificate endpoint URL          |
+| TLS-HTTP polling started                | INFO  | `ferric.tls_http.url` (string): certificate endpoint URL          |
 | TLS-HTTP client config build failed     | WARN  | none                                                              |
 | TLS-HTTP request build failed           | WARN  | `error.message` (string)                                          |
 | TLS-HTTP request failed                 | WARN  | `error.message` (string)                                          |
@@ -180,7 +180,7 @@ In OTLP `log_style modern`, the `summary` field becomes the log body. The `attri
 | TLS-HTTP certificate chain parse failed | WARN  | `error.message` (string)                                          |
 | TLS-HTTP private key parse failed       | WARN  | `error.message` (string)                                          |
 | TLS-HTTP private key load failed        | WARN  | `error.message` (string)                                          |
-| TLS-HTTP certificate refreshed          | INFO  | `ferron.tls_http.host` (string): hostname this certificate serves |
+| TLS-HTTP certificate refreshed          | INFO  | `ferric.tls_http.host` (string): hostname this certificate serves |
 | On-demand certificate requested         | INFO  | `tls.sni` (string), `tls.port` (int)                              |
 | On-demand certificate fetched           | INFO  | `tls.sni` (string), `tls.port` (int)                              |
 | Certificate issuance denied             | ERROR | `tls.sni` (string): hostname blocked by ask endpoint              |
@@ -190,14 +190,14 @@ In OTLP `log_style modern`, the `summary` field becomes the log body. The `attri
 
 | Metric                                         | Type      | Attributes                                                                        | Description                                     |
 | ---------------------------------------------- | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `ferron.tls_http.requests_total`               | Counter   | `status` (`success`, `error`)                                                     | Total HTTP requests to the certificate endpoint |
-| `ferron.tls_http.request_duration_seconds`     | Histogram | `status` (`success`, `error`)                                                     | HTTP request duration in seconds                |
-| `ferron.tls_http.certificates_refreshed_total` | Counter   | `status` (`success`, `error`)                                                     | Certificate refresh outcomes                    |
-| `ferron.tls_http.on_demand_requests_total`     | Counter   | None                                                                              | On-demand certificate requests                  |
-| `ferron.tls.certificate_not_after`             | Gauge     | `ferron.host`, `ferron.tls.provider` (`http`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds    |
-| `ferron.tls_http.next_refresh_seconds`         | Gauge     | None                                                                              | Seconds until next certificate refresh          |
+| `ferric.tls_http.requests_total`               | Counter   | `status` (`success`, `error`)                                                     | Total HTTP requests to the certificate endpoint |
+| `ferric.tls_http.request_duration_seconds`     | Histogram | `status` (`success`, `error`)                                                     | HTTP request duration in seconds                |
+| `ferric.tls_http.certificates_refreshed_total` | Counter   | `status` (`success`, `error`)                                                     | Certificate refresh outcomes                    |
+| `ferric.tls_http.on_demand_requests_total`     | Counter   | None                                                                              | On-demand certificate requests                  |
+| `ferric.tls.certificate_not_after`             | Gauge     | `ferric.host`, `ferric.tls.provider` (`http`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds    |
+| `ferric.tls_http.next_refresh_seconds`         | Gauge     | None                                                                              | Seconds until next certificate refresh          |
 
-All TLS providers share the certificate expiration gauge (manual, ACME, HTTP, and local). Ferron emits the gauge each time it mounts a certificate into the in-memory context.
+All TLS providers share the certificate expiration gauge (manual, ACME, HTTP, and local). Ferric emits the gauge each time it mounts a certificate into the in-memory context.
 
 ## See also
 
@@ -209,7 +209,7 @@ All TLS providers share the certificate expiration gauge (manual, ACME, HTTP, an
 
 ## Best practices
 
-`ferron doctor` reports the following best-practice checks for directives on this page.
+`ferric doctor` reports the following best-practice checks for directives on this page.
 
 - `url` with plain HTTP: Certificate endpoints that return private keys should use HTTPS with authentication.
 - `no_verification` for the certificate endpoint: Disable TLS verification only when the endpoint is strictly internal and otherwise authenticated.

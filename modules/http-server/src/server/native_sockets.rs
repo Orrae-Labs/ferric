@@ -91,14 +91,14 @@ pub(super) fn emit_connection_error_metric(
     stage: &'static str,
 ) {
     observability.emit(Event::Metric(MetricEvent {
-        name: "ferron.http.server.connection_errors",
+        name: "ferric.http.server.connection_errors",
         attributes: vec![
             (
                 "network.transport",
                 MetricAttributeValue::StaticStr(transport.as_str()),
             ),
             (
-                "ferron.connection.stage",
+                "ferric.connection.stage",
                 MetricAttributeValue::StaticStr(stage),
             ),
         ],
@@ -209,7 +209,7 @@ pub(super) fn report_handshake_failure(
         failure.message.push_str("\nPossible cause: ");
         failure.message.push_str(&possible_cause);
         failure.attrs.push((
-            "ferron.error.possible_cause",
+            "ferric.error.possible_cause",
             LogAttributeValue::String(possible_cause),
         ));
     }

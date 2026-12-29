@@ -129,14 +129,14 @@ impl ModuleLoader for LocalTlsModuleLoader {
                 if !metadata.is_dir() || metadata.permissions().readonly() {
                     return None;
                 }
-                p.push("ferron-local-tls");
+                p.push("ferric-local-tls");
                 Some(p)
             })
             .or_else(|| {
                 // Create a temporary directory to avoid polluting the current working directory
                 tempfile::tempdir().ok().map(|d| d.path().to_path_buf())
             })
-            .unwrap_or_else(|| PathBuf::from(".ferron-local-tls"));
+            .unwrap_or_else(|| PathBuf::from(".ferric-local-tls"));
 
         registry = registry.with_provider::<TlsContext, _>(move || {
             Arc::new(TlsLocalProvider::new(cache_path.clone()))

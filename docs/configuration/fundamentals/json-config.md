@@ -1,26 +1,26 @@
 ---
 title: "JSON configuration and adapt command"
-description: "Use ferron adapt to output configuration as JSON. Work with JSON-formatted configurations."
+description: "Use ferric adapt to output configuration as JSON. Work with JSON-formatted configurations."
 ---
 
-`ferron adapt` writes a configuration as JSON. The `config-ferricconf` module parses `.conf` files and the `config-json` module parses `.json` files.
+`ferric adapt` writes a configuration as JSON. The `config-ferricconf` module parses `.conf` files and the `config-json` module parses `.json` files.
 
 > [!info]
 > For the configuration format, see [Syntax and file structure](/docs/configuration/fundamentals/syntax), [Conditionals and variables](/docs/configuration/fundamentals/conditionals), and [Core directives](/docs/configuration/server/core-directives).
 
 ## The adapt command
 
-The `adapt` command converts a `.conf` file to JSON. Use it to debug a configuration, generate configuration from a tool, or see how Ferron parses a file.
+The `adapt` command converts a `.conf` file to JSON. Use it to debug a configuration, generate configuration from a tool, or see how Ferric parses a file.
 
 ```bash
-ferron adapt -c ferron.conf
+ferric adapt -c ferric.conf
 ```
 
 The command reads the `.conf` file and writes the parsed configuration as JSON to standard output.
 
-For this `ferron.conf`:
+For this `ferric.conf`:
 
-```ferron
+```ferric
 {
     runtime {
         io_uring
@@ -32,7 +32,7 @@ For this `ferron.conf`:
 }
 ```
 
-Running `ferron adapt -c ferron.conf` outputs:
+Running `ferric adapt -c ferric.conf` outputs:
 
 ```json
 {
@@ -52,7 +52,7 @@ Running `ferron adapt -c ferron.conf` outputs:
                         {
                           "line": 3,
                           "column": 14,
-                          "file": "/path/to/ferron.conf"
+                          "file": "/path/to/ferric.conf"
                         }
                       ]
                     }
@@ -61,7 +61,7 @@ Running `ferron adapt -c ferron.conf` outputs:
                   "span": {
                     "line": 3,
                     "column": 5,
-                    "file": "/path/to/ferron.conf"
+                    "file": "/path/to/ferric.conf"
                   }
                 }
               ]
@@ -70,13 +70,13 @@ Running `ferron adapt -c ferron.conf` outputs:
             "span": {
               "line": 2,
               "column": 11,
-              "file": "/path/to/ferron.conf"
+              "file": "/path/to/ferric.conf"
             }
           },
           "span": {
             "line": 2,
             "column": 3,
-            "file": "/path/to/ferron.conf"
+            "file": "/path/to/ferric.conf"
           }
         }
       ]
@@ -85,7 +85,7 @@ Running `ferron adapt -c ferron.conf` outputs:
     "span": {
       "line": 1,
       "column": 1,
-      "file": "/path/to/ferron.conf"
+      "file": "/path/to/ferric.conf"
     }
   },
   "ports": {
@@ -109,7 +109,7 @@ Running `ferron adapt -c ferron.conf` outputs:
                           {
                             "line": 8,
                             "column": 8,
-                            "file": "/path/to/ferron.conf"
+                            "file": "/path/to/ferric.conf"
                           }
                         ]
                       }
@@ -118,7 +118,7 @@ Running `ferron adapt -c ferron.conf` outputs:
                     "span": {
                       "line": 8,
                       "column": 3,
-                      "file": "/path/to/ferron.conf"
+                      "file": "/path/to/ferric.conf"
                     }
                   }
                 ]
@@ -127,7 +127,7 @@ Running `ferron adapt -c ferron.conf` outputs:
               "span": {
                 "line": 7,
                 "column": 8,
-                "file": "/path/to/ferron.conf"
+                "file": "/path/to/ferric.conf"
               }
             }
           ]
@@ -139,7 +139,7 @@ Running `ferron adapt -c ferron.conf` outputs:
 ```
 
 > [!note]
-> The `ferron adapt` output represents the parsed configuration exactly. A Boolean directive is either a flag with `"args": []` (treated as `true`) or an explicit boolean value. A `null` span means the configuration was built programmatically.
+> The `ferric adapt` output represents the parsed configuration exactly. A Boolean directive is either a flag with `"args": []` (treated as `true`) or an explicit boolean value. A `null` span means the configuration was built programmatically.
 
 ## JSON configuration structure
 
@@ -188,10 +188,10 @@ Multiple entries with the same name can exist in one block, which allows repeate
 
 | Variant              | JSON structure                          | Example                                                                          |
 | -------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
-| `String`             | `["String", [value, span]]`             | `["String", ["/var/www/html", {"line": 8, "column": 8, "file": "ferron.conf"}]]` |
+| `String`             | `["String", [value, span]]`             | `["String", ["/var/www/html", {"line": 8, "column": 8, "file": "ferric.conf"}]]` |
 | `Number`             | `["Number", [value, span]]`             | `["Number", [8080, null]]`                                                       |
 | `Float`              | `["Float", [value, span]]`              | `["Float", [3.14, null]]`                                                        |
-| `Boolean`            | `["Boolean", [value, span]]`            | `["Boolean", [true, {"line": 3, "column": 14, "file": "ferron.conf"}]]`          |
+| `Boolean`            | `["Boolean", [value, span]]`            | `["Boolean", [true, {"line": 3, "column": 14, "file": "ferric.conf"}]]`          |
 | `InterpolatedString` | `["InterpolatedString", [parts, span]]` | See interpolated strings section below                                           |
 
 Span information can be null.
@@ -203,14 +203,14 @@ Interpolated strings use the `{{name}}` syntax. JSON represents them as an array
 | Part type  | JSON structure             | Description                                 |
 | ---------- | -------------------------- | ------------------------------------------- |
 | `String`   | `["String", literal_text]` | Literal text content                        |
-| `Variable` | `["Variable", var_name]`   | Variable reference that Ferron resolves     |
+| `Variable` | `["Variable", var_name]`   | Variable reference that Ferric resolves     |
 
 Variables resolve at runtime:
 
 - `env.NAME`: from environment variables.
 - `NAME`: from the variable map of the directive that consumes it.
 
-If Ferron cannot resolve a variable, the placeholder stays as `{{NAME}}` in the output.
+If Ferric cannot resolve a variable, the placeholder stays as `{{NAME}}` in the output.
 
 For example:
 
@@ -225,7 +225,7 @@ For example:
     {
       "line": 15,
       "column": 10,
-      "file": "ferron.conf"
+      "file": "ferric.conf"
     }
   ]
 }
@@ -297,26 +297,26 @@ Supported operators:
 | `column` | `usize`          | Column number (1-indexed) |
 | `file`   | `String \| null` | Source file path          |
 
-Ferron keeps spans in JSON output so validation and runtime errors point to the source location.
+Ferric keeps spans in JSON output so validation and runtime errors point to the source location.
 
 ## Configuration adapters
 
-Ferron loads configuration through an adapter. An adapter handles one or more file extensions and returns a parsed configuration.
+Ferric loads configuration through an adapter. An adapter handles one or more file extensions and returns a parsed configuration.
 
 ### Built-in adapters
 
 | Adapter             | File extensions | Description                                 |
 | ------------------- | --------------- | ------------------------------------------- |
-| `config-ferricconf` | `.conf`         | Parses Ferron's custom configuration syntax |
+| `config-ferricconf` | `.conf`         | Parses Ferric's custom configuration syntax |
 | `config-json`       | `.json`         | Loads JSON configuration directly           |
 
 ### Selecting an adapter
 
-Ferron detects the adapter from the file extension. To override the detection:
+Ferric detects the adapter from the file extension. To override the detection:
 
 ```bash
-ferron run -c config.json --config-adapter json
-ferron validate -c myconfig.conf --config-adapter ferricconf
+ferric run -c config.json --config-adapter json
+ferric validate -c myconfig.conf --config-adapter ferricconf
 ```
 
 ### Adapter interface
@@ -402,34 +402,34 @@ Tools generate JSON configuration in these situations:
 
 - Programmatic generation: a tool writes configuration without parsing the `.conf` syntax.
 - API integration: an external system pushes configuration as JSON.
-- Debugging: you inspect how Ferron parsed a `.conf` file.
+- Debugging: you inspect how Ferric parsed a `.conf` file.
 - Testing: a test controls the configuration structure exactly.
 
 ### Loading JSON configurations
 
 ```bash
-ferron run -c config.json
-ferron validate -c config.json
+ferric run -c config.json
+ferric validate -c config.json
 ```
 
-Ferron detects the adapter from the `.json` extension.
+Ferric detects the adapter from the `.json` extension.
 
 ### Hot reload
 
-JSON configuration files support hot reload. When the file changes, `ConfigurationWatcher` detects the change and Ferron reloads the configuration gracefully.
+JSON configuration files support hot reload. When the file changes, `ConfigurationWatcher` detects the change and Ferric reloads the configuration gracefully.
 
 To enable hot reload, pass the `watch` adapter parameter:
 
 ```bash
-ferron run --config-params 'watch=1;file=ferron.json' --config-adapter json
+ferric run --config-params 'watch=1;file=ferric.json' --config-adapter json
 ```
 
 ### Configuration drift hints
 
-Hot reload is off by default. Ferron can still detect a JSON file that changed on disk without a reload. Drift hints are on by default. To disable them:
+Hot reload is off by default. Ferric can still detect a JSON file that changed on disk without a reload. Drift hints are on by default. To disable them:
 
 ```bash
-ferron run --config-params 'drift_hints=false;file=ferron.json' --config-adapter json
+ferric run --config-params 'drift_hints=false;file=ferric.json' --config-adapter json
 ```
 
 See [Configuration drift hints](/docs/configuration/fundamentals/syntax#configuration-drift-hints) for details.
@@ -438,5 +438,5 @@ See [Configuration drift hints](/docs/configuration/fundamentals/syntax#configur
 
 - [Configuration validation](/docs/configuration/fundamentals/validation)
 - [Syntax and file structure](/docs/configuration/fundamentals/syntax)
-- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferron-fmt` for formatting `.conf` files
+- [Configuration formatting](/docs/configuration/fundamentals/formatting): `ferric-fmt` for formatting `.conf` files
 - [Core directives](/docs/configuration/server/core-directives)

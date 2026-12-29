@@ -146,7 +146,7 @@ const NON_COMPRESSIBLE_EXTENSIONS: &[&str] = &[
 fn parse_arguments() -> ArgMatches {
     Command::new(crate_name!())
         .version(crate_version!())
-        .about("A utility that precompresses static files for Ferron")
+        .about("A utility that precompresses static files for Ferric")
         .arg(
             Arg::new("assets")
                 .help("The path to the static assets (it can be a directory or a file)")

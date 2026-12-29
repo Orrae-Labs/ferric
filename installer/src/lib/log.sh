@@ -2,7 +2,7 @@
 #
 # Installer log file management.
 #
-# Every step's stdout and stderr are redirected into $FERRON_INSTALLER_LOG so
+# Every step's stdout and stderr are redirected into $FERRIC_INSTALLER_LOG so
 # that the on-screen UI stays clean and a full log is available when something
 # goes wrong.
 #
@@ -10,10 +10,10 @@
 # install.
 
 log_init() {
-    : "${FERRON_INSTALLER_EXTRACT_DIR:?log_init: FERRON_INSTALLER_EXTRACT_DIR is unset}"
-    FERRON_INSTALLER_LOG="$FERRON_INSTALLER_EXTRACT_DIR/install.log"
-    : >"$FERRON_INSTALLER_LOG"
-    export FERRON_INSTALLER_LOG
+    : "${FERRIC_INSTALLER_EXTRACT_DIR:?log_init: FERRIC_INSTALLER_EXTRACT_DIR is unset}"
+    FERRIC_INSTALLER_LOG="$FERRIC_INSTALLER_EXTRACT_DIR/install.log"
+    : >"$FERRIC_INSTALLER_LOG"
+    export FERRIC_INSTALLER_LOG
 }
 
 # log_write MESSAGE...
@@ -22,7 +22,7 @@ log_init() {
 # shouldn't appear on screen (like the detected distro or chosen options).
 log_write() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" \
-        >>"$FERRON_INSTALLER_LOG"
+        >>"$FERRIC_INSTALLER_LOG"
 }
 
 # log_tail [N]
@@ -31,8 +31,8 @@ log_write() {
 # two spaces so the failure report visually nests under its header.
 log_tail() {
     n=${1:-20}
-    if [ -s "$FERRON_INSTALLER_LOG" ]; then
-        tail -n "$n" "$FERRON_INSTALLER_LOG" | sed 's/^/  /'
+    if [ -s "$FERRIC_INSTALLER_LOG" ]; then
+        tail -n "$n" "$FERRIC_INSTALLER_LOG" | sed 's/^/  /'
     else
         printf '  (log file is empty)\n'
     fi

@@ -295,7 +295,7 @@ async fn build_environment<B>(
         .as_deref()
         .and_then(|path_info| path_info.strip_prefix('/'));
     env_builder = env_builder
-        .server("Ferron".to_string())
+        .server("Ferric".to_string())
         .script_path(&file_path, &file_root, path_info)
         .request_uri(original_request_uri);
 
@@ -377,14 +377,14 @@ fn exit_code_label(exit_code: std::process::ExitStatus) -> String {
 /// Counts a CGI request whose program exited with a non-zero code.
 fn emit_failure_metric(ctx: &HttpFileContext, exit_code_str: String) {
     ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cgi.failures",
+        name: "ferric.cgi.failures",
         attributes: vec![
             (
                 "error.type",
                 MetricAttributeValue::StaticStr("non_zero_exit_code"),
             ),
             (
-                "ferron.cgi.exit_code",
+                "ferric.cgi.exit_code",
                 MetricAttributeValue::String(exit_code_str),
             ),
         ],
@@ -417,7 +417,7 @@ fn emit_stderr_events(
         trace_context: trace_context.clone(),
     }));
     events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cgi.stderr_errors",
+        name: "ferric.cgi.stderr_errors",
         attributes: vec![],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{error}"),
@@ -437,20 +437,20 @@ fn respond_with_failed_exit(ctx: &mut HttpFileContext, exit_code_str: String) {
     ctx.get_span_attributes()
         .insert("http.response.status_code", TraceAttributeValue::I64(500));
     ctx.get_span_attributes().insert(
-        "ferron.cgi.script_path",
+        "ferric.cgi.script_path",
         TraceAttributeValue::String(script_path.clone()),
     );
     ctx.get_span_attributes().insert(
-        "ferron.cgi.exit_code",
+        "ferric.cgi.exit_code",
         TraceAttributeValue::String(exit_code_str.clone()),
     );
     let log_fields = custom_access_log_fields(&mut ctx.http);
     log_fields.insert(
-        "ferron.cgi.script_path".into(),
+        "ferric.cgi.script_path".into(),
         CustomAccessLogField::String(script_path),
     );
     log_fields.insert(
-        "ferron.cgi.exit_code".into(),
+        "ferric.cgi.exit_code".into(),
         CustomAccessLogField::String(exit_code_str),
     );
 }
@@ -467,11 +467,11 @@ fn respond_with_timeout(ctx: &mut HttpFileContext) {
     span_attributes.insert("error.type", TraceAttributeValue::StaticStr("timeout"));
     span_attributes.insert("http.response.status_code", TraceAttributeValue::I64(504));
     span_attributes.insert(
-        "ferron.cgi.script_path",
+        "ferric.cgi.script_path",
         TraceAttributeValue::String(script_path.clone()),
     );
     custom_access_log_fields(&mut ctx.http).insert(
-        "ferron.cgi.script_path".into(),
+        "ferric.cgi.script_path".into(),
         CustomAccessLogField::String(script_path),
     );
 }
@@ -484,7 +484,7 @@ fn record_success(
     exit_code_option: Option<std::process::ExitStatus>,
 ) {
     ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cgi.process.duration",
+        name: "ferric.cgi.process.duration",
         attributes: vec![],
         measurement: Measurement::Histogram {
             buckets: None,
@@ -495,7 +495,7 @@ fn record_success(
         trace_context: ferric_http::trace_context::current_event_trace_context(&ctx.http),
     }));
     ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.cgi.requests",
+        name: "ferric.cgi.requests",
         attributes: vec![],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
@@ -509,23 +509,23 @@ fn record_success(
         TraceAttributeValue::I64(i64::from(status_code)),
     );
     ctx.get_span_attributes().insert(
-        "ferron.cgi.script_path",
+        "ferric.cgi.script_path",
         TraceAttributeValue::String(script_path.clone()),
     );
     if let Some(exit_code) = exit_code_option {
         let exit_code_str = exit_code_label(exit_code);
         ctx.get_span_attributes().insert(
-            "ferron.cgi.exit_code",
+            "ferric.cgi.exit_code",
             TraceAttributeValue::String(exit_code_str.clone()),
         );
         let log_fields = custom_access_log_fields(&mut ctx.http);
         log_fields.insert(
-            "ferron.cgi.exit_code".into(),
+            "ferric.cgi.exit_code".into(),
             CustomAccessLogField::String(exit_code_str),
         );
     }
     custom_access_log_fields(&mut ctx.http).insert(
-        "ferron.cgi.script_path".into(),
+        "ferric.cgi.script_path".into(),
         CustomAccessLogField::String(script_path),
     );
 }
@@ -1315,7 +1315,7 @@ mod tests {
         assert!(
             variables
                 .lines()
-                .any(|line| line == "SERVER_SOFTWARE=Ferron")
+                .any(|line| line == "SERVER_SOFTWARE=Ferric")
         );
     }
 

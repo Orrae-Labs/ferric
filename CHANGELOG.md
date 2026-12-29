@@ -1,6 +1,8 @@
-# Ferron 3 change log
+# Ferric 3 change log
 
-## Ferron UNRELEASED
+Ferric is the new name of this fork of Ferron 3. Entries from before the rename use the old names.
+
+## Ferric UNRELEASED
 
 **Not yet released**
 
@@ -31,6 +33,10 @@
 - **`basic_auth false` turns the login off**: in a `location` or another inner block, `basic_auth false` turns off the `basic_auth` blocks of the outer scopes, like `auth_to false`. Before, it was rejected or had no effect.
 
 ### Changed
+
+#### Name
+
+- **Ferron is now Ferric**: the programs, packages, service, user, directories, metrics, headers, log targets and the `ferronconf` configuration adapter have new names, such as `ferric`, `/etc/ferric` and `ferric_*`. Ferric does not read the old directories and does not accept the old names. Move the files and update dashboards as described in the [migration guide](docs/migration/from-ferron-3.md) before you upgrade.
 
 #### CGI
 

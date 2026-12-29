@@ -293,7 +293,7 @@ mod tests {
         ("users", entry(vec![], Some(block(users))))
     }
 
-    // Requirement: Ferron merges the users from all `basic_auth` blocks.
+    // Requirement: Ferric merges the users from all `basic_auth` blocks.
     #[test]
     fn users_of_all_blocks_are_merged() {
         let config = layered(vec![

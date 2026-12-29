@@ -3,7 +3,7 @@ use std::io::Write;
 use testcontainers::core::ContainerPort;
 
 use super::{
-    create_ferron_container, create_otlp_container, create_test_files, find_metric, poll_received,
+    create_ferric_container, create_otlp_container, create_test_files, find_metric, poll_received,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -16,7 +16,7 @@ async fn test_otlp_native_histograms_explicit() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider otlp
     service_name "e2e-otlp-explicit"
@@ -36,11 +36,11 @@ async fn test_otlp_native_histograms_explicit() {
 
     let network = "e2e-test-otlp-explicit";
     let otlp = create_otlp_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -81,6 +81,6 @@ async fn test_otlp_native_histograms_explicit() {
         point["count"].as_u64().unwrap()
     );
 
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
     otlp.stop().await.unwrap();
 }

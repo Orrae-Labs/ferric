@@ -1,4 +1,4 @@
-name: Release (Ferron 3.x)
+name: Release (Ferric 3.x)
 
 on:
   push:
@@ -122,8 +122,8 @@ jobs:
         with:
           path: |
             cross-build/sysroots/prepared
-          key: SysrootsFerron3R-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('cross-build/sysroots/prepare-*.sh') }}
-          restore-keys: SysrootsFerron3R-${{ runner.os }}-${{ matrix.target }}-
+          key: SysrootsFerric3R-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('cross-build/sysroots/prepare-*.sh') }}
+          restore-keys: SysrootsFerric3R-${{ runner.os }}-${{ matrix.target }}-
 
       - name: Setup cache
         uses: actions/cache@v6
@@ -134,20 +134,20 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ReleaseFerron3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ReleaseFerron3-${{ runner.os }}-${{ matrix.target }}-
+          key: ReleaseFerric3-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ReleaseFerric3-${{ runner.os }}-${{ matrix.target }}-
 
-      - name: Determine Ferron version
+      - name: Determine Ferric version
         shell: bash
         run: |
-          FERRON_VERSION_CARGO="$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$|\1|g')"
-          FERRON_VERSION_GIT="$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)"
-          if [ "$FERRON_VERSION_CARGO" != "" ]; then
+          FERRIC_VERSION_CARGO="$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$|\1|g')"
+          FERRIC_VERSION_GIT="$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)"
+          if [ "$FERRIC_VERSION_CARGO" != "" ]; then
             echo "Version determined from Cargo.toml file"
-            echo "FERRON_VERSION=$FERRON_VERSION_CARGO" >> $GITHUB_ENV
-          elif  [ "$FERRON_VERSION_GIT" != "" ]; then
+            echo "FERRIC_VERSION=$FERRIC_VERSION_CARGO" >> $GITHUB_ENV
+          elif  [ "$FERRIC_VERSION_GIT" != "" ]; then
             echo "Version determined from the Git tag"
-            echo "FERRON_VERSION=$FERRON_VERSION_GIT" >> $GITHUB_ENV
+            echo "FERRIC_VERSION=$FERRIC_VERSION_GIT" >> $GITHUB_ENV
           else
             echo "Can't determine the server version!" 2>&1
             exit 1
@@ -253,57 +253,57 @@ jobs:
         with:
           ORIGIN: ${{ secrets.SSH_HOSTNAME }}
           SSHKEY: ${{ secrets.SSH_KEY }}
-          NAME: ferron-servers
+          NAME: ferric-servers
           PORT: ${{ secrets.SSH_PORT }}
           USER: ${{ secrets.SSH_USERNAME }}
 
-      - name: Release Ferron on Ferron's servers (non-Windows)
+      - name: Release Ferric on Ferric's servers (non-Windows)
         if: ${{ !contains(matrix.target, 'windows') }}
         shell: bash
         run: |
-          ssh ferron-servers "mkdir -p ferron3 || true"
-          scp dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.tar.gz ferron-servers:ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.tar.gz
-          scp dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.tar.gz ferron-servers:ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.tar.gz
+          ssh ferric-servers "mkdir -p ferric3 || true"
+          scp dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.tar.gz ferric-servers:ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.tar.gz
+          scp dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.tar.gz ferric-servers:ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.tar.gz
 
-          # Call the internal "deploy-ferron3" shell script
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 archive ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.tar.gz"
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 archive ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.tar.gz"
+          # Call the internal "deploy-ferric3" shell script
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 archive ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.tar.gz"
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 archive ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.tar.gz"
 
-      - name: Release Ferron on Ferron's servers (Windows)
+      - name: Release Ferric on Ferric's servers (Windows)
         if: contains(matrix.target, 'windows')
         shell: bash
         run: |
-          ssh ferron-servers "mkdir -p ferron3 || true"
-          scp dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.zip ferron-servers:ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.zip
-          scp dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.zip ferron-servers:ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.zip
-          scp dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-setup.exe ferron-servers:ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-setup.exe
+          ssh ferric-servers "mkdir -p ferric3 || true"
+          scp dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.zip ferric-servers:ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.zip
+          scp dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.zip ferric-servers:ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.zip
+          scp dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-setup.exe ferric-servers:ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-setup.exe
 
-          # Call the internal "deploy-ferron3" shell script
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 archive ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.zip"
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 archive ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.zip"
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 archive ferron3/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-setup.exe"
+          # Call the internal "deploy-ferric3" shell script
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 archive ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.zip"
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 archive ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.zip"
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 archive ferric3/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-setup.exe"
 
-      - name: Release Ferron to GitHub (Non-Windows)
+      - name: Release Ferric to GitHub (Non-Windows)
         if: ${{ !contains(matrix.target, 'windows') }}
         uses: ncipollo/release-action@v1
         with:
           allowUpdates: true
-          artifacts: "dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.tar.gz,dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.tar.gz"
+          artifacts: "dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.tar.gz,dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.tar.gz"
           bodyFile: "CHANGES-CURRENT"
-          tag: "${{ env.FERRON_VERSION }}"
+          tag: "${{ env.FERRIC_VERSION }}"
           commit: "3.x"
-          prerelease: true # Ferron 3 is currently in beta.
+          prerelease: true # Ferric 3 is currently in beta.
 
-      - name: Release Ferron to GitHub (Windows)
+      - name: Release Ferric to GitHub (Windows)
         if: contains(matrix.target, 'windows')
         uses: ncipollo/release-action@v1
         with:
           allowUpdates: true
-          artifacts: "dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-setup.exe,dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}.zip,dist/ferron-${{ env.FERRON_VERSION }}-${{ matrix.target }}-sbom.zip"
+          artifacts: "dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-setup.exe,dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}.zip,dist/ferric-${{ env.FERRIC_VERSION }}-${{ matrix.target }}-sbom.zip"
           bodyFile: "CHANGES-CURRENT"
-          tag: "${{ env.FERRON_VERSION }}"
+          tag: "${{ env.FERRIC_VERSION }}"
           commit: "3.x"
-          prerelease: true # Ferron 3 is currently in beta.
+          prerelease: true # Ferric 3 is currently in beta.
 
       - name: Build and release Debian package
         if: matrix.runner == 'ubuntu-latest' && contains(matrix.target, 'linux-gnu')
@@ -314,11 +314,11 @@ jobs:
           DEB_FILE_NAME_WO_DEB=$(ls dist/*.deb | head -n 1 | sed -E 's|^dist/||' | sed -E 's/\.deb$//')
           DEB_PACKAGE_VERSION=$(echo $DEB_FILE_NAME_WO_DEB | cut -d'_' -f2)
           DEB_ARCHITECTURE=$(echo $DEB_FILE_NAME_WO_DEB | cut -d'_' -f3)
-          ssh ferron-servers "mkdir -p ferron3 || true"
-          scp dist/ferron3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb ferron-servers:ferron3/ferron3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb
+          ssh ferric-servers "mkdir -p ferric3 || true"
+          scp dist/ferric3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb ferric-servers:ferric3/ferric3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb
 
-          # Call the internal "deploy-ferron3" shell script
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 debian ferron3/ferron3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb"
+          # Call the internal "deploy-ferric3" shell script
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 debian ferric3/ferric3_${DEB_PACKAGE_VERSION}_${DEB_ARCHITECTURE}.deb"
 
       - name: Build and release RPM package
         if: matrix.runner == 'ubuntu-latest' && contains(matrix.target, 'linux-gnu')
@@ -329,11 +329,11 @@ jobs:
           RPM_FILE_NAME_WO_RPM=$(ls dist/*.rpm | head -n 1 | sed -E 's|^dist/||' | sed -E 's/\.rpm$//')
           RPM_PACKAGE_VERSION=$(echo $RPM_FILE_NAME_WO_RPM | cut -d'-' -f2)
           RPM_ARCHITECTURE=$(echo $RPM_FILE_NAME_WO_RPM | rev | cut -d'.' -f1 | rev)
-          ssh ferron-servers "mkdir -p ferron3 || true"
-          scp dist/${RPM_FILE_NAME_WO_RPM}.rpm ferron-servers:ferron3/${RPM_FILE_NAME_WO_RPM}.rpm
+          ssh ferric-servers "mkdir -p ferric3 || true"
+          scp dist/${RPM_FILE_NAME_WO_RPM}.rpm ferric-servers:ferric3/${RPM_FILE_NAME_WO_RPM}.rpm
 
-          # Call the internal "deploy-ferron3" shell script
-          ssh ferron-servers "/usr/bin/sudo-rs deploy-ferron3 rpm ferron3/${RPM_FILE_NAME_WO_RPM}.rpm"
+          # Call the internal "deploy-ferric3" shell script
+          ssh ferric-servers "/usr/bin/sudo-rs deploy-ferric3 rpm ferric3/${RPM_FILE_NAME_WO_RPM}.rpm"
 
   docker:
     runs-on: ubuntu-latest
@@ -379,17 +379,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Determine Ferron version
+      - name: Determine Ferric version
         shell: bash
         run: |
-          FERRON_VERSION_CARGO="$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$|\1|g')"
-          FERRON_VERSION_GIT="$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)"
-          if [ "$FERRON_VERSION_CARGO" != "" ]; then
+          FERRIC_VERSION_CARGO="$(cat entrypoint/Cargo.toml | grep -E '^version' | sed -E 's|.*"([0-9a-zA-Z.+-]+)"$|\1|g')"
+          FERRIC_VERSION_GIT="$(git tag --sort=-committerdate | head -n 1 | sed s/[^0-9a-zA-Z.+-]//g)"
+          if [ "$FERRIC_VERSION_CARGO" != "" ]; then
             echo "Version determined from Cargo.toml file"
-            echo "FERRON_VERSION=$FERRON_VERSION_CARGO" >> $GITHUB_ENV
-          elif  [ "$FERRON_VERSION_GIT" != "" ]; then
+            echo "FERRIC_VERSION=$FERRIC_VERSION_CARGO" >> $GITHUB_ENV
+          elif  [ "$FERRIC_VERSION_GIT" != "" ]; then
             echo "Version determined from the Git tag"
-            echo "FERRON_VERSION=$FERRON_VERSION_GIT" >> $GITHUB_ENV
+            echo "FERRIC_VERSION=$FERRIC_VERSION_GIT" >> $GITHUB_ENV
           else
             echo "Can't determine the server version!" 2>&1
             exit 1
@@ -399,18 +399,18 @@ jobs:
         shell: bash
         run: |
           TAG_TYPE=${{ matrix.group }}
-          FERRON_MAJOR_VERSION=$(echo "$FERRON_VERSION" | cut -d '.' -f 1)
-          # TODO: Uncomment commented variable settings after stable release of Ferron 3
+          FERRIC_MAJOR_VERSION=$(echo "$FERRIC_VERSION" | cut -d '.' -f 1)
+          # TODO: Uncomment commented variable settings after stable release of Ferric 3
           if [ "$TAG_TYPE" = "latest" ] || [ "$TAG_TYPE" = "" ]; then
-            DOCKER_HUB_TAGS="ferronserver/ferron:$FERRON_VERSION,ferronserver/ferron:$FERRON_MAJOR_VERSION"
-            DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRON_VERSION,ghcr.io/ferronweb/ferron:$FERRON_MAJOR_VERSION"
-            #DOCKER_HUB_TAGS="ferronserver/ferron:$FERRON_VERSION,ferronserver/ferron:$FERRON_MAJOR_VERSION,ferronserver/ferron:latest"
-            #DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRON_VERSION,ghcr.io/ferronweb/ferron:$FERRON_MAJOR_VERSION,ghcr.io/ferronweb/ferron:latest"
+            DOCKER_HUB_TAGS="ferronserver/ferron:$FERRIC_VERSION,ferronserver/ferron:$FERRIC_MAJOR_VERSION"
+            DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRIC_VERSION,ghcr.io/ferronweb/ferron:$FERRIC_MAJOR_VERSION"
+            #DOCKER_HUB_TAGS="ferronserver/ferron:$FERRIC_VERSION,ferronserver/ferron:$FERRIC_MAJOR_VERSION,ferronserver/ferron:latest"
+            #DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRIC_VERSION,ghcr.io/ferronweb/ferron:$FERRIC_MAJOR_VERSION,ghcr.io/ferronweb/ferron:latest"
           else
-            DOCKER_HUB_TAGS="ferronserver/ferron:$FERRON_VERSION-$TAG_TYPE,ferronserver/ferron:$FERRON_MAJOR_VERSION-$TAG_TYPE"
-            DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRON_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$FERRON_MAJOR_VERSION-$TAG_TYPE"
-            #DOCKER_HUB_TAGS="ferronserver/ferron:$FERRON_VERSION-$TAG_TYPE,ferronserver/ferron:$FERRON_MAJOR_VERSION-$TAG_TYPE,ferronserver/ferron:$TAG_TYPE"
-            #DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRON_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$FERRON_MAJOR_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$TAG_TYPE"
+            DOCKER_HUB_TAGS="ferronserver/ferron:$FERRIC_VERSION-$TAG_TYPE,ferronserver/ferron:$FERRIC_MAJOR_VERSION-$TAG_TYPE"
+            DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRIC_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$FERRIC_MAJOR_VERSION-$TAG_TYPE"
+            #DOCKER_HUB_TAGS="ferronserver/ferron:$FERRIC_VERSION-$TAG_TYPE,ferronserver/ferron:$FERRIC_MAJOR_VERSION-$TAG_TYPE,ferronserver/ferron:$TAG_TYPE"
+            #DOCKER_GHCR_TAGS="ghcr.io/ferronweb/ferron:$FERRIC_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$FERRIC_MAJOR_VERSION-$TAG_TYPE,ghcr.io/ferronweb/ferron:$TAG_TYPE"
           fi
           echo "DOCKER_TAGS=$DOCKER_HUB_TAGS,$DOCKER_GHCR_TAGS" >> $GITHUB_ENV
 
@@ -474,7 +474,7 @@ jobs:
         run: |
           nix-instantiate --parse nix/package-bin.nix
           nix-instantiate --parse nix/package.nix
-          nix build .#ferron-bin --no-link
+          nix build .#ferric-bin --no-link
 
       - name: Commit updated pins
         if: steps.diff.outputs.changed == 'true'

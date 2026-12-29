@@ -13,23 +13,23 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::support::{
-    Ferron, connect, exchange, free_port, get, get_path, get_tls, get_unix, get_with_token,
+    Ferric, connect, exchange, free_port, get, get_path, get_tls, get_unix, get_with_token,
     tls_client, wait_until,
 };
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
-/// A host that Ferron can only refuse, after it has set up all other hosts.
+/// A host that Ferric can only refuse, after it has set up all other hosts.
 fn unusable_host(lab: &Lab) -> String {
     let absent = lab.path().join("absent");
     let (absent, port) = (absent.display(), free_port());
     format!("unusable.example:{port} {{\ntls \"{absent}\" \"{absent}\"\n}}\n")
 }
 
-/// Makes `ferron` load `config`, which it refuses for the `refusals`th time.
-fn refuse_reload(ferron: &Ferron, config: &str, refusals: usize) {
-    ferron.reload_with(config);
+/// Makes `ferric` load `config`, which it refuses for the `refusals`th time.
+fn refuse_reload(ferric: &Ferric, config: &str, refusals: usize) {
+    ferric.reload_with(config);
     wait_until("the log reports the refused reload", || {
-        ferron.log().matches("reload was refused").count() == refusals
+        ferric.log().matches("reload was refused").count() == refusals
     });
 }
 
@@ -47,7 +47,7 @@ fn a_refused_reload_does_not_stop_the_metrics() {
             1,
         )
     };
-    let ferron = Ferron::start(lab.path(), "edge", port, &config("first"));
+    let ferric = Ferric::start(lab.path(), "edge", port, &config("first"));
     let served = || {
         for _ in 0..5 {
             assert_ok(&get(port, "load.example", &[]), "first");
@@ -61,12 +61,12 @@ fn a_refused_reload_does_not_stop_the_metrics() {
     served();
     wait_for_requests(5);
 
-    refuse_reload(&ferron, &(config("second") + &unusable_host(&lab)), 1);
+    refuse_reload(&ferric, &(config("second") + &unusable_host(&lab)), 1);
     served();
     wait_for_requests(10);
 
     // A reload that succeeds starts the metrics again.
-    ferron.reload_with(&config("third"));
+    ferric.reload_with(&config("third"));
     wait_until("the new configuration is loaded", || {
         get(port, "load.example", &[]).text.contains("third")
     });
@@ -82,7 +82,7 @@ fn requests_in_metrics(port: u16) -> Option<u32> {
     metrics
         .text
         .lines()
-        .filter(|line| line.starts_with("ferron_http_server_request_count_total"))
+        .filter(|line| line.starts_with("ferric_http_server_request_count_total"))
         .map(|line| line.rsplit(' ').next()?.parse::<u32>().ok())
         .sum()
 }
@@ -113,16 +113,16 @@ fn a_refused_reload_does_not_stop_the_certificate_polling() {
              refresh_interval \"0.1s\"\n}}\n}}\n"
         )
     };
-    let ferron = Ferron::start(lab.path(), "edge", port, &config("/first"));
+    let ferric = Ferric::start(lab.path(), "edge", port, &config("/first"));
     wait_until("the certificate is polled", || polled("/first"));
 
-    refuse_reload(&ferron, &(config("/refused") + &unusable_host(&lab)), 1);
+    refuse_reload(&ferric, &(config("/refused") + &unusable_host(&lab)), 1);
     std::thread::sleep(Duration::from_millis(300));
     polls.lock().clear();
     wait_until("the polling goes on", || polls.lock().len() > 5);
     assert!(!polled("/refused"), "{:?}", polls.lock());
 
-    ferron.reload_with(&config("/second"));
+    ferric.reload_with(&config("/second"));
     wait_until("the new certificate is polled", || polled("/second"));
     std::thread::sleep(Duration::from_millis(300));
     polls.lock().clear();
@@ -151,27 +151,27 @@ fn page_config(port: u16, page: &str) -> String {
 #[test]
 fn a_refused_reload_keeps_the_unix_listener() {
     let lab = Lab::new();
-    let socket = lab.path().join("ferron.sock");
+    let socket = lab.path().join("ferric.sock");
     let port = free_port();
     let unusable = unusable_host(&lab);
     let on_unix = |page| get_unix(&socket, "localhost").is_ok_and(|r| r.text.contains(page));
     let on_tcp = |page| get_path(port, "/").is_ok_and(|r| r.text.contains(page));
 
     let first = unix_config(&socket, "first");
-    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &first);
+    let ferric = Ferric::start_unix(lab.path(), "edge", &socket, &first);
     assert!(on_unix("first"));
-    refuse_reload(&ferron, &(unix_config(&socket, "refused") + &unusable), 1);
+    refuse_reload(&ferric, &(unix_config(&socket, "refused") + &unusable), 1);
     assert!(on_unix("first"));
-    refuse_reload(&ferron, &(tcp_config(port, "refused") + &unusable), 2);
+    refuse_reload(&ferric, &(tcp_config(port, "refused") + &unusable), 2);
     assert!(on_unix("first"));
 
-    ferron.reload_with(&tcp_config(port, "tcp"));
+    ferric.reload_with(&tcp_config(port, "tcp"));
     wait_until("the TCP listener replaces the Unix one", || on_tcp("tcp"));
     wait_until("the socket file is removed", || !socket.exists());
-    refuse_reload(&ferron, &(unix_config(&socket, "refused") + &unusable), 3);
+    refuse_reload(&ferric, &(unix_config(&socket, "refused") + &unusable), 3);
     assert!(on_tcp("tcp"));
 
-    ferron.reload_with(&unix_config(&socket, "unix"));
+    ferric.reload_with(&unix_config(&socket, "unix"));
     wait_until("the Unix listener replaces the TCP one", || on_unix("unix"));
     wait_until("the port is closed", || get_path(port, "/").is_err());
 }
@@ -179,11 +179,11 @@ fn a_refused_reload_keeps_the_unix_listener() {
 #[test]
 fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
     let lab = Lab::new();
-    let socket = lab.path().join("ferron.sock");
+    let socket = lab.path().join("ferric.sock");
     let page = || get_unix(&socket, "localhost").map(|response| response.text);
-    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &unix_config(&socket, "start"));
+    let ferric = Ferric::start_unix(lab.path(), "edge", &socket, &unix_config(&socket, "start"));
     let reload = |config: &str, text: &str| {
-        ferron.reload_with(config);
+        ferric.reload_with(config);
         wait_until(&format!("the reload to {text} is done"), || {
             page().is_ok_and(|page| page.contains(text))
         });
@@ -196,7 +196,7 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
     #[cfg(target_os = "linux")]
     let open_files = {
         std::thread::sleep(Duration::from_millis(500));
-        ferron.open_files()
+        ferric.open_files()
     };
     for index in 0..10 {
         let page = format!("again-{index}");
@@ -205,7 +205,7 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
     assert_eq!(inode(), first);
     #[cfg(target_os = "linux")]
     wait_until("no reload leaves files open", || {
-        ferron.open_files() <= open_files
+        ferric.open_files() <= open_files
     });
 
     let private = |page| {
@@ -229,11 +229,11 @@ fn a_reload_replaces_a_unix_listener_only_if_it_has_to() {
 fn a_reload_waits_for_the_first_request_of_a_connection() {
     fn check(
         [mut waiting, mut silent]: [impl std::io::Read + std::io::Write; 2],
-        ferron: &Ferron,
+        ferric: &Ferric,
         config: &str,
         is_loaded: impl FnMut() -> bool,
     ) {
-        ferron.reload_with(config);
+        ferric.reload_with(config);
         wait_until("the new configuration is loaded", is_loaded);
         waiting
             .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -246,21 +246,21 @@ fn a_reload_waits_for_the_first_request_of_a_connection() {
 
     let lab = Lab::new();
     let port = free_port();
-    let ferron = Ferron::start(lab.path(), "tcp", port, &tcp_config(port, "page-0"));
+    let ferric = Ferric::start(lab.path(), "tcp", port, &tcp_config(port, "page-0"));
     let connections = [(); 2].map(|()| TcpStream::connect(("127.0.0.1", port)).unwrap());
     // The connections before this one are accepted once it has a response.
     assert_ok(&get(port, "localhost", &[]), "page-0");
-    check(connections, &ferron, &tcp_config(port, "page-1"), || {
+    check(connections, &ferric, &tcp_config(port, "page-1"), || {
         get(port, "localhost", &[]).text.contains("page-1")
     });
 
     let socket = lab.path().join("edge.sock");
-    let ferron = Ferron::start_unix(lab.path(), "unix", &socket, &unix_config(&socket, "page-0"));
+    let ferric = Ferric::start_unix(lab.path(), "unix", &socket, &unix_config(&socket, "page-0"));
     let connections = [(); 2].map(|()| UnixStream::connect(&socket).unwrap());
     assert_ok(&get_unix(&socket, "localhost").unwrap(), "page-0");
     check(
         connections,
-        &ferron,
+        &ferric,
         &unix_config(&socket, "page-1"),
         || {
             get_unix(&socket, "localhost")
@@ -289,7 +289,7 @@ fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
     let port = free_port();
     let roots = lab.ca.roots();
     let client = lab.ca.client("client");
-    let ferron = Ferron::start(
+    let ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -304,7 +304,7 @@ fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
     );
 
     let client_auth = format!("client_auth\nclient_auth_ca \"{}\"", lab.ca.cert.display());
-    ferron.reload_with(&tls_config(&lab, port, "private", &client_auth));
+    ferric.reload_with(&tls_config(&lab, port, "private", &client_auth));
     wait_until("the new configuration is loaded", || {
         get_tls(port, &roots, Some(&client), "localhost", &[])
             .is_ok_and(|response| response.text.contains("private"))
@@ -312,7 +312,7 @@ fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
     let is_loaded = Instant::now();
     std::thread::sleep(Duration::from_secs(3));
     // Another reload does not start the time again.
-    ferron.reload_with(&tls_config(&lab, port, "private-2", &client_auth));
+    ferric.reload_with(&tls_config(&lab, port, "private-2", &client_auth));
     while late_request.conn.is_handshaking() {
         late_request
             .conn
@@ -333,11 +333,11 @@ fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
 fn a_reload_ends_a_connection_after_its_first_pipelined_request() {
     let lab = Lab::new();
     let port = free_port();
-    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "page-0"));
+    let ferric = Ferric::start(lab.path(), "edge", port, &tcp_config(port, "page-0"));
     let mut client = connect(port).unwrap();
     // The connection before this one is accepted once it has a response.
     assert_ok(&get(port, "localhost", &[]), "page-0");
-    ferron.reload_with(&tcp_config(port, "page-1"));
+    ferric.reload_with(&tcp_config(port, "page-1"));
     wait_until("the new configuration is loaded", || {
         get(port, "localhost", &[]).text.contains("page-1")
     });
@@ -356,7 +356,7 @@ fn keep_sending(
     message: &'static [u8],
 ) -> std::thread::JoinHandle<()> {
     let mut responses = client.try_clone().unwrap();
-    // Ferron waits for a client that does not read its responses.
+    // Ferric waits for a client that does not read its responses.
     std::thread::spawn(move || std::io::copy(&mut responses, &mut std::io::sink()));
     std::thread::spawn(move || {
         let messages = message.repeat(4096);
@@ -374,7 +374,7 @@ fn a_client_that_never_pauses_leaves_time_for_others() {
     const HTTP2_FRAME: &[u8] = b"\0\0\x08\x06\0\0\0\0\0\0\0\0\0\0\0\0\0";
     const HTTP1_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let lab = Lab::new();
-    // Without `io_uring` support, Ferron uses `epoll` twice.
+    // Without `io_uring` support, Ferric uses `epoll` twice.
     for runtime in ["cpu_affinity 0", "cpu_affinity 0\nio_uring true"] {
         let (port, http2_port) = (free_port(), free_port());
         let config = |page: &str| {
@@ -382,14 +382,14 @@ fn a_client_that_never_pauses_leaves_time_for_others() {
             tcp_config(port, page).replacen("cpu_affinity 0", runtime, 1)
                 + &http2.replacen("status", "http {\nprotocols h2c\n}\nstatus", 1)
         };
-        let ferron = Ferron::start(lab.path(), "edge", port, &config("page-0"));
+        let ferric = Ferric::start(lab.path(), "edge", port, &config("page-0"));
         let is_served = |page: &str| get(port, "localhost", &[]).text.contains(page);
 
         let busy = keep_sending(connect(port).unwrap(), b"", HTTP1_REQUEST);
         std::thread::sleep(Duration::from_millis(500));
         assert!(is_served("page-0"));
         assert!(!busy.is_finished());
-        ferron.reload_with(&config("page-1"));
+        ferric.reload_with(&config("page-1"));
         wait_until("the HTTP/1 connection ends", || busy.is_finished());
         wait_until("the reload is done", || is_served("page-1"));
 
@@ -397,7 +397,7 @@ fn a_client_that_never_pauses_leaves_time_for_others() {
         std::thread::sleep(Duration::from_millis(500));
         assert!(is_served("page-1"));
         assert!(!busy.is_finished());
-        ferron.reload_with(&config("page-2"));
+        ferric.reload_with(&config("page-2"));
         wait_until("the HTTP/2 connection ends", || busy.is_finished());
         wait_until("the reload is done", || is_served("page-2"));
     }
@@ -420,27 +420,27 @@ fn a_port_that_cannot_be_bound_refuses_the_reload() {
     };
 
     let tcp_owner = TcpListener::bind(("0.0.0.0", new_port)).unwrap();
-    let log = Ferron::refused(lab.path(), "first-start", &with_https("never"));
+    let log = Ferric::refused(lab.path(), "first-start", &with_https("never"));
     assert!(log.contains(&new_port.to_string()), "{log}");
 
-    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
-    refuse_reload(&ferron, &with_https("refused"), 1);
+    let ferric = Ferric::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    refuse_reload(&ferric, &with_https("refused"), 1);
     assert!(page("first"));
     drop(tcp_owner);
 
     // HTTP/3 needs the UDP port with the same number.
     let udp_owner = UdpSocket::bind(("0.0.0.0", new_port)).unwrap();
-    refuse_reload(&ferron, &with_https("refused"), 2);
+    refuse_reload(&ferric, &with_https("refused"), 2);
     assert!(page("first"));
     assert!(TcpStream::connect(("127.0.0.1", new_port)).is_err());
     drop(udp_owner);
 
     let not_a_socket = lab.path().join("file");
     std::fs::write(&not_a_socket, "").unwrap();
-    refuse_reload(&ferron, &unix_config(&not_a_socket, "refused"), 3);
+    refuse_reload(&ferric, &unix_config(&not_a_socket, "refused"), 3);
     assert!(page("first"));
 
-    ferron.reload_with(&with_https("second"));
+    ferric.reload_with(&with_https("second"));
     wait_until("the free port is used", || page("second"));
     assert!(TcpStream::connect(("127.0.0.1", new_port)).is_ok());
 }
@@ -468,7 +468,7 @@ fn a_port_can_move_between_modules() {
         )
     };
     let status = |port, path| get_path(port, path).map(|response| response.status).ok();
-    let ferron = Ferron::start(
+    let ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -483,7 +483,7 @@ fn a_port_can_move_between_modules() {
     .enumerate()
     {
         let page = format!("page-{}", index + 1);
-        ferron.reload_with(&config(&page, http, admin, metrics));
+        ferric.reload_with(&config(&page, http, admin, metrics));
         wait_until(&format!("every module has its port of {page}"), || {
             let is_new = |port| get_path(port, "/").is_ok_and(|r| r.text.contains(&page));
             is_new(port)
@@ -492,7 +492,7 @@ fn a_port_can_move_between_modules() {
                 && status(metrics, "/metrics") == Some(200)
         });
     }
-    assert!(!ferron.log().contains("ERROR"), "{}", ferron.log());
+    assert!(!ferric.log().contains("ERROR"), "{}", ferric.log());
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_reload_replaces_the_prometheus_endpoint() {
     let has_process_metrics = |port, token| {
         get_with_token(port, "/metrics", token).is_ok_and(|r| r.text.contains("process_cpu_time"))
     };
-    let ferron = Ferron::start(
+    let ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -520,7 +520,7 @@ fn a_reload_replaces_the_prometheus_endpoint() {
         has_process_metrics(first, "old-token")
     });
 
-    ferron.reload_with(&config("page-1", first, "new-token"));
+    ferric.reload_with(&config("page-1", first, "new-token"));
     wait_until("the new token gives access to process metrics", || {
         has_process_metrics(first, "new-token")
     });
@@ -531,7 +531,7 @@ fn a_reload_replaces_the_prometheus_endpoint() {
         401
     );
 
-    ferron.reload_with(&config("page-2", second, "new-token"));
+    ferric.reload_with(&config("page-2", second, "new-token"));
     wait_until("the new address has process metrics", || {
         has_process_metrics(second, "new-token")
     });
@@ -589,7 +589,7 @@ fn a_reload_ends_the_exports_to_the_previous_otlp_endpoint() {
         );
         GLOBAL.replacen("tcp {", &observability, 1) + &page_config(port, page)
     };
-    let ferron = Ferron::start(
+    let ferric = Ferric::start(
         lab.path(),
         "edge",
         port,
@@ -599,7 +599,7 @@ fn a_reload_ends_the_exports_to_the_previous_otlp_endpoint() {
         !first.lock().is_empty()
     });
 
-    ferron.reload_with(&config("page-1", second_port, "new"));
+    ferric.reload_with(&config("page-1", second_port, "new"));
     // The collector of process metrics runs on after a reload.
     wait_until("the second collector gets metrics", || {
         second.lock().len() > 1
@@ -623,7 +623,7 @@ fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
             1,
         )
     };
-    let ferron = Ferron::start(lab.path(), "edge", port, &config("first", moved));
+    let ferric = Ferric::start(lab.path(), "edge", port, &config("first", moved));
     wait_until("the admin API listens", || {
         get_path(moved, "/health").is_ok()
     });
@@ -642,27 +642,27 @@ fn a_port_that_is_lost_after_the_check_does_not_stop_the_server() {
                 identity.key.display()
             )
     };
-    ferron.reload_with(&with_https("second"));
+    ferric.reload_with(&with_https("second"));
     wait_until("the failure is logged", || {
-        ferron
+        ferric
             .log()
             .contains("A part of the new configuration does not work")
     });
     assert!(get_path(port, "/").unwrap().text.contains("second"));
     wait_until("the admin API moved", || get_path(admin, "/reload").is_ok());
-    assert!(ferron.log().contains(&format!("port {moved}")));
+    assert!(ferric.log().contains(&format!("port {moved}")));
     wait_until(
         "the collector of reload metrics logs the failure too",
         || {
-            ferron.log().contains(&format!(
+            ferric.log().contains(&format!(
                 "WARN] The reload reported an error: Failed to start HTTP server on port {moved}"
             ))
         },
     );
-    assert!(!ferron.log().contains("previous configuration"));
+    assert!(!ferric.log().contains("previous configuration"));
 
     drop(udp_owner);
-    ferron.reload_with(&with_https("third"));
+    ferric.reload_with(&with_https("third"));
     wait_until("the next reload uses the port", || {
         TcpStream::connect(("127.0.0.1", moved)).is_ok()
     });
@@ -675,18 +675,18 @@ struct HeldLoad {
 }
 
 impl HeldLoad {
-    fn start(ferron: &Ferron, lab: &Lab, config: &str) -> Self {
+    fn start(ferric: &Ferric, lab: &Lab, config: &str) -> Self {
         let path = lab.path().join("held.conf");
         let made = Command::new("mkfifo").arg(&path).status().unwrap();
         assert!(made.success());
-        ferron.reload_with(&format!("include \"{}\"\n{config}", path.display()));
-        // Blocks until Ferron reads the pipe.
+        ferric.reload_with(&format!("include \"{}\"\n{config}", path.display()));
+        // Blocks until Ferric reads the pipe.
         let pipe = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         Self { path, pipe }
     }
 
     fn finish(self) {
-        // Ferron reads an included file more than once.
+        // Ferric reads an included file more than once.
         std::fs::remove_file(&self.path).unwrap();
         std::fs::write(&self.path, "").unwrap();
         drop(self.pipe);
@@ -697,10 +697,10 @@ impl HeldLoad {
 fn a_reload_requested_during_a_load_is_not_lost() {
     let lab = Lab::new();
     let port = free_port();
-    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
-    let load = HeldLoad::start(&ferron, &lab, &tcp_config(port, "second"));
+    let ferric = Ferric::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    let load = HeldLoad::start(&ferric, &lab, &tcp_config(port, "second"));
 
-    ferron.reload_with(&tcp_config(port, "third"));
+    ferric.reload_with(&tcp_config(port, "third"));
     // Without this, the signal could arrive after the load.
     std::thread::sleep(Duration::from_millis(300));
     load.finish();
@@ -713,14 +713,14 @@ fn a_reload_requested_during_a_load_is_not_lost() {
 fn a_shutdown_requested_during_a_load_is_not_lost() {
     let lab = Lab::new();
     let port = free_port();
-    let mut ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
-    let load = HeldLoad::start(&ferron, &lab, &tcp_config(port, "second"));
+    let mut ferric = Ferric::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    let load = HeldLoad::start(&ferric, &lab, &tcp_config(port, "second"));
 
-    ferron.stop();
+    ferric.stop();
     // Without this, the signal could arrive after the load.
     std::thread::sleep(Duration::from_millis(300));
     load.finish();
-    wait_until("the process ends", || ferron.has_ended());
+    wait_until("the process ends", || ferric.has_ended());
 }
 
 #[test]
@@ -729,24 +729,24 @@ fn a_reload_finds_its_unix_socket_under_every_name() {
     let (directory, other_name) = (lab.path().join("run"), lab.path().join("var-run"));
     std::fs::create_dir(&directory).unwrap();
     std::os::unix::fs::symlink(&directory, &other_name).unwrap();
-    let socket = directory.join("ferron.sock");
+    let socket = directory.join("ferric.sock");
     let served = |page: &str| get_unix(&socket, "localhost").is_ok_and(|r| r.text.contains(page));
     let unusable = unusable_host(&lab);
 
-    let relative = Path::new("run/ferron.sock");
-    let ferron = Ferron::start_unix(lab.path(), "edge", &socket, &unix_config(relative, "start"));
+    let relative = Path::new("run/ferric.sock");
+    let ferric = Ferric::start_unix(lab.path(), "edge", &socket, &unix_config(relative, "start"));
     let names = [
         relative.to_owned(),
         relative.to_owned(),
         socket.clone(),
-        other_name.join("ferron.sock"),
-        "var-run/ferron.sock".into(),
+        other_name.join("ferric.sock"),
+        "var-run/ferric.sock".into(),
         relative.to_owned(),
     ];
     let mut page = "start".to_owned();
     for (index, name) in names.iter().enumerate() {
         refuse_reload(
-            &ferron,
+            &ferric,
             &(unix_config(name, "refused") + &unusable),
             index + 1,
         );
@@ -762,7 +762,7 @@ fn a_reload_finds_its_unix_socket_under_every_name() {
                     UnixStream::connect(socket).unwrap();
                 }
             });
-            ferron.reload_with(&unix_config(name, &page));
+            ferric.reload_with(&unix_config(name, &page));
             wait_until(&format!("{} serves {page}", name.display()), || {
                 served(&page) || clients.is_finished()
             });
@@ -772,15 +772,15 @@ fn a_reload_finds_its_unix_socket_under_every_name() {
     // Two names of one socket would leave one of the directives without effect.
     let twice = unix_config(relative, "twice").replacen(
         "unix",
-        &format!("unix \"{}/ferron.sock\"\nunix", other_name.display()),
+        &format!("unix \"{}/ferric.sock\"\nunix", other_name.display()),
         1,
     );
-    refuse_reload(&ferron, &twice, names.len() + 1);
-    assert!(ferron.log().contains("another `unix` directive"));
+    refuse_reload(&ferric, &twice, names.len() + 1);
+    assert!(ferric.log().contains("another `unix` directive"));
     assert!(served(&page));
 
     let new = directory.join("new.sock");
-    ferron.reload_with(&unix_config(&new, "new"));
+    ferric.reload_with(&unix_config(&new, "new"));
     wait_until("the old socket file is removed", || !socket.exists());
     assert!(get_unix(&new, "localhost").unwrap().text.contains("new"));
 }
@@ -796,12 +796,12 @@ fn a_unix_socket_of_another_program_is_left_alone() {
         other_program.accept().is_ok()
     };
 
-    let log = Ferron::refused(lab.path(), "first-start", &unix_config(&taken, "never"));
+    let log = Ferric::refused(lab.path(), "first-start", &unix_config(&taken, "never"));
     assert!(log.contains("taken.sock"), "{log}");
     assert!(answers());
 
-    let ferron = Ferron::start(lab.path(), "edge", port, &tcp_config(port, "first"));
-    refuse_reload(&ferron, &unix_config(&taken, "refused"), 1);
+    let ferric = Ferric::start(lab.path(), "edge", port, &tcp_config(port, "first"));
+    refuse_reload(&ferric, &unix_config(&taken, "refused"), 1);
     assert!(answers());
     assert!(get_path(port, "/").unwrap().text.contains("first"));
 
@@ -812,17 +812,17 @@ fn a_unix_socket_of_another_program_is_left_alone() {
         UnixStream::connect(&taken).is_err()
     });
     assert!(taken.exists());
-    ferron.reload_with(&unix_config(&taken, "second"));
+    ferric.reload_with(&unix_config(&taken, "second"));
     wait_until("the leftover file is replaced", || {
         get_unix(&taken, "localhost").is_ok_and(|r| r.text.contains("second"))
     });
 }
 
-/// Whether `ferron validate` accepts `config`, and what it prints.
+/// Whether `ferric validate` accepts `config`, and what it prints.
 fn validate(lab: &Lab, config: &str) -> (bool, String) {
     let path = lab.path().join("validated.conf");
     std::fs::write(&path, config).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferron"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
         .args(["validate", "--config"])
         .arg(&path)
         .output()
@@ -832,7 +832,7 @@ fn validate(lab: &Lab, config: &str) -> (bool, String) {
     (output.status.success(), text)
 }
 
-// Requirement: `ferron validate`, startup and reload check a host that only the
+// Requirement: `ferric validate`, startup and reload check a host that only the
 // default HTTPS port serves, as any other host.
 #[test]
 fn hosts_without_an_http_port_are_validated() {
@@ -851,7 +851,7 @@ fn hosts_without_an_http_port_are_validated() {
     let good = config("", "");
     let (is_valid, output) = validate(&lab, &good);
     assert!(is_valid, "{output}");
-    let ferron = Ferron::start(lab.path(), "https-only", port, &good);
+    let ferric = Ferric::start(lab.path(), "https-only", port, &good);
     for (refusals, (tls, directives, message)) in (1..).zip([
         ("", "index /index.php", "`index`"),
         (
@@ -870,9 +870,9 @@ fn hosts_without_an_http_port_are_validated() {
         let config = config(tls, directives);
         let (is_valid, output) = validate(&lab, &config);
         assert!(!is_valid && output.contains(message), "{output}");
-        let log = Ferron::refused(lab.path(), "refused", &config);
+        let log = Ferric::refused(lab.path(), "refused", &config);
         assert!(log.contains(message), "{log}");
-        refuse_reload(&ferron, &config, refusals);
+        refuse_reload(&ferric, &config, refusals);
         let roots = lab.ca.roots();
         assert_eq!(
             get_tls(port, &roots, None, "localhost", &[])
@@ -922,7 +922,7 @@ fn a_block_of_settings_does_not_replace_another() {
     assert!(is_valid, "{output}");
 }
 
-/// A `ferron daemon` process, stopped on drop.
+/// A `ferric daemon` process, stopped on drop.
 struct Daemon {
     pid: String,
 }
@@ -931,7 +931,7 @@ impl Daemon {
     fn start(lab: &Lab, port: u16, config: &str) -> Self {
         let (config_path, pid_path) = (lab.path().join("d.conf"), lab.path().join("d.pid"));
         std::fs::write(&config_path, config).unwrap();
-        let started = Command::new(env!("CARGO_BIN_EXE_ferron"))
+        let started = Command::new(env!("CARGO_BIN_EXE_ferric"))
             .args(["daemon", "--config"])
             .arg(&config_path)
             .arg("--pid-file")
@@ -997,7 +997,7 @@ fn a_daemon_reloads_once_for_each_signal() {
 fn a_response_during_a_reload_announces_the_close() {
     let lab = Lab::new();
     let port = free_port();
-    let ferron = Ferron::start(lab.path(), "edge", port, &hosts_config(port, "first", &[]));
+    let ferric = Ferric::start(lab.path(), "edge", port, &hosts_config(port, "first", &[]));
     let mut stream = connect(port).unwrap();
     write!(
         stream,
@@ -1006,7 +1006,7 @@ fn a_response_during_a_reload_announces_the_close() {
     .unwrap();
     // Without this, the request could arrive after the reload.
     std::thread::sleep(Duration::from_millis(300));
-    ferron.reload_with(&hosts_config(port, "second", &[]));
+    ferric.reload_with(&hosts_config(port, "second", &[]));
     wait_until("the new configuration is loaded", || {
         get(port, "load.example", &[]).text.contains("second")
     });
@@ -1038,7 +1038,7 @@ fn a_reload_waits_for_the_next_request_of_an_idle_connection() {
 
     let lab = Lab::new();
     let port = free_port();
-    let ferron = Ferron::start(lab.path(), "idle", port, &tcp_config(port, "page-0"));
+    let ferric = Ferric::start(lab.path(), "idle", port, &tcp_config(port, "page-0"));
     let [mut used, mut silent] = [(); 2].map(|()| {
         let mut stream = connect(port).unwrap();
         stream
@@ -1049,7 +1049,7 @@ fn a_reload_waits_for_the_next_request_of_an_idle_connection() {
         stream
     });
     let start = Instant::now();
-    ferron.reload_with(&tcp_config(port, "page-1"));
+    ferric.reload_with(&tcp_config(port, "page-1"));
     wait_until("the new configuration is loaded", || {
         get(port, "localhost", &[]).text.contains("page-1")
     });

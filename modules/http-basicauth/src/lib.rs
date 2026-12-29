@@ -1,4 +1,4 @@
-//! HTTP Basic Authentication module for Ferron.
+//! HTTP Basic Authentication module for Ferric.
 //!
 //! Provides the `basic_auth` directive for request-level authentication using
 //! hashed passwords (Argon2, PBKDF2, scrypt or bcrypt). Includes built-in

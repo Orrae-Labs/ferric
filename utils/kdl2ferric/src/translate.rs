@@ -563,7 +563,7 @@ fn tls_directive_translator(name: &str) -> Option<DirectiveTranslator> {
             DirectiveTranslator::Infallible(translate_tls_client_certificate)
         }
         "ocsp_stapling" => DirectiveTranslator::Infallible(translate_ocsp_stapling),
-        // Ferron 3 uses session tickets without a setting. `ticket_keys` is only
+        // Ferric 3 uses session tickets without a setting. `ticket_keys` is only
         // for keys in a file.
         "session_tickets" => DirectiveTranslator::Infallible(|_, _| {}),
         _ => return None,
@@ -1213,7 +1213,7 @@ impl TlsParameter {
     }
 }
 
-/// Ferron 3 negotiates TLS 1.3 with post-quantum key exchange only, so a
+/// Ferric 3 negotiates TLS 1.3 with post-quantum key exchange only, so a
 /// classical curve, a TLS 1.2 cipher suite or `TLSv1.2` is left out with a
 /// warning instead of being written into a configuration that would fail
 /// validation.
@@ -1234,7 +1234,7 @@ fn translate_tls_parameter(
     if let Some(value) = value {
         if !parameter.accepts(&value) {
             diagnostics.warn(format!(
-                "Directive '{} {value}' was dropped: Ferron 3 uses TLS 1.3 with post-quantum key exchange only.",
+                "Directive '{} {value}' was dropped: Ferric 3 uses TLS 1.3 with post-quantum key exchange only.",
                 node.name()
             ));
             return;
@@ -1262,7 +1262,7 @@ fn translate_tls_parameter(
 }
 
 /// Ferron 2 checked client certificates against the certificate store of the
-/// system for `#true`. Ferron 3 wants that choice to be stated.
+/// system for `#true`. Ferric 3 wants that choice to be stated.
 /// Every client needs a certificate, as in Ferron 2.
 fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     // Ferron 2 gave a directive without a value the value `#true`.
@@ -1270,7 +1270,7 @@ fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut
     let ca = match values.next().map(|entry| &entry.value) {
         Some(kdlite::dom::Value::Bool(true)) | None => Some("system".to_string()),
         Some(kdlite::dom::Value::Bool(false)) => None,
-        // In Ferron 3, these names stand for CAs that are not in a file.
+        // In Ferric 3, these names stand for CAs that are not in a file.
         Some(kdlite::dom::Value::String(path)) if matches!(&**path, "system" | "webpki") => {
             Some(format!("./{path}"))
         }
@@ -1712,7 +1712,7 @@ fn translate_address_list(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
         let Some((address, remark)) = kdl_str(&entry.value).map(canonical_address) else {
             continue;
         };
-        if remark == RangeNote::UnusedInFerron2 {
+        if remark == RangeNote::UnusedInFerric2 {
             ctx.diagnostics.report(&format!(
                 "`{} \"{address}\"` is for IPv4 clients. Ferron 2 used this range, with \
                  `::ffff:` before the address, for no client.",
@@ -2025,7 +2025,7 @@ fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
 }
 
 /// Converts the `{name}` placeholders of a Ferron 2 log format into
-/// Ferron 3 `%` fields. Unknown placeholders are removed, and text after an
+/// Ferric 3 `%` fields. Unknown placeholders are removed, and text after an
 /// unclosed `{` is kept as written.
 fn convert_log_placeholders(format: &str, date_format: Option<&str>) -> String {
     let mut converted = String::with_capacity(format.len());
@@ -2087,7 +2087,7 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string))
         .map(|value| convert_log_placeholders(&value, date_format.as_deref()));
-    // FIXME: Ferron 3 takes a text pattern in `access_pattern`; `format` only
+    // FIXME: Ferric 3 takes a text pattern in `access_pattern`; `format` only
     // selects the formatter, such as `text` or `json`.
     if let Some(value) = value {
         observability_log
@@ -2315,7 +2315,7 @@ fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
 }
 
 /// Translates a `unix`, `limit` or `idle_timeout` property of a Ferron 2
-/// `proxy` directive into a statement of the Ferron 3 `proxy` block. Returns
+/// `proxy` directive into a statement of the Ferric 3 `proxy` block. Returns
 /// `None` for other keys and for values of the wrong kind.
 fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferricconf::Statement> {
     let directive = match key {
@@ -2357,7 +2357,7 @@ fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferri
             trailing_comment: None,
             name: "idle_timeout".to_string(),
             args: vec![ferricconf::Value::String(
-                // FIXME: Ferron 3 durations have no `ms` suffix, so it rejects this value.
+                // FIXME: Ferric 3 durations have no `ms` suffix, so it rejects this value.
                 format!("{}ms", kdl_integer(value)?),
                 ferricconf::Span { line: 0, column: 0 },
             )],
@@ -2524,7 +2524,7 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
                 trailing_comment: None,
                 name: "window".to_string(),
                 args: vec![ferricconf::Value::String(
-                    // FIXME: Ferron 3 durations have no `ms` suffix, so it rejects this value.
+                    // FIXME: Ferric 3 durations have no `ms` suffix, so it rejects this value.
                     format!("{i}ms"),
                     ferricconf::Span { line: 0, column: 0 },
                 )],
@@ -2796,7 +2796,7 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     let is_unlimited = argument.is_some_and(|value| matches!(value, kdlite::dom::Value::Null));
     if is_unlimited && node.name() == "auth_to_concurrent_conns" {
         diagnostics.warn(
-            "Directive 'auth_to_concurrent_conns #null' became 'auth_to_concurrent_conns false', which means no limit. Ferron 3 recommends a limit.",
+            "Directive 'auth_to_concurrent_conns #null' became 'auth_to_concurrent_conns false', which means no limit. Ferric 3 recommends a limit.",
         );
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
             trailing_comment: None,
@@ -2812,7 +2812,7 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     }
     let value = if is_unlimited {
         diagnostics.warn(format!(
-            "Directive '{} #null' became the highest limit, because Ferron 3 always has one. Set a limit that the server can handle, or remove the directive for the default.",
+            "Directive '{} #null' became the highest limit, because Ferric 3 always has one. Set a limit that the server can handle, or remove the directive for the default.",
             node.name()
         ));
         Some(i64::MAX)
@@ -2822,7 +2822,7 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
     if let Some(value) = value {
         if value < 1 {
             diagnostics.warn(format!(
-                "Directive '{} {value}' was dropped: with it, Ferron 2 never connected to a backend, and Ferron 3 refuses it. The default limit applies.",
+                "Directive '{} {value}' was dropped: with it, Ferron 2 never connected to a backend, and Ferric 3 refuses it. The default limit applies.",
                 node.name()
             ));
             return;
@@ -3341,36 +3341,36 @@ fn translate_condition(
         .first()
         .and_then(|e| kdl_str(&e.value))
         .ok_or_else(|| anyhow::anyhow!("condition must be a string name"))?;
-    let mut ferron3_conditions: Vec<ferricconf::MatcherExpression> = vec![];
+    let mut ferric3_conditions: Vec<ferricconf::MatcherExpression> = vec![];
     if let Some(children) = &node.children {
         for child in &children.nodes {
             match translate_subcondition(child, diagnostics)? {
-                Subcondition::Expression(expression) => ferron3_conditions.push(expression),
+                Subcondition::Expression(expression) => ferric3_conditions.push(expression),
                 Subcondition::AlwaysTrue => {}
-                Subcondition::NeverTrue => ferron3_conditions.push(never()),
+                Subcondition::NeverTrue => ferric3_conditions.push(never()),
                 Subcondition::Unsupported => {
                     let message = format!(
-                        "The condition `{condition_name}` never holds in Ferron 3, as its \
+                        "The condition `{condition_name}` never holds in Ferric 3, as its \
                          subcondition '{}' cannot be converted. Its `if` blocks are never used, \
                          and its `if_not` blocks always are. Review the access to them.",
                         child.name()
                     );
                     diagnostics.warn(message.as_str());
                     diagnostics.todo(message);
-                    ferron3_conditions.push(never());
+                    ferric3_conditions.push(never());
                 }
             }
         }
     }
-    if access.trusts_forwarded_addresses() && ferron3_conditions.iter().any(has_client_address) {
+    if access.trusts_forwarded_addresses() && ferric3_conditions.iter().any(has_client_address) {
         diagnostics.report(&format!(
             "The condition `{condition_name}` looks at the address of the connection in Ferron 2. \
-             With `trust_x_forwarded_for`, Ferron 3 knows only the address in the header, which \
+             With `trust_x_forwarded_for`, Ferric 3 knows only the address in the header, which \
              clients can choose. The condition never holds, and the block that uses it refuses all \
              requests with `block \"0.0.0.0/0\" \"::/0\"`. Replace the condition, then remove this \
              `block`."
         ));
-        ferron3_conditions = vec![never()];
+        ferric3_conditions = vec![never()];
         if access.uses_condition(condition_name) {
             let everyone = ["0.0.0.0/0", "::/0"].map(|range| {
                 ferricconf::Value::String(range.to_owned(), ferricconf::Span { line: 0, column: 0 })
@@ -3387,7 +3387,7 @@ fn translate_condition(
     statements.push(ferricconf::Statement::MatchBlock(ferricconf::MatchBlock {
         trailing_comment: None,
         matcher: condition_name.to_string(),
-        expr: ferron3_conditions,
+        expr: ferric3_conditions,
         span: ferricconf::Span { line: 0, column: 0 },
     }));
     Ok(())
@@ -3413,7 +3413,7 @@ enum Subcondition {
     Unsupported,
 }
 
-/// Translates one subcondition of a Ferron 2 `condition` block into a Ferron 3
+/// Translates one subcondition of a Ferron 2 `condition` block into a Ferric 3
 /// matcher expression.
 ///
 /// # Errors
@@ -3430,8 +3430,8 @@ fn translate_subcondition(
         "is_forwarded_for" | "is_not_forwarded_for" => {
             let is_negated = child.name() == "is_not_forwarded_for";
             diagnostics.report(&format!(
-                "For a request without `X-Forwarded-For`, `{}` {} holds in Ferron 3. Ferron 2 \
-                 looked at the address of the client then. Ferron 3 compares the text of the \
+                "For a request without `X-Forwarded-For`, `{}` {} holds in Ferric 3. Ferron 2 \
+                 looked at the address of the client then. Ferric 3 compares the text of the \
                  header, so an IPv6 address in another spelling, or a header that does not start \
                  with an address, can also give another result.",
                 child.name(),
@@ -3463,7 +3463,7 @@ fn translate_subcondition(
         "set_constant" => {
             // Only `is_language` and `is_rego` used the constant.
             diagnostics.todo(
-                "Directive 'set_constant' was ignored as it is a no-op in Ferron 3.".to_owned(),
+                "Directive 'set_constant' was ignored as it is a no-op in Ferric 3.".to_owned(),
             );
             return Ok(Subcondition::AlwaysTrue);
         }
@@ -3490,7 +3490,7 @@ fn translate_subcondition(
     Ok(Subcondition::Expression(expression))
 }
 
-/// Ferron 3 reads a variable on the right only in quotes and braces, and other text
+/// Ferric 3 reads a variable on the right only in quotes and braces, and other text
 /// there as itself.
 fn matcher_expression(
     left: ferricconf::Operand,
@@ -3657,7 +3657,7 @@ fn condition_operand(
 
 /// Translates a `location`, for which Ferron 2 used no settings of another one.
 ///
-/// Ferron 3 uses those of every location that the path of a request begins with, so
+/// Ferric 3 uses those of every location that the path of a request begins with, so
 /// a condition keeps requests for a longer location away from a shorter one.
 fn translate_location(
     node: &kdlite::dom::Node<'static>,
@@ -3685,7 +3685,7 @@ fn translate_location(
             .filter(|(_, node)| !is_location_without_base(node))
         {
             ctx.diagnostics.report(&format!(
-                "Ferron 3 removes `{path}` from the URL of requests for `location \"{other}\"`, \
+                "Ferric 3 removes `{path}` from the URL of requests for `location \"{other}\"`, \
                  too, as `location \"{path}\"` has `remove_base=#true`. Ferron 2 did not. Check the \
                  URLs that `location \"{other}\"` uses."
             ));
@@ -3703,7 +3703,7 @@ fn translate_location(
     );
     let mut block = process_block(&children.nodes, &ctx.access, ctx.diagnostics)?;
     if !expr.is_empty() {
-        let name = format!("ferron2__location_{:x}", rand::random::<u64>());
+        let name = format!("ferric2__location_{:x}", rand::random::<u64>());
         let matcher = ferricconf::Statement::MatchBlock(ferricconf::MatchBlock {
             trailing_comment: None,
             matcher: name.clone(),
@@ -3712,10 +3712,10 @@ fn translate_location(
         });
         let conditional = block_directive("if", name, block);
         if !removes_base {
-            // A `location` of Ferron 3 always removes its path from the URL.
+            // A `location` of Ferric 3 always removes its path from the URL.
             ctx.diagnostics.todo(format!(
                 "'location {location_path}' (with remove_base: false) is simulated using 'if' and \
-                 'match' blocks in Ferron 3."
+                 'match' blocks in Ferric 3."
             ));
             ctx.statements.extend([matcher, conditional]);
             return Ok(());
@@ -3745,7 +3745,7 @@ fn block_directive(
     })
 }
 
-/// Compares the path of a request with that of a `location`, like Ferron 3 does:
+/// Compares the path of a request with that of a `location`, like Ferric 3 does:
 /// by segments, and also if characters are escaped.
 fn path_expression(location: &str, op: ferricconf::Operator) -> ferricconf::MatcherExpression {
     let mut pattern = "^".to_owned();
@@ -3843,7 +3843,7 @@ fn translate_timeout(
     let timeout = node
         .entries
         .first()
-        .and_then(|e| duration_kdl_to_ferron(&e.value))
+        .and_then(|e| duration_kdl_to_ferric(&e.value))
         .ok_or_else(|| anyhow::anyhow!("timeout directive must have timeout duration"))?;
     nested_directives
         .entry("http".to_string())
@@ -3872,11 +3872,11 @@ fn translate_h2_settings(
         nested_directives, ..
     } = ctx;
     // FIXME: these are byte sizes and counts, but they go through the
-    // millisecond conversion: 65536 becomes "65s", which Ferron 3 rejects.
+    // millisecond conversion: 65536 becomes "65s", which Ferric 3 rejects.
     let value = node
         .entries
         .first()
-        .and_then(|e| duration_kdl_to_ferron(&e.value))
+        .and_then(|e| duration_kdl_to_ferric(&e.value))
         .ok_or_else(|| anyhow::anyhow!("HTTP/2 integer directive must have integer value"))?;
     nested_directives
         .entry("http".to_string())
@@ -4251,9 +4251,9 @@ fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
         // There isn't a direct replacement for "wwwredirect",
         // so let's simulate it using "status" and "if"
         diagnostics
-            .todo("'wwwredirect' is simulated using 'if' and 'status 301' blocks in Ferron 3.");
+            .todo("'wwwredirect' is simulated using 'if' and 'status 301' blocks in Ferric 3.");
         let match_id = rand::random::<u64>();
-        let match_id_str = format!("ferron2__wwwredirect_{match_id:x}");
+        let match_id_str = format!("ferric2__wwwredirect_{match_id:x}");
 
         // match <match_id_str> {
         //   request.host !~ "^www\\."
@@ -4336,7 +4336,7 @@ fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
     }
 }
 
-/// Named after the Ferron 3 directive. Ferron 2 spells the redirect and
+/// Named after the Ferric 3 directive. Ferron 2 spells the redirect and
 /// sanitizer flags as their negation, for example `no_redirect_to_https`.
 #[derive(Clone, Copy)]
 enum UrlFlag {
@@ -4450,11 +4450,11 @@ fn is_backtracking_regex(regex_str: &str) -> bool {
             .any(|(ch1, ch2)| ch1 == '\\' && ch2.is_ascii_digit())
 }
 
-fn duration_kdl_to_ferron(duration: &kdlite::dom::Value) -> Option<ferricconf::Value> {
+fn duration_kdl_to_ferric(duration: &kdlite::dom::Value) -> Option<ferricconf::Value> {
     match duration {
         kdlite::dom::Value::Integer(i) => Some(ferricconf::Value::String(
             {
-                // Ferron 3 support "h" (hours), "m" (minutes), "s" (seconds) and "d" (days) suffixes
+                // Ferric 3 support "h" (hours), "m" (minutes), "s" (seconds) and "d" (days) suffixes
                 // Ferron 2 durations are in milliseconds
                 // FIXME: the division drops the part below one second, so 500 becomes "0s".
                 format!("{}s", i / 1000)
@@ -4491,7 +4491,7 @@ fn convert_placeholders_into_interpolated_strings(
                 "method" => Some("request.method".to_string()),
                 "version" => Some("request.version".to_string()),
                 "scheme" => Some("request.scheme".to_string()),
-                // The canonical forms are canonicalized automatically in Ferron 3.
+                // The canonical forms are canonicalized automatically in Ferric 3.
                 "client_ip" | "client_ip_canonical" => Some("remote.ip".to_string()),
                 "client_port" => Some("remote.port".to_string()),
                 "server_ip" | "server_ip_canonical" => Some("server.ip".to_string()),
@@ -4557,7 +4557,7 @@ const fn kdl_integer(value: &kdlite::dom::Value<'_>) -> Option<i128> {
     }
 }
 
-/// Returns a KDL integer value as `i64`, the integer type of Ferron 3
+/// Returns a KDL integer value as `i64`, the integer type of Ferric 3
 /// configuration, or `None` for any other kind. An integer outside the `i64`
 /// range saturates to `i64::MIN` or `i64::MAX`.
 fn kdl_i64(value: &kdlite::dom::Value<'_>) -> Option<i64> {
@@ -4570,7 +4570,7 @@ fn i128_to_i64_saturating(integer: i128) -> i64 {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "the value becomes a Ferron 3 float directive argument; an integer past 2^53 rounds to the nearest f64, the same as if it had been written as a float"
+    reason = "the value becomes a Ferric 3 float directive argument; an integer past 2^53 rounds to the nearest f64, the same as if it had been written as a float"
 )]
 const fn kdl_f64(value: &kdlite::dom::Value<'_>) -> Option<f64> {
     match value {
@@ -4631,7 +4631,7 @@ mod tests {
         assert!(output.contains("idle_timeout \"60000ms\""), "{output}");
     }
 
-    // Requirement: the output has no limit that Ferron 3 refuses to load.
+    // Requirement: the output has no limit that Ferric 3 refuses to load.
     #[test]
     fn a_connection_limit_of_zero_is_dropped_with_a_warning() {
         for name in ["proxy_concurrent_conns", "auth_to_concurrent_conns"] {
@@ -4672,7 +4672,7 @@ mod tests {
     #[test]
     fn session_tickets_need_no_key_file() {
         // Requirement: the result has no `ticket_keys` without a `file`, which
-        // Ferron 3 refuses.
+        // Ferric 3 refuses.
         for value in ["", " #true", " #false"] {
             let source = format!("example.com {{\n  session_tickets{value}\n}}\n");
             let output = translate_source(&source);
@@ -4743,9 +4743,9 @@ mod tests {
 
     #[test]
     fn negated_url_flags_are_inverted() {
-        // Requirement: the Ferron 3 directive has the opposite value of a
+        // Requirement: the Ferric 3 directive has the opposite value of a
         // negated Ferron 2 flag, and the same value of the other flags.
-        for (ferron2, ferron3, inverted) in [
+        for (ferric2, ferric3, inverted) in [
             ("allow_double_slashes", "allow_double_slashes", false),
             ("no_redirect_to_https", "https_redirect", true),
             ("rewrite_log", "rewrite_log", false),
@@ -4754,9 +4754,9 @@ mod tests {
         ] {
             for (argument, enabled) in [("", true), (" #true", true), (" #false", false)] {
                 let output =
-                    translate_source(&format!("example.com {{\n  {ferron2}{argument}\n}}\n"));
-                let expected = format!("{ferron3} {}\n", enabled != inverted);
-                assert!(output.contains(&expected), "{ferron2}{argument}: {output}");
+                    translate_source(&format!("example.com {{\n  {ferric2}{argument}\n}}\n"));
+                let expected = format!("{ferric3} {}\n", enabled != inverted);
+                assert!(output.contains(&expected), "{ferric2}{argument}: {output}");
             }
         }
     }
@@ -4775,7 +4775,7 @@ mod tests {
 
     #[test]
     fn auto_tls_options_map_to_the_tls_block() {
-        for (ferron2, ferron3) in [
+        for (ferric2, ferric3) in [
             ("auto_tls_no_verification #true", "no_verification true"),
             ("auto_tls_profile \"p\"", "profile \"p\""),
             ("auto_tls_on_demand #true", "on_demand true"),
@@ -4785,10 +4785,10 @@ mod tests {
                 "on_demand_ask_no_verification true",
             ),
         ] {
-            let output = translate_source(&format!("example.com {{\n  {ferron2}\n}}\n"));
+            let output = translate_source(&format!("example.com {{\n  {ferric2}\n}}\n"));
             assert!(
-                output.contains(&format!(" {ferron3}\n")),
-                "{ferron2}: {output}"
+                output.contains(&format!(" {ferric3}\n")),
+                "{ferric2}: {output}"
             );
         }
     }
@@ -4866,7 +4866,7 @@ mod tests {
         let redirect = "before it asks for the login";
         let backend = "asks the backend of `auth_to`";
         for (directives, message, is_reported) in [
-            // Not a body in Ferron 3, so it stays a redirect or a denial.
+            // Not a body in Ferric 3, so it stays a redirect or a denial.
             ("status 302 url=\"/a\" body=1\nstatus 401", content, false),
             ("status 401\nstatus 302 url=\"/a\" body=1", redirect, true),
             // The first login is for other requests.

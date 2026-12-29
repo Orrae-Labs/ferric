@@ -6,7 +6,7 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-use super::{create_ferron_container, create_test_files, poll_received};
+use super::{create_ferric_container, create_test_files, poll_received};
 
 async fn create_statsd_container(
     network: &str,
@@ -61,7 +61,7 @@ async fn test_statsd_metrics_emitted_datadog() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider statsd
     host "statsd"
@@ -79,11 +79,11 @@ async fn test_statsd_metrics_emitted_datadog() {
 
     let network = "e2e-test-statsd-datadog";
     let statsd = create_statsd_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -101,7 +101,7 @@ async fn test_statsd_metrics_emitted_datadog() {
     let payload = wait_for_datagram(
         &client,
         &received_url,
-        "e2e.ferron.http.server.request_count:1|c",
+        "e2e.ferric.http.server.request_count:1|c",
     )
     .await
     .expect("StatsD mock did not receive the request counter");
@@ -128,7 +128,7 @@ async fn test_statsd_metrics_emitted_datadog() {
     );
 
     statsd.stop().await.unwrap();
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -141,7 +141,7 @@ async fn test_statsd_vanilla_mode() {
         .as_file_mut()
         .write_all(
             r#"*:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider statsd
     host "statsd"
@@ -157,11 +157,11 @@ async fn test_statsd_vanilla_mode() {
 
     let network = "e2e-test-statsd-vanilla";
     let statsd = create_statsd_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -178,7 +178,7 @@ async fn test_statsd_vanilla_mode() {
     let payload = wait_for_datagram(
         &client,
         &received_url,
-        "ferron.http.server.request_count:1|c",
+        "ferric.http.server.request_count:1|c",
     )
     .await
     .expect("StatsD mock did not receive the request counter");
@@ -202,7 +202,7 @@ async fn test_statsd_vanilla_mode() {
     );
 
     statsd.stop().await.unwrap();
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,7 +223,7 @@ async fn test_statsd_baggage_promotion() {
 }
 
 *:80 {
-  root "/var/www/ferron"
+  root "/var/www/ferric"
   observability {
     provider statsd
     host "statsd"
@@ -245,11 +245,11 @@ async fn test_statsd_baggage_promotion() {
 
     let network = "e2e-test-statsd-baggage";
     let statsd = create_statsd_container(network).await.unwrap();
-    let ferron = create_ferron_container(network, files.webroot.path(), files.config.path())
+    let ferric = create_ferric_container(network, files.webroot.path(), files.config.path())
         .await
         .unwrap();
 
-    let http_port = ferron
+    let http_port = ferric
         .get_host_port_ipv4(ContainerPort::Tcp(80))
         .await
         .unwrap();
@@ -289,5 +289,5 @@ async fn test_statsd_baggage_promotion() {
     );
 
     statsd.stop().await.unwrap();
-    ferron.stop().await.unwrap();
+    ferric.stop().await.unwrap();
 }

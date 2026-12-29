@@ -1,5 +1,5 @@
 {
-  description = "Ferron web server";
+  description = "Ferric web server";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
@@ -22,21 +22,21 @@
           pkgs = pkgsFor system;
         in
         {
-          ferron = pkgs.callPackage ./nix/package.nix { };
-          ferron-bin = pkgs.callPackage ./nix/package-bin.nix { };
+          ferric = pkgs.callPackage ./nix/package.nix { };
+          ferric-bin = pkgs.callPackage ./nix/package-bin.nix { };
           # Prebuilt release binaries by default: fast install,
           # PGO-optimized, version-pinned (see nix/package-bin.nix).
-          # Use `.#ferron` for the source build.
-          default = self.packages.${system}.ferron-bin;
+          # Use `.#ferric` for the source build.
+          default = self.packages.${system}.ferric-bin;
         }
       );
 
       overlays.default = final: prev: {
-        ferron = final.callPackage ./nix/package.nix { };
-        ferron-bin = final.callPackage ./nix/package-bin.nix { };
+        ferric = final.callPackage ./nix/package.nix { };
+        ferric-bin = final.callPackage ./nix/package-bin.nix { };
       };
 
       nixosModules.default = import ./nix/module.nix;
-      nixosModules.ferron = self.nixosModules.default;
+      nixosModules.ferric = self.nixosModules.default;
     };
 }

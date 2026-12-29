@@ -2,20 +2,20 @@ param(
     [string]$TargetTriple = $null
 )
 
-# Get Ferron version from Cargo.toml
+# Get Ferric version from Cargo.toml
 $CargoTomlPath = Join-Path $PSScriptRoot '../../entrypoint/Cargo.toml'
 if (Test-Path $CargoTomlPath)
 {
     $CargoContent = Get-Content $CargoTomlPath -Raw
-    $FERRON_VERSION_CARGO = [regex]::Match($CargoContent, 'version\s*=\s*"([^"]+)"').Groups[1].Value
+    $FERRIC_VERSION_CARGO = [regex]::Match($CargoContent, 'version\s*=\s*"([^"]+)"').Groups[1].Value
 } else
 {
-    $FERRON_VERSION_CARGO = $null
+    $FERRIC_VERSION_CARGO = $null
 }
 
 
 # Get version from most recent git tag
-$FERRON_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
+$FERRIC_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
 {
     $tags = git tag --sort=-committerdate | Select-Object -First 1
     if ($tags)
@@ -28,18 +28,18 @@ $FERRON_VERSION_GIT = if (Get-Command git -ErrorAction SilentlyContinue)
 }
 
 # Determine final version
-if ([string]::IsNullOrEmpty($FERRON_VERSION_CARGO))
+if ([string]::IsNullOrEmpty($FERRIC_VERSION_CARGO))
 {
-    $FERRON_VERSION = $FERRON_VERSION_GIT
+    $FERRIC_VERSION = $FERRIC_VERSION_GIT
 } else
 {
-    $FERRON_VERSION = $FERRON_VERSION_CARGO
+    $FERRIC_VERSION = $FERRIC_VERSION_CARGO
 }
 
 # Get target dir
 $TargetDir = Join-Path $PSScriptRoot "../../target/$TargetTriple"
 
-Write-Host "Using version: $FERRON_VERSION"
+Write-Host "Using version: $FERRIC_VERSION"
 
 # Get target triple from argument or use host triple
 if ([string]::IsNullOrEmpty($TargetTriple))
@@ -79,10 +79,10 @@ Get-ChildItem -Path $ReleasePath -File -Filter '*.exe' | ForEach-Object {
 }
 
 # Copy configuration
-$ConfigPath = Join-Path $PSScriptRoot '../../configs/ferron.pkgwin.conf'
+$ConfigPath = Join-Path $PSScriptRoot '../../configs/ferric.pkgwin.conf'
 if (Test-Path $ConfigPath)
 {
-    Copy-Item $ConfigPath -Destination (Join-Path $StagingDir 'ferron.conf')
+    Copy-Item $ConfigPath -Destination (Join-Path $StagingDir 'ferric.conf')
 }
 
 # Copy wwwroot
@@ -127,7 +127,7 @@ if ($null -eq $ISCC)
 }
 
 Write-Host "Compiling installer..."
-& $ISCC /DMyAppTargetTriple=$TargetTriple /DMyAppVersion=$FERRON_VERSION (Join-Path $PSScriptRoot "ferron-fips.iss")
+& $ISCC /DMyAppTargetTriple=$TargetTriple /DMyAppVersion=$FERRIC_VERSION (Join-Path $PSScriptRoot "ferric-fips.iss")
 
 if ($LASTEXITCODE -eq 0)
 {

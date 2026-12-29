@@ -11,17 +11,17 @@ cross-build target pgo="false" fips="false":
 
 # Run the project for testing
 run:
-    cargo run --bin ferron
+    cargo run --bin ferric
 
 # Prepare the configuration file for testing
 [unix]
 prepare-config:
-    cp configs/ferron.conf.example ferron.conf
+    cp configs/ferric.conf.example ferric.conf
 
 # Prepare the configuration file for testing
 [windows]
 prepare-config:
-    copy configs/ferron.conf.example ferron.conf
+    copy configs/ferric.conf.example ferric.conf
 
 # Package the release binaries
 [unix]
@@ -61,7 +61,7 @@ package-sbom target="" fips="false":
 installer:
     cd installer && make
 
-# Build the Ferron Nix packages (prebuilt binaries by default, `ferron` for source)
+# Build the Ferric Nix packages (prebuilt binaries by default, `ferric` for source)
 [unix]
 package-nix package="default":
     nix build .#{{ package }}

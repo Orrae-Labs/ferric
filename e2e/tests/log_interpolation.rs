@@ -8,14 +8,14 @@ use testcontainers::{
 
 use e2e::common;
 
-async fn create_ferron_container_with_env(
+async fn create_ferric_container_with_env(
     webroot_dir: &Path,
     config_file: &Path,
     log_dir: &Path,
     env_vars: Vec<(&str, &str)>,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    let mut image = ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    let mut image = ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -25,15 +25,15 @@ async fn create_ferron_container_with_env(
         .with_network("bridge")
         .with_mount(Mount::bind_mount(
             webroot_dir.to_string_lossy(),
-            "/var/www/ferron",
+            "/var/www/ferric",
         ))
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .with_mount(Mount::bind_mount(
             log_dir.to_string_lossy(),
-            "/var/log/ferron",
+            "/var/log/ferric",
         ));
 
     for (key, value) in env_vars {
@@ -72,15 +72,15 @@ async fn test_access_log_per_host_interpolation() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
-    log "/var/log/ferron/{{accesslog.header_host}}/access.log"
+    root "/var/www/ferric"
+    log "/var/log/ferric/{{accesslog.header_host}}/access.log"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container_with_env(
+    let container = create_ferric_container_with_env(
         webroot_dir.path(),
         config_file.path(),
         log_dir.path(),
@@ -169,15 +169,15 @@ async fn test_access_log_env_variable_interpolation() {
         .write_all(
             r#"
 *:80 {
-    root "/var/www/ferron"
-    log "/var/log/ferron/{{env.LOG_SUBDIR}}/access.log"
+    root "/var/www/ferric"
+    log "/var/log/ferric/{{env.LOG_SUBDIR}}/access.log"
 }
 "#
             .as_bytes(),
         )
         .unwrap();
 
-    let container = create_ferron_container_with_env(
+    let container = create_ferric_container_with_env(
         webroot_dir.path(),
         config_file.path(),
         log_dir.path(),

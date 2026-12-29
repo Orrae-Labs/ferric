@@ -26,12 +26,12 @@ async fn create_backend_container(
         .await
 }
 
-async fn create_ferron_container(
+async fn create_ferric_container(
     network: &str,
     config_file: &std::path::Path,
 ) -> Result<ContainerAsync<GenericImage>, TestcontainersError> {
-    let ferron_image = common::build_ferron_image().await?;
-    ferron_image
+    let ferric_image = common::build_ferric_image().await?;
+    ferric_image
         .with_exposed_port(ContainerPort::Tcp(80))
         .with_wait_for(WaitFor::Http(Box::new(
             HttpWaitStrategy::new("/")
@@ -39,10 +39,10 @@ async fn create_ferron_container(
                 .with_response_matcher(|_| true),
         )))
         .with_network(network)
-        .with_hostname("ferron")
+        .with_hostname("ferric")
         .with_mount(Mount::bind_mount(
             config_file.to_string_lossy().to_string(),
-            "/etc/ferron.conf",
+            "/etc/ferric.conf",
         ))
         .start()
         .await
@@ -88,7 +88,7 @@ impl ControlPlane {
         response.json().await.unwrap()
     }
 
-    /// Ferron sends webhooks from a background task, so one can arrive after the purge is answered.
+    /// Ferric sends webhooks from a background task, so one can arrive after the purge is answered.
     async fn wait_for_webhooks(&self) -> Vec<serde_json::Value> {
         for _ in 0..100 {
             let webhooks = self.received_webhooks().await;
@@ -103,7 +103,7 @@ impl ControlPlane {
 
 struct LSCacheTestContext {
     _backend: ContainerAsync<GenericImage>,
-    _ferron: ContainerAsync<GenericImage>,
+    _ferric: ContainerAsync<GenericImage>,
     base_url: String,
     client: reqwest::Client,
     _config_file: tempfile::NamedTempFile,
@@ -124,18 +124,18 @@ impl LSCacheTestContext {
             .write_all(config.as_bytes())
             .unwrap();
 
-        let ferron = create_ferron_container(&network, config_file.path())
+        let ferric = create_ferric_container(&network, config_file.path())
             .await
             .unwrap();
 
-        let port = ferron
+        let port = ferric
             .get_host_port_ipv4(ContainerPort::Tcp(80))
             .await
             .unwrap();
 
         Self {
             _backend: backend,
-            _ferron: ferron,
+            _ferric: ferric,
             base_url: format!("http://localhost:{port}"),
             client: reqwest::Client::new(),
             _config_file: config_file,
@@ -959,7 +959,7 @@ async fn test_lscache_public_tag_with_private_cache() {
     assert_eq!(ls_cache(&resp), "hit,private");
     assert_eq!(resp.text().await.unwrap(), "priv-with-pub-tag");
 
-    // FIXME: purging by the public tag is not tested, because Ferron finds no private entry by a
+    // FIXME: purging by the public tag is not tested, because Ferric finds no private entry by a
     // `public:` tag.
     for (tag, expected_result, expected_body) in [
         ("OtherTag", "hit,private", "priv-with-pub-tag"),

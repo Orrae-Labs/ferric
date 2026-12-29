@@ -28,7 +28,7 @@ enum RecordChange<'a> {
 }
 
 impl RecordChange<'_> {
-    /// The value of `FERRON_DNS_ACTION` passed to the program.
+    /// The value of `FERRIC_DNS_ACTION` passed to the program.
     const fn action(&self) -> &'static str {
         match self {
             Self::Add(_) => "add",
@@ -50,17 +50,17 @@ impl CommandDnsClient {
             .stderr(Stdio::null());
 
         let action = change.action();
-        command.env("FERRON_DNS_ACTION", action);
+        command.env("FERRIC_DNS_ACTION", action);
         match change {
             RecordChange::Add(record) => {
-                command.env("FERRON_DNS_DOMAIN", &record.name);
-                command.env("FERRON_DNS_RECORD_TYPE", record.record_type.to_string());
-                command.env("FERRON_DNS_RECORD_VALUE", &record.value);
-                command.env("FERRON_DNS_RECORD_TTL", record.ttl.to_string());
+                command.env("FERRIC_DNS_DOMAIN", &record.name);
+                command.env("FERRIC_DNS_RECORD_TYPE", record.record_type.to_string());
+                command.env("FERRIC_DNS_RECORD_VALUE", &record.value);
+                command.env("FERRIC_DNS_RECORD_TTL", record.ttl.to_string());
             }
             RecordChange::Delete { name, record_type } => {
-                command.env("FERRON_DNS_DOMAIN", name);
-                command.env("FERRON_DNS_RECORD_TYPE", record_type.to_string());
+                command.env("FERRIC_DNS_DOMAIN", name);
+                command.env("FERRIC_DNS_RECORD_TYPE", record_type.to_string());
             }
         }
 
@@ -140,7 +140,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("env.log");
         let (_script_dir, script) = write_script(&format!(
-            "echo \"$FERRON_DNS_ACTION|$FERRON_DNS_DOMAIN|$FERRON_DNS_RECORD_TYPE|$FERRON_DNS_RECORD_VALUE|$FERRON_DNS_RECORD_TTL\" >> {}; exit 0",
+            "echo \"$FERRIC_DNS_ACTION|$FERRIC_DNS_DOMAIN|$FERRIC_DNS_RECORD_TYPE|$FERRIC_DNS_RECORD_VALUE|$FERRIC_DNS_RECORD_TTL\" >> {}; exit 0",
             log.display()
         ));
 
@@ -166,7 +166,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("env.log");
         let (_script_dir, script) = write_script(&format!(
-            "echo \"$FERRON_DNS_ACTION|$FERRON_DNS_RECORD_TYPE|$FERRON_DNS_RECORD_VALUE|$FERRON_DNS_RECORD_TTL\" >> {}; exit 0",
+            "echo \"$FERRIC_DNS_ACTION|$FERRIC_DNS_RECORD_TYPE|$FERRIC_DNS_RECORD_VALUE|$FERRIC_DNS_RECORD_TTL\" >> {}; exit 0",
             log.display()
         ));
 

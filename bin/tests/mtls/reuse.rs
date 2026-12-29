@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::support::{Ferron, RawBackend, connect, exchange, free_port, get, get_path, wait_until};
+use super::support::{Ferric, RawBackend, connect, exchange, free_port, get, get_path, wait_until};
 use super::{ECHO, Lab, assert_ok, edge_config, upstream};
 
 const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
@@ -84,7 +84,7 @@ fn the_pool_metrics_count_one_idle_connection_after_the_requests() {
             ),
             1,
         );
-        let _edge = Ferron::start(lab.path(), "edge", port, &config);
+        let _edge = Ferric::start(lab.path(), "edge", port, &config);
         for _ in 0..5 {
             assert_eq!(get(port, "app.example", &[]).status, 200, "{setting}");
         }
@@ -94,8 +94,8 @@ fn the_pool_metrics_count_one_idle_connection_after_the_requests() {
         };
         wait_until(&format!("the gauges for {setting}"), || {
             let text = get_path(metrics, "/metrics").map_or_else(|e| e.to_string(), |r| r.text);
-            has(&text, "ferron_proxy_pool_idle", " 1")
-                && has(&text, "ferron_proxy_pool_outstanding", " 0")
+            has(&text, "ferric_proxy_pool_idle", " 1")
+                && has(&text, "ferric_proxy_pool_outstanding", " 0")
         });
     }
 }

@@ -1,4 +1,4 @@
-//! `ferron-precompress` run on a file named without a directory, from the
+//! `ferric-precompress` run on a file named without a directory, from the
 //! directory that holds it.
 
 use std::path::Path;
@@ -59,7 +59,7 @@ fn set_modified(path: &Path, offset_secs: u64) -> TestResult {
 }
 
 fn precompress(directory: &Path, args: &[&str]) -> TestResult<std::process::Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_ferron-precompress"))
+    Ok(Command::new(env!("CARGO_BIN_EXE_ferric-precompress"))
         .args(args)
         .current_dir(directory)
         .output()?)

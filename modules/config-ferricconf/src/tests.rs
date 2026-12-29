@@ -14,7 +14,7 @@ struct TestDir {
 impl TestDir {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
-            .prefix("ferron-config-ferricconf-")
+            .prefix("ferric-config-ferricconf-")
             .tempdir()
             .expect("failed to create test directory");
 
@@ -266,13 +266,13 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).expect("path should resolve")
 }
 
-/// Write a main config that includes `sites/*.ferron` plus two site files
-/// that both claim `shop.example.com`, on line 2 of `org-a.ferron` and on
-/// line 3 of `org-b.ferron`.
+/// Write a main config that includes `sites/*.ferric` plus two site files
+/// that both claim `shop.example.com`, on line 2 of `org-a.ferric` and on
+/// line 3 of `org-b.ferric`.
 fn write_two_sites_claiming_same_host(dir: &TestDir, global: &str) -> PathBuf {
     fs::create_dir_all(dir.path().join("sites")).expect("failed to create sites directory");
     dir.write(
-        "sites/org-a.ferron",
+        "sites/org-a.ferric",
         r"
 shop.example.com {
     root /srv/org-a
@@ -280,7 +280,7 @@ shop.example.com {
 ",
     );
     dir.write(
-        "sites/org-b.ferron",
+        "sites/org-b.ferric",
         r"
 
 shop.example.com {
@@ -290,7 +290,7 @@ shop.example.com {
     );
     dir.write(
         "main.conf",
-        &format!("{global}\ninclude \"sites/*.ferron\"\n"),
+        &format!("{global}\ninclude \"sites/*.ferric\"\n"),
     )
 }
 
@@ -325,11 +325,11 @@ fn adapt_strict_hosts_rejects_same_host_across_files() {
     assert_eq!(duplicate.host, "http shop.example.com");
     assert_eq!(
         duplicate.first.file,
-        canonical(&dir.path().join("sites/org-a.ferron"))
+        canonical(&dir.path().join("sites/org-a.ferric"))
     );
     assert_eq!(
         duplicate.again.file,
-        canonical(&dir.path().join("sites/org-b.ferron"))
+        canonical(&dir.path().join("sites/org-b.ferric"))
     );
 
     let error = error.to_string();
@@ -349,12 +349,12 @@ fn adapt_strict_hosts_reports_first_definition_location() {
     let main = write_two_sites_claiming_same_host(&dir, "strict_hosts true\n");
 
     let first = SourcePosition {
-        file: canonical(&dir.path().join("sites/org-a.ferron")),
+        file: canonical(&dir.path().join("sites/org-a.ferric")),
         line: 2,
         column: 1,
     };
     let again = SourcePosition {
-        file: canonical(&dir.path().join("sites/org-b.ferron")),
+        file: canonical(&dir.path().join("sites/org-b.ferric")),
         line: 3,
         column: 1,
     };
@@ -423,11 +423,11 @@ example.com {
 fn adapt_strict_hosts_allows_same_hostname_on_different_ports() {
     let dir = TestDir::new();
     fs::create_dir_all(dir.path().join("sites")).expect("failed to create sites directory");
-    dir.write("sites/a.ferron", "example.com:8080 {\n    root /srv/a\n}\n");
-    dir.write("sites/b.ferron", "example.com:8081 {\n    root /srv/b\n}\n");
+    dir.write("sites/a.ferric", "example.com:8080 {\n    root /srv/a\n}\n");
+    dir.write("sites/b.ferric", "example.com:8081 {\n    root /srv/b\n}\n");
     let main = dir.write(
         "main.conf",
-        "{\n    strict_hosts\n}\ninclude \"sites/*.ferron\"\n",
+        "{\n    strict_hosts\n}\ninclude \"sites/*.ferric\"\n",
     );
 
     let config = adapt_file(&main);
@@ -641,24 +641,24 @@ fn adapt_rejects_non_string_snippet_reference() {
 // part of the pattern.
 #[test]
 fn adapt_includes_from_a_directory_with_pattern_characters() {
-    for name in ["ferron[prod]", "a?b", "a*"] {
+    for name in ["ferric[prod]", "a?b", "a*"] {
         if cfg!(windows) && !name.contains('[') {
             continue;
         }
         let dir = TestDir::new();
-        // With an unescaped name, `ferron[prod]` would be this one.
-        fs::create_dir(dir.path().join("ferronp")).unwrap();
-        dir.write("ferronp/site.ferron", "{\n    wrong\n}\n");
+        // With an unescaped name, `ferric[prod]` would be this one.
+        fs::create_dir(dir.path().join("ferricp")).unwrap();
+        dir.write("ferricp/site.ferric", "{\n    wrong\n}\n");
         fs::create_dir(dir.path().join(name)).unwrap();
-        dir.write(&format!("{name}/site.ferron"), "{\n    included\n}\n");
-        let main = dir.write(&format!("{name}/main.conf"), "include \"*.ferron\"\n");
+        dir.write(&format!("{name}/site.ferric"), "{\n    included\n}\n");
+        let main = dir.write(&format!("{name}/main.conf"), "include \"*.ferric\"\n");
 
         let global = adapt_file(&main).global_config;
         assert!(global.has_directive("included"), "{name}");
         assert!(!global.has_directive("wrong"), "{name}");
 
         // The path of a file is not a pattern.
-        let site = dir.path().join(name).join("site.ferron");
+        let site = dir.path().join(name).join("site.ferric");
         let main = dir.write("main.conf", &format!("include r\"{}\"\n", site.display()));
         let global = adapt_file(&main).global_config;
         assert!(global.has_directive("included"), "{name}");

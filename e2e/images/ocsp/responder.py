@@ -22,7 +22,7 @@ SERVER_KEY = os.path.join(CERT_DIR, "server.key")
 SERVER_NOCHAIN_CRT = os.path.join(CERT_DIR, "server_nochain.crt")
 CA_CRT = os.path.join(CERT_DIR, "ca.crt")
 CA_KEY = os.path.join(CERT_DIR, "ca.key")
-if os.environ.get("FERRON_E2E_OCSP_SEPARATE_SIGNER") == "1":
+if os.environ.get("FERRIC_E2E_OCSP_SEPARATE_SIGNER") == "1":
     OCSP_CRT = os.path.join(CERT_DIR, "ocsp.crt")
     OCSP_KEY = os.path.join(CERT_DIR, "ocsp.key")
 else:
@@ -179,7 +179,7 @@ def make_ocsp_response_for(cert, issuer, algo, status=OCSPCertStatus.GOOD):
         revocation_reason=None,
     )
 
-    if os.environ.get("FERRON_E2E_OCSP_FORGE_SIGNATURE") == "1":
+    if os.environ.get("FERRIC_E2E_OCSP_FORGE_SIGNATURE") == "1":
         # Simulate forged OCSP response
         forged_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         forged_cert = (

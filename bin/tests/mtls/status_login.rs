@@ -1,6 +1,6 @@
 //! `status` behind `basic_auth` and `auth_to`.
 
-use super::support::{Ferron, free_port, get_authorized, get_path};
+use super::support::{Ferric, free_port, get_authorized, get_path};
 use super::{GLOBAL, Lab};
 
 const STATUSES: &str = r#"
@@ -47,7 +47,7 @@ const WITHOUT_LOGIN: [(&str, u16); 6] = [
 fn content_needs_the_login() {
     let lab = Lab::new();
     let (auth, edge) = (free_port(), free_port());
-    let _auth_backend = Ferron::start(
+    let _auth_backend = Ferric::start(
         lab.path(),
         "auth",
         auth,
@@ -65,7 +65,7 @@ fn content_needs_the_login() {
 "
         ),
     );
-    let _edge = Ferron::start(
+    let _edge = Ferric::start(
         lab.path(),
         "edge",
         edge,

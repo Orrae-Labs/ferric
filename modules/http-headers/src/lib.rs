@@ -1,4 +1,4 @@
-//! HTTP headers and CORS module for Ferron.
+//! HTTP headers and CORS module for Ferric.
 //!
 //! Provides pipeline stages for:
 //! - Response header manipulation (add/replace/remove with interpolation)
@@ -91,7 +91,7 @@ impl ferric_core::pipeline::Stage<HttpContext> for HeadersStage {
                 let status_code = response.status().as_u16();
                 ctx.res = Some(HttpResponse::Custom(response));
                 ctx.events.emit(Event::Metric(MetricEvent {
-                    name: "ferron.http.server.cors_preflights",
+                    name: "ferric.http.server.cors_preflights",
                     attributes: vec![(
                         "http.response.status_code",
                         MetricAttributeValue::I64(i64::from(status_code)),
@@ -164,11 +164,11 @@ impl ferric_core::pipeline::Stage<HttpContext> for HeadersStage {
             .filter(|a| matches!(a, config::HeaderAction::Remove(_)))
             .count();
         ctx.get_span_attributes().insert(
-            "ferron.headers.set",
+            "ferric.headers.set",
             TraceAttributeValue::I64(i64::try_from(set_count).unwrap_or(i64::MAX)),
         );
         ctx.get_span_attributes().insert(
-            "ferron.headers.unset",
+            "ferric.headers.unset",
             TraceAttributeValue::I64(i64::try_from(unset_count).unwrap_or(i64::MAX)),
         );
 
@@ -347,7 +347,7 @@ mod tests {
         let x_test = HeaderName::from_static("x-test");
         let mut headers = http::HeaderMap::new();
         headers.insert(x_test.clone(), http::HeaderValue::from_static("old"));
-        headers.insert(SERVER, http::HeaderValue::from_static("ferron"));
+        headers.insert(SERVER, http::HeaderValue::from_static("ferric"));
         let actions = [
             HeaderAction::Replace(x_test.clone(), "a".to_string()),
             HeaderAction::Append(x_test.clone(), "b".to_string()),
