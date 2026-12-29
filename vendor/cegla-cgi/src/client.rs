@@ -12,15 +12,11 @@ use futures_util::StreamExt;
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-/// Runtime trait for CGI "client".
 pub trait Runtime {
     type Child: Child;
 
-    /// Spawns a new task to execute the given future.
     fn spawn(&self, future: impl Future + 'static);
 
-    /// Starts a child process with the given command and arguments.
-    ///
     /// # Errors
     ///
     /// Returns an error when the program cannot be started with pipes for all three streams.
@@ -41,13 +37,12 @@ pub struct StartedProgram<C: Child> {
     pub stderr: C::Stderr,
 }
 
-/// Runtime trait for CGI child process.
 pub trait Child {
     type Stdin: Stdin;
     type Stdout: AsyncRead + Unpin + 'static;
     type Stderr: AsyncRead + Unpin + 'static;
 
-    /// Returns the exit status if the process has exited.
+    /// `None` while the process runs.
     ///
     /// # Errors
     ///
@@ -55,7 +50,6 @@ pub trait Child {
     fn try_status(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
 }
 
-/// The standard input of a CGI program.
 pub trait Stdin: AsyncWrite + Unpin + 'static {
     /// Stops the program, and closes the standard input only after that, because the program
     /// would take the end of the input for the end of the upload.
@@ -77,7 +71,8 @@ pub struct CgiOutput<C: Child> {
 ///
 /// # Errors
 ///
-/// Returns an error when the program cannot be started.
+/// Returns an error when the program cannot be started, and when its status is not available
+/// after the response head. An invalid response is not an error here, but part of the output.
 pub async fn execute_cgi<B, R>(
     request: http::Request<B>,
     runtime: R,
