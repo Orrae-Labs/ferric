@@ -236,7 +236,7 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
 ///
 /// This includes checking the issuer name and key hashes, and the serial number. This
 /// is important to prevent replay attacks where an attacker could use a valid OCSP response
-/// for a different certificate.
+/// for a different certificate. Returns the `nextUpdate` of the response.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -246,7 +246,7 @@ pub(crate) fn verify_single_res(
     leaf_cert: &Certificate,
     issuer_cert: &Certificate,
     now: SystemTime,
-) -> Result<()> {
+) -> Result<SystemTime> {
     if single_res.cert_id.issuer_name_hash.as_ref()
         != hash_oid(
             rasn::der::encode(&issuer_cert.tbs_certificate.subject)?,
@@ -286,21 +286,26 @@ pub(crate) fn verify_single_res(
 /// network latency and clock differences.
 const CLOCK_SKEW: Duration = Duration::from_secs(60);
 
+/// Returns when the response stops being current, its `nextUpdate`.
+///
 /// # Errors
 ///
 /// Fails when `this_update` is more than `CLOCK_SKEW` after `now`, or
-/// `next_update` is before `now`.
+/// `next_update` is absent or before `now`.
 fn check_current(
     this_update: &GeneralizedTime,
     next_update: Option<&GeneralizedTime>,
     now: SystemTime,
-) -> Result<()> {
+) -> Result<SystemTime> {
+    // RFC 9919 section 5: a client rejects a response without nextUpdate.
+    let Some(next_update) = next_update else {
+        return Err(anyhow::anyhow!("OCSP response has no nextUpdate"));
+    };
     let latest_this_update = DateTime::<Utc>::from(now + CLOCK_SKEW);
-    let now = DateTime::<Utc>::from(now);
-    if *this_update > latest_this_update || next_update.is_some_and(|nu| *nu < now) {
+    if *this_update > latest_this_update || *next_update < DateTime::<Utc>::from(now) {
         return Err(anyhow::anyhow!("OCSP response is not current"));
     }
-    Ok(())
+    Ok(SystemTime::from(*next_update))
 }
 
 #[cfg(test)]
@@ -330,16 +335,32 @@ mod tests {
     // clock.
     #[test]
     fn this_update_up_to_sixty_seconds_ahead_is_current() {
-        check_current(&at(now()), None, now()).unwrap();
-        check_current(&at(now() + Duration::from_secs(60)), None, now()).unwrap();
+        let next_update = Some(at(now() + Duration::from_secs(3600)));
+        for ahead in [0, 60] {
+            let this_update = at(now() + Duration::from_secs(ahead));
+            assert_eq!(
+                check_current(&this_update, next_update.as_ref(), now()).unwrap(),
+                now() + Duration::from_secs(3600)
+            );
+        }
     }
 
     #[test]
     fn this_update_more_than_sixty_seconds_ahead_is_refused() {
         assert_eq!(
-            not_current(now() + Duration::from_secs(61), None),
+            not_current(
+                now() + Duration::from_secs(61),
+                Some(now() + Duration::from_secs(3600))
+            ),
             "OCSP response is not current"
         );
+    }
+
+    // Requirement (RFC 9919 section 5): a response without nextUpdate is
+    // rejected.
+    #[test]
+    fn absent_next_update_is_refused() {
+        assert_eq!(not_current(now(), None), "OCSP response has no nextUpdate");
     }
 
     // Requirement: a response whose nextUpdate has passed is expired.

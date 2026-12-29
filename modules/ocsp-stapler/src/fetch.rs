@@ -68,8 +68,7 @@ pub(crate) enum FetchOutcome {
 )]
 pub(crate) struct StapledResponse {
     pub(crate) response_der: Vec<u8>,
-    /// When to fetch a fresh response: ahead of the earliest `nextUpdate`, or
-    /// 300 seconds from now when no single response carries one.
+    /// When to fetch a fresh response, ahead of the earliest `nextUpdate`.
     pub(crate) refresh_at: SystemTime,
     pub(crate) cert_status: Option<rasn_ocsp::CertStatus>,
 }
@@ -272,12 +271,8 @@ async fn fetch_ocsp_response_inner(
     let mut cert_status = None;
     let now = SystemTime::now();
     for single_res in basic_response.tbs_response_data.responses {
-        crate::verify::verify_single_res(&single_res, &leaf_cert, &issuer_cert, now)
+        let mut nu = crate::verify::verify_single_res(&single_res, &leaf_cert, &issuer_cert, now)
             .map_err(FetchError::Verify)?;
-
-        let Some(mut nu) = single_res.next_update.map(SystemTime::from) else {
-            continue;
-        };
         let this_update = SystemTime::from(single_res.this_update);
         let validity = nu.duration_since(this_update).unwrap_or_default();
         let margin = validity / 4 + Duration::from_secs(random_range(0..=300));
