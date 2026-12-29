@@ -36,6 +36,7 @@ use crate::util::etag::{
     split_etag_request, weak_etag,
 };
 use crate::util::file_stream::FileStream;
+use crate::util::last_modified::LastModified;
 use crate::util::mime::get_content_type;
 use crate::util::multipart_byterange::MultipartByterangeBody;
 use crate::util::range::{RangeParseError, parse_range_header};
@@ -63,9 +64,12 @@ fn with_cache_control(builder: Builder, cache_control: Option<&str>) -> Builder 
 }
 
 /// Adds `Last-Modified` when the modification time is known.
-fn with_last_modified(builder: Builder, modified: Option<SystemTime>) -> Builder {
+fn with_last_modified(builder: Builder, modified: Option<LastModified>) -> Builder {
     match modified {
-        Some(modified) => builder.header(header::LAST_MODIFIED, httpdate::fmt_http_date(modified)),
+        Some(modified) => builder.header(
+            header::LAST_MODIFIED,
+            httpdate::fmt_http_date(modified.date()),
+        ),
         None => builder,
     }
 }
@@ -77,7 +81,7 @@ struct Representation {
     /// The file's opaque `ETag`, when `ETags` are enabled.
     etag: Option<String>,
     vary: HeaderValue,
-    modified: Option<SystemTime>,
+    modified: Option<LastModified>,
     /// The file's length on disk.
     length: u64,
     /// `None` when the file is never compressed: `compressed` is off, the
@@ -94,7 +98,7 @@ struct CompressionOptions {
 }
 
 impl Representation {
-    fn read(ctx: &HttpFileContext, length: u64, modified: Option<SystemTime>) -> Self {
+    fn read(ctx: &HttpFileContext, length: u64, modified: Option<LastModified>) -> Self {
         let config = &ctx.http.configuration;
 
         let compressed = config
@@ -228,7 +232,8 @@ async fn serve(
         return Ok(reply);
     }
 
-    let rep = Representation::read(ctx, length, modified);
+    let last_modified = modified.map(|modified| LastModified::new(modified, SystemTime::now()));
+    let rep = Representation::read(ctx, length, last_modified);
     let negotiated = negotiate_compression(request.headers(), &rep);
 
     // Chosen before the preconditions, which are evaluated against the
@@ -483,11 +488,11 @@ fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Optio
         .ok()
         .and_then(|text| httpdate::parse_http_date(text).ok())?;
     let modified = rep.modified?;
-    if modified <= if_unmodified_since {
+    if modified.date() <= if_unmodified_since {
         return None;
     }
     let header_map = build_last_modified_header_map(
-        Some(&modified),
+        Some(modified),
         Some(rep.vary.clone()),
         None,
         rep.cache_control.as_deref(),
@@ -578,7 +583,7 @@ fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<
         .and_then(|text| httpdate::parse_http_date(text).ok())?;
     if rep
         .modified
-        .is_none_or(|modified| modified > if_modified_since)
+        .is_none_or(|modified| modified.date() > if_modified_since)
     {
         return None;
     }
@@ -641,9 +646,10 @@ fn plan_range<B>(request: &http::Request<B>, rep: &Representation) -> Option<Ran
 }
 
 /// Whether a `Range` request may be served as a range under If-Range
-/// (RFC 9110 section 13.1.5). Only the exact `Last-Modified` date matches:
-/// an entity tag has to be strong, and the ones of static files are weak.
-fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
+/// (RFC 9110 section 13.1.5). The validator has to be strong, and the entity
+/// tags of static files are weak, so only the exact `Last-Modified` date
+/// matches.
+fn if_range_matches(headers: &HeaderMap, modified: Option<LastModified>) -> bool {
     let Some(if_range) = headers.get(header::IF_RANGE) else {
         return true;
     };
@@ -651,7 +657,8 @@ fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
         .to_str()
         .ok()
         .and_then(|text| httpdate::parse_http_date(text).ok());
-    date.is_some() && date == modified
+    date.zip(modified)
+        .is_some_and(|(date, modified)| modified.is_strong() && modified.date() == date)
 }
 
 /// Builds the response for a planned range request.
@@ -985,6 +992,7 @@ mod tests {
         plan_range, user_agent_breaks_compression, vary_value,
     };
     use crate::util::compression::{Compression, ContentCoding};
+    use crate::util::last_modified::LastModified;
     use crate::util::range::InFileRange;
     use http::HeaderMap;
     use http::header::{self, HeaderValue};
@@ -1121,6 +1129,10 @@ mod tests {
         let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let date = httpdate::fmt_http_date(modified);
         let later = httpdate::fmt_http_date(modified + Duration::from_secs(1));
+        let last_modified = Some(LastModified::new(
+            modified,
+            modified + Duration::from_secs(60),
+        ));
         let check = |if_range: &[u8], extra: Option<header::HeaderName>, modified| {
             let mut headers = HeaderMap::new();
             headers.insert(header::IF_RANGE, HeaderValue::from_bytes(if_range).unwrap());
@@ -1129,20 +1141,23 @@ mod tests {
             }
             if_range_matches(&headers, modified)
         };
-        assert!(if_range_matches(&HeaderMap::new(), Some(modified)));
+        assert!(if_range_matches(&HeaderMap::new(), last_modified));
         for extra in [
             None,
             Some(header::IF_MATCH),
             Some(header::IF_UNMODIFIED_SINCE),
         ] {
-            assert!(check(date.as_bytes(), extra.clone(), Some(modified)));
+            assert!(check(date.as_bytes(), extra.clone(), last_modified));
             for if_range in [later.as_bytes(), b"*", b"\"abc\"", b"W/\"abc\"", b"\xe9"] {
                 assert!(
-                    !check(if_range, extra.clone(), Some(modified)),
+                    !check(if_range, extra.clone(), last_modified),
                     "{if_range:?} {extra:?}"
                 );
             }
         }
+        // The file can change again in the second that the date names.
+        let just_modified = Some(LastModified::new(modified, modified));
+        assert!(!check(date.as_bytes(), None, just_modified));
         // Without a known modification time no date was sent to the client.
         assert!(!check(date.as_bytes(), None, None));
         assert!(!check(b"*", None, None));

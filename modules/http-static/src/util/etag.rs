@@ -1,11 +1,10 @@
 //! `ETag` construction, parsing, and validation utilities.
 
-use std::time::SystemTime;
-
 use ferric_http::entity_tag::{EntityTagCondition, InvalidEntityTagList};
 use http::header::{self, HeaderValue};
 
 use crate::util::compression::ContentCoding;
+use crate::util::last_modified::LastModified;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -38,15 +37,15 @@ pub(crate) fn build_etag_header_map(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn build_last_modified_header_map(
-    last_modified: Option<&SystemTime>,
+    last_modified: Option<LastModified>,
     vary: Option<HeaderValue>,
     content_type: Option<&str>,
     cache_control: Option<&str>,
 ) -> http::HeaderMap {
     let mut header_map = http::HeaderMap::new();
     // An HTTP date is always a valid header value, so `ok()` drops nothing.
-    if let Some(mdate) =
-        last_modified.and_then(|mdate| HeaderValue::from_str(&httpdate::fmt_http_date(*mdate)).ok())
+    if let Some(mdate) = last_modified
+        .and_then(|modified| HeaderValue::from_str(&httpdate::fmt_http_date(modified.date())).ok())
     {
         header_map.insert(header::LAST_MODIFIED, mdate);
     }
@@ -179,6 +178,8 @@ pub(crate) fn if_none_match_lists<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     fn lines(values: &[&'static [u8]]) -> Vec<HeaderValue> {
@@ -362,7 +363,10 @@ mod tests {
     #[test]
     fn last_modified_map_skips_unusable_values() {
         let map = build_last_modified_header_map(
-            Some(&SystemTime::UNIX_EPOCH),
+            Some(LastModified::new(
+                SystemTime::UNIX_EPOCH,
+                SystemTime::UNIX_EPOCH,
+            )),
             None,
             Some("text/plain\nX-Injected: yes"),
             Some("no-cache\n"),

@@ -98,6 +98,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Ranges only for `GET`**: a static file answered `HEAD` and `POST` with a `Range` header with `206 Partial Content` or `416 Range Not Satisfiable`. Only `GET` defines ranges, so both now ignore `Range` (RFC 9110 section 14.2).
 - **`If-Modified-Since` on `POST`**: a `POST` to a static file with a later `If-Modified-Since` got `304 Not Modified`. The header now counts only for `GET` and `HEAD` (RFC 9110 section 13.1.3).
 - **`If-Range` is always evaluated**: next to `If-Match` or `If-Unmodified-Since`, and with the value `*`, a static file got `206 Partial Content` although `If-Range` did not match. A client could join the range to an older version of the file. It now gets the whole file (RFC 9110 section 13.1.5).
+- **Date conditions with a file time that has fractions of a second**: `Last-Modified` has whole seconds, but the conditions were compared with the exact file time. For most files, `If-Modified-Since` never gave `304 Not Modified`, `If-Unmodified-Since` gave `412 Precondition Failed` for an unchanged file, and `If-Range` never matched, so an interrupted download always started again. All three now compare with the date that was sent. `If-Range` does not match in the second in which the file was modified, because the file can change again (RFC 9110 section 8.8.2.2).
 
 #### Dynamic compression
 

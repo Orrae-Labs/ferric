@@ -19,6 +19,11 @@ pub(crate) mod file_stream;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
+pub(crate) mod last_modified;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) mod mime;
 #[expect(
     clippy::redundant_pub_crate,

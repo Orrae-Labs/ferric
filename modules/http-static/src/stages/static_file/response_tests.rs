@@ -17,7 +17,7 @@ use http_body_util::BodyExt as _;
 use super::StaticFileStage;
 use crate::stages::reply::empty_body;
 
-/// The modification time of the page in whole seconds.
+/// The second in which the page was modified, half a second after its start.
 const MODIFIED_SECS: u64 = 1_700_000_000;
 
 /// A served page.
@@ -59,7 +59,9 @@ impl Site {
             settings: settings.to_vec(),
         };
         std::fs::write(site.path(), page()).unwrap();
-        site.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(MODIFIED_SECS));
+        site.set_modified(
+            SystemTime::UNIX_EPOCH + Duration::from_millis(MODIFIED_SECS * 1000 + 500),
+        );
         site
     }
 
@@ -225,5 +227,27 @@ fn a_false_if_range_gives_the_whole_file() {
             ],
         );
         assert_eq!(served.status, status, "{if_range}");
+    }
+}
+
+// Requirement: the date conditions compare with the `Last-Modified` that was
+// sent, which has no fraction of a second (RFC 9110 sections 13.1.3 to
+// 13.1.5). The date one second earlier is the control.
+#[test]
+fn the_sent_last_modified_date_matches_the_file() {
+    let site = Site::new(&[("compressed", false)]);
+    let sent = site.request("GET", &[]);
+    let date = sent.header(header::LAST_MODIFIED).unwrap();
+    assert_eq!(date, http_date(MODIFIED_SECS));
+    let earlier = http_date(MODIFIED_SECS - 1);
+    for (name, matched, unmatched) in [
+        ("if-modified-since", 304, 206),
+        ("if-unmodified-since", 206, 412),
+        ("if-range", 206, 200),
+    ] {
+        for (date, status) in [(date, matched), (&earlier, unmatched)] {
+            let served = site.request("GET", &[("range", "bytes=0-9"), (name, date)]);
+            assert_eq!(served.status, status, "{name} {date}");
+        }
     }
 }
