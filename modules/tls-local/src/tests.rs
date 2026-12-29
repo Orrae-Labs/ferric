@@ -9,10 +9,7 @@ use tempfile::tempdir;
 fn test_local_tls_provisioning() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
-    let filters = ServerConfigurationHostFilters {
-        host: Some("localhost".to_string()),
-        ip: None,
-    };
+    let filters = localhost_filters();
 
     let certified_key = provision_local_cert(&cache, &filters, None).unwrap();
     assert_ne!(
@@ -43,10 +40,7 @@ fn test_local_tls_provisioning() {
 fn test_local_tls_cache_reuse() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
-    let filters = ServerConfigurationHostFilters {
-        host: Some("localhost".to_string()),
-        ip: None,
-    };
+    let filters = localhost_filters();
 
     let first_result = provision_local_cert(&cache, &filters, None).unwrap();
     let second_result = provision_local_cert(&cache, &filters, None).unwrap();
