@@ -457,3 +457,22 @@ fn the_fields_of_the_connection_of_the_target_stay_there() {
         }
     });
 }
+
+// Requirement: a proxy passes on the interim responses of the target, except those that it asked for
+// itself (RFC 9110 section 15.2).
+#[test]
+fn interim_responses_of_the_target_reach_the_client() {
+    run(async {
+        let (_, response) = forward(
+            "GET http://{target}/ HTTP/1.1\r\nhost: {target}\r\nconnection: close\r\n\r\n",
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nconnection: x-hop\r\n\
+             x-hop: 1\r\nlink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await;
+        let (interim, last) = response.split_once("\r\n\r\n").unwrap();
+        assert!(interim.starts_with("HTTP/1.1 103 "), "{response}");
+        assert!(interim.contains("\r\nlink: </a.css>"), "{response}");
+        assert!(!interim.contains("x-hop"), "{response}");
+        assert!(last.starts_with("HTTP/1.1 200 "), "{response}");
+    });
+}

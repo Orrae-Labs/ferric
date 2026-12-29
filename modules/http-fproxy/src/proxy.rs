@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ferric_http::HttpContext;
-use ferric_http::backend::BoundedReads;
+use ferric_http::backend::{BoundedReads, on_interim_response};
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
@@ -650,7 +650,12 @@ async fn handle_http_forward(
 
     strip_proxy_credentials(&mut parts.headers, ctx.get::<AcceptedCredentials>());
 
-    let proxy_request = Request::from_parts(parts, body);
+    let mut proxy_request = Request::from_parts(parts, body);
+    if let Some(client) = zincio_http::interim_responses(&proxy_request) {
+        on_interim_response(&mut proxy_request, move |status, headers| {
+            client.send(status, headers);
+        });
+    }
 
     let result = http_proxy_forward(stream, proxy_request, ctx).await;
     let status_code = result.status().as_u16();

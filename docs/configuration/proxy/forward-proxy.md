@@ -115,6 +115,8 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 
 If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
 
+Before the final response, Ferric passes interim responses of the target on to the client, such as `103 Early Hints`. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others.
+
 Ferric supports only the `http` scheme. It rejects `https` requests with 400.
 
 ### Authentication
