@@ -13,4 +13,5 @@ pub mod anti_xss;
 mod default_html_page;
 /// Finds expired entries of a map without a scan.
 pub mod expiry_queue;
-mod q_value;
+/// Quality weights in lists such as `Accept-Encoding`.
+pub mod q_value;

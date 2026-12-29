@@ -1,9 +1,11 @@
-//! The elements of `Accept-Encoding` with their quality weights.
+//! The elements of fields such as `Accept-Encoding` with their quality weights.
 
-pub(super) struct WeightedValue<'a> {
-    pub(super) value: &'a str,
-    /// In thousandths, the precision that RFC 9110 section 12.4.2 allows.
-    pub(super) weight: u16,
+/// An element without its parameters.
+pub struct WeightedValue<'a> {
+    pub value: &'a str,
+    /// In thousandths, the precision that RFC 9110 section 12.4.2 allows. An
+    /// element with 0 is not acceptable.
+    pub weight: u16,
 }
 
 const DEFAULT_WEIGHT: u16 = 1000;
@@ -12,7 +14,7 @@ const DEFAULT_WEIGHT: u16 = 1000;
 ///
 /// An element without a `q` parameter has the weight 1, and one whose weight is
 /// not valid has 0 (RFC 9110 section 12.4.2). Other parameters are ignored.
-pub(super) fn weighted_values(header: &str) -> impl Iterator<Item = WeightedValue<'_>> {
+pub fn weighted_values(header: &str) -> impl Iterator<Item = WeightedValue<'_>> {
     header.split(',').map(|element| {
         let mut parts = element.split(';').map(str::trim);
         let value = parts.next().unwrap_or_default();

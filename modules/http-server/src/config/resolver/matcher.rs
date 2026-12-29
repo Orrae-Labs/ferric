@@ -6,6 +6,7 @@ use ferric_core::config::{
     ServerConfigurationMatcherOperator, Variables,
 };
 use ferric_http::HttpContext;
+use ferric_http::util::q_value::weighted_values;
 use ferric_http::variables::resolve_variable;
 use regex::Regex;
 
@@ -285,18 +286,7 @@ impl ListKind {
 /// whether the client accepts them. An item with `q=0` is not acceptable
 /// (RFC 9110 section 12.4.2).
 fn weighted_items(header: &str) -> impl Iterator<Item = (&str, bool)> {
-    header.split(',').map(|item| {
-        let mut parts = item.split(';').map(str::trim);
-        let name = parts.next().unwrap_or_default();
-        let weight = parts.find_map(|parameter| {
-            let (name, value) = parameter.split_once('=')?;
-            name.eq_ignore_ascii_case("q").then_some(value)
-        });
-        // An unreadable weight gives no permission.
-        let is_accepted =
-            weight.is_none_or(|weight| weight.parse::<f32>().is_ok_and(|weight| weight > 0.0));
-        (name, is_accepted)
-    })
+    weighted_values(header).map(|item| (item.value, item.weight > 0))
 }
 
 /// Whether an `Accept-Language` value accepts `language`, either itself or in a
@@ -615,6 +605,9 @@ mod tests {
             ("br", "Accept-Encoding", "gzip;q=0.8, br;q=1.0", true),
             ("GZIP", "Accept-Encoding", "gzip ; q=0.8, br", true),
             ("gzip", "Accept-Encoding", "gzip;q=0, br", false),
+            // Not a weight, so it gives no permission.
+            ("gzip", "Accept-Encoding", "gzip;q=2, br", false),
+            ("gzip", "Accept-Encoding", "gzip;q=inf, br", false),
             ("gzip", "Accept-Encoding", "gzip;Q=0.000", false),
             ("gzip", "Accept-Encoding", "gzip;q=high", false),
             ("zstd", "Accept-Encoding", "gzip, *", false),

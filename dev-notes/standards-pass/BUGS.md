@@ -608,7 +608,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
 - WebSocket and CONNECT tunnels are 15 to 25% slower when they saturate a worker, since `FairIo` waits after 16 reads and writes. A larger `TURN` or a limit in bytes could help (`modules/http-server/src/server/fair_io.rs`).
-- `weighted_items` in `modules/http-server/src/config/resolver/matcher.rs` parses weights leniently: any number above 0 that Rust can parse as a float, such as `q=2` or `q=inf`, accepts the item. (from reading)
 - The circuit gauges (`open_total`, `partial_state`) drift when a circuit changes state after a reload, or through another host that shares the backend: the change is subtracted in a sink that never counted the old state. (from reading)
 - Hosts that share a backend but set a different `max_fails` share one failure history, which each failure cuts to the limit of its own host. A host with a small limit can keep the circuit of another from opening. (from reading)
 - The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
