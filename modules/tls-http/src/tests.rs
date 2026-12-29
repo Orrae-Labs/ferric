@@ -147,19 +147,27 @@ impl Fixture {
         Ok(server.process_new_packets().is_ok())
     }
 
-    /// Lets the background task work until `count` more requests arrived, and
-    /// returns their paths.
-    fn next_requests(&self, count: usize) -> Vec<String> {
+    /// Lets the background task work until `condition` holds. Returns whether
+    /// it did within 5 seconds.
+    fn eventually(&self, condition: impl Fn() -> bool) -> bool {
         self.runtime.block_on(async {
-            let _timed_out = tokio::time::timeout(Duration::from_secs(5), async {
-                while self.requests.lock().len() < count {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !condition() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
-            .await;
-            // Time for the last response, and for requests that should not be.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        });
+            .await
+            .is_ok()
+        })
+    }
+
+    /// Lets the background task work until `count` more requests arrived, and
+    /// returns their paths. The last response may not be handled yet.
+    fn next_requests(&self, count: usize) -> Vec<String> {
+        let _all_arrived = self.eventually(|| self.requests.lock().len() >= count);
+        // Time for requests that should not be.
+        self.runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
         std::mem::take(&mut *self.requests.lock())
     }
 }
@@ -179,7 +187,7 @@ fn each_host_uses_its_own_endpoints() {
 
     assert!(!Fixture::handshake(&*open, "b.example.com").unwrap());
     assert_eq!(fixture.next_requests(2), ["/open/ask", "/open/cert"]);
-    assert!(Fixture::handshake(&*open, "b.example.com").unwrap());
+    assert!(fixture.eventually(|| Fixture::handshake(&*open, "b.example.com").unwrap()));
 
     assert!(!Fixture::handshake(&*other_port, "b.example.com").unwrap());
     assert_eq!(fixture.next_requests(2), ["/other/ask", "/other/cert"]);
@@ -193,7 +201,7 @@ fn a_reload_replaces_changed_endpoints() {
     let before = fixture.load("*.example.com", 443, "old").unwrap();
     assert!(!Fixture::handshake(&*before, "a.example.com").unwrap());
     assert_eq!(fixture.next_requests(2), ["/old/ask", "/old/cert"]);
-    assert!(Fixture::handshake(&*before, "a.example.com").unwrap());
+    assert!(fixture.eventually(|| Fixture::handshake(&*before, "a.example.com").unwrap()));
 
     let unchanged = fixture.load("*.example.com", 443, "old").unwrap();
     assert!(Fixture::handshake(&*unchanged, "a.example.com").unwrap());
@@ -216,10 +224,10 @@ fn a_fetched_certificate_is_queued_for_ocsp() {
     assert_eq!(fixture.next_requests(2), ["/ocsp/ask", "/ocsp/cert"]);
 
     let ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
-    assert!(
+    assert!(fixture.eventually(|| {
         ocsp.host_map
             .read()
             .values()
             .any(|host| host == "ocsp.example.com")
-    );
+    }));
 }
