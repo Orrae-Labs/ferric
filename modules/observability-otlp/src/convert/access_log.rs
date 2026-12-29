@@ -2,54 +2,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferric_core::config::ServerConfigurationBlock;
-use ferric_core::registry::Registry;
 use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
-use ferric_observability::{AccessEvent, AccessVisitor, LogFormatterContext};
+use ferric_observability::{AccessEvent, AccessVisitor};
 
-use crate::config::LogStyle;
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue};
 use crate::proto::opentelemetry::proto::logs::v1::LogRecord;
 
 use super::context::{decode_span_id, decode_trace_id};
 use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 
-#[inline]
-fn format_access_event(
-    access_event: &Arc<dyn AccessEvent>,
-    log_config: &Arc<ServerConfigurationBlock>,
-    registry: &Registry,
-) -> Option<String> {
-    let formatter_name = log_config
-        .get_value("format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text");
-
-    // Try to resolve the formatter from the registry
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
-        && let Some(formatter) = formatter_registry.get(formatter_name)
-    {
-        let mut ctx = LogFormatterContext {
-            access_event: access_event.clone(),
-            log_config: log_config.clone(),
-            output: None,
-        };
-        if formatter.execute(&mut ctx).is_ok()
-            && let Some(output) = ctx.output
-        {
-            return Some(output);
-        }
-    }
-
-    None
-}
-
 /// Build an OTLP log record from an access event.
 ///
-/// In legacy mode the body is the rendered access log line (via the
-/// configured formatter, falling back to `<unknown access log>`). In modern
-/// mode the body is a short summary and the traditional fields are mapped
-/// onto OTEL semantic-convention attributes.
+/// The body is a short summary, and the fields of the event are mapped onto OTEL
+/// semantic-convention attributes.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -57,34 +22,18 @@ fn format_access_event(
 )]
 pub(crate) fn build_access_log_record(
     event: &Arc<dyn AccessEvent>,
-    log_config: &Arc<ServerConfigurationBlock>,
-    registry: &Registry,
     promotions: &[BaggageKeyPromotion],
-    log_style: LogStyle,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     now: SystemTime,
 ) -> LogRecord {
-    let mut attrs: Vec<KeyValue> = Vec::new();
-    let (body, event_time) = match log_style {
-        LogStyle::Legacy => {
-            let body = format_access_event(event, log_config, registry)
-                .unwrap_or_else(|| "<unknown access log>".to_string());
-            (any_string(body), None)
-        }
-        LogStyle::Modern => {
-            // Map traditional access-log fields onto OTEL semantic-convention
-            // attributes. Header fields become `http.request.header.<name>`.
-            let mut visitor = OtelAccessAttributeVisitor::default();
-            event.visit(&mut visitor);
-            for (key, value) in visitor.attributes {
-                attrs.push(kv(key, value));
-            }
-            (
-                any_string(format!("Access log ({})", event.protocol())),
-                event.event_time(),
-            )
-        }
-    };
+    // Header fields become `http.request.header.<name>`.
+    let mut visitor = OtelAccessAttributeVisitor::default();
+    event.visit(&mut visitor);
+    let mut attrs: Vec<KeyValue> = visitor
+        .attributes
+        .into_iter()
+        .map(|(key, value)| kv(key, value))
+        .collect();
 
     let (mut trace_id, mut span_id, mut flags) = (Vec::new(), Vec::new(), 0u32);
     if let Some(trace_context) = event.trace_context()
@@ -121,13 +70,13 @@ pub(crate) fn build_access_log_record(
     }
 
     let observed = nanos(now);
-    let time_unix_nano = event_time.map_or(observed, nanos);
+    let time_unix_nano = event.event_time().map_or(observed, nanos);
     LogRecord {
         time_unix_nano,
         observed_time_unix_nano: observed,
         severity_number: 0,
         severity_text: String::new(),
-        body: Some(body),
+        body: Some(any_string(format!("Access log ({})", event.protocol()))),
         attributes: attrs,
         dropped_attributes_count: 0,
         flags,
@@ -139,8 +88,8 @@ pub(crate) fn build_access_log_record(
 
 /// Captures access-log fields as typed OTEL semantic-convention attributes.
 ///
-/// This visitor drives [`AccessEvent::visit`] and translates the legacy
-/// field names (e.g. `client_ip`, `status`, `header_user_agent`) into their
+/// This visitor drives [`AccessEvent::visit`] and translates the
+/// field names of access logs (e.g. `client_ip`, `status`, `header_user_agent`) into their
 /// OTEL semantic-convention equivalents (e.g. `client.address`,
 /// `http.response.status_code`, `http.request.header.user_agent`).
 #[derive(Default)]
@@ -172,8 +121,8 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
             "server_ip_canonical" => self.push("server.address", any_string(value)),
             "auth_user" => self.push("user.name", any_string(value)),
             "timestamp" | "trace_id" | "span_id" | "client_ip" | "server_ip" => {
-                // Drop legacy-only fields; modern telemetry consumers prefer
-                // the standard attributes and the record timestamp.
+                // The record has its own timestamp and trace context, and the
+                // canonical addresses are used instead of these.
             }
             "content_length" => {
                 if let Ok(value) = str::parse::<i64>(value) {

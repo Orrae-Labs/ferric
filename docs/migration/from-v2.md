@@ -377,7 +377,7 @@ example.com {
 }
 ```
 
-Ferric 3 also introduces a `log_style modern` directive in the OTLP observability block, enabled by default (unlike the previous `log_style legacy` behavior). See [OTLP observability](/docs/configuration/observability/otlp#log-style) for the field mapping.
+In Ferric 3, the body of an OTLP log record is a short summary with typed attributes instead of the formatted log line. See [OTLP observability](/docs/configuration/observability/otlp#log-records) for the field mapping.
 
 ### Reverse proxying
 

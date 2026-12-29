@@ -46,9 +46,8 @@ pub trait AccessEvent: Send + Sync {
         None
     }
 
-    /// The time at which the event occurred. Used by OTLP `log_style modern` to
-    /// set the log record timestamp. Defaults to `None` (the SDK uses the
-    /// current time when unset).
+    /// The time at which the event occurred. Used as the timestamp
+    /// of OTLP log records, which have the current time if it is `None`.
     #[inline]
     fn event_time(&self) -> Option<std::time::SystemTime> {
         None

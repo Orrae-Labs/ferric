@@ -166,7 +166,7 @@ If a fetch fails, Ferric logs a warning and retries at the next interval. The lo
 
 ### Structured logs
 
-In OTLP `log_style modern`, the `summary` field becomes the log body. The `attributes` are typed OpenTelemetry log record attributes.
+In OTLP log records, the `summary` field becomes the log body. The `attributes` are typed OpenTelemetry log record attributes.
 
 | Summary                                 | Level | Attributes                                                        |
 | --------------------------------------- | ----- | ----------------------------------------------------------------- |

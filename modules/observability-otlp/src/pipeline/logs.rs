@@ -304,7 +304,6 @@ mod tests {
     use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
     use tokio::sync::Mutex;
 
-    use crate::config::LogStyle;
     use crate::convert::{any_string, build_log_record};
     use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
     #[inline]
@@ -613,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exports_log_style_bodies_and_attributes_at_wire_level() {
+    async fn exports_bodies_and_attributes_at_wire_level() {
         #[inline]
         fn body(record: &LogRecord) -> &crate::proto::opentelemetry::proto::common::v1::AnyValue {
             record.body.as_ref().unwrap()
@@ -621,8 +620,7 @@ mod tests {
         let mock = Arc::new(MockExporter::default());
         let (pipeline, cancel) = spawn_test(mock.clone(), test_config());
 
-        // Modern style: body = summary, typed attributes, Error severity.
-        let modern = LogEvent {
+        let event = LogEvent {
             level: LogLevel::Error,
             message: "human message".into(),
             summary: "short summary".into(),
@@ -635,19 +633,7 @@ mod tests {
             ],
             trace_context: None,
         };
-        let record = build_log_record(&modern, &[], LogStyle::Modern, std::time::SystemTime::now());
-        pipeline.buffer.push(LogScope::Application, record);
-
-        // Legacy style: body = message, only log.target kept, Warn severity.
-        let legacy = LogEvent {
-            level: LogLevel::Warn,
-            message: "plain message".into(),
-            summary: "ignored summary".into(),
-            target: "test.target",
-            attributes: vec![("http.status", LogAttributeValue::I64(404))],
-            trace_context: None,
-        };
-        let record = build_log_record(&legacy, &[], LogStyle::Legacy, std::time::SystemTime::now());
+        let record = build_log_record(&event, &[], std::time::SystemTime::now());
         pipeline.buffer.push(LogScope::Application, record);
 
         cancel.cancel();
@@ -655,17 +641,17 @@ mod tests {
 
         let requests = mock.requests.lock().await.clone();
         let records = &requests[0].resource_logs[0].scope_logs[0].log_records;
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 1);
         let crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(
-            modern_body,
+            exported_body,
         ) = body(&records[0]).value.as_ref().unwrap()
         else {
-            panic!("modern body is not a string");
+            panic!("the body is not a string");
         };
-        assert_eq!(modern_body, "short summary");
+        assert_eq!(exported_body, "short summary");
         assert_eq!(records[0].severity_number, 17);
         assert_eq!(records[0].severity_text, "ERROR");
-        let modern_attrs: std::collections::HashMap<
+        let attributes: std::collections::HashMap<
             &str,
             &crate::proto::opentelemetry::proto::common::v1::AnyValue,
         > = records[0]
@@ -673,9 +659,9 @@ mod tests {
             .iter()
             .map(|attribute| (attribute.key.as_str(), attribute.value.as_ref().unwrap()))
             .collect();
-        assert_eq!(modern_attrs.len(), 5);
+        assert_eq!(attributes.len(), 5);
         assert_eq!(
-            modern_attrs["log.target"].value,
+            attributes["log.target"].value,
             Some(
                 crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(
                     "test.target".into()
@@ -683,39 +669,26 @@ mod tests {
             )
         );
         assert_eq!(
-            modern_attrs["http.status"].value,
+            attributes["http.status"].value,
             Some(crate::proto::opentelemetry::proto::common::v1::any_value::Value::IntValue(500))
         );
         assert_eq!(
-            modern_attrs["flag"].value,
+            attributes["flag"].value,
             Some(crate::proto::opentelemetry::proto::common::v1::any_value::Value::BoolValue(true))
         );
         assert_eq!(
-            modern_attrs["ratio"].value,
+            attributes["ratio"].value,
             Some(
                 crate::proto::opentelemetry::proto::common::v1::any_value::Value::DoubleValue(0.5)
             )
         );
         assert_eq!(
-            modern_attrs["name"].value,
+            attributes["name"].value,
             Some(
                 crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(
                     "x".into()
                 )
             )
         );
-
-        let crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(
-            legacy_body,
-        ) = body(&records[1]).value.as_ref().unwrap()
-        else {
-            panic!("legacy body is not a string");
-        };
-        assert_eq!(legacy_body, "plain message");
-        assert_eq!(records[1].severity_number, 13);
-        assert_eq!(records[1].severity_text, "WARN");
-        // Legacy mode drops the typed attributes; only log.target is kept.
-        assert_eq!(records[1].attributes.len(), 1);
-        assert_eq!(records[1].attributes[0].key, "log.target");
     }
 }

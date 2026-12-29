@@ -9,7 +9,6 @@ use ferric_observability::{
     MetricAttributeValue, Parent, SpanLink, TraceAttributeValue, TraceEvent,
 };
 
-use crate::config::LogStyle;
 use crate::convert::CorrelationContext;
 use crate::convert::{
     OtelAccessAttributeVisitor, build_access_log_record, build_log_record, build_resource,
@@ -672,39 +671,10 @@ fn correlation_context_evicts_oldest_span() {
 }
 
 #[test]
-fn build_log_record_legacy_uses_message_as_body() {
-    let event = LogEvent {
-        level: LogLevel::Info,
-        message: "Legacy message".to_string(),
-        summary: "Summary ignored in legacy".into(),
-        target: "ferric-http-proxy",
-        attributes: vec![(
-            "upstream.address",
-            LogAttributeValue::String("backend.example:8080".to_string()),
-        )],
-        trace_context: None,
-    };
-    let record = build_log_record(&event, &[], LogStyle::Legacy, now());
-
-    assert_eq!(
-        str_value(record.body.as_ref().unwrap()).unwrap(),
-        "Legacy message"
-    );
-    assert_eq!(
-        str_value(find_attr(&record.attributes, "log.target").unwrap()).unwrap(),
-        "ferric-http-proxy"
-    );
-    // Legacy mode does not expose typed attributes.
-    assert!(find_attr(&record.attributes, "upstream.address").is_none());
-    assert_eq!(record.time_unix_nano, nanos(now()));
-    assert_eq!(record.observed_time_unix_nano, nanos(now()));
-}
-
-#[test]
-fn build_log_record_modern_uses_summary_and_typed_attributes() {
+fn build_log_record_uses_summary_and_typed_attributes() {
     let event = LogEvent {
         level: LogLevel::Warn,
-        message: "Ignored in modern".to_string(),
+        message: "Not exported".to_string(),
         summary: "Upstream circuit opened".into(),
         target: "test",
         attributes: vec![
@@ -719,7 +689,7 @@ fn build_log_record_modern_uses_summary_and_typed_attributes() {
         ],
         trace_context: None,
     };
-    let record = build_log_record(&event, &[], LogStyle::Modern, now());
+    let record = build_log_record(&event, &[], now());
 
     assert_eq!(
         str_value(record.body.as_ref().unwrap()).unwrap(),
@@ -761,7 +731,7 @@ fn build_log_record_maps_severity() {
             attributes: vec![],
             trace_context: None,
         };
-        let record = build_log_record(&event, &[], LogStyle::Legacy, now());
+        let record = build_log_record(&event, &[], now());
         assert_eq!(record.severity_number, number);
         assert_eq!(record.severity_text, text);
     }
@@ -783,7 +753,7 @@ fn build_log_record_sets_trace_context() {
             tracestate: None,
         }),
     };
-    let record = build_log_record(&event, &[], LogStyle::Modern, now());
+    let record = build_log_record(&event, &[], now());
     assert_eq!(record.trace_id, hex::decode(TRACE_ID_HEX).unwrap());
     assert_eq!(record.span_id, hex::decode(SPAN_ID_HEX).unwrap());
     assert_eq!(record.flags, 1);
@@ -805,7 +775,7 @@ fn build_log_record_skips_all_zero_trace_context() {
             tracestate: None,
         }),
     };
-    let record = build_log_record(&event, &[], LogStyle::Modern, now());
+    let record = build_log_record(&event, &[], now());
     assert_eq!(record.trace_id, [] as [u8; 0]);
     assert_eq!(record.span_id, [] as [u8; 0]);
     assert_eq!(record.flags, 0);
@@ -833,7 +803,7 @@ fn build_log_record_promotes_baggage() {
             tracestate: None,
         }),
     };
-    let record = build_log_record(&event, &promotions, LogStyle::Legacy, now());
+    let record = build_log_record(&event, &promotions, now());
     assert_eq!(
         str_value(find_attr(&record.attributes, "ferric.tenant").unwrap()).unwrap(),
         "acme"
@@ -883,21 +853,11 @@ impl AccessEvent for MetadataAccess {
 #[test]
 fn build_access_log_record_prefers_event_control_plane_metadata() {
     // Requirement: event-level metadata replaces provider-level metadata.
-    let registry = ferric_core::registry::Registry::new();
-    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
     let event: Arc<dyn AccessEvent> = Arc::new(MetadataAccess {
         metadata: BTreeMap::from([("tenant".to_string(), "acme".to_string())]),
     });
     let provider_metadata = Arc::new(BTreeMap::from([("region".to_string(), "eu".to_string())]));
-    let record = build_access_log_record(
-        &event,
-        &log_config,
-        &registry,
-        &[],
-        LogStyle::Modern,
-        Some(&provider_metadata),
-        now(),
-    );
+    let record = build_access_log_record(&event, &[], Some(&provider_metadata), now());
     assert_eq!(
         str_value(find_attr(&record.attributes, "ferric.control_plane.tenant").unwrap()).unwrap(),
         "acme"
@@ -905,15 +865,8 @@ fn build_access_log_record_prefers_event_control_plane_metadata() {
     assert!(find_attr(&record.attributes, "ferric.control_plane.region").is_none());
 
     // Provider-level metadata applies when the event carries none.
-    let record = build_access_log_record(
-        &dummy_access("http"),
-        &log_config,
-        &registry,
-        &[],
-        LogStyle::Modern,
-        Some(&provider_metadata),
-        now(),
-    );
+    let record =
+        build_access_log_record(&dummy_access("http"), &[], Some(&provider_metadata), now());
     assert_eq!(
         str_value(find_attr(&record.attributes, "ferric.control_plane.region").unwrap()).unwrap(),
         "eu"
@@ -921,18 +874,8 @@ fn build_access_log_record_prefers_event_control_plane_metadata() {
 }
 
 #[test]
-fn build_access_log_record_modern_maps_semantic_conventions() {
-    let registry = ferric_core::registry::Registry::new();
-    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
-    let record = build_access_log_record(
-        &dummy_access("http"),
-        &log_config,
-        &registry,
-        &[],
-        LogStyle::Modern,
-        None,
-        now(),
-    );
+fn build_access_log_record_maps_semantic_conventions() {
+    let record = build_access_log_record(&dummy_access("http"), &[], None, now());
 
     assert_eq!(
         str_value(record.body.as_ref().unwrap()).unwrap(),
@@ -954,43 +897,14 @@ fn build_access_log_record_modern_maps_semantic_conventions() {
 }
 
 #[test]
-fn build_access_log_record_modern_uses_event_time() {
-    let registry = ferric_core::registry::Registry::new();
-    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
+fn build_access_log_record_uses_event_time() {
     let event: Arc<dyn AccessEvent> = Arc::new(DummyAccess {
         proto: "http",
         event_time: Some(UNIX_EPOCH),
     });
-    let record = build_access_log_record(
-        &event,
-        &log_config,
-        &registry,
-        &[],
-        LogStyle::Modern,
-        None,
-        now(),
-    );
+    let record = build_access_log_record(&event, &[], None, now());
     assert_eq!(record.time_unix_nano, 0);
     assert_eq!(record.observed_time_unix_nano, nanos(now()));
-}
-
-#[test]
-fn build_access_log_record_legacy_falls_back_without_formatter() {
-    let registry = ferric_core::registry::Registry::new();
-    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
-    let record = build_access_log_record(
-        &dummy_access("http"),
-        &log_config,
-        &registry,
-        &[],
-        LogStyle::Legacy,
-        None,
-        now(),
-    );
-    assert_eq!(
-        str_value(record.body.as_ref().unwrap()).unwrap(),
-        "<unknown access log>"
-    );
 }
 
 #[test]
@@ -1010,8 +924,8 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     visitor.field_u64("content_length", 1024);
     visitor.field_f64("duration_secs", 0.123);
     visitor.field_string("header_user_agent", "Mozilla/5.0");
-    // Fields only the legacy line format uses; they are dropped, not mapped
-    // to `ferric.custom.*`.
+    // The record has its own timestamp and trace ID; these are not mapped to
+    // `ferric.custom.*`.
     visitor.field_string("timestamp", "01/Jan/2026:00:00:00 +0000");
     visitor.field_string("trace_id", &"0".repeat(32));
     // The canonical addresses are the sources of `client.address` and
@@ -1174,7 +1088,6 @@ fn cache_key_distinguishes_tls_verification() {
         metrics: Some(signal()),
         traces: Some(signal()),
         baggage_promotions: Vec::new(),
-        log_style: LogStyle::Modern,
         authorization: None,
     };
     // Two backends that differ only in TLS certificate verification must not
@@ -1187,9 +1100,8 @@ fn cache_key_distinguishes_tls_verification() {
 
     // Every other field that reaches the transport or a pipeline's settings
     // must also separate the keys.
-    let field_changes: [(&str, ConfigChange); 24] = [
+    let field_changes: [(&str, ConfigChange); 23] = [
         ("service_name", |c| c.service_name = "other".to_string()),
-        ("log_style", |c| c.log_style = LogStyle::Legacy),
         ("logs", |c| c.logs = None),
         ("metrics", |c| c.metrics = None),
         ("traces", |c| c.traces = None),
@@ -1264,7 +1176,6 @@ fn cache_key_distinguishes_backend_wide_settings() {
         metrics: None,
         traces: None,
         baggage_promotions: Vec::new(),
-        log_style: LogStyle::Modern,
         authorization: None,
     };
     let base = crate::config_cache_key(&config());
@@ -1283,18 +1194,6 @@ fn cache_key_distinguishes_backend_wide_settings() {
     assert_ne!(base, crate::config_cache_key(&other_baggage));
 }
 
-#[test]
-fn log_style_parses_known_names_in_any_case() {
-    // Requirement: `log_style` accepts `legacy` and `modern`, ignoring case,
-    // and nothing else.
-    assert_eq!("legacy".parse::<LogStyle>(), Ok(LogStyle::Legacy));
-    assert_eq!("Modern".parse::<LogStyle>(), Ok(LogStyle::Modern));
-    assert_eq!(
-        "verbose".parse::<LogStyle>(),
-        Err(crate::config::UnknownLogStyle)
-    );
-}
-
 // Requirement: hosts with the same OTLP settings share their pipelines, but not
 // the control plane metadata.
 #[test]
@@ -1306,7 +1205,6 @@ fn events_keep_the_metadata_of_their_own_host() {
         metrics: None,
         traces: None,
         baggage_promotions: Vec::new(),
-        log_style: LogStyle::Modern,
         authorization: None,
     };
     let mut entries = crate::PipelineEntries::init(
@@ -1333,12 +1231,7 @@ fn events_keep_the_metadata_of_their_own_host() {
                 tenant.to_string(),
             )]))),
         };
-        crate::route_event(
-            &message,
-            &config,
-            &ferric_core::registry::Registry::new(),
-            &mut entries,
-        );
+        crate::route_event(&message, &mut entries);
         let span = entries.trace.correlation.get_span(tenant).unwrap();
         let attribute = find_attr(&span.attributes, "ferric.control_plane.tenant").unwrap();
         assert_eq!(str_value(attribute).unwrap(), tenant);
@@ -1352,17 +1245,6 @@ fn no_verification_takes_only_a_boolean() {
     use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-
-    struct AnyFormat;
-    impl ConfigurationValidator for AnyFormat {
-        fn validate_block(
-            &self,
-            _config: &ServerConfigurationBlock,
-            _ctx: &mut ConfigurationValidatorContext,
-        ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-            Ok(())
-        }
-    }
 
     let validate = |args| {
         let entry = ServerConfigurationDirectiveEntry {
@@ -1378,10 +1260,7 @@ fn no_verification_takes_only_a_boolean() {
         let mut ctx = ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
-            scoped_validators: std::rc::Rc::new(std::collections::HashMap::from([(
-                ferric_core::config_validator_scoped_key!("logformat", "text"),
-                Box::new(AnyFormat) as Box<dyn ConfigurationValidator>,
-            )])),
+            scoped_validators: std::rc::Rc::default(),
             diagnostics: Vec::new(),
             scope: None,
         };

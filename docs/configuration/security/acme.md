@@ -346,7 +346,7 @@ The ACME background task emits log events and metrics through the configured obs
 
 ### Structured logs
 
-In OTLP `log_style modern`, the `summary` field acts as the log body and Ferric emits `attributes` as typed OpenTelemetry log record attributes.
+In OTLP log records, the `summary` field acts as the log body and Ferric emits `attributes` as typed OpenTelemetry log record attributes.
 
 | Summary                             | Level | Attributes                                                                                                                          |
 | ----------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------- |

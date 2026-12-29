@@ -95,7 +95,6 @@ example.com {
 | ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `service_name`    | `<string>` | OTLP resource service name.                                                                                                           | `"ferric"` |
 | `no_verification` | `[bool]`   | Disable TLS certificate verification. Use with caution. Without it, Ferric trusts the CA certificates of the operating system, or those of Mozilla if the system has no store.                                                                               | `false`    |
-| `log_style`       | `<string>` | Log record style. `legacy` keeps the `message` body. `modern` publishes a `summary` with typed attributes and remaps fields.           | `"modern"` |
 | `authorization`   | `<string>` | Fallback HTTP `Authorization` header (HTTP) or gRPC metadata (gRPC), when a signal has no value of its own.                           | none       |
 
 After a configuration reload, an `otlp` block with the same settings as before keeps its connection and counters. If a block was changed or removed, Ferric sends the telemetry collected so far to the old endpoint, with the old credentials, and then stops using them. Requests that belong to the old block and end after that point are not reported.
@@ -140,18 +139,15 @@ Each `key` entry configures one baggage key:
 > [!info]
 > Configure trace sampling in the `http` block. See [Tracing](/docs/configuration/observability/tracing#trace-sampling) for sampling modes, ratio-based sampling, and attribute-based sampling.
 
-### Log style
+### Log records
 
-The `log_style` directive selects the format of OTLP log records:
+The body of an OTLP log record is a short OpenTelemetry-friendly summary, for example `"Upstream circuit opened"`. Per-event attributes use OpenTelemetry types (string, boolean, integer, float).
 
-- `legacy`: the record body is the human-readable `message` text. The `format` directive continues to apply.
-- `modern` (default): the record body is a short OpenTelemetry-friendly `summary`, for example `"Upstream circuit opened"`. Per-event attributes use OpenTelemetry types (string, boolean, integer, float). The `format` directive does not apply.
+Access logs use a body of `"Access log (<protocol>)"`. The record timestamp comes from the access event. Access-log fields are mapped to OpenTelemetry semantic-convention attribute names. There is no `format` directive for OTLP.
 
-In modern mode, access logs use a body of `"Access log (<protocol>)"`. The record timestamp comes from the access event. Access-log fields are remapped to OpenTelemetry semantic-convention attribute names.
+The most common mappings:
 
-The most common remappings:
-
-| Legacy field                               | OpenTelemetry attribute                                          |
+| Access-log field                           | OpenTelemetry attribute                                          |
 | ------------------------------------------ | ------------------------------------------------------------------ |
 | `path`                                     | `url.path`                                                         |
 | `path_and_query`                           | `url.full`                                                         |
@@ -171,25 +167,6 @@ The most common remappings:
 | `timestamp`, `trace_id`, `span_id`, `*_ip` | dropped. Use the record timestamp and standard attributes instead. |
 | fields with `.`                            | `<field_name>`                                                     |
 | other fields                               | `ferric.custom.<field_name>`                                       |
-
-Example:
-
-```ferric
-example.com {
-    observability {
-        provider otlp
-        log_style modern
-        service_name my-service
-
-        logs https://collector:4318/v1/logs {
-            protocol http/protobuf
-        }
-    }
-}
-```
-
-> [!warning]
-> The validator rejects `log_style modern` together with a `format` directive.
 
 ## Configuration examples
 
@@ -322,7 +299,6 @@ Each provider logs a warning when an export error occurs:
 
 - **`max_distinct false` in baggage**: do not set high-cardinality attributes in baggage. They can increase memory use and reduce performance.
 - **Service name not set**: without `service_name`, Ferric uses `"ferric"`. This can attribute data incorrectly.
-- **`log_style legacy`**: OpenTelemetry log reports are harder to filter or aggregate in legacy mode.
 - **`no_verification` enabled**: disable TLS verification only for testing.
 
 ## See also

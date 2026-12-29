@@ -301,7 +301,7 @@ Application log event fields are available as variables with the `log.` prefix.
 | `log.level`       | Severity level: `ERROR`, `WARN`, `INFO`, or `DEBUG`        |
 | `log.target`      | Module target that emitted the log                         |
 | `log.message`     | Full-text log message                                      |
-| `log.summary`     | Short summary used by OTLP `log_style modern`              |
+| `log.summary`     | Short summary, which is the body of OTLP log records       |
 | `log.trace_id`    | Trace ID, when W3C trace context is available              |
 | `log.span_id`     | Trace span ID, when W3C trace context is available         |
 | `log.<attribute>` | Structured attribute attached to the log event             |

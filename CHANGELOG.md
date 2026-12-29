@@ -82,6 +82,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Argon2 verification in Rust**: Argon2 hashes are verified with the RustCrypto `argon2` crate instead of the vendored `phc-winner-argon2` C library, which is no longer a Git submodule. Accepted hash formats and cost limits are unchanged.
 
+#### Observability
+
+- **Breaking: `log_style` is gone**: the logs that an `otlp` block sends always have a short summary as their body and typed attributes, which was the default (`log_style modern`). Remove `log_style` from your configuration. Remove `format` from `otlp` blocks as well: it had an effect only with `log_style legacy`.
+
 #### Module API
 
 - **`DnsContext` owns its configuration block**: `ferron_dns::DnsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. DNS providers implement `Provider<DnsContext>`. This removes an unsafe `'static` cast in the ACME module.

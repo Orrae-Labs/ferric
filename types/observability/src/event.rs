@@ -28,23 +28,21 @@ pub enum Event {
     Trace(TraceEvent),
 }
 
-/// A traditional full-text log message (used by `console` and `file` sinks, and by
-/// OTLP `log_style legacy`).
+/// A log message.
 ///
-/// In OTLP `log_style modern`, the `summary` field is used as the log body and
-/// `attributes` are emitted as typed OpenTelemetry attributes instead.
+/// The `console` and `file` sinks write `message`. OTLP log records have
+/// `summary` as their body, and `attributes` as typed OpenTelemetry attributes.
 #[derive(Clone)]
 pub struct LogEvent {
     pub level: LogLevel,
-    /// Traditional full-text message. Always rendered by `console` and `file`
-    /// sinks and by OTLP `log_style legacy`.
+    /// Full-text message, for the `console` and `file` sinks.
     pub message: String,
-    /// Short summary used by OTLP `log_style modern` as the log body.
+    /// Short summary used as the body of OTLP log records.
     pub summary: Cow<'static, str>,
     /// Module or component that produced this log (e.g. `"ferric_http_server"`).
     pub target: &'static str,
-    /// Typed structured attributes. Emitted as OpenTelemetry log record
-    /// attributes in OTLP `log_style modern`. Ignored by other sinks.
+    /// Typed structured attributes. OTLP log records have all of them, and the
+    /// `error_format` of the `file` sink can name them.
     pub attributes: Vec<(&'static str, LogAttributeValue)>,
     pub trace_context: Option<EventTraceContext>,
 }

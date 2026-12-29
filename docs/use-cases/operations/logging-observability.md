@@ -186,9 +186,9 @@ For gRPC endpoints, set `protocol grpc` and an auth header:
 }
 ```
 
-### OTEL-style log records
+### Log records
 
-Set `log_style modern` when the collector expects OpenTelemetry semantic conventions. Each log record body is a short summary, such as `"Upstream circuit opened"`. Ferric publishes per-event attributes as typed OpenTelemetry attributes.
+Ferric sends logs with OpenTelemetry semantic conventions. Each log record body is a short summary, such as `"Upstream circuit opened"`. Ferric publishes per-event attributes as typed OpenTelemetry attributes.
 
 Access logs use the body `"Access log (http)"`. Ferric maps the fields to names such as `url.path`, `http.request.method`, `http.response.status_code`, `client.address`, and `http.server.request.duration`. Console and file sinks do not change.
 
@@ -196,29 +196,6 @@ Access logs use the body `"Access log (http)"`. Ferric maps the fields to names 
 {
     observability {
         provider otlp
-        log_style modern
-        service_name ferric-prod
-
-        logs https://otel.example.net/v1/logs {
-            protocol "http/protobuf"
-        }
-    }
-}
-
-example.com {
-    root /var/www/html
-}
-```
-
-### Traditional log records
-
-Set `log_style legacy` to keep the original message body and disable per-event attribute mapping:
-
-```ferric
-{
-    observability {
-        provider otlp
-        log_style legacy
         service_name ferric-prod
 
         logs https://otel.example.net/v1/logs {

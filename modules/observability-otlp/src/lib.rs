@@ -143,7 +143,6 @@ impl EventSink for OtlpEventSink {
 struct OtlpObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
     cancel_token: tokio_util::sync::CancellationToken,
-    registry: Arc<Registry>,
     event_sink: Arc<CompositeEventSink>,
     /// The [`config_cache_key`] of every `otlp` block in a configuration.
     pipeline_keys: Arc<PerConfiguration<Targets<String>>>,
@@ -341,12 +340,7 @@ fn report_pipeline_error(
 }
 
 /// Hand one event to the pipeline for its signal.
-fn route_event(
-    msg: &ConfiguredEvent,
-    config: &OtlpBackendConfig,
-    registry: &Registry,
-    entries: &mut PipelineEntries,
-) {
+fn route_event(msg: &ConfiguredEvent, entries: &mut PipelineEntries) {
     let PipelineEntries {
         trace,
         log,
@@ -356,12 +350,8 @@ fn route_event(
     match &*msg.event {
         Event::Log(log_event) => {
             if let Some(pipeline) = &log.pipeline {
-                let record = build_log_record(
-                    log_event,
-                    &log.baggage_promotions,
-                    config.log_style,
-                    SystemTime::now(),
-                );
+                let record =
+                    build_log_record(log_event, &log.baggage_promotions, SystemTime::now());
                 pipeline.buffer.push(LogScope::Application, record);
             }
         }
@@ -392,10 +382,7 @@ fn route_event(
             if let Some(pipeline) = &log.pipeline {
                 let record = build_access_log_record(
                     access_event,
-                    &msg.log_config,
-                    registry,
                     &log.baggage_promotions,
-                    config.log_style,
                     msg.control_plane_metadata.as_ref(),
                     SystemTime::now(),
                 );
@@ -418,7 +405,6 @@ impl Module for OtlpObservabilityModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
-        let registry = self.registry.clone();
         let event_sink = Arc::clone(&self.event_sink);
 
         runtime.spawn_secondary_task(async move {
@@ -445,7 +431,7 @@ impl Module for OtlpObservabilityModule {
                     PipelineEntries::init(&config, cancel_token.child_token(), &event_sink)
                 });
 
-                route_event(&msg, &config, &registry, entries);
+                route_event(&msg, entries);
             }
 
             cancel_token.cancel();
@@ -538,15 +524,11 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
         )
     });
     format!(
-        "{}|{}|{}|{}|{}|{}|{:?}|{:?}",
+        "{}|{}|{}|{}|{}|{:?}|{:?}",
         config.service_name,
         logs_key,
         metrics_key,
         traces_key,
-        match config.log_style {
-            crate::config::LogStyle::Legacy => "legacy",
-            crate::config::LogStyle::Modern => "modern",
-        },
         config.no_verify,
         config.authorization,
         config.baggage_promotions
@@ -639,7 +621,6 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
             let module = Arc::new(OtlpObservabilityModule {
                 inner: self.shared.get_or_init().1.clone(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
-                registry,
                 event_sink,
                 pipeline_keys: Arc::default(),
             });
@@ -656,17 +637,6 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
     fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
-            .register(
-                Directive {
-                    name: "format",
-                    usage: "format { ... }",
-                    description: "This directive configures the log format for the OTLP provider. Delegates to a log format sub-block (text or json).",
-                    applicable_protocols: None,
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("observability"),
-            )
             .register(
                 Directive {
                     name: "logs",
@@ -716,17 +686,6 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
                     name: "no_verification",
                     usage: "no_verification",
                     description: "This directive disables TLS certificate verification for OTLP endpoints.",
-                    applicable_protocols: None,
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("observability"),
-            )
-            .register(
-                Directive {
-                    name: "log_style",
-                    usage: "log_style <style>",
-                    description: "This directive specifies the log style for OTLP. Supported: legacy, modern.",
                     applicable_protocols: None,
                     global_only: false,
                     subblock_link: None,

@@ -5,45 +5,6 @@ use std::time::Duration;
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
-/// Log style for OTLP log records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum LogStyle {
-    /// Legacy behavior: emit `event.message` as the log body verbatim and do not
-    /// publish per-event attributes to the OTLP record. The configured `format`
-    /// directive (if any) is honored.
-    Legacy,
-    /// Modern (OTEL-friendly) behavior: emit a short `summary` plus typed
-    /// `attributes` instead of the human-readable `message`. The `format`
-    /// directive is ignored for log records in this mode.
-    #[default]
-    Modern,
-}
-
-/// A `log_style` value that names no [`LogStyle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct UnknownLogStyle;
-
-impl FromStr for LogStyle {
-    type Err = UnknownLogStyle;
-
-    #[inline]
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().as_str() {
-            "legacy" => Ok(Self::Legacy),
-            "modern" => Ok(Self::Modern),
-            _ => Err(UnknownLogStyle),
-        }
-    }
-}
-
 /// Per-host configuration for a single OTLP signal (logs, metrics, or traces)
 #[expect(
     clippy::redundant_pub_crate,
@@ -82,7 +43,6 @@ pub(crate) struct OtlpBackendConfig {
     pub metrics: Option<SignalConfig>,
     pub traces: Option<SignalConfig>,
     pub baggage_promotions: Vec<BaggageKeyPromotion>,
-    pub log_style: LogStyle,
     pub authorization: Option<String>,
 }
 
@@ -101,11 +61,6 @@ impl OtlpBackendConfig {
         let metrics = SignalConfig::parse_config(config, "metrics");
         let traces = SignalConfig::parse_config(config, "traces");
         let baggage_promotions = parse_baggage_promotions(config);
-        let log_style = config
-            .get_value("log_style")
-            .and_then(|v| v.as_str())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_default();
         let authorization = config
             .get_value("authorization")
             .and_then(|v| v.as_str())
@@ -118,7 +73,6 @@ impl OtlpBackendConfig {
             metrics,
             traces,
             baggage_promotions,
-            log_style,
             authorization,
         }
     }

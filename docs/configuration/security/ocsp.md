@@ -69,7 +69,7 @@ OCSP emits log events and metrics through the configured observability pipeline.
 
 ### Structured logs
 
-In OTLP `log_style modern`, the `summary` field is the log body. The `attributes` are typed OpenTelemetry log record attributes.
+In OTLP log records, the `summary` field is the log body. The `attributes` are typed OpenTelemetry log record attributes.
 
 | Summary                          | Level | Attributes                                                                                                                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

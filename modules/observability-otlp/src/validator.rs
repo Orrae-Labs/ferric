@@ -1,7 +1,6 @@
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
-    validate_scoped_block_flat,
 };
 use ferric_core::{validate_directive, validate_nested};
 use ferric_observability::baggage::BaggageKeyPromotion;
@@ -19,7 +18,6 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
         config: &ferric_core::config::ServerConfigurationBlock,
         validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        validate_scoped_block_flat(config, validator_ctx, "format", "logformat", Some("text"))?;
         validate_signal_directives(config, validator_ctx)?;
 
         validate_directive!(config, validator_ctx.used_directives, service_name, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
@@ -58,8 +56,6 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
                 span,
             );
         }
-
-        validate_log_style(config, validator_ctx)?;
 
         if let Some(baggage_entries) = config.directives.get("baggage") {
             validator_ctx.used_directives.insert("baggage".to_string());
@@ -129,48 +125,6 @@ fn validate_signal_directives(
         validate_nested!(traces, used(sub), gzip, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
         ferric_core::check_unused_subdirectives!(traces, sub, &mut validator_ctx.diagnostics, validator_ctx.scope.clone());
     });
-
-    Ok(())
-}
-
-/// Validate `log_style` and how it combines with `format`.
-fn validate_log_style(
-    config: &ferric_core::config::ServerConfigurationBlock,
-    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ConfigurationValidationError> {
-    validate_directive!(config, validator_ctx.used_directives, log_style, optional args(1) => [ServerConfigurationValue::String(_, _)], {
-        if let Some(value) = config.get_value("log_style").and_then(|v| v.as_str())
-            && value.parse::<crate::config::LogStyle>().is_err() {
-                let err: ferric_core::config::validator::ConfigurationValidationError = format!(
-                        "Invalid `log_style` value '{value}': must be 'legacy' or 'modern'"
-                    ).into();
-                Err(err)?;
-            }
-    });
-
-    let log_style: crate::config::LogStyle = config
-        .get_value("log_style")
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_default();
-
-    if log_style == crate::config::LogStyle::Modern && config.directives.contains_key("format") {
-        // When `log_style modern` is set, the `format` directive is ignored.
-        // Error out, so the operator knows.
-        let err: ferric_core::config::validator::ConfigurationValidationError =
-            "The `format` directive would be ignored when `log_style` is `modern`".into();
-        Err(err)?;
-    } else if log_style == crate::config::LogStyle::Legacy {
-        let log_style_span = config
-            .directives
-            .get("log_style")
-            .and_then(|s| s.last())
-            .and_then(|s| s.span.clone());
-        validator_ctx.add_best_practice_violation(
-            "`log_style legacy` detected - OpenTelemetry logs may be harder to filter or aggregate",
-            log_style_span,
-        );
-    }
 
     Ok(())
 }

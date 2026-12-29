@@ -3,7 +3,6 @@ use std::time::SystemTime;
 use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
 use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
 
-use crate::config::LogStyle;
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 use crate::proto::opentelemetry::proto::logs::v1::{LogRecord, SeverityNumber};
 
@@ -12,10 +11,8 @@ use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 
 /// Build an OTLP log record from a domain log event.
 ///
-/// In modern mode the log body is the short OTEL summary and per-event
-/// attributes are published as typed values. In legacy mode the body is the
-/// human-readable message and the attributes are not exposed (only the
-/// `log.target` attribute is kept).
+/// The log body is the short OTEL summary, and per-event attributes are
+/// published as typed values.
 #[inline]
 #[must_use]
 #[expect(
@@ -25,21 +22,14 @@ use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 pub(crate) fn build_log_record(
     event: &LogEvent,
     promotions: &[BaggageKeyPromotion],
-    log_style: LogStyle,
     now: SystemTime,
 ) -> LogRecord {
     let mut attrs: Vec<KeyValue> = Vec::with_capacity(event.attributes.len() + 2);
     attrs.push(kv("log.target", any_string(event.target)));
 
-    let body = match log_style {
-        LogStyle::Legacy => any_string(&event.message),
-        LogStyle::Modern => {
-            for (key, value) in &event.attributes {
-                attrs.push(log_kv(key, value));
-            }
-            any_string(event.summary.as_ref())
-        }
-    };
+    for (key, value) in &event.attributes {
+        attrs.push(log_kv(key, value));
+    }
 
     let (severity_number, severity_text) = match event.level {
         LogLevel::Error => (i32::from(SeverityNumber::Error), "ERROR"),
@@ -79,7 +69,7 @@ pub(crate) fn build_log_record(
         observed_time_unix_nano: timestamp,
         severity_number,
         severity_text: severity_text.to_string(),
-        body: Some(body),
+        body: Some(any_string(event.summary.as_ref())),
         attributes: attrs,
         dropped_attributes_count: 0,
         flags,
