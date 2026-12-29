@@ -14,7 +14,7 @@ use crate::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-type Validation = Result<(), ConfigurationValidationError>;
+type Validation<T = ()> = Result<T, ConfigurationValidationError>;
 
 fn string(text: &str) -> ServerConfigurationValue {
     ServerConfigurationValue::String(text.to_string(), None)
@@ -47,6 +47,14 @@ fn block(directives: Vec<(&str, Vec<ServerConfigurationValue>)>) -> ServerConfig
     }
 }
 
+fn repeated(
+    name: &str,
+    first: Vec<ServerConfigurationValue>,
+    second: Vec<ServerConfigurationValue>,
+) -> ServerConfigurationBlock {
+    block(vec![(name, first), (name, second)])
+}
+
 fn with_children(name: &str, children: ServerConfigurationBlock) -> ServerConfigurationBlock {
     let mut map = FxHashMap::default();
     map.insert(
@@ -64,22 +72,34 @@ fn with_children(name: &str, children: ServerConfigurationBlock) -> ServerConfig
     }
 }
 
-fn message(result: Validation) -> String {
+fn message<T: std::fmt::Debug>(result: Validation<T>) -> String {
     result.unwrap_err().to_string()
 }
 
-fn directive_no_args(config: &ServerConfigurationBlock, used: &mut HashSet<String>) -> Validation {
+fn directive_no_args(
+    config: &ServerConfigurationBlock,
+    used: &mut HashSet<String>,
+) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, used, runtime, no_args, {
         assert!(runtime.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_no_args_rejects_arguments_and_marks_use() {
     let mut used = HashSet::new();
-    directive_no_args(&block(vec![("runtime", vec![])]), &mut used).unwrap();
+    assert_eq!(
+        directive_no_args(&block(vec![("runtime", vec![])]), &mut used).unwrap(),
+        1
+    );
     assert_eq!(used, HashSet::from(["runtime".to_string()]));
+    assert_eq!(
+        directive_no_args(&repeated("runtime", vec![], vec![]), &mut HashSet::new()).unwrap(),
+        2
+    );
 
     assert_eq!(
         message(directive_no_args(
@@ -93,20 +113,29 @@ fn directive_no_args_rejects_arguments_and_marks_use() {
 #[test]
 fn directive_without_the_name_is_not_marked_used() {
     let mut used = HashSet::new();
-    directive_no_args(&block(vec![]), &mut used).unwrap();
+    assert_eq!(directive_no_args(&block(vec![]), &mut used).unwrap(), 0);
     assert!(used.is_empty());
 }
 
-fn directive_exact(config: &ServerConfigurationBlock) -> Validation {
+fn directive_exact(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), port, args(1) => [ServerConfigurationValue::Number(_, _)], {
         assert!(port.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_exact_count_checks_count_then_type() {
-    directive_exact(&block(vec![("port", vec![number(80)])])).unwrap();
+    assert_eq!(
+        directive_exact(&block(vec![("port", vec![number(80)])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_exact(&repeated("port", vec![number(80)], vec![number(81)])).unwrap(),
+        2
+    );
     assert_eq!(
         message(directive_exact(&block(vec![(
             "port",
@@ -120,19 +149,33 @@ fn directive_exact_count_checks_count_then_type() {
     );
 }
 
-fn directive_exact_two(config: &ServerConfigurationBlock) -> Validation {
+fn directive_exact_two(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), pair, args(2) => [
         ServerConfigurationValue::String(_, _),
         ServerConfigurationValue::Number(_, _)
     ], {
         assert!(pair.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_exact_count_checks_each_position() {
-    directive_exact_two(&block(vec![("pair", vec![string("a"), number(1)])])).unwrap();
+    assert_eq!(
+        directive_exact_two(&block(vec![("pair", vec![string("a"), number(1)])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_exact_two(&repeated(
+            "pair",
+            vec![string("a"), number(1)],
+            vec![string("b"), number(2)]
+        ))
+        .unwrap(),
+        2
+    );
     assert_eq!(
         message(directive_exact_two(&block(vec![(
             "pair",
@@ -181,17 +224,29 @@ fn directive_optional_any_accepts_any_arguments() {
     );
 }
 
-fn directive_optional_exact(config: &ServerConfigurationBlock) -> Validation {
+fn directive_optional_exact(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), enabled, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
         assert!(enabled.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_optional_exact_allows_no_arguments() {
-    directive_optional_exact(&block(vec![("enabled", vec![])])).unwrap();
-    directive_optional_exact(&block(vec![("enabled", vec![boolean(false)])])).unwrap();
+    assert_eq!(
+        directive_optional_exact(&block(vec![("enabled", vec![])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_exact(&block(vec![("enabled", vec![boolean(false)])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_exact(&repeated("enabled", vec![], vec![boolean(true)])).unwrap(),
+        2
+    );
     assert_eq!(
         message(directive_optional_exact(&block(vec![(
             "enabled",
@@ -208,17 +263,29 @@ fn directive_optional_exact_allows_no_arguments() {
     );
 }
 
-fn directive_optional_all(config: &ServerConfigurationBlock) -> Validation {
+fn directive_optional_all(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), tags, optional args(*) => [ServerConfigurationValue::String(_, _)], {
         assert!(tags.is_none());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_optional_all_checks_every_argument() {
-    directive_optional_all(&block(vec![("tags", vec![])])).unwrap();
-    directive_optional_all(&block(vec![("tags", vec![string("a"), string("b")])])).unwrap();
+    assert_eq!(
+        directive_optional_all(&block(vec![("tags", vec![])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_all(&block(vec![("tags", vec![string("a"), string("b")])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_all(&repeated("tags", vec![], vec![string("a")])).unwrap(),
+        2
+    );
     assert_eq!(
         message(directive_optional_all(&block(vec![(
             "tags",
@@ -228,21 +295,41 @@ fn directive_optional_all_checks_every_argument() {
     );
 }
 
-fn directive_optional_or(config: &ServerConfigurationBlock) -> Validation {
+fn directive_optional_or(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), setting, optional
         args(1) => [ServerConfigurationValue::Boolean(_, _)]
         | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::Number(_, _)]
     , {
         assert!(setting.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 #[test]
 fn directive_optional_or_accepts_any_listed_signature() {
-    directive_optional_or(&block(vec![("setting", vec![])])).unwrap();
-    directive_optional_or(&block(vec![("setting", vec![boolean(true)])])).unwrap();
-    directive_optional_or(&block(vec![("setting", vec![string("a"), number(1)])])).unwrap();
+    assert_eq!(
+        directive_optional_or(&block(vec![("setting", vec![])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_or(&block(vec![("setting", vec![boolean(true)])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_or(&block(vec![("setting", vec![string("a"), number(1)])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_or(&repeated(
+            "setting",
+            vec![boolean(true)],
+            vec![string("a"), number(1)]
+        ))
+        .unwrap(),
+        2
+    );
     assert_eq!(
         message(directive_optional_or(&block(vec![(
             "setting",
@@ -473,21 +560,42 @@ fn nested_patterns_past_the_last_argument_are_not_checked() {
     );
 }
 
-fn directive_optional_or_empty(config: &ServerConfigurationBlock) -> Validation {
+fn directive_optional_or_empty(config: &ServerConfigurationBlock) -> Validation<usize> {
+    let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), no_verification, optional
         args(1) => [ServerConfigurationValue::Boolean(_, _)]
         | args(0) => [ServerConfigurationValue::Boolean(_, _)]
     , {
         assert!(no_verification.directives.is_empty());
+        runs += 1;
     });
-    Ok(())
+    Ok(runs)
 }
 
 // Requirement: an `args(0)` signature matches a directive with no
-// arguments whatever its patterns, in both macros.
+// arguments whatever its patterns, in both macros. They share the
+// `@signature` check, which is also tested alone: `validate_directive!`
+// accepts a directive with no arguments even when no signature matches.
 #[test]
 fn empty_signature_matches_no_arguments_in_both_macros() {
-    directive_optional_or_empty(&block(vec![("no_verification", vec![])])).unwrap();
-    directive_optional_or_empty(&block(vec![("no_verification", vec![boolean(true)])])).unwrap();
+    let matches_empty_signature = |args| {
+        let directive = ServerConfigurationDirectiveEntry {
+            args,
+            children: None,
+            span: None,
+        };
+        crate::validate_args!(@signature directive, 0, [ServerConfigurationValue::Boolean(_, _)])
+    };
+    assert!(matches_empty_signature(vec![]));
+    assert!(!matches_empty_signature(vec![boolean(true)]));
+    assert_eq!(
+        directive_optional_or_empty(&block(vec![("no_verification", vec![])])).unwrap(),
+        1
+    );
+    assert_eq!(
+        directive_optional_or_empty(&block(vec![("no_verification", vec![boolean(true)])]))
+            .unwrap(),
+        1
+    );
     nested_optional_or(&block(vec![("pass", vec![])])).unwrap();
 }
