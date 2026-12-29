@@ -165,6 +165,9 @@ where
                     let (written, mut buf_written) =
                         crate::io::AsyncWrite::write(&mut inner, buf).await;
                     match written {
+                        Ok(0) => {
+                            return (Err(io::ErrorKind::WriteZero.into()), inner);
+                        }
                         Ok(n) => {
                             total_written += n;
                             buf = buf_written.split_off(n);
@@ -323,7 +326,10 @@ mod tests {
         }
     }
 
-    struct PendingIo;
+    struct PendingIo {
+        /// How many writes, which all take nothing, are allowed.
+        writes_left: usize,
+    }
 
     impl AsyncRead for PendingIo {
         async fn read<B: IoBufMut>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
@@ -337,6 +343,10 @@ mod tests {
             &mut self,
             buf: B,
         ) -> impl Future<Output = (Result<usize, io::Error>, B)> {
+            self.writes_left = self
+                .writes_left
+                .checked_sub(1)
+                .expect("the write should have ended");
             std::future::ready((Ok(0), buf))
         }
 
@@ -397,9 +407,21 @@ mod tests {
         });
     }
 
+    // Requirement: a writer that takes nothing cannot finish the write, which is
+    // `ErrorKind::WriteZero` as in `write_all`.
+    #[test]
+    fn a_writer_that_takes_nothing_is_an_error() {
+        let mut wrap = AsyncWrap::new(PendingIo { writes_left: 3 });
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let Poll::Ready(Err(error)) = Pin::new(&mut wrap).poll_write(&mut cx, b"hi") else {
+            panic!("the write should fail");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
+
     #[test]
     fn async_wrap_rejects_concurrent_operations() {
-        let mut wrap = AsyncWrap::new(PendingIo);
+        let mut wrap = AsyncWrap::new(PendingIo { writes_left: 0 });
         let waker = noop_waker();
         let mut cx = Context::from_waker(&waker);
 
