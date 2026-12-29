@@ -14,10 +14,11 @@ use bytes::Bytes;
 use ferric_compression_dictionary::{DictionaryCoding, brotli_window_log, zstd_window_log};
 use futures_channel::mpsc;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
+use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, StreamBody};
 
-use super::{BROTLI_QUALITY, ZSTD_LEVEL};
+use super::{BROTLI_QUALITY, ZSTD_LEVEL, encoded_trailers};
 use crate::dictionary::LoadedDictionary;
 
 const BROTLI_OUTPUT_LEN: usize = 16384;
@@ -33,14 +34,10 @@ pub(super) fn compress_with_dictionary(
     coding: DictionaryCoding,
     expected_content_len: u64,
 ) -> UnsyncBoxBody<Bytes, io::Error> {
-    let (sender, receiver) = mpsc::channel::<io::Result<Bytes>>(0);
+    let (sender, receiver) = mpsc::channel::<io::Result<Frame<Bytes>>>(0);
     let producer = produce(body, dictionary, coding, expected_content_len, sender);
     let producer_output = futures_util::stream::once(producer).filter_map(|()| async { None });
-    StreamBody::new(
-        futures_util::stream::select(receiver, producer_output)
-            .map(|chunk| chunk.map(http_body::Frame::data)),
-    )
-    .boxed_unsync()
+    StreamBody::new(futures_util::stream::select(receiver, producer_output)).boxed_unsync()
 }
 
 async fn produce(
@@ -48,7 +45,7 @@ async fn produce(
     dictionary: Arc<LoadedDictionary>,
     coding: DictionaryCoding,
     expected_content_len: u64,
-    mut sender: mpsc::Sender<io::Result<Bytes>>,
+    mut sender: mpsc::Sender<io::Result<Frame<Bytes>>>,
 ) {
     let encoded = encode(body, &dictionary, coding, expected_content_len, &mut sender).await;
     if let Err(error) = encoded {
@@ -63,11 +60,12 @@ async fn encode(
     dictionary: &LoadedDictionary,
     coding: DictionaryCoding,
     expected_content_len: u64,
-    sender: &mut mpsc::Sender<io::Result<Bytes>>,
+    sender: &mut mpsc::Sender<io::Result<Frame<Bytes>>>,
 ) -> io::Result<()> {
     let mut encoder = DeltaEncoder::new(dictionary, coding, expected_content_len)?;
     send(sender, encoder.take_output()).await?;
     let mut has_buffered_input = false;
+    let mut trailers = None;
     loop {
         // The next event of an event stream can take minutes, and the client
         // needs the last one now.
@@ -89,21 +87,38 @@ async fn encode(
         let Some(frame) = next else {
             break;
         };
-        if let Ok(chunk) = frame?.into_data() {
-            encoder.write(&chunk)?;
-            has_buffered_input = true;
-            send(sender, encoder.take_output()).await?;
+        match frame?.into_data() {
+            Ok(chunk) => {
+                encoder.write(&chunk)?;
+                has_buffered_input = true;
+                send(sender, encoder.take_output()).await?;
+            }
+            Err(frame) => trailers = encoded_trailers(frame),
         }
     }
-    send(sender, encoder.finish()?).await
+    send(sender, encoder.finish()?).await?;
+    match trailers {
+        Some(trailers) => send_frame(sender, Frame::trailers(trailers)).await,
+        None => Ok(()),
+    }
 }
 
-async fn send(sender: &mut mpsc::Sender<io::Result<Bytes>>, output: Vec<u8>) -> io::Result<()> {
+async fn send(
+    sender: &mut mpsc::Sender<io::Result<Frame<Bytes>>>,
+    output: Vec<u8>,
+) -> io::Result<()> {
     if output.is_empty() {
         return Ok(());
     }
+    send_frame(sender, Frame::data(Bytes::from(output))).await
+}
+
+async fn send_frame(
+    sender: &mut mpsc::Sender<io::Result<Frame<Bytes>>>,
+    frame: Frame<Bytes>,
+) -> io::Result<()> {
     sender
-        .send(Ok(Bytes::from(output)))
+        .send(Ok(frame))
         .await
         .map_err(|_receiver_gone| io::Error::from(io::ErrorKind::BrokenPipe))
 }
@@ -292,7 +307,7 @@ mod tests {
         StreamBody::new(futures_util::stream::iter(
             chunks
                 .into_iter()
-                .map(|chunk| Ok(http_body::Frame::data(Bytes::from_static(chunk)))),
+                .map(|chunk| Ok(Frame::data(Bytes::from_static(chunk)))),
         ))
         .boxed_unsync()
     }
@@ -414,7 +429,7 @@ mod tests {
         let dictionary = dictionary(TEMPLATE);
         for coding in DictionaryCoding::ALL {
             let failing = StreamBody::new(futures_util::stream::iter([
-                Ok(http_body::Frame::data(Bytes::from_static(b"partial"))),
+                Ok(Frame::data(Bytes::from_static(b"partial"))),
                 Err(io::Error::new(
                     io::ErrorKind::ConnectionReset,
                     "backend went away",
@@ -453,7 +468,7 @@ mod tests {
                 &b"event: price\ndata: 1\n\n"[..],
                 b"event: price\ndata: 2\n\n",
             ] {
-                let frame = http_body::Frame::data(Bytes::from_static(event));
+                let frame = Frame::data(Bytes::from_static(event));
                 backend.unbounded_send(Ok(frame)).unwrap();
                 sent.extend_from_slice(event);
                 // The body is polled again when its producer has woken it: more

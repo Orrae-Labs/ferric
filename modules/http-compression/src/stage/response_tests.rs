@@ -787,3 +787,54 @@ fn the_media_type_is_read_in_any_case_and_next_to_obs_text() {
         );
     }
 }
+
+/// `body` with a checksum and a digest as trailers.
+fn with_trailers(body: Body) -> Body {
+    let trailers = [("x-checksum", "abc"), ("content-digest", "sha-256=:AA==:")]
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            )
+        })
+        .collect();
+    body.with_trailers(std::future::ready(Some(Ok(trailers))))
+        .boxed_unsync()
+}
+
+// Requirement: RFC 9110 section 6.5: trailers are a part of the message, which a
+// content coding doesn't change. RFC 9530 section 2: `Content-Digest` is of the
+// content that is sent, so the one of the backend is wrong for the encoded content.
+#[test]
+fn trailers_follow_the_encoded_content() {
+    let page = || {
+        with_trailers(
+            Full::new(Bytes::from_static(PAGE))
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        )
+    };
+    let dictionary = Arc::new(crate::dictionary::LoadedDictionary::new(
+        Bytes::from_static(PAGE),
+    ));
+    let plain = super::ContentCoding::ALL
+        .iter()
+        .map(|coding| (coding.token(), super::compress_body(page(), *coding)));
+    let deltas = [
+        ferric_compression_dictionary::DictionaryCoding::Zstandard,
+        ferric_compression_dictionary::DictionaryCoding::Brotli,
+    ]
+    .map(|coding| {
+        let dictionary = Arc::clone(&dictionary);
+        let body = super::delta::compress_with_dictionary(page(), dictionary, coding, 0);
+        (coding.token(), body)
+    });
+    for (coding, body) in plain.chain(deltas) {
+        let received = block_on(body.collect()).unwrap();
+        let trailers = received.trailers().expect(coding);
+        assert_eq!(trailers.len(), 1, "{coding}: {trailers:?}");
+        assert_eq!(trailers["x-checksum"], "abc", "{coding}");
+        assert!(!received.to_bytes().is_empty(), "{coding}");
+    }
+}

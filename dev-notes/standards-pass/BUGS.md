@@ -438,10 +438,8 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-compression
 
-- `modules/http-compression/src/stage.rs:872` (medium confidence): `.ok()` discards every non-data frame, so a compressed response silently loses the backend's HTTP trailers. stage/delta.rs does the same with `if let Ok(chunk)`. A response with a compressible type and trailers, sent to a client with Accept-Encoding, arrives without them.
 - `modules/http-compression/src/lib.rs`: the dictionary table is published apart from the configuration it was built from, so requests still running on the old configuration after a successful reload look up the new table.
 - `modules/http-compression/src/dictionary.rs:402` (medium confidence): If the path is replaced by a FIFO between the metadata check and the open, File::open blocks until a writer appears, so the configuration load or `ferron doctor` hangs. The later fstat check is never reached.
-- `modules/http-compression/src/stage/delta.rs:75` (medium confidence): A non-data frame (trailers) from the backend body is dropped without a trace, so a delta-compressed response loses its trailers. The compress! macro in stage.rs does the same with `frame.into_data().ok()`, so the two paths agree.
 
 ### ferron-http-server
 

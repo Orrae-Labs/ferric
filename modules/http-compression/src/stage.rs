@@ -8,7 +8,9 @@ mod negotiation;
 )]
 mod serve;
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 
 use async_compression::Level;
 use async_compression::brotli::EncoderParams;
@@ -27,10 +29,12 @@ use ferric_http::span::HttpContextSpanExt;
 use ferric_http::util::accept_encoding::accepted_codings;
 use ferric_http::{HttpContext, HttpResponse};
 use ferric_observability::TraceAttributeValue;
-use futures_util::StreamExt;
+use futures_channel::oneshot;
+use futures_util::stream::{self, Stream, StreamExt};
 use http::header;
+use http_body::{Body as _, Frame};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyDataStream, BodyExt, StreamBody};
+use http_body_util::{BodyExt, StreamBody};
 use tokio::io::AsyncRead;
 use tokio_util::io::{ReaderStream, StreamReader};
 
@@ -904,7 +908,47 @@ fn compress_body(
     }
 }
 
-type BodyReader = StreamReader<BodyDataStream<UnsyncBoxBody<Bytes, std::io::Error>>, Bytes>;
+type BodyReader = StreamReader<DataChunks, Bytes>;
+
+/// The data of a body, for an encoder. The trailers go around it.
+struct DataChunks {
+    body: UnsyncBoxBody<Bytes, std::io::Error>,
+    /// Taken when the trailers arrive.
+    trailers: Option<oneshot::Sender<http::HeaderMap>>,
+}
+
+impl Stream for DataChunks {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            let frame = match ready!(Pin::new(&mut self.body).poll_frame(cx)) {
+                Some(Ok(frame)) => frame,
+                Some(Err(error)) => return Poll::Ready(Some(Err(error))),
+                None => return Poll::Ready(None),
+            };
+            match frame.into_data() {
+                Ok(data) => return Poll::Ready(Some(Ok(data))),
+                Err(frame) => {
+                    if let (Some(trailers), Some(sender)) =
+                        (encoded_trailers(frame), self.trailers.take())
+                    {
+                        // The receiver goes with the response.
+                        let _response_dropped = sender.send(trailers);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The trailers in `frame`, as they apply to the encoded content.
+fn encoded_trailers(frame: Frame<Bytes>) -> Option<http::HeaderMap> {
+    let mut trailers = frame.into_trailers().ok()?;
+    // They are of the bytes before the coding (RFC 9530 sections 2 and 3).
+    remove_digests(&mut trailers);
+    (!trailers.is_empty()).then_some(trailers)
+}
 
 fn encoded_body<E>(
     body: UnsyncBoxBody<Bytes, std::io::Error>,
@@ -913,9 +957,23 @@ fn encoded_body<E>(
 where
     E: AsyncRead + Send + 'static,
 {
-    let encoder = make_encoder(StreamReader::new(body.into_data_stream()));
+    let (sender, mut receiver) = oneshot::channel();
+    let encoder = make_encoder(StreamReader::new(DataChunks {
+        body,
+        trailers: Some(sender),
+    }));
     let chunks = ReaderStream::with_capacity(encoder, COMPRESSED_STREAM_READER_BUFFER_SIZE);
-    StreamBody::new(chunks.map(|chunk| chunk.map(http_body::Frame::data))).boxed_unsync()
+    // The encoder ends after it has read the body to its end, so the trailers are
+    // there by then.
+    let trailers = stream::iter(std::iter::from_fn(move || {
+        receiver
+            .try_recv()
+            .ok()
+            .flatten()
+            .map(Frame::trailers)
+            .map(Ok)
+    }));
+    StreamBody::new(chunks.map(|chunk| chunk.map(Frame::data)).chain(trailers)).boxed_unsync()
 }
 
 #[cfg(test)]
