@@ -19,9 +19,9 @@ mod consistency;
 mod persist;
 mod update;
 
-fn follow(store: &CacheStore, cache_key: &str) -> Arc<Notify> {
+fn follow(store: &CacheStore, cache_key: &str) -> OwnedNotified {
     match store.begin_fetch(cache_key) {
-        Fetch::Follower(notify) => notify,
+        Fetch::Follower(completion) => completion,
         Fetch::Leader => panic!("no fetch is in flight for {cache_key}"),
     }
 }

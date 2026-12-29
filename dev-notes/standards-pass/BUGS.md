@@ -411,7 +411,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `modules/http-cache/src/stage/run_helpers.rs:815`: A response that is not stored because of its Vary header (`*` or an invalid field name) is reported in Cache-Status and in the access log and span detail with the reason "storable". Fixing it changes observable output, so it is left in place with a FIXME.
 - `modules/http-cache/src/store/mod.rs`: the Drop-based LeaderGuard was not applied, and the follower's `OwnedNotified` is still created after the inflight entry is released, so a wake-up can be lost (see the lost wake-up items).
-- `modules/http-cache/src/stage/run_helpers.rs:599`: Lost wake-up: a leader that completes between begin_fetch and notify.notified() is missed, so the follower waits for the whole coalesce_timeout. FIXME added.
 - `modules/http-cache/src/store/persist/writer.rs:341`: Persist zones are registered by label only. A named zone called `global`, or named like a host, shares state and files with the other zone; the later entry source wins and a compaction drops the other zone's records. FIXME added.
 - `modules/http-basicauth/src/validator.rs:184`: A typed PasswordHash in the validator would reject configurations that are accepted at present (truncated hashes, interpolated plaintext values). FIXME left.
 - `modules/http-basicauth/src/config.rs:83`: The validator accepts an interpolated realm, but the parser reads it with as_str and falls back to the default realm. FIXME left.

@@ -554,7 +554,7 @@ fn found_entry(
                 Fetch::Leader => StaleRole::Leader {
                     inflight_key: cache_key,
                 },
-                Fetch::Follower(_notify) => StaleRole::Follower {
+                Fetch::Follower(_completion) => StaleRole::Follower {
                     entry: Box::new(entry),
                     stats,
                 },
@@ -627,7 +627,9 @@ async fn coalesce(
             &ctx.variables,
         )
         .unwrap_or_else(|| fwd.request.base_key.clone());
-    let notify = match fwd.store.begin_fetch(&coalesce_key) {
+    // Before the leader can store its response.
+    let previous = fwd.latest_created_at(&ctx.variables);
+    let completion = match fwd.store.begin_fetch(&coalesce_key) {
         Fetch::Leader => {
             return Some(LookupResult::Miss {
                 stats,
@@ -635,14 +637,10 @@ async fn coalesce(
                 inflight_key: Some(coalesce_key),
             });
         }
-        Fetch::Follower(notify) => notify,
+        Fetch::Follower(completion) => completion,
     };
 
-    let previous = fwd.latest_created_at(&ctx.variables);
-
-    // FIXME: a leader that completes between `begin_fetch` and `notified()` is
-    // missed, and this request then waits for the whole timeout.
-    let coalesced = zincio::time::timeout(fwd.config.coalesce_timeout, notify.notified())
+    let coalesced = zincio::time::timeout(fwd.config.coalesce_timeout, completion)
         .await
         .is_ok();
     let wait_ms = coalesce_start.elapsed().as_secs_f64() * 1000.0;

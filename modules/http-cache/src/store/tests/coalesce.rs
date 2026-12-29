@@ -26,11 +26,23 @@ fn complete_fetch_notifies_waiters() {
 
     std::assert_matches!(store.begin_fetch(key), Fetch::Leader);
     let notify = follow(&store, key);
-    let mut notified = pin!(notify.notified());
+    let mut notified = pin!(notify);
     assert_eq!(notified.as_mut().now_or_never(), None);
 
     store.complete_fetch(key);
     assert_eq!(notified.now_or_never(), Some(()));
+}
+
+// Requirement: a follower that has not waited yet when the leader completes doesn't
+// wait for the timeout.
+#[test]
+fn a_follower_sees_a_leader_that_completed_before_it_waits() {
+    let store = CacheStore::new(4);
+    let key = "https://example.com/overtaken";
+    std::assert_matches!(store.begin_fetch(key), Fetch::Leader);
+    let completion = follow(&store, key);
+    store.complete_fetch(key);
+    assert_eq!(completion.now_or_never(), Some(()));
 }
 
 #[test]
@@ -89,7 +101,7 @@ fn vary_variants_have_distinct_inflight_keys() {
         "variant B must get its own in-flight slot, not coalesce onto variant A"
     );
     let br_notify = follow(&store, &br_key);
-    let mut br_notified = pin!(br_notify.notified());
+    let mut br_notified = pin!(br_notify);
 
     store.complete_fetch(&gzip_key);
     assert_eq!(
@@ -141,7 +153,7 @@ async fn follower_gets_cached_response_after_leader_stores() {
     let cookies_clone = cookies.clone();
     let follower_handle = tokio::spawn(async move {
         // Follower waits
-        notify.notified().await;
+        notify.await;
         // After notification, re-check cache
         let LookupOutcome { entry: lookup, .. } = store_clone.lookup(
             &base_key_clone,
@@ -214,7 +226,7 @@ async fn leader_non_cacheable_wakes_followers_without_cached_entry() {
     let headers_clone = headers.clone();
     let cookies_clone = cookies.clone();
     let follower_handle = tokio::spawn(async move {
-        notify.notified().await;
+        notify.await;
         let LookupOutcome { entry: lookup, .. } = store_clone.lookup(
             &base_key_clone,
             &headers_clone,

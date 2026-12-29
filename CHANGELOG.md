@@ -248,6 +248,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A failed cache snapshot is retried after five minutes**: Ferric tried again several times per second, with a warning each time.
 - **Cache snapshots work on Windows**: Ferric tried to sync the directory, which Windows can't do, so each snapshot was reported as failed.
 - **A host joins a named zone only with `zone`**: when the global `cache` block defined zones, every host without its own `zone` used the last one, against the documented order. It now gets a zone of its own, with the global `max_entries`. A `max_entries` in the `cache` block of a wildcard host no longer turns that into a global zone for all hosts, or changes the size of the global zone.
+- **A waiting request notices a response that is ready at once**: when the leader of a coalesced fetch completed just before another request started to wait for it, that request waited for the whole `coalesce_timeout`.
 
 #### HTTP server core
 

@@ -24,6 +24,7 @@ use quick_cache::sync::{Cache, EntryAction, EntryResult};
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use tokio::sync::Notify;
+use tokio::sync::futures::OwnedNotified;
 
 use crate::lscache::{LiteSpeedCacheControl, PurgeMode, PurgeOperation};
 use crate::policy::{
@@ -214,8 +215,9 @@ impl Rank {
 pub(crate) enum Fetch {
     /// Fetches, and must call [`CacheStore::complete_fetch`] afterwards.
     Leader,
-    /// Is notified when the leader completes.
-    Follower(Arc<Notify>),
+    /// Is notified when the leader completes, also if that is before the first
+    /// poll.
+    Follower(OwnedNotified),
 }
 
 /// The persistence state of a store, empty until one is attached.
@@ -416,7 +418,8 @@ impl CacheStore {
     #[inline]
     pub(crate) fn begin_fetch(&self, cache_key: &str) -> Fetch {
         match self.inflight.entry(cache_key.to_string()) {
-            Entry::Occupied(slot) => Fetch::Follower(Arc::clone(slot.get())),
+            // While the slot is locked, so that the leader can't complete in between.
+            Entry::Occupied(slot) => Fetch::Follower(Arc::clone(slot.get()).notified_owned()),
             Entry::Vacant(slot) => {
                 slot.insert(Arc::new(Notify::new()));
                 Fetch::Leader
