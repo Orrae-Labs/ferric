@@ -1091,6 +1091,7 @@ name = "ferric-admin-api"
 version = "3.0.0-rc.11"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "chrono",
  "ferric-core",
  "ferric-observability",
@@ -1099,7 +1100,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
- "subtle",
  "tokio",
  "tokio-util",
 ]
@@ -1972,6 +1972,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-channel",
+ "aws-lc-rs",
  "ferric-core",
  "ferric-observability",
  "http",
@@ -1979,7 +1980,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "prometheus-client",
- "subtle",
  "tokio",
  "tokio-util",
 ]

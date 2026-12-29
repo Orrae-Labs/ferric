@@ -1,11 +1,12 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::digest::{SHA256, digest};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::body::Incoming;
 use hyper::{Request, Response};
-use subtle::ConstantTimeEq;
 
 use crate::config::AdminConfig;
 use crate::handlers::{
@@ -44,11 +45,19 @@ fn bearer_challenge(headers: &http::HeaderMap, required_token: &str) -> Option<h
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
         .map(|(_, token)| token.trim_start_matches(' '));
     let challenge = match token {
-        Some(token) if token.as_bytes().ct_eq(required_token.as_bytes()).into() => return None,
+        Some(token) if tokens_match(token, required_token) => return None,
         Some(_wrong) => r#"Bearer realm="admin", error="invalid_token""#,
         None => r#"Bearer realm="admin""#,
     };
     Some(http::HeaderValue::from_static(challenge))
+}
+
+/// Compares digests, which have one length, so that the time tells a client neither how much of
+/// its token is right nor how long the required one is.
+fn tokens_match(token: &str, required_token: &str) -> bool {
+    let [token, required_token] =
+        [token, required_token].map(|text| digest(&SHA256, text.as_bytes()));
+    verify_slices_are_equal(token.as_ref(), required_token.as_ref()).is_ok()
 }
 
 pub(super) async fn request_fn(
