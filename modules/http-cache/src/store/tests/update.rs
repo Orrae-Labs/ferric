@@ -859,6 +859,7 @@ fn a_304_does_not_undo_a_purge_after_its_request() {
             enable_stale_if_error: true,
             has_authorization: false,
             request_time,
+            own_purge: None,
             validators: Validators {
                 etag: Some(&etag),
                 last_modified: None,

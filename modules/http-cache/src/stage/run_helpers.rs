@@ -803,7 +803,12 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     };
 
-    if serve_revalidated(ctx, &state, &response, forward) {
+    // Also for a response that a stored one replaces below.
+    let own_purge = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
+    let own_purge_id = own_purge.map(|purge| purge.id);
+    let purge_scope = own_purge.map(|purge| purge.scope);
+
+    if serve_revalidated(ctx, &state, &response, forward, own_purge_id) {
         return Ok(());
     }
 
@@ -813,14 +818,11 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     }
 
-    update_from_head(&state, forward, &response);
+    update_from_head(&state, forward, &response, own_purge_id);
 
     if let Some(host) = state.invalidated_host(response.status()) {
         invalidate_url(ctx, &state.zone_id, &state.store, host, &state.base_key);
     }
-
-    let own_purge = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
-    let purge_scope = own_purge.map(|purge| purge.scope);
 
     let ls_control = parse_litespeed_cache_control(response.headers());
     // `no-vary` suppresses both the `X-LiteSpeed-Vary` cookies and the
@@ -865,7 +867,7 @@ pub(super) async fn run_inverse_handler(
                     lsc_cookies,
                     answers_authorized,
                     forward,
-                    own_purge: own_purge.map(|purge| purge.id),
+                    own_purge: own_purge_id,
                 },
             )
             .await
@@ -977,6 +979,7 @@ fn serve_revalidated(
     state: &RequestState,
     response: &UpstreamResponse,
     forward: ForwardReason,
+    own_purge: Option<PurgeId>,
 ) -> bool {
     let LookupResult::Revalidate {
         entry: cached_entry,
@@ -991,10 +994,16 @@ fn serve_revalidated(
     }
 
     let mut entry = (**cached_entry).clone();
-    entry.headers = refreshed_headers(state, cached_entry, cache_key, response.headers());
+    entry.headers = refreshed_headers(
+        state,
+        cached_entry,
+        cache_key,
+        response.headers(),
+        own_purge,
+    );
     entry.etag = entry.headers.get(header::ETAG).cloned();
     entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
-    let answer = answer(
+    let mut answer = answer(
         entry,
         ServedState::Revalidated {
             age: upstream_age(response.headers()),
@@ -1003,6 +1012,14 @@ fn serve_revalidated(
         state.client(),
         state.config.emit_litespeed_headers,
     );
+
+    // The cookies of the 304 are for this client, and are not stored.
+    if let Some(headers) = headers_of(&mut answer) {
+        for cookie in response.headers().get_all(header::SET_COOKIE) {
+            headers.append(header::SET_COOKIE, cookie.clone());
+        }
+        append_lsc_cookies_as_set_cookie(headers, &collect_lsc_cookies(response.headers()));
+    }
 
     emit_request_metric(
         ctx,
@@ -1017,6 +1034,14 @@ fn serve_revalidated(
     true
 }
 
+fn headers_of(response: &mut HttpResponse) -> Option<&mut HeaderMap> {
+    match response {
+        HttpResponse::Custom(response) => Some(response.headers_mut()),
+        HttpResponse::BuiltinError(_, headers) => headers.as_mut(),
+        HttpResponse::Abort => None,
+    }
+}
+
 /// Updates the entry with the fields of the 304 that revalidated it, and
 /// returns the header fields to answer with.
 ///
@@ -1029,6 +1054,7 @@ fn refreshed_headers(
     cached_entry: &LookupEntry,
     cache_key: &str,
     not_modified: &HeaderMap,
+    own_purge: Option<PurgeId>,
 ) -> Arc<HeaderMap> {
     let validators = Validators {
         etag: cached_entry.etag.as_ref(),
@@ -1043,7 +1069,7 @@ fn refreshed_headers(
         }
     }
 
-    let updated = UpdateTerms::read(state, not_modified);
+    let updated = UpdateTerms::read(state, not_modified, own_purge);
     // A response to a request with `no-store` must not be stored, not even its
     // header fields (RFC 9111 section 5.2.1.5).
     let stored = if state.request_policy.allow_store {
@@ -1074,12 +1100,17 @@ fn request_candidates(state: &RequestState) -> Vec<(String, LookupEntry)> {
 /// Updates the stored `GET` responses from a `200` answer to `HEAD`, or makes
 /// them stale when the upstream has another representation now (RFC 9111 section
 /// 4.3.5).
-fn update_from_head(state: &RequestState, forward: ForwardReason, response: &UpstreamResponse) {
+fn update_from_head(
+    state: &RequestState,
+    forward: ForwardReason,
+    response: &UpstreamResponse,
+    own_purge: Option<PurgeId>,
+) {
     if !state.head_only() || response.status() != StatusCode::OK || forward == ForwardReason::Bypass
     {
         return;
     }
-    let updated = UpdateTerms::read(state, response.headers());
+    let updated = UpdateTerms::read(state, response.headers(), own_purge);
     for (cache_key, entry) in request_candidates(state) {
         // A `HEAD` answer of 200 says nothing about a stored error or redirect,
         // except that it is out of date.
@@ -1114,10 +1145,11 @@ struct UpdateTerms {
     headers: HeaderMap,
     vary_rule: Option<VaryRule>,
     ls_control: Option<LiteSpeedCacheControl>,
+    own_purge: Option<PurgeId>,
 }
 
 impl UpdateTerms {
-    fn read(state: &RequestState, headers: &HeaderMap) -> Self {
+    fn read(state: &RequestState, headers: &HeaderMap, own_purge: Option<PurgeId>) -> Self {
         let ls_control = parse_litespeed_cache_control(headers);
         // Without `X-LiteSpeed-Cache-Control`, `no-vary` stays as it was.
         let no_vary = !state.config.litespeed_override_cache_control
@@ -1136,6 +1168,7 @@ impl UpdateTerms {
             headers,
             vary_rule,
             ls_control,
+            own_purge,
         }
     }
 
@@ -1164,6 +1197,7 @@ impl UpdateTerms {
             enable_stale_if_error: state.config.enable_stale_if_error,
             has_authorization: state.has_authorization,
             request_time: state.request_time,
+            own_purge: self.own_purge,
             validators,
         }
     }

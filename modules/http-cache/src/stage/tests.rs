@@ -3328,6 +3328,79 @@ fn a_page_that_a_write_overtook_is_not_stored() {
     }
 }
 
+// Requirement: `X-LiteSpeed-Purge` and cookies count in every answer of the
+// upstream, also when Ferric sends a stored response in its place. RFC 6265 section
+// 3: "Origin servers MAY send a Set-Cookie response header with any response."
+#[test]
+fn a_replaced_answer_still_purges_and_sets_its_cookies() {
+    use http::StatusCode;
+
+    let cookies: &[&str] = &["session=2", "_lscache_vary=b"];
+    for (status, expected_cookies) in [
+        (StatusCode::NOT_MODIFIED, cookies),
+        // The page of the error is not sent.
+        (StatusCode::BAD_GATEWAY, &[]),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let page = [
+                ("cache-control", "public, max-age=60, stale-if-error=600"),
+                ("etag", "\"v1\""),
+            ];
+            for path in ["/page", "/other", "/kept"] {
+                let response = upstream_response(StatusCode::OK, &page, "body");
+                exchange(&stage, &mut cached_context(path, &[]), response).await;
+            }
+
+            let answer = [
+                ("etag", "\"v1\""),
+                ("x-litespeed-purge", "url=/other"),
+                ("set-cookie", cookies[0]),
+                ("lsc-cookie", cookies[1]),
+            ];
+            let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+            let upstream = upstream_response(status, &answer, "");
+            let (_, response) = exchange_response(&stage, &mut ctx, upstream).await;
+            let sent: Vec<_> = response.headers().get_all("set-cookie").iter().collect();
+            assert_eq!(sent, expected_cookies, "{status}");
+            assert_eq!(response.body(), "body", "{status}");
+
+            assert!(!is_stored(&stage, cached_context("/other", &[])).await);
+            assert!(is_stored(&stage, cached_context("/kept", &[])).await);
+            // The cookies are not stored.
+            let mut later = cached_context("/page", &[]);
+            stage.run(&mut later).await.unwrap();
+            let Some(HttpResponse::Custom(hit)) = later.res.take() else {
+                panic!("the page is stored");
+            };
+            assert!(!hit.headers().contains_key("set-cookie"), "{status}");
+        });
+    }
+}
+
+// Requirement: a 304 confirms the page as it is now, so a purge that comes with
+// it does not leave that page stale.
+#[test]
+fn a_304_refreshes_the_page_that_its_own_purge_expired() {
+    block_on(async {
+        let stage = test_stage();
+        let mut first = cached_context("/page", &[]);
+        exchange(&stage, &mut first, tagged_page("page", None)).await;
+        let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+        let answer = [("etag", "\"v1\""), ("x-litespeed-purge", "stale, tag=news")];
+        let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &answer, "");
+        exchange(&stage, &mut ctx, not_modified).await;
+
+        let mut later = cached_context("/page", &[]);
+        assert_eq!(stage.run(&mut later).await.unwrap(), StageOutcome::Stop);
+        let Some(HttpResponse::Custom(hit)) = later.res.take() else {
+            panic!("the page is stored");
+        };
+        let cache_status = hit.headers()["cache-status"].to_str().unwrap();
+        assert!(cache_status.contains("detail=public"), "{cache_status}");
+    });
+}
+
 /// A cacheable page with the tag `news`.
 fn tagged_page(body: &'static str, purge: Option<&str>) -> HttpResponse {
     let mut headers = vec![

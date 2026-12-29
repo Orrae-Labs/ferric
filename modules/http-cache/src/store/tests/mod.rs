@@ -54,6 +54,7 @@ fn refresh(store: &CacheStore, key: &str, headers: HeaderMap) -> Option<Arc<Head
             enable_stale_if_error: true,
             has_authorization: false,
             request_time: Instant::now(),
+            own_purge: None,
             validators: Validators {
                 etag: entry.etag.as_ref(),
                 last_modified: entry.last_modified.as_ref(),

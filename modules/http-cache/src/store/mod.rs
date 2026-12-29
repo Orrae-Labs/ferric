@@ -149,6 +149,8 @@ pub(crate) struct HeaderUpdate<'a> {
     pub has_authorization: bool,
     /// When the request was sent.
     pub request_time: Instant,
+    /// The purge that the answer asked for.
+    pub own_purge: Option<PurgeId>,
     /// The validators of the entry that the answer was compared with.
     pub validators: Validators<'a>,
 }
@@ -822,7 +824,9 @@ impl CacheStore {
     ) -> Option<Arc<HeaderMap>> {
         self.change_entry(cache_key, |entry| {
             if update.validators != Validators::of(entry)
-                || self.overtaken(entry, update.request_time, None).is_some()
+                || self
+                    .overtaken(entry, update.request_time, update.own_purge)
+                    .is_some()
             {
                 return (EntryChange::Keep, None);
             }
@@ -913,6 +917,7 @@ fn apply_header_update(
         enable_stale_if_error,
         has_authorization,
         request_time,
+        own_purge: _,
         validators: _,
     } = update;
     let has_set_cookie = new_headers.contains_key(header::SET_COOKIE);

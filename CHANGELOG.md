@@ -241,6 +241,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Concurrent requests, purges and expiries keep the cache consistent**: a response that was stored while the last entry for its URL was removed could become unreachable, and take up space until it expired. The cleanup of expired entries could remove a response that had just replaced one, and a `304 Not Modified` could bring back an entry that was purged at the same moment. Lowering `max_entries`, and restoring more entries than fit, left some memory in use for every entry that was dropped.
 - **A zone that a reload removes is released**: its entries stayed in memory until Ferric stopped.
 - **A purge also counts for responses on their way**: a page that the backend made before a `PURGE` or an `X-LiteSpeed-Purge`, but that arrived after it, was stored, so the old page stayed in the cache until it expired. It now goes only to the client that asked for it, with `purged-meanwhile` in `Cache-Status`. A `304 Not Modified` on its way no longer makes an entry fresh again after a `stale` purge.
+- **A `304 Not Modified` can purge and set cookies**: when a `304` confirmed a stored response, Ferric ignored its `X-LiteSpeed-Purge`, `Set-Cookie` and `LSC-Cookie`. The purge now runs, and the client gets the cookies, which are not stored. `X-LiteSpeed-Purge` also counts in an error that `stale-if-error` replaces with a stored response.
 
 #### HTTP server core
 
