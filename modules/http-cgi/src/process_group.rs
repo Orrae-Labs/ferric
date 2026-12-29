@@ -17,7 +17,7 @@ use crate::process::{EXIT_CHECK_INTERVAL, TERMINATION_GRACE};
 /// The end of the server closes their standard input, and they would take that for the end of
 /// the upload. They have to stop before that.
 static UPLOADS: LazyLock<Mutex<HashSet<ProcessGroup>>> = LazyLock::new(|| {
-    ferron_core::shutdown::before_exit(stop_uploads);
+    ferric_core::shutdown::before_exit(stop_uploads);
     Mutex::default()
 });
 
@@ -62,7 +62,7 @@ impl ProcessGroup {
         match killpg(self.0, signal) {
             Ok(()) | Err(Errno::ESRCH) => {}
             Err(error) => {
-                ferron_core::log_warn!("Cannot send {signal} to a CGI program: {error}");
+                ferric_core::log_warn!("Cannot send {signal} to a CGI program: {error}");
             }
         }
     }

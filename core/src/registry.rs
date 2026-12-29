@@ -31,7 +31,7 @@
 //!
 //! ```ignore
 //! use std::sync::Arc;
-//! use ferron_core::registry::{Registry, RegistryBuilder, StageConstraint};
+//! use ferric_core::registry::{Registry, RegistryBuilder, StageConstraint};
 //!
 //! let registry = Registry::new();
 //!
@@ -76,7 +76,7 @@ pub struct ProviderEntry<P> {
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::registry::ProviderRegistry;
+/// use ferric_core::registry::ProviderRegistry;
 ///
 /// let registry = ProviderRegistry::<MyProviderContext>::new();
 /// registry.register(|| Arc::new(CloudProvider));
@@ -225,7 +225,7 @@ pub struct StageEntry<C> {
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::registry::{StageRegistry, StageConstraint};
+/// use ferric_core::registry::{StageRegistry, StageConstraint};
 ///
 /// let registry = StageRegistry::<MyContext>::new();
 /// registry.register(|| Arc::new(LoggingStage));
@@ -454,7 +454,7 @@ impl<C: 'static> TypedStageRegistry<C> {
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::registry::Registry;
+/// use ferric_core::registry::Registry;
 ///
 /// let registry = Registry::new();
 ///
@@ -646,7 +646,7 @@ impl Registry {
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::registry::RegistryBuilder;
+/// use ferric_core::registry::RegistryBuilder;
 ///
 /// let registry = RegistryBuilder::new()
 ///     .with_stage::<MyContext, _>(|| Arc::new(LoggingStage))

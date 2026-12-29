@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ferron_http::HttpContext;
+use ferric_http::HttpContext;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -35,13 +35,13 @@ impl ScgiConfiguration {
         Some(Self {
             backend_server,
             environment,
-            request_buffer: ferron_http::cgi::request_buffer(scgi_children),
+            request_buffer: ferric_http::cgi::request_buffer(scgi_children),
         })
     }
 }
 
 fn environment_variables(
-    scgi_children: &ferron_core::config::ServerConfigurationBlock,
+    scgi_children: &ferric_core::config::ServerConfigurationBlock,
     ctx: &HttpContext,
 ) -> HashMap<String, String> {
     scgi_children
@@ -62,8 +62,8 @@ fn environment_variables(
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
 

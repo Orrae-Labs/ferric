@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use ferron_http::path::{escape_path, is_path_char};
+use ferric_http::path::{escape_path, is_path_char};
 use smallvec::SmallVec;
 
 #[derive(Debug, PartialEq, Eq)]

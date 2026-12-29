@@ -12,20 +12,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
-use ferron_core::config::{
+use ferric_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
+use ferric_core::config::{
     SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
 };
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::CONFIGURATION_TOKEN;
-use ferron_core::{Module, config_validator_scoped_key};
-use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
-use ferron_observability::module::{
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::{Registry, RegistryBuilder};
+use ferric_core::shutdown::CONFIGURATION_TOKEN;
+use ferric_core::{Module, config_validator_scoped_key};
+use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
+use ferric_observability::module::{
     ConfiguredEvent, SharedEventChannel, provider_blocks, try_send_event,
 };
-use ferron_observability::{
+use ferric_observability::{
     Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     ObservabilityContext, SignedOrFloat, UnsignedOrFloat,
 };
@@ -134,7 +134,7 @@ fn parse_prometheus_config(
 
     let native_histograms = config
         .get_value("endpoint_native_histograms")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
         .unwrap_or(false);
 
     let baggage_promotions = parse_baggage_promotions(config);
@@ -201,7 +201,7 @@ impl Module for PrometheusObservabilityModule {
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let configuration_token = self.configuration_token.clone();
         let rx = self.inner.clone();
@@ -224,7 +224,7 @@ impl Module for PrometheusObservabilityModule {
                 () = configuration_token.cancelled() => None,
                 result = rx.recv() => result.ok(),
             } {
-                ferron_core::admin::ADMIN_METRICS
+                ferric_core::admin::ADMIN_METRICS
                     .observability_event_queue_len
                     .fetch_sub(1, Ordering::Relaxed);
 
@@ -341,7 +341,7 @@ fn init_provider(
         )
         .await
         {
-            ferron_core::log_warn!("Prometheus endpoint listener at {socket_addr} failed: {err}");
+            ferric_core::log_warn!("Prometheus endpoint listener at {socket_addr} failed: {err}");
         }
     });
 
@@ -718,7 +718,7 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         &mut self,
         _registry: Arc<Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
         let configs = provider_blocks(&config, "prometheus")
             .iter()
@@ -737,8 +737,8 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -799,10 +799,10 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
 
     fn validate_configuration(
         &self,
-        config: &ferron_core::config::ServerConfiguration,
+        config: &ferric_core::config::ServerConfiguration,
     ) -> Result<
-        Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
-        ferron_core::config::validator::ConfigurationValidationError,
+        Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic>,
+        ferric_core::config::validator::ConfigurationValidationError,
     > {
         validator::validate_shared_listeners(config)?;
         Ok(Vec::new())
@@ -811,8 +811,8 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -828,8 +828,8 @@ mod tests {
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
 
-    use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
-    use ferron_core::runtime::{Runtime, RuntimeSettings};
+    use ferric_core::config::{ServerConfiguration, ServerConfigurationValue};
+    use ferric_core::runtime::{Runtime, RuntimeSettings};
 
     use super::*;
 

@@ -2,10 +2,10 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use arrayvec::ArrayString;
-use ferron_http::HttpContext;
-use ferron_http::client_ip::ClientIpFromHeaderConfig;
-use ferron_http::connection::has_connection_option;
-use ferron_http::field_list::{append_list_element, elements_of_lines, token_list_of_lines};
+use ferric_http::HttpContext;
+use ferric_http::client_ip::ClientIpFromHeaderConfig;
+use ferric_http::connection::has_connection_option;
+use ferric_http::field_list::{append_list_element, elements_of_lines, token_list_of_lines};
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri, Version};
 
@@ -298,8 +298,8 @@ pub(super) fn construct_proxy_request(
 
     parts.version = Version::default();
 
-    if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
-        ferron_http::trace_context::inject_trace_headers(&mut parts.headers, tc);
+    if let Some(tc) = ctx.get::<ferric_http::trace_context::TraceContextKey>() {
+        ferric_http::trace_context::inject_trace_headers(&mut parts.headers, tc);
     }
 
     let length = declared_length(&mut parts.headers)?;

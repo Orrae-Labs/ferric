@@ -416,7 +416,7 @@ pub fn tls_client(
     roots: &Arc<RootCertStore>,
     identity: Option<&Identity>,
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
-    let builder = ferron_tls::builder::client_config_builder()
+    let builder = ferric_tls::builder::client_config_builder()
         .unwrap()
         .with_root_certificates(Arc::clone(roots));
     let config = match identity {
@@ -455,13 +455,13 @@ impl RawBackend {
     pub fn start(bind: &str, ca: &Ca, server: &Identity, response: &'static str) -> Self {
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
             ca.roots(),
-            Arc::new(ferron_tls::builder::post_quantum_provider()),
+            Arc::new(ferric_tls::builder::post_quantum_provider()),
         )
         .allow_unauthenticated()
         .build()
         .unwrap();
         let config = Arc::new(
-            ferron_tls::builder::server_config_builder()
+            ferric_tls::builder::server_config_builder()
                 .unwrap()
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(server.chain(), server.private_key())
@@ -602,7 +602,7 @@ pub type Http3Client = h3::client::SendRequest<h3_quinn::OpenStreams, bytes::Byt
 pub async fn http3_client(roots: Arc<RootCertStore>, port: u16) -> Http3Client {
     use h3_quinn::quinn;
 
-    let mut tls = ferron_tls::builder::client_config_builder()
+    let mut tls = ferric_tls::builder::client_config_builder()
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();

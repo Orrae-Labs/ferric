@@ -1,7 +1,7 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 const SET_VAR_BLOCK_DIRECTIVES: &[&str] = &["value", "case_insensitive", "negate"];
 
@@ -16,8 +16,8 @@ impl ConfigurationValidator for VariablesValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("set_var") {
             ctx.used_directives.insert("set_var".to_string());
             for entry in entries {
@@ -38,9 +38,9 @@ impl ConfigurationValidator for VariablesValidator {
 
 impl VariablesValidator {
     fn validate_set_var_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [source, regex, variable] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `set_var` — must have exactly three arguments (source, regex, variable), got {}",
@@ -80,8 +80,8 @@ impl VariablesValidator {
 
     fn validate_set_var_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
             match key.as_str() {
@@ -105,7 +105,7 @@ impl VariablesValidator {
             }
             sub.insert(key.clone());
         }
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             sub,
             &mut ctx.diagnostics,
@@ -115,8 +115,8 @@ impl VariablesValidator {
     }
 
     fn validate_value_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [value] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `value` inside set_var block — must have exactly one argument, got {}",
@@ -140,9 +140,9 @@ impl VariablesValidator {
     }
 
     fn validate_boolean_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if !(0..=1).contains(&entry.args.len()) {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `{name}` inside set_var block — must have zero or one argument"
@@ -164,8 +164,8 @@ impl VariablesValidator {
     }
 
     fn validate_log_field_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [field_name, source] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `log_field` — must have exactly two arguments (field name and source), got {}",

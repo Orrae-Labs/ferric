@@ -4,9 +4,9 @@ use std::time::Duration;
 use cidr::IpCidr;
 use http::header::HeaderName;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::parse_duration;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::parse_duration;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -263,7 +263,7 @@ fn parse_cache_enabled(configuration: &LayeredConfiguration) -> bool {
             entry
                 .args
                 .first()
-                .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                 .unwrap_or(true)
         })
 }
@@ -274,7 +274,7 @@ fn get_nested_non_negative_usize(
     default: usize,
 ) -> usize {
     find_nested_value(configuration, directive)
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .map_or(default, non_negative_usize)
 }
 
@@ -284,7 +284,7 @@ fn get_nested_non_negative_u64(
     default: u64,
 ) -> u64 {
     find_nested_value(configuration, directive)
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .map_or(default, |value| u64::try_from(value).unwrap_or(0))
 }
 
@@ -307,7 +307,7 @@ fn get_nested_bool(configuration: &LayeredConfiguration, directive: &str, defaul
                     entry
                         .args
                         .first()
-                        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                         .unwrap_or(true)
                 })
             })
@@ -318,7 +318,7 @@ fn get_nested_bool(configuration: &LayeredConfiguration, directive: &str, defaul
 fn find_nested_value<'a>(
     configuration: &'a LayeredConfiguration,
     directive: &str,
-) -> Option<&'a ferron_core::config::ServerConfigurationValue> {
+) -> Option<&'a ferric_core::config::ServerConfigurationValue> {
     cache_blocks(configuration)
         .into_iter()
         .find_map(|block| block.get_value(directive))
@@ -371,7 +371,7 @@ fn collect_purge_allowed_ips(configuration: &LayeredConfiguration) -> Vec<IpCidr
                     if let Some(value) = arg.as_str()
                         && let Ok(cidr) = value.parse::<IpCidr>()
                     {
-                        ips.push(ferron_http::client_ip::canonical_cidr(cidr));
+                        ips.push(ferric_http::client_ip::canonical_cidr(cidr));
                     }
                 }
             }
@@ -655,7 +655,7 @@ fn block_persist_private(block: &ServerConfigurationBlock) -> Option<bool> {
         .last()?
         .args
         .first()
-        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
         .or(Some(true))
 }
 
@@ -663,7 +663,7 @@ fn block_persist_private(block: &ServerConfigurationBlock) -> Option<bool> {
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use rustc_hash::FxHashMap;
 
     use super::*;
@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn an_empty_purge_secret_is_rejected_and_never_used() {
-        use ferron_core::config::validator::{
+        use ferric_core::config::validator::{
             ConfigurationValidator, ConfigurationValidatorContext,
         };
 

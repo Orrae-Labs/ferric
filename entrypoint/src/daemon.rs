@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use ferron_core::{log_debug, log_info};
+use ferric_core::{log_debug, log_info};
 
 /// Detaches the process from its terminal: fork, `setsid`, then fork again so
 /// the daemon is not a session leader and cannot reacquire a controlling
@@ -199,7 +199,7 @@ pub(crate) fn check_pid_file(path: &str) -> Result<bool> {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn setup_signal_handlers() -> Result<()> {
-    use ferron_core::shutdown::{RELOAD_TOKEN, SHUTDOWN_TOKEN};
+    use ferric_core::shutdown::{RELOAD_TOKEN, SHUTDOWN_TOKEN};
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::Signals;
 

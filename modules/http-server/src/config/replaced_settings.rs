@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidatorDiagnostic, ConfigurationValidatorDiagnosticKind, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
 use super::prepare::PreparedHostConfigurationBlock;
 

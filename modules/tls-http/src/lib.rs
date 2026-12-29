@@ -4,13 +4,13 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use ferron_core::config_validator_scoped_key;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_observability::{CompositeEventSink, build_composite_sink};
-use ferron_tls::builder::{SessionResumption, build_server_config_builder};
-use ferron_tls::config::TlsServerConfig;
-use ferron_tls::{TlsContext, TlsResolver};
+use ferric_core::config_validator_scoped_key;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_observability::{CompositeEventSink, build_composite_sink};
+use ferric_tls::builder::{SessionResumption, build_server_config_builder};
+use ferric_tls::config::TlsServerConfig;
+use ferric_tls::{TlsContext, TlsResolver};
 use rustls::server::{ResolvesServerCert, WantsServerCert};
 use rustls::{ConfigBuilder, ServerConfig};
 use tokio_util::sync::CancellationToken;
@@ -49,7 +49,7 @@ struct OnDemandState {
 
 impl OnDemandState {
     fn new() -> Self {
-        let (tx, rx) = async_channel::bounded(ferron_tls::on_demand::REQUEST_QUEUE_LEN);
+        let (tx, rx) = async_channel::bounded(ferric_tls::on_demand::REQUEST_QUEUE_LEN);
         Self {
             hosts: parking_lot::Mutex::new(Vec::new()),
             on_demand_tx: tx,
@@ -115,10 +115,10 @@ impl TlsHttpResolver {
         }
 
         if ocsp_enabled {
-            let ocsp_handle = ferron_ocsp::get_service_handle();
+            let ocsp_handle = ferric_ocsp::get_service_handle();
             let inner_resolver = config.cert_resolver.clone();
             config.cert_resolver =
-                Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
         }
 
         Self {
@@ -198,7 +198,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     certified_key,
                     error_message,
                     host,
-                    cancel: ferron_core::shutdown::CONFIGURATION_TOKEN.load_full(),
+                    cancel: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
                 });
             }
         }
@@ -213,14 +213,14 @@ struct TlsHttpModule {
     event_sink: Arc<CompositeEventSink>,
 }
 
-impl ferron_core::Module for TlsHttpModule {
+impl ferric_core::Module for TlsHttpModule {
     fn name(&self) -> &'static str {
         "tls-http"
     }
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let rx = self.rx.clone();
         let sink = self.event_sink.clone();
@@ -258,7 +258,7 @@ pub struct TlsHttpModuleLoader {
     tx: async_channel::Sender<PollJob>,
     rx: async_channel::Receiver<PollJob>,
     on_demand: Arc<OnDemandState>,
-    loaded_module: Option<Arc<dyn ferron_core::Module>>,
+    loaded_module: Option<Arc<dyn ferric_core::Module>>,
 }
 
 impl Default for TlsHttpModuleLoader {
@@ -276,8 +276,8 @@ impl Default for TlsHttpModuleLoader {
 impl ModuleLoader for TlsHttpModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         let tx = self.tx.clone();
         let on_demand = self.on_demand.clone();
         registry.with_provider::<TlsContext, _>(move || {
@@ -290,9 +290,9 @@ impl ModuleLoader for TlsHttpModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
@@ -307,8 +307,8 @@ impl ModuleLoader for TlsHttpModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -392,8 +392,8 @@ impl ModuleLoader for TlsHttpModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(

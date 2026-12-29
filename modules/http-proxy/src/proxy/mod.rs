@@ -11,8 +11,8 @@ mod tunnel;
 
 use std::sync::Arc;
 
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel};
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel};
 use http::StatusCode;
 use tokio_util::sync::CancellationToken;
 
@@ -54,7 +54,7 @@ pub(crate) use self::tls::cached_tls_config;
 )]
 pub(crate) use self::tls::clear_tls_client_config_cache;
 
-const LOG_TARGET: &str = "ferron-http-proxy";
+const LOG_TARGET: &str = "ferric-http-proxy";
 
 /// Sleep for the configured retry interval plus up to 25% jitter.
 ///
@@ -159,7 +159,7 @@ fn emit_error(ctx: &HttpContext, message: &'static str) {
         summary: message.into(),
         target: LOG_TARGET,
         attributes: Vec::new(),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 }
 
@@ -186,7 +186,7 @@ fn emit_attempt_warning(
                 LogAttributeValue::String(error.to_string()),
             ),
         ],
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 }
 
@@ -218,7 +218,7 @@ fn take_retry_token(
     );
     let retry_after_secs = budget.time_until_available(1);
     let retry_after_value =
-        ferron_core::cast::f64_to_u64_saturating(retry_after_secs.ceil().clamp(1.0, 3600.0));
+        ferric_core::cast::f64_to_u64_saturating(retry_after_secs.ceil().clamp(1.0, 3600.0));
     let mut headers = http::HeaderMap::new();
     headers.insert(
         http::header::RETRY_AFTER,
@@ -239,7 +239,7 @@ fn circuit_breaker<'a>(
         Some(&shared.flapping_state),
         config.circuit_breaker.as_ref(),
         event_sink,
-        ferron_http::trace_context::current_event_trace_context(ctx),
+        ferric_http::trace_context::current_event_trace_context(ctx),
         config.metrics_resolved_ip,
         shared.configuration,
     )
@@ -283,7 +283,7 @@ fn failure_response(
         summary: e.summary().into(),
         target: LOG_TARGET,
         attributes: attrs,
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     HttpResponse::BuiltinError(status.as_u16(), None)
 }
@@ -465,7 +465,7 @@ async fn proxy_to_backend(
         &selected.upstream,
         selected.admission,
         ctx.events.clone(),
-        ferron_http::trace_context::current_event_trace_context(ctx),
+        ferric_http::trace_context::current_event_trace_context(ctx),
         scope.config.metrics_resolved_ip,
     );
     let outcome = send_to_backend(scope, ctx, backend_set, &selected, metrics).await;

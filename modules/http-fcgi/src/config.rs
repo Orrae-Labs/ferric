@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_http::HttpContext;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_http::HttpContext;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -63,7 +63,7 @@ impl FcgiConfiguration {
                 environment: HashMap::new(),
                 local_limit: None,
                 keepalive: false,
-                request_buffer: ferron_http::cgi::request_buffer(None),
+                request_buffer: ferric_http::cgi::request_buffer(None),
             });
         };
 
@@ -105,7 +105,7 @@ impl FcgiConfiguration {
                     .directives
                     .get("pass")
                     .and_then(|e| e.last())
-                    .is_none_or(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
+                    .is_none_or(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag);
                 if pass {
                     Mode::Pass
                 } else {
@@ -123,7 +123,7 @@ impl FcgiConfiguration {
             environment,
             local_limit,
             keepalive,
-            request_buffer: ferron_http::cgi::request_buffer(Some(cgi_children)),
+            request_buffer: ferric_http::cgi::request_buffer(Some(cgi_children)),
         })
     }
 

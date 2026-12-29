@@ -13,7 +13,7 @@
 //!
 //! ```ignore
 //! use std::sync::Arc;
-//! use ferron_core::config::layer::LayeredConfiguration;
+//! use ferric_core::config::layer::LayeredConfiguration;
 //!
 //! let mut layered = LayeredConfiguration::new();
 //! layered.add_layer(Arc::new(global_block));   // lowest priority
@@ -39,7 +39,7 @@ static EMPTY_LAYERS: LazyLock<Arc<Vec<Arc<crate::config::ServerConfigurationBloc
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::config::layer::LayeredConfiguration;
+/// use ferric_core::config::layer::LayeredConfiguration;
 ///
 /// let mut layered = LayeredConfiguration::new();
 /// layered.add_layer(Arc::new(global_block));

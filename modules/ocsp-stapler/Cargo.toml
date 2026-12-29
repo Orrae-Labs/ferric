@@ -1,13 +1,13 @@
 [package]
-name = "ferron-ocsp-stapler"
+name = "ferric-ocsp-stapler"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferron-core = { path = "../../core" }
-ferron-tls = { path = "../../types/tls" }
-ferron-ocsp = { path = "../../types/ocsp" }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-tls = { path = "../../types/tls" }
+ferric-ocsp = { path = "../../types/ocsp" }
+ferric-observability = { path = "../../types/observability" }
 
 tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
 hyper = { version = "1", features = ["client", "http1", "http2"] }
@@ -38,7 +38,7 @@ chrono = "0.4.44"
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 
 [features]
-fips = ["aws-lc-rs/fips", "rustls/fips", "ferron-tls/fips"]
+fips = ["aws-lc-rs/fips", "rustls/fips", "ferric-tls/fips"]
 
 [lints]
 workspace = true

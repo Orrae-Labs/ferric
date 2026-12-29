@@ -97,7 +97,7 @@ fn main() {
         }
     };
 
-    let mut config = match ferronconf::Config::from_str(&input) {
+    let mut config = match ferricconf::Config::from_str(&input) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Parse error: {e}");

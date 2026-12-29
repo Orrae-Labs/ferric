@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use cegla_fcgi::client::{FcgiResponse, PreparedRequest, SendError, read_error_output};
-use ferron_core::pipeline::{PipelineError, StageOutcome};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpRequest, HttpResponse};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, StageOutcome};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpRequest, HttpResponse};
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue,
     MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
@@ -67,7 +67,7 @@ pub(super) fn base_environment(
         env_builder = env_builder.https();
     }
 
-    if let Some(name) = ferron_http::cgi::server_name(http, request.headers()) {
+    if let Some(name) = ferric_http::cgi::server_name(http, request.headers()) {
         env_builder = env_builder.hostname(name);
     }
 
@@ -299,15 +299,15 @@ fn sent_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> {
 /// Logs and counts an unreachable backend and answers with a 503 error.
 fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, backend_url: &str) {
     http.events.emit(Event::Log(LogEvent {
-        level: ferron_observability::LogLevel::Error,
+        level: ferric_observability::LogLevel::Error,
         message: format!("Service unavailable: {err}"),
         summary: "FastCGI service unavailable".into(),
-        target: "ferron-http-fcgi",
+        target: "ferric-http-fcgi",
         attributes: vec![(
             "upstream.address",
             LogAttributeValue::String(backend_url.to_string()),
         )],
-        trace_context: ferron_http::trace_context::current_event_trace_context(http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
     http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.fcgi.failures",
@@ -326,7 +326,7 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
         description: Some(
             "Number of FastCGI requests that failed before a backend response was returned.",
         ),
-        trace_context: ferron_http::trace_context::current_event_trace_context(http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
     http.res = Some(HttpResponse::BuiltinError(503, None));
     http.get_span_attributes().insert(
@@ -355,10 +355,10 @@ where
         let stderr_string_trimmed = stderr_string.trim();
         if !stderr_string_trimmed.is_empty() {
             events.emit(Event::Log(LogEvent {
-                level: ferron_observability::LogLevel::Warn,
+                level: ferric_observability::LogLevel::Warn,
                 message: format!("There were FastCGI errors: {stderr_string_trimmed}"),
                 summary: "FastCGI errors on stderr".into(),
-                target: "ferron-http-fcgi",
+                target: "ferric-http-fcgi",
                 attributes: vec![(
                     "error.message",
                     LogAttributeValue::String(stderr_string_trimmed.to_string()),
@@ -399,7 +399,7 @@ fn record_success(
         },
         unit: Some("s"),
         description: Some("Duration of FastCGI upstream request processing."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
     http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.fcgi.requests",
@@ -407,7 +407,7 @@ fn record_success(
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of FastCGI requests processed."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
 
     http.get_span_attributes().insert(
@@ -442,11 +442,11 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_core::pipeline::Stage;
-    use ferron_http::HttpFileContext;
+    use ferric_core::pipeline::Stage;
+    use ferric_http::HttpFileContext;
     use http_body_util::Empty;
 
     use super::super::{FcgiFileStage, FcgiPassStage};

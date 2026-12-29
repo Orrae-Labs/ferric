@@ -47,7 +47,7 @@ pub(super) async fn create_new_account(
     request: AccountRequest<'_>,
     builder: instant_acme::AccountBuilder,
     account_cache_key: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<Account, Box<dyn std::error::Error + Send + Sync>> {
     let AccountRequest {
         directory,
@@ -75,13 +75,13 @@ pub(super) async fn create_new_account(
     {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             "ACME account cache save failed",
             &format!("Failed to save ACME account cache: {err}"),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![(
                 "error.message",
-                ferron_observability::LogAttributeValue::String(err.to_string()),
+                ferric_observability::LogAttributeValue::String(err.to_string()),
             )],
         );
     }
@@ -92,22 +92,22 @@ pub(super) async fn create_new_account(
         .to_string();
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Info,
+        ferric_observability::LogLevel::Info,
         "ACME account created",
         &format!("ACME account created for directory {directory}, contact: {contact}"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             (
                 "ferron.acme.directory",
-                ferron_observability::LogAttributeValue::String(directory.to_string()),
+                ferric_observability::LogAttributeValue::String(directory.to_string()),
             ),
             (
                 "ferron.acme.contact",
-                ferron_observability::LogAttributeValue::String(contact),
+                ferric_observability::LogAttributeValue::String(contact),
             ),
             (
                 "ferron.acme.profile",
-                ferron_observability::LogAttributeValue::String(
+                ferric_observability::LogAttributeValue::String(
                     profile.map_or(String::new(), std::string::ToString::to_string),
                 ),
             ),

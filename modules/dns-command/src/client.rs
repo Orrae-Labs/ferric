@@ -3,7 +3,7 @@
 use std::process::Stdio;
 
 use async_trait::async_trait;
-use ferron_dns::{DnsClient, DnsProviderError, DnsRecord, DnsRecordType};
+use ferric_dns::{DnsClient, DnsProviderError, DnsRecord, DnsRecordType};
 
 /// DNS client that invokes an external program for each record change.
 ///

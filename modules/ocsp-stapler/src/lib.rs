@@ -3,7 +3,7 @@
 //! This module initializes the OCSP stapling service on the secondary tokio
 //! runtime during server startup.
 //!
-//! Once loaded, any TLS provider can use `ferron_ocsp::get_service_handle()` to
+//! Once loaded, any TLS provider can use `ferric_ocsp::get_service_handle()` to
 //! wrap its certificate resolver with `OcspStapler` for automatic OCSP stapling.
 
 #![forbid(unsafe_code)]
@@ -18,13 +18,13 @@ mod fetch;
 mod telemetry;
 mod verify;
 
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::Registry;
-use ferron_core::{Module, log_debug};
-use ferron_observability::build_composite_sink;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::Registry;
+use ferric_core::{Module, log_debug};
+use ferric_observability::build_composite_sink;
 
 struct OcspStaplerModule {
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
 }
 
 impl Module for OcspStaplerModule {
@@ -34,12 +34,12 @@ impl Module for OcspStaplerModule {
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        ferron_ocsp::set_event_sink(self.event_sink.clone());
+        ferric_ocsp::set_event_sink(self.event_sink.clone());
 
-        match ferron_ocsp::take_ocsp_startup_state() {
-            Ok(ferron_ocsp::OcspStartupState {
+        match ferric_ocsp::take_ocsp_startup_state() {
+            Ok(ferric_ocsp::OcspStartupState {
                 receiver,
                 cache,
                 host_map,
@@ -53,7 +53,7 @@ impl Module for OcspStaplerModule {
                     self.event_sink.clone(),
                 ));
             }
-            Err(ferron_ocsp::AlreadyInitialized) => {
+            Err(ferric_ocsp::AlreadyInitialized) => {
                 log_debug!("OCSP stapling service already running (reusing existing instance)");
             }
         }
@@ -68,8 +68,8 @@ impl ModuleLoader for OcspStaplerModuleLoader {
     fn register_modules(
         &mut self,
         registry: Arc<Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None);
         modules.push(Arc::new(OcspStaplerModule { event_sink }));

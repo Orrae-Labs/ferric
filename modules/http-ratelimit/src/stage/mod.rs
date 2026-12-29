@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
@@ -516,11 +516,11 @@ impl RateLimitEngine {
     fn emit_at_capacity(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
-            target: "ferron-http-ratelimit",
+            target: "ferric-http-ratelimit",
             message: "Rate limit registry at capacity — applying backpressure".into(),
             summary: "Rate limit registry at capacity".into(),
             attributes: vec![],
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.rejected",
@@ -584,7 +584,7 @@ impl RateLimitEngine {
                         LogAttributeValue::String(key_type_label(&config.key).to_string()),
                     ),
                 ],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
             }));
         } else if self.should_log_rejection(zone_id, fingerprint, lookup_key) {
             ctx.events.emit(Event::Log(LogEvent {
@@ -614,7 +614,7 @@ impl RateLimitEngine {
                         LogAttributeValue::I64(rate_as_i64(config.rate.get())),
                     ),
                 ],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
             }));
         }
         ctx.events.emit(Event::Metric(MetricEvent {
@@ -703,7 +703,7 @@ impl RateLimitEngine {
         let backend_label = scope.backend_label;
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
-            target: "ferron-http-ratelimit",
+            target: "ferric-http-ratelimit",
             message: format!("Rate limit backend error: {error}"),
             summary: "Rate limit backend error".into(),
             attributes: vec![
@@ -969,7 +969,7 @@ impl Stage<HttpContext> for RateLimitStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("rate_limit"))
     }

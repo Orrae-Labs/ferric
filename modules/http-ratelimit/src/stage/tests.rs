@@ -1,12 +1,12 @@
 use super::*;
 use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, slow_server, unique_suffix};
 use bytes::Bytes;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_http::HttpRequest;
-use ferron_observability::CompositeEventSink;
+use ferric_http::HttpRequest;
+use ferric_observability::CompositeEventSink;
 use http::Request;
 use http_body_util::{BodyExt, Empty};
 use rustc_hash::FxHashMap;
@@ -360,7 +360,7 @@ async fn a_repeated_header_uses_the_limit_of_every_value() {
             .lock()
             .iter()
             .filter(|event| {
-                matches!(event, ferron_observability::Event::Metric(metric)
+                matches!(event, ferric_observability::Event::Metric(metric)
                     if metric.name == "ferron.ratelimit.allowed")
             })
             .count();
@@ -746,11 +746,11 @@ fn rejection_log_suppression_allows_first_then_silences() {
 /// Test sink that records every event for assertions.
 #[derive(Default)]
 struct RecordingSink {
-    events: parking_lot::Mutex<Vec<ferron_observability::Event>>,
+    events: parking_lot::Mutex<Vec<ferric_observability::Event>>,
 }
 
-impl ferron_observability::EventSink for RecordingSink {
-    fn emit(&self, event: ferron_observability::Event) {
+impl ferric_observability::EventSink for RecordingSink {
+    fn emit(&self, event: ferric_observability::Event) {
         self.events.lock().push(event);
     }
 }
@@ -761,10 +761,10 @@ fn log_summaries(recorder: &RecordingSink) -> Vec<String> {
         .lock()
         .iter()
         .filter_map(|event| match event {
-            ferron_observability::Event::Log(log) => Some(log.summary.to_string()),
-            ferron_observability::Event::Access(_)
-            | ferron_observability::Event::Metric(_)
-            | ferron_observability::Event::Trace(_) => None,
+            ferric_observability::Event::Log(log) => Some(log.summary.to_string()),
+            ferric_observability::Event::Access(_)
+            | ferric_observability::Event::Metric(_)
+            | ferric_observability::Event::Trace(_) => None,
         })
         .collect()
 }

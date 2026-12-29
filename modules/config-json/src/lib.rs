@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use ferron_core::config::ServerConfigurationSpan;
-use ferron_core::config::adapter::{
+use ferric_core::config::ServerConfigurationSpan;
+use ferric_core::config::adapter::{
     ConfigurationAdapter, ConfigurationAdapterError, ConfigurationMetadata,
 };
-use ferron_core::loader::ModuleLoader;
+use ferric_core::loader::ModuleLoader;
 use notify::RecursiveMode;
 use notify_debouncer_full::{DebounceEventResult, new_debouncer_opt};
 use tokio::sync::mpsc;
@@ -22,8 +22,8 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
         params: &std::collections::HashMap<String, String>,
     ) -> Result<
         (
-            ferron_core::config::ServerConfiguration,
-            Box<dyn ferron_core::config::adapter::ConfigurationWatcher>,
+            ferric_core::config::ServerConfiguration,
+            Box<dyn ferric_core::config::adapter::ConfigurationWatcher>,
             ConfigurationMetadata,
         ),
         ConfigurationAdapterError,
@@ -46,10 +46,10 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
 
         let watcher = if watch_enabled {
             Box::new(JsonConfigurationWatcher::new(Path::new(filename))?)
-                as Box<dyn ferron_core::config::adapter::ConfigurationWatcher>
+                as Box<dyn ferric_core::config::adapter::ConfigurationWatcher>
         } else {
             Box::new(DisabledConfigurationWatcher)
-                as Box<dyn ferron_core::config::adapter::ConfigurationWatcher>
+                as Box<dyn ferric_core::config::adapter::ConfigurationWatcher>
         };
 
         let metadata = ConfigurationMetadata {
@@ -82,7 +82,7 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
 struct DisabledConfigurationWatcher;
 
 #[async_trait]
-impl ferron_core::config::adapter::ConfigurationWatcher for DisabledConfigurationWatcher {
+impl ferric_core::config::adapter::ConfigurationWatcher for DisabledConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         std::future::pending().await
     }
@@ -129,7 +129,7 @@ impl JsonConfigurationWatcher {
 }
 
 #[async_trait]
-impl ferron_core::config::adapter::ConfigurationWatcher for JsonConfigurationWatcher {
+impl ferric_core::config::adapter::ConfigurationWatcher for JsonConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         match self.change_rx.recv().await {
             Some(Ok(())) => Ok(()),

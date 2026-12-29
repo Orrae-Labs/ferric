@@ -2,14 +2,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
-use ferron_core::config_validator_scoped_key;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_observability::{CompositeEventSink, build_composite_sink};
-use ferron_tls::builder::{SessionResumption, build_server_config_builder};
-use ferron_tls::config::TlsServerConfig;
-use ferron_tls::{TlsContext, TlsResolver, observability, validate_tls_common};
+use ferric_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
+use ferric_core::config_validator_scoped_key;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_observability::{CompositeEventSink, build_composite_sink};
+use ferric_tls::builder::{SessionResumption, build_server_config_builder};
+use ferric_tls::config::TlsServerConfig;
+use ferric_tls::{TlsContext, TlsResolver, observability, validate_tls_common};
 use rustls::ServerConfig;
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls_pki_types::pem::PemObject;
@@ -112,10 +112,10 @@ impl Provider<TlsContext> for TlsManualProvider {
         }
 
         if tls_config.ocsp.enabled {
-            let ocsp_handle = ferron_ocsp::get_service_handle();
+            let ocsp_handle = ferric_ocsp::get_service_handle();
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
-                Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+                Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
 
             // Preload the certificate for immediate OCSP fetching.
             // Without preloading, the first TLS handshake for each server
@@ -179,8 +179,8 @@ pub struct TlsManualConfigurationValidator;
 impl ConfigurationValidator for TlsManualConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         validate_tls_common!(config, validator_ctx);
 
@@ -194,16 +194,16 @@ pub struct TlsManualModuleLoader;
 impl ModuleLoader for TlsManualModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         registry.with_provider::<TlsContext, _>(|| Arc::new(TlsManualProvider))
     }
 
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -214,9 +214,9 @@ impl ModuleLoader for TlsManualModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None);
         // Only the first sink is kept; a later call changes nothing.

@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use ferron_http::cache_control;
+use ferric_http::cache_control;
 use http::header::HeaderName;
 use http::{HeaderMap, StatusCode, header};
 

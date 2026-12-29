@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cegla_cgi::client::{CgiOutput, read_error_output};
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpFileContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpFileContext, HttpResponse};
+use ferric_observability::{
     CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, Measurement,
     MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
@@ -48,15 +48,15 @@ impl Stage<HttpFileContext> for CgiStage {
         "cgi"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
-        vec![ferron_core::registry::StageConstraint::Before(
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
+        vec![ferric_core::registry::StageConstraint::Before(
             "static_file".to_string(),
         )]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|b| b.has_directive("cgi"))
     }
@@ -75,22 +75,22 @@ impl Stage<HttpFileContext> for CgiStage {
         };
 
         let Some(mut request) =
-            ferron_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
+            ferric_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
                 .await
         else {
             return Ok(StageOutcome::Stop);
         };
-        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
+        ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
             .http
-            .get::<ferron_http::trace_context::TraceContextKey>()
+            .get::<ferric_http::trace_context::TraceContextKey>()
         {
-            ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
+            ferric_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
         let env_builder = build_environment(ctx, &request, &config.environment).await;
-        ferron_http::cgi::remove_overridden_headers(
+        ferric_http::cgi::remove_overridden_headers(
             request.headers_mut(),
             config.environment.keys(),
         );
@@ -114,7 +114,7 @@ impl Stage<HttpFileContext> for CgiStage {
         let request = request.map(|body| ActiveBody::new(body, activity.clone()));
 
         let events = ctx.http.events.clone();
-        let trace_context = ferron_http::trace_context::current_event_trace_context(&ctx.http);
+        let trace_context = ferric_http::trace_context::current_event_trace_context(&ctx.http);
         let log_stderr = |stderr| {
             zincio::spawn_detached(async move {
                 let stderr_string = read_error_output(stderr).await;
@@ -312,7 +312,7 @@ async fn build_environment<B>(
         ));
     }
 
-    if let Some(name) = ferron_http::cgi::server_name(&ctx.http, request.headers()) {
+    if let Some(name) = ferric_http::cgi::server_name(&ctx.http, request.headers()) {
         env_builder = env_builder.hostname(name);
     }
 
@@ -391,7 +391,7 @@ fn emit_failure_metric(ctx: &HttpFileContext, exit_code_str: String) {
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of CGI requests that failed with a non-zero exit code."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(&ctx.http),
     }));
 }
 
@@ -406,10 +406,10 @@ fn emit_stderr_events(
         return;
     }
     events.emit(Event::Log(LogEvent {
-        level: ferron_observability::LogLevel::Warn,
+        level: ferric_observability::LogLevel::Warn,
         message: format!("There were CGI errors: {stderr_string_trimmed}"),
         summary: "CGI errors on stderr".into(),
-        target: "ferron-http-cgi",
+        target: "ferric-http-cgi",
         attributes: vec![(
             "error.message",
             LogAttributeValue::String(stderr_string_trimmed.to_string()),
@@ -460,7 +460,7 @@ fn respond_with_timeout(ctx: &mut HttpFileContext) {
     let script_path = ctx.file_path.to_string_lossy().to_string();
     emit_timeout(
         &ctx.http.events,
-        ferron_http::trace_context::current_event_trace_context(&ctx.http),
+        ferric_http::trace_context::current_event_trace_context(&ctx.http),
     );
     ctx.http.res = Some(HttpResponse::BuiltinError(504, None));
     let span_attributes = ctx.get_span_attributes();
@@ -492,7 +492,7 @@ fn record_success(
         },
         unit: Some("s"),
         description: Some("Duration of CGI process execution."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(&ctx.http),
     }));
     ctx.http.events.emit(Event::Metric(MetricEvent {
         name: "ferron.cgi.requests",
@@ -500,7 +500,7 @@ fn record_success(
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of CGI requests processed."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(&ctx.http),
+        trace_context: ferric_http::trace_context::current_event_trace_context(&ctx.http),
     }));
 
     let script_path = ctx.file_path.to_string_lossy().to_string();
@@ -570,7 +570,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
 
-        use ferron_core::config::{
+        use ferric_core::config::{
             ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
         };
         use http_body_util::Empty;
@@ -649,7 +649,7 @@ mod tests {
         use super::*;
 
         ctx.file = Some(
-            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+            ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                 .await
                 .unwrap(),
         );
@@ -781,11 +781,11 @@ mod tests {
         ctx: &mut super::HttpFileContext,
         parent: &str,
         name: &str,
-        value: Option<ferron_core::config::ServerConfigurationValue>,
+        value: Option<ferric_core::config::ServerConfigurationValue>,
     ) {
         use std::sync::Arc;
 
-        use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+        use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
         let block = |name: &str, args, children| ServerConfigurationBlock {
             directives: Arc::new(
@@ -811,7 +811,7 @@ mod tests {
     #[cfg(unix)]
     fn set_output_timeout(
         ctx: &mut super::HttpFileContext,
-        timeout: ferron_core::config::ServerConfigurationValue,
+        timeout: ferric_core::config::ServerConfigurationValue,
     ) {
         set_nested(ctx, "cgi", "output_timeout", Some(timeout));
     }
@@ -823,7 +823,7 @@ mod tests {
     fn the_output_timeout_follows_the_request_timeout() {
         use std::time::Duration;
 
-        use ferron_core::config::ServerConfigurationValue::{Boolean, String as Text};
+        use ferric_core::config::ServerConfigurationValue::{Boolean, String as Text};
 
         use crate::config::CgiConfiguration;
 
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn a_quiet_program_is_stopped() {
         use super::*;
-        use ferron_core::config::ServerConfigurationValue;
+        use ferric_core::config::ServerConfigurationValue;
 
         const QUIET: &str = "trap 'touch stopped; exit' TERM\nwhile :; do sleep 0.1; done\n";
         for (output, answers) in [
@@ -883,7 +883,7 @@ mod tests {
                         assert!(wait_for(&root, "stopped").await, "{program}");
                     } else {
                         ctx.file = Some(
-                            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                            ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                                 .await
                                 .unwrap(),
                         );
@@ -906,9 +906,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    impl ferron_observability::EventSink for Log {
-        fn emit(&self, event: ferron_observability::Event) {
-            if let ferron_observability::Event::Log(log) = event {
+    impl ferric_observability::EventSink for Log {
+        fn emit(&self, event: ferric_observability::Event) {
+            if let ferric_observability::Event::Log(log) = event {
                 self.messages.lock().push(log.message);
             }
         }
@@ -933,11 +933,11 @@ mod tests {
             let (_root, mut ctx) = program_request(&program, http::Method::GET, &[]);
             set_output_timeout(
                 &mut ctx,
-                ferron_core::config::ServerConfigurationValue::String("2s".to_string(), None),
+                ferric_core::config::ServerConfigurationValue::String("2s".to_string(), None),
             );
             let log = Arc::new(Log::default());
             ctx.http.events = CompositeEventSink::new(vec![
-                Arc::clone(&log) as Arc<dyn ferron_observability::EventSink>
+                Arc::clone(&log) as Arc<dyn ferric_observability::EventSink>
             ]);
             let answered = zincio::RuntimeBuilder::new()
                 .enable_timer(true)
@@ -945,7 +945,7 @@ mod tests {
                 .unwrap()
                 .block_on(async move {
                     ctx.file = Some(
-                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                        ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                             .await
                             .unwrap(),
                     );
@@ -973,7 +973,7 @@ mod tests {
 
     /// A request body of six parts with pauses.
     #[cfg(unix)]
-    fn slow_upload() -> ferron_http::HttpRequest {
+    fn slow_upload() -> ferric_http::HttpRequest {
         use http_body_util::BodyExt;
 
         let parts = futures_util::stream::unfold(0, |sent| async move {
@@ -1031,7 +1031,7 @@ mod tests {
                 .unwrap()
                 .block_on(async move {
                     ctx.file = Some(
-                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                        ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                             .await
                             .unwrap(),
                     );
@@ -1097,7 +1097,7 @@ mod tests {
                     .unwrap()
                     .block_on(async move {
                         ctx.file = Some(
-                            ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                            ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                                 .await
                                 .unwrap(),
                         );
@@ -1151,7 +1151,7 @@ mod tests {
     #[test]
     fn a_long_program_can_finish() {
         use super::*;
-        use ferron_core::config::ServerConfigurationValue;
+        use ferric_core::config::ServerConfigurationValue;
 
         let limit = || ServerConfigurationValue::String("1s".to_string(), None);
         let head = "printf 'Content-Type: text/plain\\n\\n'";
@@ -1243,7 +1243,7 @@ mod tests {
                 .unwrap()
                 .block_on(async move {
                     ctx.file = Some(
-                        ferron_http::file_descriptor::ReusedFile::open(&ctx.file_path)
+                        ferric_http::file_descriptor::ReusedFile::open(&ctx.file_path)
                             .await
                             .unwrap(),
                     );

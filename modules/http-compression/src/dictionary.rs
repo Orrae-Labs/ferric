@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use ferron_compression_dictionary::{DictionaryHash, MatchPattern, PatternError};
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_compression_dictionary::{DictionaryHash, MatchPattern, PatternError};
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationValue,
 };
@@ -430,7 +430,7 @@ fn read_capped(file: &str, reader: impl io::Read, capacity: usize) -> Result<Vec
 mod tests {
     use std::collections::BTreeMap;
 
-    use ferron_core::config::{ServerConfigurationHostFilters, ServerConfigurationPort};
+    use ferric_core::config::{ServerConfigurationHostFilters, ServerConfigurationPort};
 
     use super::*;
 

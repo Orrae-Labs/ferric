@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use cegla_fcgi::client::SendRequest;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
-use ferron_http::{HttpContext, HttpFileContext};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_http::{HttpContext, HttpFileContext};
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::stages::{FcgiFileStage, FcgiPassStage};
@@ -51,9 +51,9 @@ fn concurrent_connections(global_config: &ServerConfigurationBlock) -> Option<us
     }
 }
 
-impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+impl ferric_core::loader::ModuleLoader for FcgiModuleLoader {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -92,7 +92,7 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
     }
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(validator::FcgiConfigurationValidator));
     }
@@ -101,7 +101,7 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -112,8 +112,8 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
 
     fn register_stages(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         let client = self.client.clone();
         let client2 = client.clone();
         registry
@@ -123,9 +123,9 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.client
             .set_global_limit(concurrent_connections(&config.global_config));
@@ -134,8 +134,8 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
 }
 
 /// Registers the directives inside an `fcgi { ... }` block.
-fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_subblock_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
                 Directive {
@@ -218,8 +218,8 @@ fn register_subblock_directives(registry: &mut ferron_core::directives::Directiv
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{ServerConfiguration, ServerConfigurationDirectiveEntry};
-    use ferron_core::loader::ModuleLoader;
+    use ferric_core::config::{ServerConfiguration, ServerConfigurationDirectiveEntry};
+    use ferric_core::loader::ModuleLoader;
 
     use super::*;
 
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn the_global_limit_is_applied_at_each_load() {
         let mut loader = FcgiModuleLoader::default();
-        let registry = ferron_core::registry::RegistryBuilder::new().build();
+        let registry = ferric_core::registry::RegistryBuilder::new().build();
         let client = loader.client.clone();
         let mut load = |config| {
             loader

@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 pub(crate) struct DisabledConfigurationWatcher;
 
 #[async_trait]
-impl ferron_core::config::adapter::ConfigurationWatcher for DisabledConfigurationWatcher {
+impl ferric_core::config::adapter::ConfigurationWatcher for DisabledConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         std::future::pending().await
     }
@@ -23,7 +23,7 @@ impl ferron_core::config::adapter::ConfigurationWatcher for DisabledConfiguratio
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct FerronConfConfigurationWatcher {
+pub(crate) struct FerricConfConfigurationWatcher {
     _debouncer: notify_debouncer_full::Debouncer<
         notify::RecommendedWatcher,
         notify_debouncer_full::NoCache,
@@ -31,7 +31,7 @@ pub(crate) struct FerronConfConfigurationWatcher {
     change_rx: mpsc::Receiver<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
 }
 
-impl FerronConfConfigurationWatcher {
+impl FerricConfConfigurationWatcher {
     pub(super) fn new(files: &[PathBuf]) -> Result<Self, Box<dyn std::error::Error>> {
         let (tx, rx) = mpsc::channel(32);
 
@@ -67,7 +67,7 @@ impl FerronConfConfigurationWatcher {
 }
 
 #[async_trait]
-impl ferron_core::config::adapter::ConfigurationWatcher for FerronConfConfigurationWatcher {
+impl ferric_core::config::adapter::ConfigurationWatcher for FerricConfConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         match self.change_rx.recv().await {
             Some(Ok(())) => Ok(()),

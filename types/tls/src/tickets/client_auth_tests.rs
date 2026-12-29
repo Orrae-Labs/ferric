@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use rustls::HandshakeKind;
@@ -125,7 +125,7 @@ fn server_with(
         PrivateKeyDer::Pkcs8(identity.key.clone_key()),
     )
     .unwrap();
-    SessionResumption::from_config(&config, &ferron_core::registry::Registry::new())
+    SessionResumption::from_config(&config, &ferric_core::registry::Registry::new())
         .unwrap()
         .apply_to(&mut server);
     Arc::new(server)

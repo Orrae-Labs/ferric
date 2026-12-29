@@ -285,7 +285,7 @@ pub(crate) mod tests {
             port: 443,
             profile: None,
 
-            rustls_client_config: ferron_tls::builder::client_config_builder()
+            rustls_client_config: ferric_tls::builder::client_config_builder()
                 .unwrap()
                 .with_webpki_verifier(
                     rustls::client::WebPkiServerVerifier::builder_with_provider(

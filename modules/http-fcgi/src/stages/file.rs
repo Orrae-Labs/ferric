@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_http::HttpFileContext;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_http::HttpFileContext;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
@@ -49,18 +49,18 @@ impl FcgiFileStage {
         };
 
         let Some(mut request) =
-            ferron_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
+            ferric_http::cgi::with_content_length(&mut ctx.http, request, config.request_buffer)
                 .await
         else {
             return Ok(StageOutcome::Stop);
         };
-        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
+        ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
             .http
-            .get::<ferron_http::trace_context::TraceContextKey>()
+            .get::<ferric_http::trace_context::TraceContextKey>()
         {
-            ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
+            ferric_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
         let original_request_uri = ctx
@@ -86,7 +86,7 @@ impl FcgiFileStage {
             .script_path(&file_path, &file_root, path_info)
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, &ctx.http, &config.environment);
-        ferron_http::cgi::remove_overridden_headers(
+        ferric_http::cgi::remove_overridden_headers(
             request.headers_mut(),
             config.environment.keys(),
         );
@@ -130,15 +130,15 @@ impl Stage<HttpFileContext> for FcgiFileStage {
         "fcgi"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
-        vec![ferron_core::registry::StageConstraint::Before(
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
+        vec![ferric_core::registry::StageConstraint::Before(
             "static_file".to_string(),
         )]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|b| b.has_directive("fcgi") || b.has_directive("fcgi_php"))
     }

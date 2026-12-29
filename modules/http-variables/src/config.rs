@@ -1,7 +1,7 @@
 //! Configuration parsing for the `set_var` and `log_field` directives.
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     Variables,
 };
@@ -90,7 +90,7 @@ pub(crate) enum LogFieldSource {
     /// Resolve a variable by name (e.g., `network_type`).
     Variable(String),
     /// Resolve an interpolated string at runtime (e.g., `"{{request.header.x_custom_header}}"`).
-    Interpolated(Vec<ferron_core::config::ServerConfigurationInterpolatedStringPart>),
+    Interpolated(Vec<ferric_core::config::ServerConfigurationInterpolatedStringPart>),
 }
 
 #[expect(

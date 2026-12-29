@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::sleep_until;
 
-use ferron_core::cast::usize_to_f64;
-use ferron_core::config::ServerConfigurationBlock;
+use ferric_core::cast::usize_to_f64;
+use ferric_core::config::ServerConfigurationBlock;
 
 use crate::types::dns_cache::DnsCaches;
 use crate::types::error::with_causes;
@@ -461,12 +461,12 @@ const fn expected_status_label(expected: &ExpectedStatusCodes) -> &'static str {
 fn log_recovery(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
 ) {
     let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
-    event_sink.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
-            level: ferron_observability::LogLevel::Info,
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Info,
             message: format!(
                 "Upstream {} recovered after {} consecutive successes",
                 upstream_log_id, config.consecutive_passes
@@ -484,7 +484,7 @@ fn log_marked_unhealthy(
     config: &UpstreamHealthCheckConfig,
     result: &ProbeResult,
     consecutive_fails: u64,
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
 ) {
     let error_msg = match &result.outcome {
         Ok(response) => format!(
@@ -495,9 +495,9 @@ fn log_marked_unhealthy(
         Err(e) => e.to_string(),
     };
     let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
-    event_sink.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
-            level: ferron_observability::LogLevel::Warn,
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Warn,
             message: format!(
                 "Upstream {} marked unhealthy: {} ({}/{})",
                 upstream_log_id, error_msg, consecutive_fails, config.consecutive_fails
@@ -515,7 +515,7 @@ fn process_probe_result(
     config: &UpstreamHealthCheckConfig,
     result: &[(Arc<ResolvedUpstream>, ProbeResult)],
     state_map: &HealthCheckStateMap,
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     metrics_resolved_ip: bool,
 ) {
     if result.is_empty() {
@@ -560,10 +560,10 @@ fn emit_probe_metrics(
     upstream: &ResolvedUpstream,
     average_duration_secs: f64,
     (successes, failures): (usize, usize),
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, Measurement, MetricEvent, MetricValue, UnsignedOrFloat};
+    use ferric_observability::{Event, Measurement, MetricEvent, MetricValue, UnsignedOrFloat};
 
     let health_attrs = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
 
@@ -648,7 +648,7 @@ pub(crate) fn spawn_health_check_task(
     state_map: HealthCheckStateMap,
     dns_caches: Arc<DnsCaches>,
     runtime_handle: &tokio::runtime::Handle,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
     configuration: ProbedConfiguration,
 ) -> tokio::task::JoinHandle<()> {
@@ -750,14 +750,14 @@ fn upstream_description(upstream: &Upstream) -> String {
 }
 
 fn log_health_check_init(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     upstream: &Upstream,
     config: &UpstreamHealthCheckConfig,
 ) {
     let upstream_desc = upstream_description(upstream);
-    event_sink.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
-            level: ferron_observability::LogLevel::Debug,
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Debug,
             message: format!(
                 "Initializing health check for upstream {}: {} {}",
                 upstream_desc,
@@ -769,17 +769,17 @@ fn log_health_check_init(
             attributes: vec![
                 (
                     "ferron.proxy.health.address",
-                    ferron_observability::LogAttributeValue::String(upstream_desc),
+                    ferric_observability::LogAttributeValue::String(upstream_desc),
                 ),
                 (
                     "ferron.proxy.health.method",
-                    ferron_observability::LogAttributeValue::String(
+                    ferric_observability::LogAttributeValue::String(
                         config.method.as_str().to_string(),
                     ),
                 ),
                 (
                     "ferron.proxy.health.uri",
-                    ferron_observability::LogAttributeValue::String(config.uri.clone()),
+                    ferric_observability::LogAttributeValue::String(config.uri.clone()),
                 ),
             ],
             trace_context: None,
@@ -790,7 +790,7 @@ fn log_health_check_init(
 async fn resolve_probe_upstreams(
     upstream: &Upstream,
     dns_caches: &DnsCaches,
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
 ) -> Vec<Arc<ResolvedUpstream>> {
     let (upstream_type, upstream_address) = match upstream {
         Upstream::Static(cfg) => ("static", cfg.url.clone()),
@@ -799,9 +799,9 @@ async fn resolve_probe_upstreams(
     match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve(dns_caches)).await {
         Ok(backends) => backends,
         Err(_elapsed) => {
-            event_sink.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
+            event_sink.emit(ferric_observability::Event::Log(
+                ferric_observability::LogEvent {
+                    level: ferric_observability::LogLevel::Warn,
                     message: format!(
                         "Timeout (5s) while resolving {upstream_type} upstream {upstream_address}"
                     ),
@@ -810,11 +810,11 @@ async fn resolve_probe_upstreams(
                     attributes: vec![
                         (
                             "ferron.proxy.health_upstream_address",
-                            ferron_observability::LogAttributeValue::String(upstream_address),
+                            ferric_observability::LogAttributeValue::String(upstream_address),
                         ),
                         (
                             "ferron.proxy.health_upstream_type",
-                            ferron_observability::LogAttributeValue::StaticStr(upstream_type),
+                            ferric_observability::LogAttributeValue::StaticStr(upstream_type),
                         ),
                     ],
                     trace_context: None,
@@ -861,7 +861,7 @@ impl ProbedConfiguration {
 
 struct ProbeRun {
     state_map: HealthCheckStateMap,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
 }
 
@@ -957,7 +957,7 @@ mod tests {
     fn scattered_probe_results_do_not_add_up() {
         // Requirement: `consecutive_fails` and `consecutive_passes` count
         // probes in a row, so one result of the other kind starts over.
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             consecutive_fails: 2,
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn test_health_state_transition_to_unhealthy() {
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             consecutive_fails: 2,
@@ -1044,7 +1044,7 @@ mod tests {
 
     #[test]
     fn test_health_state_recovery() {
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             consecutive_fails: 2,
@@ -1255,7 +1255,7 @@ mod tests {
         let task = tokio::spawn(async move {
             ProbeRun {
                 state_map: Arc::default(),
-                event_sink: Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+                event_sink: Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
                 metrics_resolved_ip: true,
             }
             .probe_all(vec![upstream])
@@ -1296,7 +1296,7 @@ mod tests {
 
     #[test]
     fn test_response_time_threshold() {
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             response_time_threshold: Some(Duration::from_millis(50)),
@@ -1361,7 +1361,7 @@ mod tests {
 
     #[test]
     fn test_body_match_success() {
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             body_match: Some("ok".to_string()),
@@ -1399,7 +1399,7 @@ mod tests {
 
     #[test]
     fn test_body_match_failure() {
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
             body_match: Some("ok".to_string()),
@@ -1464,7 +1464,7 @@ mod tests {
     #[test]
     fn health_state_is_tracked_per_resolved_address() {
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let config = UpstreamHealthCheckConfig {
             consecutive_fails: 1,
             ..Default::default()
@@ -1496,7 +1496,7 @@ mod tests {
     #[test]
     fn a_hostname_without_addresses_keys_on_the_configured_url() {
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let config = UpstreamHealthCheckConfig {
             consecutive_fails: 1,
             ..Default::default()
@@ -1543,7 +1543,7 @@ mod tests {
                 state_map.clone(),
                 Arc::default(),
                 &tokio::runtime::Handle::current(),
-                Arc::new(ferron_observability::CompositeEventSink::new(vec![])),
+                Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
                 false,
                 ProbedConfiguration::new(crate::connections::current_generation(), [].into_iter()),
             )

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
 
-use ferronconf::{
+use ferricconf::{
     Block, Directive, MatchBlock, MatcherExpression, Operand, Operator, Span, Statement, Value,
 };
 use kdlite::dom::Node;

@@ -3,7 +3,7 @@ title: "Creating a Ferron 3 module"
 description: "Step-by-step guide to create a Ferron 3 ModuleLoader crate and wire it into a custom binary."
 ---
 
-A Ferron module is a Rust library crate that implements `ModuleLoader`. You add it to a custom binary that depends on `ferron-entrypoint`. Ferron calls the loader during start-up to register stages, providers, validators, and directives.
+A Ferron module is a Rust library crate that implements `ModuleLoader`. You add it to a custom binary that depends on `ferric-entrypoint`. Ferron calls the loader during start-up to register stages, providers, validators, and directives.
 
 ## 1. Create the crate
 
@@ -22,8 +22,8 @@ edition = "2021"
 
 [dependencies]
 async-trait = "0.1"
-ferron-core = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
-ferron-http = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
+ferric-core = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
+ferric-http = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
 ```
 
 > [!tip]
@@ -34,10 +34,10 @@ ferron-http = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
 ```rust
 use std::sync::Arc;
 use async_trait::async_trait;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::{RegistryBuilder, StageConstraint};
-use ferron_http::HttpContext;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::{RegistryBuilder, StageConstraint};
+use ferric_http::HttpContext;
 
 struct ExampleStage;
 
@@ -88,8 +88,8 @@ A loader must be `Send`, because the Windows service moves the loader list to it
 Register editor metadata and validation:
 
 ```rust
-use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
-use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidationError};
+use ferric_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
+use ferric_core::config::validator::{ConfigurationValidator, ConfigurationValidationError};
 
 impl ModuleLoader for ExampleModuleLoader {
     fn register_directives(&mut self, registry: &mut DirectiveRegistry) {
@@ -117,12 +117,12 @@ struct ExampleValidator;
 impl ConfigurationValidator for ExampleValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
-        ferron_core::validate_directive!(
+        ferric_core::validate_directive!(
             config, ctx.used_directives, example_directive,
-            optional args(1) => [ferron_core::config::ServerConfigurationValue::String(_, _)],
+            optional args(1) => [ferric_core::config::ServerConfigurationValue::String(_, _)],
             {}
         );
         Ok(())
@@ -130,15 +130,15 @@ impl ConfigurationValidator for ExampleValidator {
 }
 ```
 
-Mark directives as used, so that `UnknownDirective` diagnostics stay accurate. A directive in the global block that no global validator uses and that is not in `register_directives` is a configuration error. The `validate_directive!` and `validate_nested!` helpers from `ferron-core` cover most cases.
+Mark directives as used, so that `UnknownDirective` diagnostics stay accurate. A directive in the global block that no global validator uses and that is not in `register_directives` is a configuration error. The `validate_directive!` and `validate_nested!` helpers from `ferric-core` cover most cases.
 
 ## 4. Wire the module into a binary
 
-Create a binary crate that depends on `ferron-entrypoint` and the module:
+Create a binary crate that depends on `ferric-entrypoint` and the module:
 
 ```toml
 [dependencies]
-ferron-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
 ferron-http-example = { path = "../ferron-http-example" }
 ```
 
@@ -146,10 +146,10 @@ ferron-http-example = { path = "../ferron-http-example" }
 
 ```rust
 fn main() {
-    ferron_entrypoint::init();
-    let mut profile = ferron_entrypoint::default_profile();
+    ferric_entrypoint::init();
+    let mut profile = ferric_entrypoint::default_profile();
     profile.push(Box::new(ferron_http_example::ExampleModuleLoader::default()));
-    ferron_entrypoint::main(profile);
+    ferric_entrypoint::main(profile);
 }
 ```
 

@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
     entry_span, first_entry_span,
 };
-use ferron_core::config::{ServerConfiguration, ServerConfigurationValue};
-use ferron_core::{validate_directive, validate_nested};
-use ferron_observability::ObservabilityConfigExtractor;
-use ferron_observability::baggage::BaggageKeyPromotion;
+use ferric_core::config::{ServerConfiguration, ServerConfigurationValue};
+use ferric_core::{validate_directive, validate_nested};
+use ferric_observability::ObservabilityConfigExtractor;
+use ferric_observability::baggage::BaggageKeyPromotion;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -18,9 +18,9 @@ pub(crate) struct PrometheusObservabilityConfigurationValidator;
 impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_directive!(config, validator_ctx.used_directives, endpoint_listen, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_format, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_auth_token, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -112,9 +112,9 @@ pub(crate) fn validate_shared_listeners(
 }
 
 fn validate_baggage_block(
-    block: &ferron_core::config::ServerConfigurationBlock,
-    validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    block: &ferric_core::config::ServerConfigurationBlock,
+    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(key_entries) = block.directives.get("key") {
         for key_entry in key_entries {
             let [key_arg] = key_entry.args.as_slice() else {
@@ -182,7 +182,7 @@ fn validate_baggage_block(
                     }
                 }
 
-                ferron_core::check_unused_subdirectives!(
+                ferric_core::check_unused_subdirectives!(
                     children,
                     sub,
                     &mut validator_ctx.diagnostics,
@@ -198,8 +198,8 @@ fn validate_baggage_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::validator::ConfigurationValidatorContext;
-    use ferron_core::config::{
+    use ferric_core::config::validator::ConfigurationValidatorContext;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
         ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
         ServerConfigurationPort,

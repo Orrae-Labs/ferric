@@ -332,7 +332,7 @@ impl RedisBackend {
             // If this fails, the next check that times out tries again.
             if let Ok(Ok(manager)) = tokio::time::timeout(MAX_RECONNECT_TIME, connect).await {
                 *self.connection.manager.lock() = Arc::new(OnceCell::new_with(Some(manager)));
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "The Redis server at {} gave rate limiting no answer on its connection, so a new one is used",
                     self.address()
                 );
@@ -369,7 +369,7 @@ impl RedisBackend {
             let (allowed, retry_after_ms, exhausted, is_instance_time) =
                 invoke_result.map_err(RedisBackendError::Script)?;
             if is_instance_time == 1 && !IS_CLOCK_LOGGED.swap(true, Ordering::Relaxed) {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "The Redis server at {} doesn't tell rate limiting the time, so the clock of this instance is used. Allow the `TIME` command for the Redis user. Until then, keep the clocks of all instances in sync",
                     backend.address()
                 );
@@ -378,7 +378,7 @@ impl RedisBackend {
                 RateLimitDecision::Allowed
             } else {
                 RateLimitDecision::Denied {
-                    retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
+                    retry_after_secs: ferric_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
                     // Lua counts from one.
                     key_index: exhausted.saturating_sub(1),
                 }

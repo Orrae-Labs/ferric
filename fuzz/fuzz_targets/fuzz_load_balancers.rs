@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use ferron_http_proxy::fuzz::{
+use ferric_http_proxy::fuzz::{
     ConnectionsTrackState, ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner,
     P2cEwmaParams, ResolvedUpstream, WeightedRoundRobinState, compute_score, get_decayed_ewma,
     is_warming_up, select_backend_index, update_ewma,
@@ -52,7 +52,7 @@ fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
         backends.push(Arc::new(ResolvedUpstream {
             proxy_to,
             proxy_unix: None,
-            inner: ferron_http_proxy::fuzz::UpstreamInner {
+            inner: ferric_http_proxy::fuzz::UpstreamInner {
                 weight,
                 mtls: None,
                 priority: 0,
@@ -62,7 +62,7 @@ fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
                 settings: Arc::default(),
             },
             connect_to: None,
-            dns_status: ferron_http_proxy::fuzz::DnsResolutionStatus::NotApplicable,
+            dns_status: ferric_http_proxy::fuzz::DnsResolutionStatus::NotApplicable,
         }));
     }
 

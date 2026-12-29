@@ -8,11 +8,11 @@ use std::num::NonZeroUsize;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::TraceAttributeValue;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::TraceAttributeValue;
 use futures_util::stream::{self, StreamExt};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, StreamBody};
@@ -152,7 +152,7 @@ impl Stage<HttpContext> for HttpBufferStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("buffer_request") || c.has_directive("buffer_response")
@@ -162,11 +162,11 @@ impl Stage<HttpContext> for HttpBufferStage {
         let request_directive = ctx
             .configuration
             .get_value("buffer_request", true)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number);
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number);
         let response_directive = ctx
             .configuration
             .get_value("buffer_response", true)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number);
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number);
 
         let request_buffer_size = parse_buffer_size(
             request_directive,
@@ -239,12 +239,12 @@ impl Stage<HttpContext> for HttpBufferStage {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpContext;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpContext;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body::Frame;
     use http_body_util::{BodyExt, Full};

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, EventTraceContext, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
@@ -92,7 +92,7 @@ pub(crate) fn emit_timeout(events: &CompositeEventSink, trace_context: Option<Ev
         level: LogLevel::Warn,
         message: "Stopping a CGI program that sent no output within `output_timeout`".to_string(),
         summary: "CGI program timed out".into(),
-        target: "ferron-http-cgi",
+        target: "ferric-http-cgi",
         attributes: Vec::new(),
         trace_context: trace_context.clone(),
     }));

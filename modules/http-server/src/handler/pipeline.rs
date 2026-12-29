@@ -2,10 +2,10 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::pipeline::Pipeline;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpFileContext, HttpResponse, trace_context};
-use ferron_observability::{
+use ferric_core::pipeline::Pipeline;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpFileContext, HttpResponse, trace_context};
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, Parent, TraceAttributeValue, TraceEvent,
 };
 
@@ -64,7 +64,7 @@ fn apply_file_pipeline_error(
     ctx: &mut HttpContext,
     error: FilePipelineExecutionError,
     run: &PipelineRun<'_>,
-    log_trace_context: Option<ferron_observability::EventTraceContext>,
+    log_trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     let status = match error {
         FilePipelineExecutionError::Resolution(ResolutionError::Forbidden { .. }) => 403,
@@ -89,7 +89,7 @@ fn apply_file_pipeline_error(
 fn log_file_resolution_error(
     run: &PipelineRun<'_>,
     error: &impl std::fmt::Display,
-    log_trace_context: Option<ferron_observability::EventTraceContext>,
+    log_trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     emit_error_with_trace(
         run.events,
@@ -235,7 +235,7 @@ fn end_pipeline_span(ctx: &HttpContext, run: &PipelineRun<'_>, pipeline_span_key
 fn log_pipeline_error(
     run: &PipelineRun<'_>,
     error: &impl std::fmt::Display,
-    log_trace_context: Option<ferron_observability::EventTraceContext>,
+    log_trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     emit_error_with_trace(
         run.events,
@@ -276,7 +276,7 @@ fn handle_pipeline_timeout(
     ctx: &mut HttpContext,
     run: &PipelineRun<'_>,
     stage_hooks: &mut PerStageSpanHooks<'_>,
-    log_trace_context: Option<ferron_observability::EventTraceContext>,
+    log_trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     // The stage future was cancelled, so `after_stage` never ran and
     // the in-flight span would otherwise end with no attributes.

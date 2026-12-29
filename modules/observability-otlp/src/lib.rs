@@ -51,18 +51,18 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::PerConfiguration;
-use ferron_core::{Module, config_validator_scoped_key};
-use ferron_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
-use ferron_observability::module::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::{Registry, RegistryBuilder};
+use ferric_core::shutdown::PerConfiguration;
+use ferric_core::{Module, config_validator_scoped_key};
+use ferric_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
+use ferric_observability::module::{
     ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
     try_send_event,
 };
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
     ObservabilityContext, build_composite_sink,
 };
@@ -334,7 +334,7 @@ fn report_pipeline_error(
         level: LogLevel::Warn,
         message: format!("Error with {signal} pipeline: {err}"),
         summary: format!("Error with {signal} pipeline").into(),
-        target: "ferron-observability-otlp",
+        target: "ferric-observability-otlp",
         attributes: vec![("error.message", LogAttributeValue::String(err.to_string()))],
         trace_context: None,
     }));
@@ -414,7 +414,7 @@ impl Module for OtlpObservabilityModule {
     #[inline]
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
@@ -623,7 +623,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
         &mut self,
         registry: Arc<Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
         let pipeline_keys: Targets<String> = Arc::new(
             provider_blocks(&config, "otlp")
@@ -653,8 +653,8 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
     }
 
     #[inline]
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -750,8 +750,8 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(

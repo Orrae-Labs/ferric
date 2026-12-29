@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::Pipeline;
-use ferron_http::HttpErrorContext;
-use ferron_observability::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::Pipeline;
+use ferric_http::HttpErrorContext;
+use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
     TraceEvent, UnsignedOrFloat,
 };
@@ -53,7 +53,7 @@ pub(crate) struct RejectedConnection<'a> {
     pub events: CompositeEventSink,
     pub control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
     pub control_plane_span_links:
-        Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+        Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
 }
 
 /// UCUM annotation unit of the request count metric.
@@ -86,7 +86,7 @@ pub(crate) async fn bad_request_handler(
         control_plane_span_links,
     } = connection;
     let status_code = rejection.status().as_u16();
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .requests_total
         .fetch_add(1, Ordering::Relaxed);
     let request_span_key = events

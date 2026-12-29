@@ -50,7 +50,7 @@ fn check_certificate_validity(
 /// Checks if the current certificate is valid. If a cached cert is valid, installs it.
 pub(super) async fn check_certificate_validity_or_install_cached(
     config: &AcmeConfig,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     // Check if currently loaded cert is still valid
     if let Some(certified_key) = config.certified_key_lock.read().await.as_deref()

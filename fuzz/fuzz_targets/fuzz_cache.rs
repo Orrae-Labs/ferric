@@ -1,7 +1,7 @@
 #![no_main]
 
-use ferron_http_cache::fuzz::CacheScope;
-use ferron_http_cache::fuzz::{
+use ferric_http_cache::fuzz::CacheScope;
+use ferric_http_cache::fuzz::{
     LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY, parse_litespeed_cache_control,
     parse_litespeed_purge, parse_litespeed_tags, parse_litespeed_vary,
 };

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use ferron_core::config::{
+use ferric_core::config::{
     SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
 };
 
@@ -90,8 +90,8 @@ fn parse_bool_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
-    use ferron_core::config::{
+    use ferric_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+    use ferric_core::config::{
         ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
 

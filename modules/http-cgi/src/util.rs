@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Buf;
-use ferron_observability::CompositeEventSink;
+use ferric_observability::CompositeEventSink;
 use zincio::fs;
 
 use crate::output_timeout::{Activity, emit_timeout};

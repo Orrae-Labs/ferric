@@ -1,6 +1,6 @@
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{ConfigurationValidator, validate_scoped_block_flat};
-use ferron_core::validate_directive;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::validator::{ConfigurationValidator, validate_scoped_block_flat};
+use ferric_core::validate_directive;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -11,9 +11,9 @@ pub(crate) struct LogFileObservabilityConfigurationValidator;
 impl ConfigurationValidator for LogFileObservabilityConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_scoped_block_flat(config, validator_ctx, "format", "logformat", Some("text"))?;
         validate_scoped_block_flat(
             config,

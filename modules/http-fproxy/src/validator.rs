@@ -1,10 +1,10 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, validate_single_entry_or_off,
 };
-use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
 
 use crate::config::UpstreamHttpVersion;
@@ -18,9 +18,9 @@ pub(crate) struct ForwardProxyConfigurationValidator;
 impl ConfigurationValidator for ForwardProxyConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
         if let Some(entries) = config.directives.get("forward_proxy") {
             used_directives.insert("forward_proxy".to_string());
@@ -34,7 +34,7 @@ impl ConfigurationValidator for ForwardProxyConfigurationValidator {
 fn validate_forward_proxy_entries(
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &mut ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in entries {
         if entry.args.len() > 1 {
             return Err(ConfigurationValidationError::from(
@@ -59,13 +59,13 @@ fn validate_forward_proxy_entries(
 }
 
 fn validate_forward_proxy_block(
-    block: &ferron_core::config::ServerConfigurationBlock,
+    block: &ferric_core::config::ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
-    ferron_core::validate_nested!(block, used(sub), allow_domains, args(*) => [ServerConfigurationValue::String(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), connect_method, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), allow_domains, args(*) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), connect_method, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
 
     if let Some(entries) = block.directives.get("allow_domains") {
         for entry in entries {
@@ -134,13 +134,13 @@ fn validate_forward_proxy_block(
         }
     }
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
 }
 
 fn validate_denied_ips(
     entries: &[ServerConfigurationDirectiveEntry],
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in entries {
         if entry.args.is_empty() {
             return Err(ConfigurationValidationError::from(

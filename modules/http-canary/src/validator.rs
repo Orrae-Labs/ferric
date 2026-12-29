@@ -1,8 +1,8 @@
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_http::cookie::{self, InvalidCookie};
+use ferric_http::cookie::{self, InvalidCookie};
 
 use crate::config::{CanaryAffinity, SameSiteMode, UnknownSameSite, parse_affinity};
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
@@ -18,7 +18,7 @@ impl ConfigurationValidator for CanaryValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("canary") {
             ctx.used_directives.insert("canary".to_string());
@@ -45,7 +45,7 @@ fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
 
 fn unknown_canary_directive(
     key: &str,
-    entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
+    entries: &[ferric_core::config::ServerConfigurationDirectiveEntry],
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
         "Invalid `canary` — unknown sub-directive `{key}` inside canary block (recognized: {})",
@@ -56,7 +56,7 @@ fn unknown_canary_directive(
 
 fn unknown_cookie_directive(
     key: &str,
-    entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
+    entries: &[ferric_core::config::ServerConfigurationDirectiveEntry],
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!(
         "Invalid `cookie` — unknown sub-directive `{key}` inside cookie block (recognized: {})",
@@ -67,7 +67,7 @@ fn unknown_cookie_directive(
 
 fn single_string_argument(
     directive: CookieDirective,
-    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+    entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
 ) -> Result<&str, ConfigurationValidationError> {
     let name = directive.as_str();
     let [arg] = entry.args.as_slice() else {
@@ -86,7 +86,7 @@ fn single_string_argument(
 fn invalid_cookie_part(
     directive: CookieDirective,
     error: InvalidCookie,
-    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+    entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
 ) -> ConfigurationValidationError {
     ConfigurationValidationError::from(format!("Invalid `{}`: {error}", directive.as_str()))
         .with_span(entry_span(entry))
@@ -94,7 +94,7 @@ fn invalid_cookie_part(
 
 impl CanaryValidator {
     fn validate_canary_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         let [name] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -215,7 +215,7 @@ impl CanaryValidator {
     }
 
     fn validate_set_cookie_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         if entry.args.len() > 1 {
             return Err(ConfigurationValidationError::from(format!(
@@ -229,7 +229,7 @@ impl CanaryValidator {
     }
 
     fn validate_cookie_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(children) = &entry.children else {
             return Ok(());
@@ -292,7 +292,7 @@ impl CanaryValidator {
     }
 
     fn validate_affinity_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(keyword) = entry.args.first().and_then(|a| a.as_str()) else {
             return Err(ConfigurationValidationError::from(format!(
@@ -340,7 +340,7 @@ impl CanaryValidator {
     }
 
     fn validate_variant_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<&str, ConfigurationValidationError> {
         let [name_arg, weight_arg] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -378,7 +378,7 @@ impl CanaryValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
         ServerConfigurationValue,
     };

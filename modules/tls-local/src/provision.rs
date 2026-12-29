@@ -3,8 +3,8 @@ use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_observability::CompositeEventSink;
-use ferron_tls::observability;
+use ferric_observability::CompositeEventSink;
+use ferric_tls::observability;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
@@ -13,7 +13,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::cache::{CacheReadError, LocalTlsCache};
 use crate::mldsa::{CA_LEVEL, KeyLoadError, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
-use ferron_core::config::ServerConfigurationHostFilters;
+use ferric_core::config::ServerConfigurationHostFilters;
 
 const RENEWAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(24);
 const CA_LIFETIME: Duration = Duration::days(3650);
@@ -105,7 +105,7 @@ pub fn provision_local_cert(
     }
 
     let (ca_params, ca_key) = get_or_generate_ca(cache).map_err(ProvisionError::CaGeneration)?;
-    ferron_core::log_info!(
+    ferric_core::log_info!(
         "Local CA certificate can be found in \"{}\". Import the CA certificate into your \
     system trust store to trust the generated certificates.",
         cache.ca_path().display()
@@ -160,7 +160,7 @@ fn generate_leaf_cert(
     let key_pem = leaf_key_pair.serialize_pem();
 
     if let Err(e) = cache.save_leaf(san_hash, &cert_pem, &key_pem) {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Failed to save leaf certificate and key to cache \
             (they will be regenerated on restart): {e}"
         );
@@ -221,7 +221,7 @@ fn get_or_generate_ca(
     if let (Some(_cert_pem), Some(key_pem)) = (cached_cert, cached_key) {
         match MlDsaSigningKey::from_pem(&CA_LEVEL, &key_pem) {
             Ok(key) => return Ok((ca_params(), key)),
-            Err(e) => ferron_core::log_warn!(
+            Err(e) => ferric_core::log_warn!(
                 "Replacing the cached local CA in \"{}\" with an ML-DSA CA ({e}). Remove the \
                 old CA from your system trust store and import the new one.",
                 cache.ca_path().display()
@@ -243,7 +243,7 @@ fn get_or_generate_ca(
     let key_pem = key_pair.serialize_pem();
 
     if let Err(e) = cache.save_ca(&cert_pem, &key_pem) {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Failed to save CA certificate and key to cache \
             (they will be regenerated on restart): {e}"
         );

@@ -15,18 +15,18 @@ use async_compression::brotli::EncoderParams;
 use async_compression::tokio::bufread::{BrotliEncoder, GzipEncoder, ZlibEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
-use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint as CoreStageConstraint;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::cache_control::CacheControl;
-use ferron_http::entity_tag::{self, EntityTag, EntityTagCondition};
-use ferron_http::field_list;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::TraceAttributeValue;
+use ferric_compression_dictionary::{DictionaryCoding, HASH_LEN};
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint as CoreStageConstraint;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::cache_control::CacheControl;
+use ferric_http::entity_tag::{self, EntityTag, EntityTagCondition};
+use ferric_http::field_list;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::TraceAttributeValue;
 use futures_util::StreamExt;
 use http::header;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -322,7 +322,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("dynamic_compressed"))
     }

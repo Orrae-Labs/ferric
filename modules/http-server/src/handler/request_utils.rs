@@ -1,9 +1,9 @@
 use bytes::Bytes;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::Pipeline;
-use ferron_http::trace_context::TraceId;
-use ferron_http::{HttpErrorContext, HttpRequest};
-use ferron_observability::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::Pipeline;
+use ferric_http::trace_context::TraceId;
+use ferric_http::{HttpErrorContext, HttpRequest};
+use ferric_observability::{
     CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
     MetricAttributeValue, Parent, SpanLink, TraceAttributeValue, TraceEvent,
 };
@@ -226,7 +226,7 @@ pub(super) fn normalize_host_header(request: &mut HttpRequest) -> Result<(), Hos
 
 #[inline]
 pub(super) fn get_http_nested_boolean(
-    block: &ferron_core::config::ServerConfigurationBlock,
+    block: &ferric_core::config::ServerConfigurationBlock,
     directive: &str,
 ) -> Option<bool> {
     block
@@ -239,7 +239,7 @@ pub(super) fn get_http_nested_boolean(
                 .directives
                 .get(directive)
                 .and_then(|entries| entries.last())
-                .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
+                .map(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag)
         })
 }
 
@@ -410,7 +410,7 @@ pub(super) struct ErrorPipelineInput<'a> {
     pub(super) error_code: u16,
     pub(super) headers: Option<HeaderMap>,
     pub(super) configuration: LayeredConfiguration,
-    pub(super) trace_context: Option<ferron_http::trace_context::TraceContext>,
+    pub(super) trace_context: Option<ferric_http::trace_context::TraceContext>,
     pub(super) parent_span_key: Option<&'a str>,
     pub(super) control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
     pub(super) variables: FxHashMap<String, String>,
@@ -531,7 +531,7 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: 
 }
 
 pub(super) fn convert_control_plane_span_links(
-    span_links: Option<&Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    span_links: Option<&Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
 ) -> Vec<SpanLink> {
     let Some(links) = span_links else {
         return Vec::new();
@@ -567,11 +567,11 @@ impl<'a> ActiveRequestGuard<'a> {
         trace_ctx: Option<EventTraceContext>,
         events: &'a CompositeEventSink,
     ) -> Self {
-        events.emit(Event::Metric(ferron_observability::MetricEvent {
+        events.emit(Event::Metric(ferric_observability::MetricEvent {
             name: "http.server.active_requests",
             attributes: attrs.clone(),
-            measurement: ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(1),
+            measurement: ferric_observability::Measurement::UpDownCounter(
+                ferric_observability::SignedOrFloat::I64(1),
             ),
             unit: Some("{request}"),
             description: Some("Number of active HTTP server requests."),
@@ -589,11 +589,11 @@ impl Drop for ActiveRequestGuard<'_> {
     #[inline]
     fn drop(&mut self) {
         self.events
-            .emit(Event::Metric(ferron_observability::MetricEvent {
+            .emit(Event::Metric(ferric_observability::MetricEvent {
                 name: "http.server.active_requests",
                 attributes: std::mem::take(&mut self.attrs),
-                measurement: ferron_observability::Measurement::UpDownCounter(
-                    ferron_observability::SignedOrFloat::I64(-1),
+                measurement: ferric_observability::Measurement::UpDownCounter(
+                    ferric_observability::SignedOrFloat::I64(-1),
                 ),
                 unit: Some("{request}"),
                 description: Some("Number of active HTTP server requests."),

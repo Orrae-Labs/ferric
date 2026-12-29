@@ -8,11 +8,11 @@
 //!
 //! ```ignore
 //! // Initialize once at startup
-//! ferron_core::logging::init_stdio_logger(ferron_core::logging::LogLevel::Info)?;
+//! ferric_core::logging::init_stdio_logger(ferric_core::logging::LogLevel::Info)?;
 //!
 //! // Log messages via macros
-//! ferron_core::log_info!("Server started on port {}", 8080);
-//! ferron_core::log_error!("Failed to bind: {}", err);
+//! ferric_core::log_info!("Server started on port {}", 8080);
+//! ferric_core::log_error!("Failed to bind: {}", err);
 //! ```
 //!
 //! # Log levels

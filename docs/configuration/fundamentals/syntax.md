@@ -3,7 +3,7 @@ title: "Configuration: syntax and file structure"
 description: "Ferron configuration file format, blocks, value types, includes, and the configuration resolution model."
 ---
 
-Ferron configuration files use the `.conf` or `.ferron` extension. The `config-ferronconf` adapter parses them. A file contains top-level statements that define global blocks, host blocks, matchers, and snippets.
+Ferron configuration files use the `.conf` or `.ferron` extension. The `config-ferricconf` adapter parses them. A file contains top-level statements that define global blocks, host blocks, matchers, and snippets.
 
 ```ferron
 # Uncomment to include additional configuration files
@@ -250,7 +250,7 @@ Directives inherit from outer blocks to inner blocks. A `location` block starts 
 Ferron detects a change to a `.conf` file and reloads the configuration gracefully:
 
 ```bash
-ferron run --config-params 'watch=1;file=ferron.conf' --config-adapter ferronconf
+ferron run --config-params 'watch=1;file=ferron.conf' --config-adapter ferricconf
 ```
 
 On Unix, a `SIGHUP` signal also reloads it.
@@ -282,7 +282,7 @@ Ferron compares file modification times on a timer and does not re-parse the fil
 Drift hints are on by default. To disable them:
 
 ```bash
-ferron run --config-params 'drift_hints=false;file=ferron.conf' --config-adapter ferronconf
+ferron run --config-params 'drift_hints=false;file=ferron.conf' --config-adapter ferricconf
 ```
 
 The `GET /status` endpoint of the admin API reports the state in the `config_drift` and `config_drift_hints_enabled` fields.

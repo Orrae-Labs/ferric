@@ -315,7 +315,7 @@ pub async fn check_ask_endpoint(
     }
     let request = request_builder.body(http_body_util::Empty::<hyper::body::Bytes>::new())?;
     let response =
-        tokio::time::timeout(ferron_tls::on_demand::ASK_TIMEOUT, client.request(request)).await??;
+        tokio::time::timeout(ferric_tls::on_demand::ASK_TIMEOUT, client.request(request)).await??;
 
     Ok(response.status().is_success())
 }

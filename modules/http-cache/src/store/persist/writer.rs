@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
@@ -41,7 +41,7 @@ use crate::store::persist::record::{
 };
 use crate::store::types::StoredEntry;
 
-const LOG_TARGET: &str = "ferron-http-cache";
+const LOG_TARGET: &str = "ferric-http-cache";
 
 pub(in crate::store) const SNAPSHOT_FILE: &str = "snapshot";
 pub(in crate::store) const JOURNAL_FILE: &str = "journal";
@@ -885,7 +885,7 @@ impl PersistManager {
     async fn run(self: Arc<Self>) {
         loop {
             if self.stop.load(Ordering::Relaxed)
-                || ferron_core::shutdown::SHUTDOWN_TOKEN.load().is_cancelled()
+                || ferric_core::shutdown::SHUTDOWN_TOKEN.load().is_cancelled()
             {
                 self.flush_all();
                 return;

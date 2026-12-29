@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
-use ferron_core::config::ServerConfigurationPort;
-use ferron_core::config::validator::ConfigurationValidationError;
+use ferric_core::config::ServerConfigurationPort;
+use ferric_core::config::validator::ConfigurationValidationError;
 
 /// Host blocks with their hostnames as requests are looked up: in lowercase and
 /// without a trailing dot.
@@ -58,7 +58,7 @@ mod tests {
     use super::*;
 
     // Requirement: a `*` is only accepted where it matches what it says. The
-    // JSON format can give names that `ferronconf` reads in another way.
+    // JSON format can give names that `ferricconf` reads in another way.
     #[test]
     fn only_a_whole_leading_label_is_a_wildcard() {
         for (host, expected) in [

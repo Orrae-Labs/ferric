@@ -215,7 +215,7 @@ The `metrics-reload` module emits application log events during configuration re
 
 The main log of Ferron tells the two cases apart. After `The configuration reload was refused`, the previous configuration stays in use. After `A part of the new configuration does not work`, the rest of the new configuration is in use.
 
-These events use the `ferron-metrics-reload` target.
+These events use the `ferric-metrics-reload` target.
 
 ### Structured reload events
 

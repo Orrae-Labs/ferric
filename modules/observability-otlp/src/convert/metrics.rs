@@ -1,4 +1,4 @@
-use ferron_observability::MetricAttributeValue;
+use ferric_observability::MetricAttributeValue;
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 

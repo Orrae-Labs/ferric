@@ -3,7 +3,7 @@ use std::collections::HashSet;
 #[cfg(test)]
 use std::str::FromStr;
 
-use ferronconf::{
+use ferricconf::{
     Block, Config, HostBlock, HostLabels, HostPattern, MatchBlock, Operand, SnippetBlock, Span,
     Statement, Value,
 };
@@ -100,7 +100,7 @@ impl<'a> Formatter<'a> {
 
     fn format_directive(
         &mut self,
-        d: &ferronconf::Directive,
+        d: &ferricconf::Directive,
         output: &mut String,
         trailing_comments: &std::collections::HashMap<usize, String>,
         idx: usize,
@@ -150,7 +150,7 @@ impl<'a> Formatter<'a> {
     ///
     /// Returns a set of argument indices: if `arg_idx` is in the set, a `\` should be
     /// inserted before argument `arg_idx`.
-    fn find_directive_continuation_gaps(&self, d: &ferronconf::Directive) -> HashSet<usize> {
+    fn find_directive_continuation_gaps(&self, d: &ferricconf::Directive) -> HashSet<usize> {
         self.source
             .and_then(|source| source.text_from_name(d.span))
             .map_or_else(HashSet::new, |text| continuation_gaps(text, d.args.len()))

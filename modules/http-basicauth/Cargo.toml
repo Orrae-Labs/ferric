@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-basicauth"
+name = "ferric-http-basicauth"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -18,14 +18,14 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["sync"] }
 rustc-hash = "2"
 
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http", features = ["abuse"] }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http", features = ["abuse"] }
+ferric-observability = { path = "../../types/observability" }
 typemap_rev = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
-ferron-observability = { path = "../../types/observability" }
+ferric-observability = { path = "../../types/observability" }
 argon2 = "0.6.0"
 
 [features]

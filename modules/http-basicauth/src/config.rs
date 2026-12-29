@@ -3,8 +3,8 @@
 //! Parses `basic_auth { ... }` directive entries from the layered configuration
 //! into typed `BasicAuthConfig` structures. Only hashed passwords are supported.
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     Variables,
 };
@@ -159,7 +159,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteF
 
     if let Some(secs) = block
         .get_value("lockout_duration")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
         && secs > 0
     {
@@ -168,7 +168,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteF
 
     if let Some(secs) = block
         .get_value("window")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
         && secs > 0
     {
@@ -179,7 +179,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, limits: &mut BruteF
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationInterpolatedStringPart;
+    use ferric_core::config::ServerConfigurationInterpolatedStringPart;
     use rustc_hash::FxHashMap;
     use std::collections::HashMap;
     use std::sync::Arc;

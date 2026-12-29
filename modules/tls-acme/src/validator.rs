@@ -1,13 +1,13 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, validate_scoped_block,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
 };
-use ferron_core::validate_directive;
-use ferron_tls::validate_tls_common;
+use ferric_core::validate_directive;
+use ferric_tls::validate_tls_common;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -18,9 +18,9 @@ pub(crate) struct TlsAcmeConfigurationValidator;
 impl ConfigurationValidator for TlsAcmeConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_tls_common!(config, validator_ctx);
 
         validate_directive!(config, validator_ctx.used_directives, challenge, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -37,7 +37,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
         // Automatic TLS on demand
         validate_directive!(config, validator_ctx.used_directives, on_demand, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        ferron_tls::on_demand::validate_ask_url(config)?;
+        ferric_tls::on_demand::validate_ask_url(config)?;
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_auth, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
 
@@ -56,7 +56,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
                 .and_then(|e| e.last())
                 .and_then(|e| e.span.clone());
             return Err(
-                ferron_core::config::validator::ConfigurationValidationError::from(e.to_string())
+                ferric_core::config::validator::ConfigurationValidationError::from(e.to_string())
                     .with_span(span),
             );
         }
@@ -80,7 +80,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
                 .filter(|d| !local_ctx.used_directives.contains(*d))
             {
                 validator_ctx.diagnostics.push(local_ctx.create_diagnostic(
-                    ferron_core::config::validator::ConfigurationValidatorDiagnosticKind::UnknownDirective,
+                    ferric_core::config::validator::ConfigurationValidatorDiagnosticKind::UnknownDirective,
                     format!("`{unused}` is not a valid `fallback` provider directive"),
                     fallback.span.clone(),
                 ));

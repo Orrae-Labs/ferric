@@ -37,7 +37,7 @@ use self::validity::check_certificate_validity_or_install_cached;
 
 /// Emits a lock lifecycle counter (`ferron.acme.lock_*_total`).
 fn emit_lock_metric(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     name: &'static str,
     description: &'static str,
     domains: &str,
@@ -46,17 +46,17 @@ fn emit_lock_metric(
     emit_metric(
         event_sink,
         name,
-        ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(1)),
+        ferric_observability::Measurement::Counter(ferric_observability::UnsignedOrFloat::U64(1)),
         Some("{lock}"),
         Some(description),
         vec![
             (
                 "ferron.acme.domains",
-                ferron_observability::MetricAttributeValue::String(domains.to_string()),
+                ferric_observability::MetricAttributeValue::String(domains.to_string()),
             ),
             (
                 "ferron.acme.lock_key",
-                ferron_observability::MetricAttributeValue::String(lock_key.to_string()),
+                ferric_observability::MetricAttributeValue::String(lock_key.to_string()),
             ),
         ],
     );
@@ -76,7 +76,7 @@ fn emit_lock_metric(
 /// or when every configured ACME provider failed to issue a certificate.
 pub async fn provision_certificate(
     config: &mut AcmeConfig,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<ProvisionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     if check_certificate_validity_or_install_cached(config, event_sink).await? {
         return Ok(ProvisionOutcome::AlreadyValid);
@@ -151,27 +151,27 @@ impl OrderPermit {
 
 /// Logs and counts a stale provisioning lock that was broken while waiting.
 fn report_stale_lock_broken(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     domains_label: &str,
     lock_key: &str,
 ) {
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Warn,
+        ferric_observability::LogLevel::Warn,
         "ACME lock stale, broken",
         &format!(
             "Broke a stale ACME provisioning lock for {domains_label}; \
              a previous holder likely crashed"
         ),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             (
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                ferric_observability::LogAttributeValue::String(domains_label.to_string()),
             ),
             (
                 "ferron.acme.lock_key",
-                ferron_observability::LogAttributeValue::String(lock_key.to_string()),
+                ferric_observability::LogAttributeValue::String(lock_key.to_string()),
             ),
         ],
     );
@@ -190,7 +190,7 @@ async fn acquire_provisioning_lock(
     config: &AcmeConfig,
     lock_dir: Option<&std::path::Path>,
     domains_label: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> ProvisioningLock {
     let Some(dir) = lock_dir else {
         return ProvisioningLock::Permit(OrderPermit::NotShared);
@@ -229,16 +229,16 @@ async fn acquire_provisioning_lock(
             // damping). The next 10s cycle re-checks the file cache.
             emit_log(
                 event_sink,
-                ferron_observability::LogLevel::Debug,
+                ferric_observability::LogLevel::Debug,
                 "ACME provisioning skipped, peer holds lock",
                 &format!(
                     "Skipping ACME provisioning for {domains_label}: \
                      a peer holds the provisioning lock"
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![(
                     "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                    ferric_observability::LogAttributeValue::String(domains_label.to_string()),
                 )],
             );
             emit_lock_metric(
@@ -254,21 +254,21 @@ async fn acquire_provisioning_lock(
             // Fail open: a broken cache dir must not wedge issuance.
             emit_log(
                 event_sink,
-                ferron_observability::LogLevel::Warn,
+                ferric_observability::LogLevel::Warn,
                 "ACME lock acquisition failed",
                 &format!(
                     "Failed to acquire ACME provisioning lock for {domains_label}, \
                      proceeding without it: {e}"
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     (
                         "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                        ferric_observability::LogAttributeValue::String(domains_label.to_string()),
                     ),
                     (
                         "error.message",
-                        ferron_observability::LogAttributeValue::String(e.to_string()),
+                        ferric_observability::LogAttributeValue::String(e.to_string()),
                     ),
                 ],
             );
@@ -281,7 +281,7 @@ async fn acquire_provisioning_lock(
 async fn provision_with_providers(
     config: &mut AcmeConfig,
     _permit: &OrderPermit,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = config.domains.join(", ");
 
@@ -364,24 +364,24 @@ async fn provision_with_providers(
             Err(e) => {
                 emit_log(
                     event_sink,
-                    ferron_observability::LogLevel::Warn,
+                    ferric_observability::LogLevel::Warn,
                     "ACME account creation failed",
                     &format!("Failed to create account on {provider_name} provider: {e}"),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![
                         (
                             "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.clone()),
+                            ferric_observability::LogAttributeValue::String(domains.clone()),
                         ),
                         (
                             "ferron.acme.provider",
-                            ferron_observability::LogAttributeValue::String(
+                            ferric_observability::LogAttributeValue::String(
                                 provider_name.to_string(),
                             ),
                         ),
                         (
                             "error.message",
-                            ferron_observability::LogAttributeValue::String(e.to_string()),
+                            ferric_observability::LogAttributeValue::String(e.to_string()),
                         ),
                     ],
                 );
@@ -406,7 +406,7 @@ async fn load_or_create_account(
     account_cache_key: &str,
     domains: &str,
     provider_name: &'static str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<instant_acme::Account, Box<dyn std::error::Error + Send + Sync>> {
     let cached_credentials = config
         .account_cache
@@ -425,18 +425,18 @@ async fn load_or_create_account(
     };
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Debug,
+        ferric_observability::LogLevel::Debug,
         "ACME account loaded from cache",
         &format!("ACME account loaded from cache for {domains} (provider: {provider_name})"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             (
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains.to_string()),
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
             ),
             (
                 "ferron.acme.provider",
-                ferron_observability::LogAttributeValue::String(provider_name.to_string()),
+                ferric_observability::LogAttributeValue::String(provider_name.to_string()),
             ),
         ],
     );
@@ -448,7 +448,7 @@ async fn load_or_create_account(
 
 /// Logging context for the steps of one ACME order.
 struct OrderLog<'a> {
-    event_sink: &'a Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &'a Arc<ferric_observability::CompositeEventSink>,
     domains: &'a str,
     provider_name: &'static str,
 }
@@ -458,22 +458,22 @@ impl OrderLog<'_> {
     fn step_failed(&self, summary: &'static str, message: &str, error_message: String) {
         emit_log(
             self.event_sink,
-            ferron_observability::LogLevel::Error,
+            ferric_observability::LogLevel::Error,
             summary,
             message,
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![
                 (
                     "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(self.domains.to_string()),
+                    ferric_observability::LogAttributeValue::String(self.domains.to_string()),
                 ),
                 (
                     "error.message",
-                    ferron_observability::LogAttributeValue::String(error_message),
+                    ferric_observability::LogAttributeValue::String(error_message),
                 ),
                 (
                     "ferron.acme.provider",
-                    ferron_observability::LogAttributeValue::StaticStr(self.provider_name),
+                    ferric_observability::LogAttributeValue::StaticStr(self.provider_name),
                 ),
             ],
         );
@@ -483,18 +483,18 @@ impl OrderLog<'_> {
     fn challenge_event(&self, config: &AcmeConfig, summary: &'static str, message: &str) {
         emit_log(
             self.event_sink,
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             summary,
             message,
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![
                 (
                     "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(self.domains.to_string()),
+                    ferric_observability::LogAttributeValue::String(self.domains.to_string()),
                 ),
                 (
                     "ferron.acme.challenge_type",
-                    ferron_observability::LogAttributeValue::String(format!(
+                    ferric_observability::LogAttributeValue::String(format!(
                         "{:?}",
                         config.challenge_type
                     )),
@@ -512,7 +512,7 @@ async fn provision_certificate_inner(
     config: &AcmeConfig,
     account_cache_key: &str,
     certificate_cache_key: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     provider_name: &'static str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let acme_account = config.account.as_ref().ok_or_else(|| {
@@ -540,13 +540,13 @@ async fn provision_certificate_inner(
 
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Debug,
+        ferric_observability::LogLevel::Debug,
         "ACME order created",
         &format!("ACME order created for domains: {domains}"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![(
             "ferron.acme.domains",
-            ferron_observability::LogAttributeValue::String(domains.clone()),
+            ferric_observability::LogAttributeValue::String(domains.clone()),
         )],
     );
     let mut order = create_order(config, acme_account, account_cache_key, &new_order, &log).await?;
@@ -605,21 +605,21 @@ async fn create_order(
             } else {
                 emit_log(
                     event_sink,
-                    ferron_observability::LogLevel::Warn,
+                    ferric_observability::LogLevel::Warn,
                     "ACME account recreated",
                     &format!(
                         "ACME account not found on server for {directory}, recreating",
                         directory = config.directory
                     ),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![
                         (
                             "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.to_string()),
+                            ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
                             "ferron.acme.directory",
-                            ferron_observability::LogAttributeValue::String(
+                            ferric_observability::LogAttributeValue::String(
                                 config.directory.clone(),
                             ),
                         ),
@@ -681,28 +681,28 @@ async fn complete_authorizations(
             | AuthorizationStatus::Deactivated => {
                 emit_log(
                     event_sink,
-                    ferron_observability::LogLevel::Error,
+                    ferric_observability::LogLevel::Error,
                     "ACME authorization failed",
                     &format!(
                         "ACME authorization failed — status: {:?}, domains: {domains}, provider: {provider_name}",
                         auth.status,
                     ),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![
                         (
                             "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.to_string()),
+                            ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
                             "ferron.acme.auth_status",
-                            ferron_observability::LogAttributeValue::String(format!(
+                            ferric_observability::LogAttributeValue::String(format!(
                                 "{:?}",
                                 auth.status
                             )),
                         ),
                         (
                             "ferron.acme.provider",
-                            ferron_observability::LogAttributeValue::StaticStr(provider_name),
+                            ferric_observability::LogAttributeValue::StaticStr(provider_name),
                         ),
                     ],
                 );
@@ -768,28 +768,28 @@ fn unsupported_challenge_type(config: &AcmeConfig, log: &OrderLog<'_>) -> anyhow
     let provider_name = log.provider_name;
     emit_log(
         log.event_sink,
-        ferron_observability::LogLevel::Error,
+        ferric_observability::LogLevel::Error,
         "ACME challenge type unsupported",
         &format!(
             "ACME server doesn't support the requested challenge type {:?} for {domains}, provider: {provider_name}",
             config.challenge_type
         ),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             (
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains.to_string()),
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
             ),
             (
                 "ferron.acme.challenge_type",
-                ferron_observability::LogAttributeValue::String(format!(
+                ferric_observability::LogAttributeValue::String(format!(
                     "{:?}",
                     config.challenge_type
                 )),
             ),
             (
                 "ferron.acme.provider",
-                ferron_observability::LogAttributeValue::StaticStr(provider_name),
+                ferric_observability::LogAttributeValue::StaticStr(provider_name),
             ),
         ],
     );
@@ -814,28 +814,28 @@ fn authorized_identifier(
         Identifier::PermanentIdentifier(_) | Identifier::HardwareModule(_) | _ => {
             emit_log(
                 log.event_sink,
-                ferron_observability::LogLevel::Error,
+                ferric_observability::LogLevel::Error,
                 "ACME identifier type unsupported",
                 &format!(
                     "Unsupported ACME identifier type for {domains}, provider: {provider_name}: {:?}",
                     challenge.identifier().identifier
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     (
                         "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.to_string()),
+                        ferric_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
                         "ferron.acme.identifier_type",
-                        ferron_observability::LogAttributeValue::String(format!(
+                        ferric_observability::LogAttributeValue::String(format!(
                             "{:?}",
                             challenge.identifier().identifier
                         )),
                     ),
                     (
                         "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
+                        ferric_observability::LogAttributeValue::StaticStr(provider_name),
                     ),
                 ],
             );
@@ -854,7 +854,7 @@ async fn publish_challenge(
     challenge: &instant_acme::ChallengeHandle<'_>,
     identifier: String,
     key_authorization: &instant_acme::KeyAuthorization,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     match config.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
@@ -904,16 +904,16 @@ async fn publish_challenge(
             let challenge_domain = format!("_acme-challenge.{identifier}");
             // Clear any stale record first; failing because none exists is expected.
             let _stale_record_removed = dns_client
-                .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
+                .delete_record(&challenge_domain, ferric_dns::DnsRecordType::TXT)
                 .await;
 
             let dns_value = key_authorization.dns_value();
             let ttl = dns_client.minimum_ttl().max(60);
             let challenge_domain_log = challenge_domain.clone();
             dns_client
-                .update_record(&ferron_dns::DnsRecord {
+                .update_record(&ferric_dns::DnsRecord {
                     name: challenge_domain,
-                    record_type: ferron_dns::DnsRecordType::TXT,
+                    record_type: ferric_dns::DnsRecordType::TXT,
                     value: dns_value.clone(),
                     ttl,
                 })
@@ -921,20 +921,20 @@ async fn publish_challenge(
 
             emit_log(
                 event_sink,
-                ferron_observability::LogLevel::Debug,
+                ferric_observability::LogLevel::Debug,
                 "ACME DNS-01 record created",
                 &format!("DNS-01 record created for {challenge_domain_log}, TTL {ttl}"),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     (
                         "ferron.acme.dns_challenge_domain",
-                        ferron_observability::LogAttributeValue::String(
+                        ferric_observability::LogAttributeValue::String(
                             challenge_domain_log.clone(),
                         ),
                     ),
                     (
                         "ferron.acme.dns_ttl",
-                        ferron_observability::LogAttributeValue::I64(i64::from(ttl)),
+                        ferric_observability::LogAttributeValue::I64(i64::from(ttl)),
                     ),
                 ],
             );
@@ -977,7 +977,7 @@ async fn wait_until_order_ready(
         OrderStatus::Invalid => {
             emit_log(
                 event_sink,
-                ferron_observability::LogLevel::Error,
+                ferric_observability::LogLevel::Error,
                 "ACME order invalid",
                 &format!(
                     "ACME order failed — status: invalid, domains: {domains}, reason: {}",
@@ -989,10 +989,10 @@ async fn wait_until_order_ready(
                         )
                     )
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![(
                     "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains.to_string()),
+                    ferric_observability::LogAttributeValue::String(domains.to_string()),
                 )],
             );
             Err(anyhow::anyhow!("ACME order is invalid").into())
@@ -1000,18 +1000,18 @@ async fn wait_until_order_ready(
         OrderStatus::Pending | OrderStatus::Processing | OrderStatus::Valid => {
             emit_log(
                 event_sink,
-                ferron_observability::LogLevel::Error,
+                ferric_observability::LogLevel::Error,
                 "ACME order not ready",
                 &format!("ACME order failed — status: {order_status:?}, domains: {domains}"),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     (
                         "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.to_string()),
+                        ferric_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
                         "ferron.acme.order_status",
-                        ferron_observability::LogAttributeValue::String(format!(
+                        ferric_observability::LogAttributeValue::String(format!(
                             "{order_status:?}"
                         )),
                     ),
@@ -1080,7 +1080,7 @@ async fn store_and_install_certificate(
     certificate_cache_key: &str,
     certificate_chain_pem: String,
     private_key_pem: String,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let certs = CertificateDer::pem_slice_iter(certificate_chain_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()?;
@@ -1098,13 +1098,13 @@ async fn store_and_install_certificate(
     {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             "ACME certificate cache save failed",
             &format!("Failed to save ACME certificate cache: {err}"),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![(
                 "error.message",
-                ferron_observability::LogAttributeValue::String(err.to_string()),
+                ferric_observability::LogAttributeValue::String(err.to_string()),
             )],
         );
     }
@@ -1136,7 +1136,7 @@ async fn lock_names(domains: &[String]) -> Vec<KeyedLockGuard<'static>> {
 mod tests {
     use super::*;
 
-    use ferron_observability::{
+    use ferric_observability::{
         Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
     };
 
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn test_emit_lock_metric_records_one_lock_counter() {
         let recorder = Arc::new(MetricRecorder::default());
-        let sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![
+        let sink = Arc::new(ferric_observability::CompositeEventSink::new(vec![
             recorder.clone(),
         ]));
         emit_lock_metric(

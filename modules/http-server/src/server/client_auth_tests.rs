@@ -4,18 +4,18 @@
 
 use std::fmt::Write as _;
 
-use ferron_core::config::ServerConfiguration;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfiguration;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorScopedKey,
 };
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::{Registry, RegistryBuilder, StageConstraint};
-use ferron_http::mtls::MtlsCertificates;
-use ferron_http::variables::resolve_variable;
-use ferron_http::{HttpRequest, HttpResponse};
-use ferron_observability::CompositeEventSink;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::{Registry, RegistryBuilder, StageConstraint};
+use ferric_http::mtls::MtlsCertificates;
+use ferric_http::variables::resolve_variable;
+use ferric_http::{HttpRequest, HttpResponse};
+use ferric_observability::CompositeEventSink;
 use http_body_util::{BodyExt, Empty, Full};
 use rustls::pki_types::CertificateDer;
 
@@ -34,7 +34,7 @@ const PROXY_IP: &str = "192.0.2.50";
 
 struct TlsResolver(Arc<rustls::ServerConfig>);
 
-impl ferron_tls::TlsResolver for TlsResolver {
+impl ferric_tls::TlsResolver for TlsResolver {
     fn get_tls_config(&self) -> Arc<rustls::ServerConfig> {
         Arc::clone(&self.0)
     }
@@ -42,13 +42,13 @@ impl ferron_tls::TlsResolver for TlsResolver {
 
 struct TlsProvider(&'static str);
 
-impl ferron_core::providers::Provider<TlsContext> for TlsProvider {
+impl ferric_core::providers::Provider<TlsContext> for TlsProvider {
     fn name(&self) -> &'static str {
         self.0
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let config = ferron_tls::builder::server_config_builder()?
+        let config = ferric_tls::builder::server_config_builder()?
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(common::NoCertResolver));
         ctx.resolver = Some(Arc::new(TlsResolver(Arc::new(config))));

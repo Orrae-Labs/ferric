@@ -5,11 +5,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use ferron_core::admin::ADMIN_METRICS;
-use ferron_core::pipeline::Pipeline;
-use ferron_core::providers::Provider;
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest};
-use ferron_observability::{
+use ferric_core::admin::ADMIN_METRICS;
+use ferric_core::pipeline::Pipeline;
+use ferric_core::providers::Provider;
+use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest};
+use ferric_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
     ObservabilityContext,
 };
@@ -25,7 +25,7 @@ use crate::handler::{
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::HostMap;
 
-const LOG_TARGET: &str = "ferron-http-server";
+const LOG_TARGET: &str = "ferric-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
 pub(super) type RequestHandlerFuture =
     Pin<Box<dyn std::future::Future<Output = Result<http::Response<ResponseBody>, io::Error>>>>;
@@ -50,7 +50,7 @@ pub(super) struct RequestHandlerState {
     ///
     /// Compared against the per-host sampler so that requests for the
     /// connection's own host reuse the sink instead of rebuilding it.
-    pub connection_trace_sampler: Option<ferron_observability::sampler::TraceSampler>,
+    pub connection_trace_sampler: Option<ferric_observability::sampler::TraceSampler>,
     pub local_address: Option<SocketAddr>,
     pub remote_address: Option<SocketAddr>,
     pub unix_socket_path: Option<PathBuf>,
@@ -66,7 +66,7 @@ pub(super) struct RequestHandlerState {
     pub host_control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
     /// Host-level control plane span links (used for pre-resolution events).
     pub host_control_plane_span_links:
-        Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+        Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
     /// Cancelled once the connection has received a request.
     pub request_received: CancellationToken,
     /// Ends the connection after the requests in progress.
@@ -78,9 +78,9 @@ pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
 type ObservabilityProviderEntry = (
     Arc<dyn Provider<ObservabilityContext>>,
-    Arc<ferron_core::config::ServerConfigurationBlock>,
+    Arc<ferric_core::config::ServerConfigurationBlock>,
     Option<Arc<std::collections::BTreeMap<String, String>>>,
-    Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
 );
 
 /// A value of the `protocols` directive.
@@ -237,7 +237,7 @@ fn initialize_sinks_from_providers(
 #[must_use]
 pub(super) fn resolve_root_observability_sink(
     observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
-    trace_sampler: Option<&ferron_observability::sampler::TraceSampler>,
+    trace_sampler: Option<&ferric_observability::sampler::TraceSampler>,
 ) -> CompositeEventSink {
     let sinks = observability_resolver
         .root_data()
@@ -294,7 +294,7 @@ pub(super) fn resolve_host_control_plane_span_links(
     observability_resolver: &HostMap<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
-) -> Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>> {
+) -> Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>> {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
     let entries = observability_resolver.lookup(Some(ip?), normalized_hostname.as_deref())?;
     if let Some(span_links) = entries

@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use http::Method;
@@ -118,8 +118,8 @@ pub(crate) fn parse_header_name(name: &str) -> Result<HeaderName, InvalidHeaderN
 }
 
 fn parse_request_header_entry(
-    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ctx: &ferron_http::HttpContext,
+    entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<RequestHeaderEdit, Box<dyn std::error::Error>> {
     let Some(first_arg) = entry.args.first() else {
         return Err("request_header requires at least one argument".into());
@@ -162,7 +162,7 @@ fn parse_request_header_entry(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_forwarded_auth_from_context(
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<Vec<ForwardedAuthConfig>, Box<dyn std::error::Error>> {
     let block = &ctx.configuration;
 
@@ -228,7 +228,7 @@ fn last_entry_args<'block>(
 fn first_string_arg(
     block: Option<&ServerConfigurationBlock>,
     name: &str,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Option<String> {
     last_entry_args(block, name)
         .and_then(<[ServerConfigurationValue]>::first)
@@ -246,7 +246,7 @@ fn first_string_arg(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn copy_headers_in_scope(
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<Vec<HeaderName>, Box<dyn std::error::Error>> {
     let mut names = Vec::new();
     for entry in ctx.configuration.get_entries("auth_to", false) {
@@ -295,7 +295,7 @@ fn parse_copy_headers(
 fn parse_auth_to_block(
     directive_url: Option<String>,
     children: Option<&ServerConfigurationBlock>,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<ForwardedAuthConfig, Box<dyn std::error::Error>> {
     let backend_url = directive_url.or_else(|| first_string_arg(children, "url", ctx));
 
@@ -405,9 +405,9 @@ mod tests {
     /// The backend URLs that apply to a location with the `auth_to` value
     /// `inner`, in a host with the value `outer`.
     fn backends(outer: ServerConfigurationValue, inner: ServerConfigurationValue) -> Vec<String> {
-        let mut ctx = ferron_http::HttpContext::default();
+        let mut ctx = ferric_http::HttpContext::default();
         for (value, is_host) in [(outer, true), (inner, false)] {
-            let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+            let entry = ferric_core::config::ServerConfigurationDirectiveEntry {
                 args: vec![value],
                 children: None,
                 span: None,
@@ -456,7 +456,7 @@ mod tests {
         };
         let off = || entry(vec![ServerConfigurationValue::Boolean(false, None)], None);
         let backends = |inner: Vec<_>| {
-            let mut ctx = ferron_http::HttpContext::default();
+            let mut ctx = ferric_http::HttpContext::default();
             for (entries, is_host) in [(vec![backend("outer")], true), (inner, false)] {
                 ctx.configuration
                     .add_layer(std::sync::Arc::new(ServerConfigurationBlock {

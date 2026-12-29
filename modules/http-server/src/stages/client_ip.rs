@@ -10,12 +10,12 @@
 //! order themselves.
 
 use async_trait::async_trait;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpContext;
-use ferron_http::client_ip::ClientIpFromHeaderConfig;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpContext;
+use ferric_http::client_ip::ClientIpFromHeaderConfig;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use std::net::SocketAddr;
@@ -82,7 +82,7 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("client_ip_from_header"))
     }
@@ -103,7 +103,7 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
             description: Some(
                 "Number of times the client IP address was rewritten from a trusted proxy header.",
             ),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
 
         let original = ctx.peer_address.map(|address| address.ip().to_string());
@@ -126,12 +126,12 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap as StdHashMap;

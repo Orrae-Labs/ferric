@@ -1,5 +1,5 @@
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_tls::validate_tls_common;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_tls::validate_tls_common;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -10,9 +10,9 @@ pub(crate) struct TlsLocalConfigurationValidator;
 impl ConfigurationValidator for TlsLocalConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_tls_common!(config, validator_ctx);
 
         if !scope_looks_loopback(validator_ctx.scope.as_deref()) {

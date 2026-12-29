@@ -5,11 +5,11 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpErrorContext;
-use ferron_http::file_descriptor::ReusedFile;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpErrorContext;
+use ferric_http::file_descriptor::ReusedFile;
 use futures_util::TryStreamExt;
 use http::Response;
 use http::header::{self, HeaderValue};

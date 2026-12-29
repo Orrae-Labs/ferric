@@ -1,12 +1,12 @@
 //! HTTP request stage for abuse ban checks.
 
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, ConfiguredStatus};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{LogAttributeValue, TraceAttributeValue};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, ConfiguredStatus};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{LogAttributeValue, TraceAttributeValue};
 use http::HeaderMap;
 use std::sync::Arc;
 use typemap_rev::Entry;
@@ -191,12 +191,12 @@ fn reject_banned(
     // expired) are logged instead. Operators debugging a specific
     // client can opt back into per-request logs.
     if log_rejections {
-        context.events.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Debug,
+        context.events.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Debug,
                 message: format!("Ban rejection: IP {client_ip} - {reason}"),
                 summary: "Ban rejection".into(),
-                target: "ferron-http-abuseban",
+                target: "ferric-http-abuseban",
                 attributes: vec![
                     (
                         "client.address",
@@ -211,24 +211,24 @@ fn reject_banned(
                         LogAttributeValue::I64(remaining_secs_i64),
                     ),
                 ],
-                trace_context: ferron_http::trace_context::current_event_trace_context(context),
+                trace_context: ferric_http::trace_context::current_event_trace_context(context),
             },
         ));
     }
 
-    context.events.emit(ferron_observability::Event::Metric(
-        ferron_observability::MetricEvent {
+    context.events.emit(ferric_observability::Event::Metric(
+        ferric_observability::MetricEvent {
             name: "ferron.abuseban.rejected",
             attributes: vec![(
                 "ferron.abuseban.reason",
-                ferron_observability::MetricAttributeValue::String(reason.clone()),
+                ferric_observability::MetricAttributeValue::String(reason.clone()),
             )],
-            measurement: ferron_observability::Measurement::Counter(
-                ferron_observability::UnsignedOrFloat::U64(1),
+            measurement: ferric_observability::Measurement::Counter(
+                ferric_observability::UnsignedOrFloat::U64(1),
             ),
             unit: Some("{request}"),
             description: Some("Requests rejected due to IP ban."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(context),
+            trace_context: ferric_http::trace_context::current_event_trace_context(context),
         },
     ));
 
@@ -283,7 +283,7 @@ impl Stage<HttpContext> for AbuseProtectionStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config
             .is_some_and(|c| c.has_directive("abuse_protection") || c.has_directive("abuse_event"))
@@ -317,18 +317,18 @@ mod tests {
     use std::net::SocketAddr;
 
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
 
     use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck, EventThreshold};
-    use ferron_http::abuse::{AbuseEvent, AbuseEventType};
-    use ferron_observability::{Event, EventSink};
+    use ferric_http::abuse::{AbuseEvent, AbuseEventType};
+    use ferric_observability::{Event, EventSink};
 
     fn is_banned(
         registry: &AbuseRegistry,
@@ -537,7 +537,7 @@ mod tests {
                 registry_config: config.clone(),
                 log_rejections: false,
             });
-        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
+        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(404, None));
 
         // Requirement: two 404 responses within the window meet a threshold of
         // two and ban the client through the stage's own registry. A cancelled
@@ -571,7 +571,7 @@ mod tests {
                 registry_config: config.clone(),
                 log_rejections: false,
             });
-        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(200, None));
+        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(200, None));
 
         for _ in 0..5 {
             stage.run_inverse(&mut ctx).await.unwrap();
@@ -584,7 +584,7 @@ mod tests {
 
         // Control: the same stage, client and threshold ban on a matching
         // status code, so the refusal above comes from the status filter.
-        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
+        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(404, None));
         for _ in 0..2 {
             stage.run_inverse(&mut ctx).await.unwrap();
         }

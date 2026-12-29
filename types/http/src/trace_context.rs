@@ -9,8 +9,8 @@ use http::HeaderMap;
 use http::header::HeaderValue;
 use rand::Rng;
 
-use ferron_observability::HexId;
-pub use ferron_observability::{InvalidHexId, SpanId, TraceId};
+use ferric_observability::HexId;
+pub use ferric_observability::{InvalidHexId, SpanId, TraceId};
 
 fn random_id<const DIGITS: usize>() -> HexId<DIGITS> {
     let mut random_bytes = [0; DIGITS];
@@ -147,8 +147,8 @@ impl TypeMapKey for TraceContextKey {
 #[must_use]
 pub fn to_event_trace_context(
     trace_context: &TraceContext,
-) -> ferron_observability::EventTraceContext {
-    ferron_observability::EventTraceContext {
+) -> ferric_observability::EventTraceContext {
+    ferric_observability::EventTraceContext {
         trace_id: trace_context.trace_id,
         span_id: trace_context.span_id,
         baggage: trace_context.baggage.clone(),
@@ -159,7 +159,7 @@ pub fn to_event_trace_context(
 
 pub fn current_event_trace_context(
     ctx: &crate::HttpContext,
-) -> Option<ferron_observability::EventTraceContext> {
+) -> Option<ferric_observability::EventTraceContext> {
     ctx.get::<TraceContextKey>().map(to_event_trace_context)
 }
 

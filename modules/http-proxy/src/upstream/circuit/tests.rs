@@ -3,7 +3,7 @@
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, EventSink, Measurement, MetricAttributeValue, SignedOrFloat,
 };
 

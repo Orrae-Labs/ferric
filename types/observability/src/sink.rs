@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
+use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use tokio_util::sync::CancellationToken;
 
 use crate::sampler::TraceSampler;

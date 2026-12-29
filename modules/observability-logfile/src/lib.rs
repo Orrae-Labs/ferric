@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use ferron_core::config_validator_scoped_key;
+use ferric_core::config_validator_scoped_key;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -8,16 +8,16 @@ use tokio::fs::OpenOptions;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::time::{Duration, MissedTickBehavior, interval};
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::Registry;
-use ferron_core::{Module, log_error};
-use ferron_observability::module::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::Registry;
+use ferric_core::{Module, log_error};
+use ferric_observability::module::{
     ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
     try_send_event,
 };
-use ferron_observability::{
+use ferric_observability::{
     AccessEvent, AccessVisitor, ApplicationLogFormatterContext, Event, EventSink,
     LogAttributeValue, LogEvent, LogFormatterContext, ObservabilityContext,
 };
@@ -235,7 +235,7 @@ impl Module for LogFileObservabilityModule {
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let registry = self.registry.clone();
@@ -252,7 +252,7 @@ impl Module for LogFileObservabilityModule {
 
                     result = rx.recv() => {
                         if let Ok(msg) = result {
-                            ferron_core::admin::ADMIN_METRICS
+                            ferric_core::admin::ADMIN_METRICS
                                 .observability_event_queue_len
                                 .fetch_sub(1, Ordering::Relaxed);
 
@@ -388,10 +388,10 @@ fn log_event_variables(log_event: &LogEvent) -> HashMap<String, String> {
     fields.insert(
         "log.level".to_string(),
         match log_event.level {
-            ferron_observability::LogLevel::Error => "ERROR",
-            ferron_observability::LogLevel::Warn => "WARN",
-            ferron_observability::LogLevel::Info => "INFO",
-            ferron_observability::LogLevel::Debug => "DEBUG",
+            ferric_observability::LogLevel::Error => "ERROR",
+            ferric_observability::LogLevel::Warn => "WARN",
+            ferric_observability::LogLevel::Info => "INFO",
+            ferric_observability::LogLevel::Debug => "DEBUG",
         }
         .to_string(),
     );
@@ -516,8 +516,8 @@ impl Default for LogFileObservabilityModuleLoader {
 impl ModuleLoader for LogFileObservabilityModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         let shared = self.shared.clone();
 
         registry.with_provider::<ObservabilityContext, _>(move || {
@@ -529,9 +529,9 @@ impl ModuleLoader for LogFileObservabilityModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !config_uses_provider(&config, "file") {
             return Ok(());
@@ -550,8 +550,8 @@ impl ModuleLoader for LogFileObservabilityModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -646,8 +646,8 @@ impl ModuleLoader for LogFileObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(

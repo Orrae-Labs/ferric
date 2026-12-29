@@ -6,7 +6,7 @@
 //! no `unsafe` lifetime promise is needed.
 
 use bytes::Bytes;
-use ferron_http::file_descriptor::ReusedFile;
+use ferric_http::file_descriptor::ReusedFile;
 use http::Response;
 use http_body_util::combinators::UnsyncBoxBody;
 

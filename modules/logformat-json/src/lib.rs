@@ -3,12 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::{config_validator_scoped_key, validate_directive};
-use ferron_observability::{
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::{config_validator_scoped_key, validate_directive};
+use ferric_observability::{
     AccessVisitor, ApplicationLogFormatterContext, LogAttributeValue, LogFormatterContext, LogLevel,
 };
 use serde_json::{Map, Value};
@@ -21,7 +21,7 @@ enum FieldFilter {
 }
 
 impl FieldFilter {
-    fn from_log_config(log_config: &ferron_core::config::ServerConfigurationBlock) -> Self {
+    fn from_log_config(log_config: &ferric_core::config::ServerConfigurationBlock) -> Self {
         let names: HashSet<String> =
             log_config
                 .directives
@@ -177,8 +177,8 @@ pub struct JsonFormatObservabilityModuleLoader;
 impl ModuleLoader for JsonFormatObservabilityModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         registry
             .with_provider::<LogFormatterContext, _>(|| Arc::new(JsonFormatObservabilityProvider))
             .with_provider::<ApplicationLogFormatterContext, _>(|| {
@@ -186,8 +186,8 @@ impl ModuleLoader for JsonFormatObservabilityModuleLoader {
             })
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry.register(
             Directive {
                 name: "fields",
@@ -204,8 +204,8 @@ impl ModuleLoader for JsonFormatObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -224,8 +224,8 @@ struct JsonFormatLogFormatConfigurationValidator;
 impl ConfigurationValidator for JsonFormatLogFormatConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         validate_directive!(config, validator_ctx.used_directives, fields, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
@@ -238,8 +238,8 @@ struct JsonFormatLogApplicationFormatConfigurationValidator;
 impl ConfigurationValidator for JsonFormatLogApplicationFormatConfigurationValidator {
     fn validate_block(
         &self,
-        _config: &ferron_core::config::ServerConfigurationBlock,
-        _validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        _config: &ferric_core::config::ServerConfigurationBlock,
+        _validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         // STUB: currently, there are no additional directives that need to be validated
 
@@ -251,15 +251,15 @@ impl ConfigurationValidator for JsonFormatLogApplicationFormatConfigurationValid
 mod tests {
     use super::*;
 
-    fn log_config_with_fields(names: &[&str]) -> ferron_core::config::ServerConfigurationBlock {
-        let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+    fn log_config_with_fields(names: &[&str]) -> ferric_core::config::ServerConfigurationBlock {
+        let entry = ferric_core::config::ServerConfigurationDirectiveEntry {
             args: names
                 .iter()
                 .map(|name| ServerConfigurationValue::String((*name).to_string(), None))
                 .collect(),
             ..Default::default()
         };
-        ferron_core::config::ServerConfigurationBlock {
+        ferric_core::config::ServerConfigurationBlock {
             directives: Arc::new(std::iter::once(("fields".to_string(), vec![entry])).collect()),
             ..Default::default()
         }
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn missing_fields_directive_selects_all() {
         let filter =
-            FieldFilter::from_log_config(&ferron_core::config::ServerConfigurationBlock::default());
+            FieldFilter::from_log_config(&ferric_core::config::ServerConfigurationBlock::default());
         assert!(matches!(filter, FieldFilter::All));
     }
 

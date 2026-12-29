@@ -26,7 +26,7 @@ pub(crate) mod unused;
 #[cfg(test)]
 mod tests;
 
-use ferron_observability::LogAttributeValue;
+use ferric_observability::LogAttributeValue;
 use std::hash::BuildHasher;
 
 #[expect(

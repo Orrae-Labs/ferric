@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, Measurement, MetricAttributeValue, MetricEvent,
     UnsignedOrFloat,
 };
-use ferron_tls::TlsConnectionParams;
-use ferron_tls::observability::HandshakeResult;
+use ferric_tls::TlsConnectionParams;
+use ferric_tls::observability::HandshakeResult;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol, RequestRejection};
 
@@ -200,7 +200,7 @@ pub(super) struct HandshakeFailure<'a> {
 pub(super) fn report_handshake_failure(
     mut failure: HandshakeFailure<'_>,
     error: &std::io::Error,
-    resolver: &dyn ferron_tls::TlsResolver,
+    resolver: &dyn ferric_tls::TlsResolver,
 ) {
     let lowercase_error = error.to_string().to_lowercase();
     if (lowercase_error.contains("resolve") || lowercase_error.contains("resolution"))
@@ -216,7 +216,7 @@ pub(super) fn report_handshake_failure(
     let observability = failure.observability;
     emit_error(observability, failure.message, failure.attrs);
     emit_connection_error_metric(observability, failure.transport, "tls_handshake");
-    ferron_tls::observability::emit_handshake_duration(
+    ferric_tls::observability::emit_handshake_duration(
         observability,
         failure.host,
         failure.duration,
@@ -224,7 +224,7 @@ pub(super) fn report_handshake_failure(
         "unknown",
         HandshakeResult::Error,
     );
-    ferron_tls::observability::emit_handshake_total(
+    ferric_tls::observability::emit_handshake_total(
         observability,
         failure.host,
         HandshakeResult::Error,
@@ -242,7 +242,7 @@ pub(super) fn record_handshake_success(
     duration: std::time::Duration,
     negotiated: &NegotiatedTls,
 ) {
-    ferron_tls::observability::emit_handshake_duration(
+    ferric_tls::observability::emit_handshake_duration(
         observability,
         host,
         duration,
@@ -250,8 +250,8 @@ pub(super) fn record_handshake_success(
         &negotiated.params.cipher_suite,
         HandshakeResult::Success,
     );
-    ferron_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
-    ferron_tls::observability::emit_connections_active(observability, host, 1);
+    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
+    ferric_tls::observability::emit_connections_active(observability, host, 1);
 }
 
 impl NegotiatedTls {

@@ -12,13 +12,13 @@ mod validator;
 
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, StageOutcome};
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, StageOutcome};
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
@@ -40,20 +40,20 @@ impl HeadersStage {
 }
 
 #[async_trait::async_trait(?Send)]
-impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
+impl ferric_core::pipeline::Stage<HttpContext> for HeadersStage {
     fn name(&self) -> &'static str {
         "headers"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
-        vec![ferron_core::registry::StageConstraint::Before(
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
+        vec![ferric_core::registry::StageConstraint::Before(
             "reverse_proxy".to_string(),
         )]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("header") || c.has_directive("cors")
@@ -69,9 +69,9 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                     level: LogLevel::Error,
                     message: format!("Failed to apply response headers: {e}"),
                     summary: "Failed to apply response headers".into(),
-                    target: "ferron-http-headers",
+                    target: "ferric-http-headers",
                     attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 return Ok(StageOutcome::Continue);
             }
@@ -101,7 +101,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                     description: Some(
                         "Number of CORS preflight requests handled before the rest of the HTTP pipeline.",
                     ),
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 return Ok(StageOutcome::Stop);
             }
@@ -209,8 +209,8 @@ fn apply_header_actions(headers: &mut http::HeaderMap, actions: &[config::Header
 pub struct HttpHeadersModuleLoader;
 
 impl ModuleLoader for HttpHeadersModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -313,7 +313,7 @@ impl ModuleLoader for HttpHeadersModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry

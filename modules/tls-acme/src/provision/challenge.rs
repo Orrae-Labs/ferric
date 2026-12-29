@@ -18,32 +18,32 @@ const DNS_PROPAGATION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) async fn wait_for_dns_propagation(
     challenge_domain: &str,
     value: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     let deadline = tokio::time::Instant::now() + DNS_PROPAGATION_TIMEOUT;
     let attributes = || {
         vec![(
             "ferron.acme.dns_challenge_domain",
-            ferron_observability::LogAttributeValue::String(challenge_domain.to_string()),
+            ferric_observability::LogAttributeValue::String(challenge_domain.to_string()),
         )]
     };
 
     let check = tokio::time::timeout_at(
         deadline,
-        ferron_dns::AuthoritativeTxtCheck::new(challenge_domain),
+        ferric_dns::AuthoritativeTxtCheck::new(challenge_domain),
     )
     .await;
     let Ok(Some(check)) = check else {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             "ACME DNS-01 propagation unchecked",
             &format!(
                 "Couldn't resolve the authoritative nameservers for {challenge_domain}, \
                  waiting out the {}-second DNS propagation delay",
                 DNS_PROPAGATION_TIMEOUT.as_secs()
             ),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             attributes(),
         );
         tokio::time::sleep_until(deadline).await;
@@ -60,25 +60,25 @@ pub(super) async fn wait_for_dns_propagation(
     if served {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             "ACME DNS-01 record propagated",
             &format!(
                 "DNS-01 record for {challenge_domain} is served by all authoritative nameservers"
             ),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             attributes(),
         );
     } else {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             "ACME DNS-01 record not propagated",
             &format!(
                 "DNS-01 record for {challenge_domain} isn't served by all authoritative \
                  nameservers after {} seconds, requesting validation anyway",
                 DNS_PROPAGATION_TIMEOUT.as_secs()
             ),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             attributes(),
         );
     }
@@ -91,7 +91,7 @@ pub(super) async fn wait_for_dns_propagation(
 pub(super) async fn cleanup_challenge_data(
     config: &AcmeConfig,
     dns_01_domains: &[String],
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     match config.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
@@ -128,15 +128,15 @@ pub(super) async fn cleanup_challenge_data(
                     // delete it again before publishing their own, so a failure
                     // is only logged.
                     let (level, message) = match dns_client
-                        .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
+                        .delete_record(&challenge_domain, ferric_dns::DnsRecordType::TXT)
                         .await
                     {
                         Ok(()) => (
-                            ferron_observability::LogLevel::Debug,
+                            ferric_observability::LogLevel::Debug,
                             format!("DNS-01 record cleanup completed for {challenge_domain}"),
                         ),
                         Err(error) => (
-                            ferron_observability::LogLevel::Warn,
+                            ferric_observability::LogLevel::Warn,
                             format!("DNS-01 record cleanup failed for {challenge_domain}: {error}"),
                         ),
                     };
@@ -145,10 +145,10 @@ pub(super) async fn cleanup_challenge_data(
                         level,
                         "ACME DNS-01 record cleanup",
                         &message,
-                        "ferron-tls-acme",
+                        "ferric-tls-acme",
                         vec![(
                             "ferron.acme.dns_challenge_domain",
-                            ferron_observability::LogAttributeValue::String(challenge_domain),
+                            ferric_observability::LogAttributeValue::String(challenge_domain),
                         )],
                     );
                 }

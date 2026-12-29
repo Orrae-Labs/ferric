@@ -73,7 +73,7 @@ pub mod tcp;
 ///
 ///     fn start(
 ///         &self,
-///         runtime: &mut ferron_core::runtime::Runtime,
+///         runtime: &mut ferric_core::runtime::Runtime,
 ///     ) -> Result<(), Box<dyn std::error::Error>> {
 ///         runtime.spawn_secondary_task(async {
 ///             // background work

@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_http::HttpContext;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_http::HttpContext;
 use rustc_hash::FxHashMap;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
@@ -74,14 +74,14 @@ impl FcgiPassStage {
         };
 
         let Some(mut request) =
-            ferron_http::cgi::with_content_length(ctx, request, config.request_buffer).await
+            ferric_http::cgi::with_content_length(ctx, request, config.request_buffer).await
         else {
             return Ok(StageOutcome::Stop);
         };
-        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
+        ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
-        if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
-            ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
+        if let Some(tc) = ctx.get::<ferric_http::trace_context::TraceContextKey>() {
+            ferric_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
         let original_request_uri = ctx.original_uri.as_ref().unwrap_or_else(|| request.uri());
@@ -89,7 +89,7 @@ impl FcgiPassStage {
             .server("Ferron".to_string())
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, ctx, &config.environment);
-        ferron_http::cgi::remove_overridden_headers(
+        ferric_http::cgi::remove_overridden_headers(
             request.headers_mut(),
             config.environment.keys(),
         );
@@ -124,24 +124,24 @@ impl Stage<HttpContext> for FcgiPassStage {
         "fcgi_pass"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
         vec![
-            ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
-            ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
+            ferric_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
+            ferric_core::registry::StageConstraint::After("forward_proxy".to_string()),
             // Without the forward proxy in the build, nothing else orders these.
-            ferron_core::registry::StageConstraint::After("client_ip_from_header".to_string()),
-            ferron_core::registry::StageConstraint::After("https_redirect".to_string()),
-            ferron_core::registry::StageConstraint::After("http_response".to_string()),
-            ferron_core::registry::StageConstraint::After("abuse_protection".to_string()),
-            ferron_core::registry::StageConstraint::After("rate_limit".to_string()),
-            ferron_core::registry::StageConstraint::After("basicauth".to_string()),
-            ferron_core::registry::StageConstraint::After("forwarded_auth".to_string()),
+            ferric_core::registry::StageConstraint::After("client_ip_from_header".to_string()),
+            ferric_core::registry::StageConstraint::After("https_redirect".to_string()),
+            ferric_core::registry::StageConstraint::After("http_response".to_string()),
+            ferric_core::registry::StageConstraint::After("abuse_protection".to_string()),
+            ferric_core::registry::StageConstraint::After("rate_limit".to_string()),
+            ferric_core::registry::StageConstraint::After("basicauth".to_string()),
+            ferric_core::registry::StageConstraint::After("forwarded_auth".to_string()),
         ]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|b| b.has_directive("fcgi") || b.has_directive("fcgi_php"))
     }
@@ -182,7 +182,7 @@ mod tests {
     // without the forward proxy, which orders them otherwise.
     #[test]
     fn access_checks_run_before_the_application() {
-        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        let registry = ferric_core::registry::StageRegistry::<HttpContext>::new();
         registry.register(|| Arc::new(FcgiPassStage::new(Arc::new(FcgiClient::new(None)))));
         for name in ["basicauth", "forwarded_auth", "http_response"] {
             registry.register(move || Arc::new(NamedStage(name)));

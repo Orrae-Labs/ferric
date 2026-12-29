@@ -3,9 +3,9 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use ahash::{AHashMap, AHashSet};
-use ferron_http::HttpContext;
-use ferron_http::configuration_id::ConfigurationId;
-use ferron_http::mtls::MtlsCertificates;
+use ferric_http::HttpContext;
+use ferric_http::configuration_id::ConfigurationId;
+use ferric_http::mtls::MtlsCertificates;
 use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -297,7 +297,7 @@ pub(super) fn build_vary_rule(
     // field name leaves the cache unable to tell what the response varies
     // on, so the response is not stored either, rather than being keyed on
     // too few fields.
-    for element in ferron_http::field_list::elements_of_lines(headers.get_all(http::header::VARY)) {
+    for element in ferric_http::field_list::elements_of_lines(headers.get_all(http::header::VARY)) {
         // `*` is a token, so a token-only list would hide it among names.
         // An element that is not a field name is kept by `elements_of_lines`
         // and rejected here, which refuses to store the response.

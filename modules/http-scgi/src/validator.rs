@@ -1,4 +1,4 @@
-use ferron_core::config::ServerConfigurationValue;
+use ferric_core::config::ServerConfigurationValue;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -6,20 +6,20 @@ use ferron_core::config::ServerConfigurationValue;
 )]
 pub(crate) struct ScgiConfigurationValidator;
 
-impl ferron_core::config::validator::ConfigurationValidator for ScgiConfigurationValidator {
+impl ferric_core::config::validator::ConfigurationValidator for ScgiConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
-        ferron_core::validate_directive!(config, used_directives, scgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {
+        ferric_core::validate_directive!(config, used_directives, scgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
-            ferron_core::validate_nested!(scgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-            ferron_core::validate_nested!(scgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-            ferron_http::cgi::validate_request_buffer(scgi)?;
+            ferric_core::validate_nested!(scgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_core::validate_nested!(scgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_http::cgi::validate_request_buffer(scgi)?;
             sub.insert("request_buffer".to_string());
-            ferron_core::check_unused_subdirectives!(scgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
+            ferric_core::check_unused_subdirectives!(scgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         Ok(())

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crossbeam_queue::ArrayQueue;
-use ferron_core::cast::usize_to_u64;
+use ferric_core::cast::usize_to_u64;
 
 #[derive(Clone, Debug)]
 #[expect(

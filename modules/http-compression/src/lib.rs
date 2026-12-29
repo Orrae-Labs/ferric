@@ -25,10 +25,10 @@ mod validator;
 
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::HttpContext;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::HttpContext;
 
 use dictionary::{DictionaryTable, SharedDictionaries};
 use stage::{DictionaryServingStage, DynamicCompressionStage};
@@ -49,8 +49,8 @@ impl ModuleLoader for HttpCompressionModuleLoader {
         registry.push(Box::new(DynamicCompressionConfigurationValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry.register(
             Directive {
                 name: "dynamic_compressed",
@@ -102,7 +102,7 @@ impl ModuleLoader for HttpCompressionModuleLoader {
 
     fn prepare_configuration(
         &mut self,
-        config: &ferron_core::config::ServerConfiguration,
+        config: &ferric_core::config::ServerConfiguration,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.prepared = Arc::new(DictionaryTable::load(config)?);
         Ok(())
@@ -110,9 +110,9 @@ impl ModuleLoader for HttpCompressionModuleLoader {
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        _config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        _config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.dictionaries.store(Arc::clone(&self.prepared));
         Ok(())

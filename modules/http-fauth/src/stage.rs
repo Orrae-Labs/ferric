@@ -3,15 +3,15 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpContext;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::cgi::reads_as;
-use ferron_http::client_ip::{CLIENT_ADDRESS_HEADERS, ClientIpFromHeaderConfig};
-use ferron_http::field_list::append_list_element;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpContext;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::cgi::reads_as;
+use ferric_http::client_ip::{CLIENT_ADDRESS_HEADERS, ClientIpFromHeaderConfig};
+use ferric_http::field_list::append_list_element;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::Request;
 use http_body_util::{BodyExt, Empty};
 use typemap_rev::TypeMapKey;
@@ -233,7 +233,7 @@ impl ForwardedAuthenticationStage {
         );
 
         headers.remove(http::header::TE);
-        ferron_http::connection::remove_body_framing(headers);
+        ferric_http::connection::remove_body_framing(headers);
 
         Ok(auth_request.body(
             Empty::<bytes::Bytes>::new()
@@ -363,11 +363,11 @@ fn respond_error(
         level: LogLevel::Error,
         message,
         summary: summary.into(),
-        target: "ferron-http-fauth",
+        target: "ferric-http-fauth",
         attributes: vec![("error.message", LogAttributeValue::String(error_message))],
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
-    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
+    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
 }
 
 /// Copies the configured headers from the auth response into the request and records success.
@@ -412,9 +412,9 @@ fn on_auth_success<B>(
         level: LogLevel::Debug,
         message: "fauth: authentication successful".to_string(),
         summary: "Forwarded auth succeeded".into(),
-        target: "ferron-http-fauth",
+        target: "ferric-http-fauth",
         attributes: Vec::new(),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 
     ctx.get_span_attributes().insert(
@@ -480,13 +480,13 @@ fn on_auth_failure(
 ) {
     let auth_status = auth_response.status();
     if config.intercept_errors {
-        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(
+        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
             auth_status.as_u16(),
             None,
         ));
         ctx.insert::<RefusedByBackend>((config.clone(), auth_status.as_u16()));
     } else {
-        ctx.res = Some(ferron_http::HttpResponse::Custom(auth_response.map(
+        ctx.res = Some(ferric_http::HttpResponse::Custom(auth_response.map(
             |body| {
                 TrackedBody::new(body, connection)
                     .map_err(std::io::Error::other)
@@ -499,12 +499,12 @@ fn on_auth_failure(
         level: LogLevel::Info,
         message: format!("fauth: authentication failed with status {auth_status}"),
         summary: "Forwarded auth failed".into(),
-        target: "ferron-http-fauth",
+        target: "ferric-http-fauth",
         attributes: vec![(
             "http.response.status_code",
             LogAttributeValue::I64(i64::from(auth_status.as_u16())),
         )],
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 
     ctx.get_span_attributes().insert(
@@ -550,7 +550,7 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("auth_to"))
     }
@@ -576,7 +576,7 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             if let Some((refusing, status)) = ctx.get::<RefusedByBackend>()
                 && refusing == config
             {
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(*status, None));
+                ctx.res = Some(ferric_http::HttpResponse::BuiltinError(*status, None));
                 return Ok(StageOutcome::Stop);
             }
             match self.send_auth_request(ctx, config, &mut copied).await? {
@@ -595,7 +595,7 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use ferron_core::registry::StageRegistry;
+    use ferric_core::registry::StageRegistry;
 
     use super::*;
 
@@ -755,10 +755,10 @@ mod tests {
 
     /// A layer with one `auth_to` directive.
     fn auth_to_layer(
-        value: ferron_core::config::ServerConfigurationValue,
+        value: ferric_core::config::ServerConfigurationValue,
         copy: &str,
-    ) -> Arc<ferron_core::config::ServerConfigurationBlock> {
-        use ferron_core::config::{
+    ) -> Arc<ferric_core::config::ServerConfigurationBlock> {
+        use ferric_core::config::{
             ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
         };
 
@@ -784,7 +784,7 @@ mod tests {
     // the upstream trusts it also where authentication is off.
     #[test]
     fn auth_to_false_still_removes_the_copied_headers() {
-        use ferron_core::config::ServerConfigurationValue;
+        use ferric_core::config::ServerConfigurationValue;
 
         let mut ctx = context(&[("x-auth-user", "admin"), ("x-other", "kept")]);
         let url = "http://auth.example.com".to_string();
@@ -848,10 +848,10 @@ mod tests {
         clippy::future_not_send,
         reason = "zincio futures belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn respond(client: &Arc<ForwardedAuthClient>, url: &str) -> ferron_http::HttpResponse {
+    async fn respond(client: &Arc<ForwardedAuthClient>, url: &str) -> ferric_http::HttpResponse {
         let mut ctx = context(&[]);
         ctx.configuration.add_layer(auth_to_layer(
-            ferron_core::config::ServerConfigurationValue::String(url.to_owned(), None),
+            ferric_core::config::ServerConfigurationValue::String(url.to_owned(), None),
             "X-Auth-User",
         ));
         let stage = ForwardedAuthenticationStage::new(Arc::clone(client));
@@ -864,7 +864,7 @@ mod tests {
     // waits for a short time only.
     #[test]
     fn a_slow_client_does_not_block_authentication() {
-        use ferron_http::HttpResponse;
+        use ferric_http::HttpResponse;
         use std::sync::atomic::Ordering;
 
         let (url, connections) = refusing_backend();
@@ -919,8 +919,8 @@ mod tests {
     // the backend, but asks another backend.
     #[test]
     fn a_second_run_does_not_ask_the_backend_again() {
-        use ferron_core::config::ServerConfigurationValue;
-        use ferron_http::HttpResponse;
+        use ferric_core::config::ServerConfigurationValue;
+        use ferric_http::HttpResponse;
         use std::sync::atomic::Ordering;
 
         let intercepting = |url: &str| {
@@ -933,7 +933,7 @@ mod tests {
                 if let Some(block) = &mut entry.children {
                     Arc::make_mut(&mut block.directives).insert(
                         "intercept_errors".to_owned(),
-                        vec![ferron_core::config::ServerConfigurationDirectiveEntry {
+                        vec![ferric_core::config::ServerConfigurationDirectiveEntry {
                             args: Vec::new(),
                             children: None,
                             span: None,
@@ -941,7 +941,7 @@ mod tests {
                     );
                 }
             }
-            let mut configuration = ferron_core::config::layer::LayeredConfiguration::new();
+            let mut configuration = ferric_core::config::layer::LayeredConfiguration::new();
             configuration.add_layer(Arc::new(layer));
             configuration
         };
@@ -982,7 +982,7 @@ mod tests {
             .block_on(async move {
                 let client = Arc::new(ForwardedAuthClient::new(None));
                 let response = respond(&client, &url).await;
-                let ferron_http::HttpResponse::Custom(response) = response else {
+                let ferric_http::HttpResponse::Custom(response) = response else {
                     panic!("no response");
                 };
                 let mut body = response.into_body();
@@ -1149,7 +1149,7 @@ mod tests {
 
     #[test]
     fn only_a_trusted_proxy_extends_the_forwarded_chain() {
-        use ferron_core::config::{
+        use ferric_core::config::{
             ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
         };
 

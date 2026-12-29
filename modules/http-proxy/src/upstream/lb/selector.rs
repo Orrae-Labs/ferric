@@ -52,7 +52,7 @@ fn slow_start_virtual_conns(
         return 0;
     }
     let fraction = 1.0 - elapsed.as_secs_f64() / slow_start_duration.as_secs_f64();
-    ferron_core::cast::f64_to_usize_saturating(f64::from(upstream.inner.weight) * 10.0 * fraction)
+    ferric_core::cast::f64_to_usize_saturating(f64::from(upstream.inner.weight) * 10.0 * fraction)
 }
 
 const fn unscored_selection(index: usize) -> SelectionResult {
@@ -161,9 +161,9 @@ fn select_least_connections(
         }
         if let Some((prev_count, prev_weight)) = min_connections {
             let current_score =
-                ferron_core::cast::usize_to_u64(effective_count) * u64::from(prev_weight);
+                ferric_core::cast::usize_to_u64(effective_count) * u64::from(prev_weight);
             let prev_score =
-                ferron_core::cast::usize_to_u64(prev_count) * u64::from(upstream.inner.weight);
+                ferric_core::cast::usize_to_u64(prev_count) * u64::from(upstream.inner.weight);
 
             match current_score.cmp(&prev_score) {
                 std::cmp::Ordering::Less => {
@@ -225,18 +225,18 @@ fn select_two_random(
     let score1 = if weight1 == 0 {
         f64::MAX
     } else {
-        ferron_core::cast::usize_to_f64(effective_count1) / f64::from(weight1)
+        ferric_core::cast::usize_to_f64(effective_count1) / f64::from(weight1)
     };
     let score2 = if weight2 == 0 {
         f64::MAX
     } else {
-        ferron_core::cast::usize_to_f64(effective_count2) / f64::from(weight2)
+        ferric_core::cast::usize_to_f64(effective_count2) / f64::from(weight2)
     };
 
     let prefer_idx1 = weight1 != 0
         && (weight2 == 0
-            || ferron_core::cast::usize_to_u64(effective_count1) * u64::from(weight2)
-                <= ferron_core::cast::usize_to_u64(effective_count2) * u64::from(weight1));
+            || ferric_core::cast::usize_to_u64(effective_count1) * u64::from(weight2)
+                <= ferric_core::cast::usize_to_u64(effective_count2) * u64::from(weight1));
 
     let (index, selected_score) = if prefer_idx1 {
         (idx1, score1)

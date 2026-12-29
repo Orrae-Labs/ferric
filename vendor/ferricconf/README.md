@@ -1,4 +1,4 @@
-# `ferronconf`
+# `ferricconf`
 
 A Rust library for parsing `ferron.conf` configuration files — a domain-specific language for [Ferron web server](https://ferron.sh) configurations.
 
@@ -15,7 +15,7 @@ For the complete format specification, see [SPECIFICATION.md](./SPECIFICATION.md
 ## Quick start
 
 ```rust
-use ferronconf::Config;
+use ferricconf::Config;
 use std::str::FromStr;
 
 let input = r#"
@@ -165,7 +165,7 @@ server_name example.com  # inline comment
 ```rust
 use std::str::FromStr;
 
-use ferronconf::{Config, Statement};
+use ferricconf::{Config, Statement};
 
 let config = Config::from_str(input)?;
 for statement in &config.statements {

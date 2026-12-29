@@ -1,20 +1,20 @@
 //! Configuration validator for the HTTP static file module
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
 };
-use ferron_core::validate_directive;
+use ferric_core::validate_directive;
 
 pub struct HttpStaticConfigurationValidator;
 
-impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfigurationValidator {
+impl ferric_core::config::validator::ConfigurationValidator for HttpStaticConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         {
             let used_directives = &mut ctx.used_directives;
             validate_directive!(config, used_directives, compressed, optional

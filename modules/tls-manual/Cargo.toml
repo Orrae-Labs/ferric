@@ -1,5 +1,5 @@
 [package]
-name = "ferron-tls-manual"
+name = "ferric-tls-manual"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -11,10 +11,10 @@ rustls = { version = "0.23.37", default-features = false, features = [
     "aws_lc_rs",
 ] }
 
-ferron-core = { path = "../../core" }
-ferron-observability = { path = "../../types/observability" }
-ferron-ocsp = { path = "../../types/ocsp" }
-ferron-tls = { path = "../../types/tls", features = ["observability"] }
+ferric-core = { path = "../../core" }
+ferric-observability = { path = "../../types/observability" }
+ferric-ocsp = { path = "../../types/ocsp" }
+ferric-tls = { path = "../../types/tls", features = ["observability"] }
 rustls-pki-types = "1.14.0"
 
 [lints]

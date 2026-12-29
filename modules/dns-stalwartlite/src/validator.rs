@@ -1,8 +1,8 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, first_entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -70,7 +70,7 @@ impl ConfigurationValidator for DnsStalwartConfigurationValidator {
         &self,
         config: &ServerConfigurationBlock,
         ctx: &mut ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let provider = config
             .get_value("provider")
             .and_then(|v| v.as_str())
@@ -86,7 +86,7 @@ fn validate_provider(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     provider: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     ctx.used_directives.insert("provider".to_string());
 
     if let Some(kind) = DnsProviderKind::from_name(provider) {
@@ -102,7 +102,7 @@ fn validate_provider_directives(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     kind: DnsProviderKind,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let provider = kind.name();
     match kind {
         DnsProviderKind::Bunny | DnsProviderKind::Cloudflare => {
@@ -191,7 +191,7 @@ fn req_str(
     ctx: &mut ConfigurationValidatorContext,
     provider: &str,
     key: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     ctx.used_directives.insert(key.to_string());
     match config.get_value(key) {
         Some(
@@ -220,7 +220,7 @@ fn req_enum(
     provider: &str,
     key: &str,
     allowed: &[&str],
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     ctx.used_directives.insert(key.to_string());
     let value = match config.get_value(key) {
         Some(ServerConfigurationValue::String(s, _)) => s.as_str(),

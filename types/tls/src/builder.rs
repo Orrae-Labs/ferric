@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::validator::ConfigurationValidationError;
-use ferron_core::registry::Registry;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::validator::ConfigurationValidationError;
+use ferric_core::registry::Registry;
 
 use crate::config::{
     ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
@@ -288,7 +288,7 @@ fn build_ticketer(
 
     if !std::path::Path::new(&rot_config.file).exists() {
         if rot_config.rotation_interval.is_none() {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Ticket keys file {} does not exist and auto-rotation is disabled; \
                 TLS session tickets use random keys in memory",
                 rot_config.file
@@ -296,17 +296,17 @@ fn build_ticketer(
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
         if let Err(e) = create_ticket_keys(&rot_config.file, rot_config.max_keys, abandoned) {
-            ferron_core::log_warn!("Failed to generate initial ticket keys: {e}");
+            ferric_core::log_warn!("Failed to generate initial ticket keys: {e}");
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
     } else if let Err(e) = validate_ticket_keys_file(&rot_config.file) {
-        ferron_core::log_warn!("Invalid ticket keys file: {e}");
+        ferric_core::log_warn!("Invalid ticket keys file: {e}");
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     }
 
     match load_ticket_keys(&rot_config.file) {
         Ok(ticket_keys) => {
-            ferron_core::log_info!(
+            ferric_core::log_info!(
                 "Loaded {} ticket keys from {}{}",
                 ticket_keys.len(),
                 rot_config.file,
@@ -325,7 +325,7 @@ fn build_ticketer(
             ) {
                 Ok(rotator) => {
                     if let Some(interval) = rot_config.rotation_interval {
-                        ferron_core::log_info!(
+                        ferric_core::log_info!(
                             "TLS session ticket key rotation enabled \
                               (interval: {:?}, max_keys: {})",
                             interval,
@@ -335,13 +335,13 @@ fn build_ticketer(
                     Some(Arc::new(rotator) as Arc<dyn ProducesTickets>)
                 }
                 Err(e) => {
-                    ferron_core::log_warn!("Failed to create ticket key rotator: {e}");
+                    ferric_core::log_warn!("Failed to create ticket key rotator: {e}");
                     rustls::crypto::aws_lc_rs::Ticketer::new().ok()
                 }
             }
         }
         Err(e) => {
-            ferron_core::log_warn!("Failed to load ticket keys: {e}");
+            ferric_core::log_warn!("Failed to load ticket keys: {e}");
             rustls::crypto::aws_lc_rs::Ticketer::new().ok()
         }
     }

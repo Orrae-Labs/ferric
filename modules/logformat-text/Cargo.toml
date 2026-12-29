@@ -1,11 +1,11 @@
 [package]
-name = "ferron-logformat-text"
+name = "ferric-logformat-text"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferron-observability = { path = "../../types/observability" }
-ferron-core = { path = "../../core" }
+ferric-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
 chrono = "0.4"
 parking_lot = "0.12.5"
 

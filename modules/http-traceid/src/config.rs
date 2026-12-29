@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use ferron_core::config::layer::LayeredConfiguration;
+use ferric_core::config::layer::LayeredConfiguration;
 use http::HeaderName;
 use typemap_rev::TypeMapKey;
 

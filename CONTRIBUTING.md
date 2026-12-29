@@ -29,7 +29,7 @@ Contributions are welcome across:
 Ferron 3 is a Rust workspace (resolver "2"). Key directories include:
 
 - `core/`: the Ferron core
-- `bin/`: thin wrapper around `ferron-entrypoint`
+- `bin/`: thin wrapper around `ferric-entrypoint`
 - `entrypoint/`: the entrypoint binary that wires all modules
 - `modules/*`: where individual module crates are located
 - `types/*`: shared types that can be used by modules
@@ -90,7 +90,7 @@ There are three tiers:
 
    Dictionaries and seed corpora live in `fuzz/dictionaries/` and `fuzz/corpus/`.
 
-Benchmarks live in `modules/http-server/benches/` (Criterion, gated on `features = ["bench"]` on the `ferron-http-server` crate).
+Benchmarks live in `modules/http-server/benches/` (Criterion, gated on `features = ["bench"]` on the `ferric-http-server` crate).
 
 ## Runtime note
 

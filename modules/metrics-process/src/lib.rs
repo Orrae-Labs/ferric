@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use ferron_core::Module;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::Registry;
-use ferron_observability::build_composite_sink;
+use ferric_core::Module;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::Registry;
+use ferric_observability::build_composite_sink;
 
 #[cfg(any(target_os = "linux", windows))]
 mod collection;
@@ -24,7 +24,7 @@ impl ModuleLoader for ProcessMetricsModuleLoader {
         &mut self,
         registry: Arc<Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None);
 
@@ -39,12 +39,12 @@ impl ModuleLoader for ProcessMetricsModuleLoader {
 }
 
 pub struct ProcessMetricsModule {
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 }
 
 impl ProcessMetricsModule {
-    fn new(event_sink: Arc<ferron_observability::CompositeEventSink>) -> Self {
+    fn new(event_sink: Arc<ferric_observability::CompositeEventSink>) -> Self {
         Self {
             event_sink,
             cancel_token: tokio_util::sync::CancellationToken::new(),
@@ -59,7 +59,7 @@ impl Module for ProcessMetricsModule {
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let event_sink = self.event_sink.clone();
@@ -79,7 +79,7 @@ impl Drop for ProcessMetricsModule {
 }
 
 async fn run_metrics_collection(
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
     #[cfg(any(target_os = "linux", windows))]

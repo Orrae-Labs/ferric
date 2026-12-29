@@ -14,8 +14,8 @@ mod util;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_providers(
-    registry: ferron_core::registry::RegistryBuilder,
-) -> ferron_core::registry::RegistryBuilder {
+    registry: ferric_core::registry::RegistryBuilder,
+) -> ferric_core::registry::RegistryBuilder {
     let registry = util::register_providers!(registry,
         dnsimple => DnsimpleDnsProvider,
         googlecloud => GoogleCloudDnsProvider,

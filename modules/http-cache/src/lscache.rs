@@ -188,7 +188,7 @@ pub struct PurgeOperation {
 fn litespeed_elements(value: &[u8], separator: u8) -> impl Iterator<Item = &[u8]> {
     value
         .split(move |&byte| byte == separator)
-        .map(ferron_http::field_list::trim_ows)
+        .map(ferric_http::field_list::trim_ows)
         .filter(|element| !element.is_empty())
 }
 
@@ -205,7 +205,7 @@ fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
         .strip_prefix(b"\"")
         .and_then(|inner| inner.strip_suffix(b"\""))
         .unwrap_or(value);
-    ferron_http::cache_control::delta_seconds(value).map(Duration::from_secs)
+    ferric_http::cache_control::delta_seconds(value).map(Duration::from_secs)
 }
 
 /// Parses `X-LiteSpeed-Cache-Control`.
@@ -232,8 +232,8 @@ pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCac
                 .and_then(|equals| directive.split_at_checked(equals))
                 .map_or((directive, None), |(name, rest)| {
                     (
-                        ferron_http::field_list::trim_ows(name),
-                        rest.get(1..).map(ferron_http::field_list::trim_ows),
+                        ferric_http::field_list::trim_ows(name),
+                        rest.get(1..).map(ferric_http::field_list::trim_ows),
                     )
                 });
             let is = |expected: &str| name.eq_ignore_ascii_case(expected.as_bytes());

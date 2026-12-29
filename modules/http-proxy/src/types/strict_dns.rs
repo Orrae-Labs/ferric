@@ -56,7 +56,7 @@ fn backends(
 
 /// Logs the error of the A and AAAA lookup of `hostname`, if there is one.
 fn log_lookup_error(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     hostname: &str,
     answer: &Answer<IpAddr>,
 ) {
@@ -66,23 +66,23 @@ fn log_lookup_error(
     // A name without records is not necessarily an error.
     let (level, message, summary) = match answer {
         Answer::Failed(_) => (
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             format!("DNS lookup failed for {hostname}: {error}"),
             "DNS lookup failed",
         ),
         Answer::Found { .. } => (
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             format!("DNS answered only one of A and AAAA for {hostname}: {error}"),
             "DNS lookup failed partly",
         ),
         Answer::NoRecords(_) => (
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             format!("No A/AAAA records for {hostname}: {error}"),
             "No A/AAAA records",
         ),
     };
-    event_sink.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
             level,
             message,
             summary: summary.into(),
@@ -90,11 +90,11 @@ fn log_lookup_error(
             attributes: vec![
                 (
                     "dns.name",
-                    ferron_observability::LogAttributeValue::String(hostname.to_owned()),
+                    ferric_observability::LogAttributeValue::String(hostname.to_owned()),
                 ),
                 (
                     "error.message",
-                    ferron_observability::LogAttributeValue::String(error.to_string()),
+                    ferric_observability::LogAttributeValue::String(error.to_string()),
                 ),
             ],
             trace_context: None,
@@ -104,14 +104,14 @@ fn log_lookup_error(
 
 /// Looks up the A and AAAA records of `hostname`.
 async fn look_up_addresses(
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     hostname: String,
     dns_servers: Vec<IpAddr>,
 ) -> LookupOutcome<IpAddr> {
     let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
+        event_sink.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Warn,
                 message: "Failed to create DNS resolver for strict DNS".to_string(),
                 summary: "Failed to create DNS resolver".into(),
                 target: crate::LOG_TARGET,
@@ -149,7 +149,7 @@ pub(super) async fn resolve_strict_dns(
 
     let Some((runtime, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
     else {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Strict DNS resolution skipped — secondary runtime not yet available"
         );
         return Vec::new();

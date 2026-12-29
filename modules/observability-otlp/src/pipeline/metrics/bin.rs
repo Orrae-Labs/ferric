@@ -52,7 +52,7 @@
 //! ulps, and at least 4 subnormal steps), so only real mapping errors are
 //! rejected.
 
-use ferron_core::cast::f64_to_i64_saturating;
+use ferric_core::cast::f64_to_i64_saturating;
 
 /// Maximum scale of the Base2 exponential histogram (parity with the SDK
 /// view: `max_scale 20`).
@@ -214,7 +214,7 @@ fn frexp(value: f64) -> (f64, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::cast::u64_to_f64;
+    use ferric_core::cast::u64_to_f64;
 
     #[test]
     fn golden_vectors() {

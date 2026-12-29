@@ -392,7 +392,7 @@ impl DnsCaches {
         Some(DnsCacheTtlStats {
             min_remaining_secs: min,
             max_remaining_secs: max,
-            avg_remaining_secs: sum / ferron_core::cast::usize_to_f64(count),
+            avg_remaining_secs: sum / ferric_core::cast::usize_to_f64(count),
             entry_count: count,
         })
     }

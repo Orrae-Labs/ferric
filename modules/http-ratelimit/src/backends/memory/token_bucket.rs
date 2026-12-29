@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ferron_core::cast::u64_to_f64;
+use ferric_core::cast::u64_to_f64;
 use parking_lot::Mutex;
 
 use crate::backends::runtime::sleep_for_throttle;

@@ -7,15 +7,15 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Local};
-use ferron_core::cast::u64_to_f64;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::util::anti_xss::anti_xss;
-use ferron_http::{HttpFileContext, format_page};
-use ferron_observability::TraceAttributeValue;
+use ferric_core::cast::u64_to_f64;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::util::anti_xss::anti_xss;
+use ferric_http::{HttpFileContext, format_page};
+use ferric_observability::TraceAttributeValue;
 use http::{Method, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 
@@ -302,7 +302,7 @@ fn generate_directory_listing(
         ))
     );
 
-    let css_common = ferron_http::util::CSS_COMMON;
+    let css_common = ferric_http::util::CSS_COMMON;
     let css_directory = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/directory.css"));
 
     format_page!(

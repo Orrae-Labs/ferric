@@ -44,11 +44,11 @@ pub struct ConfigurationValidatorScopedKey {
 
 /// Builds a [`ConfigurationValidatorScopedKey`]. The namespace must be a
 /// string literal; the module is any value with `to_string`. The expansion
-/// names `::ferron_core`, so it is for use outside this crate.
+/// names `::ferric_core`, so it is for use outside this crate.
 #[macro_export]
 macro_rules! config_validator_scoped_key {
     ($namespace:literal, $module:expr_2021) => {
-        (::ferron_core::config::validator::ConfigurationValidatorScopedKey {
+        (::ferric_core::config::validator::ConfigurationValidatorScopedKey {
             namespace: $namespace,
             module: $module.to_string(),
         })

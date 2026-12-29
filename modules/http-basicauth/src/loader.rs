@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
 
 use crate::stage::{BasicAuthStage, VerificationLimiter, VerificationSlots};
 use crate::validator::BasicAuthValidator;
@@ -22,13 +22,13 @@ pub struct HttpBasicAuthModuleLoader {
 impl ModuleLoader for HttpBasicAuthModuleLoader {
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(BasicAuthValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -91,7 +91,7 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -102,16 +102,16 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
         let verification_limiter = Arc::clone(&self.verification_limiter);
-        registry.with_stage::<ferron_http::HttpContext, _>(move || {
+        registry.with_stage::<ferric_http::HttpContext, _>(move || {
             Arc::new(BasicAuthStage::new(Arc::clone(&verification_limiter)))
         })
     }
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let configured = config.global_config.get_value("basic_auth_concurrency");
         let basic_auth_concurrency =
@@ -140,7 +140,7 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     };
 

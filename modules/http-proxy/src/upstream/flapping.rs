@@ -19,8 +19,8 @@ pub(super) fn record_circuit_transition(
     circuit_breaker: &CircuitBreakerConfig,
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
     now: Instant,
-    event_sink: &ferron_observability::CompositeEventSink,
-    event_trace_context: Option<ferron_observability::EventTraceContext>,
+    event_sink: &ferric_observability::CompositeEventSink,
+    event_trace_context: Option<ferric_observability::EventTraceContext>,
 ) -> bool {
     let Some(flapping_state_map) = flapping_state_map else {
         return false;
@@ -62,9 +62,9 @@ pub(super) fn record_circuit_transition(
 
     if is_flapping && !was_flapping {
         let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
+        event_sink.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Warn,
                 message: format!(
                     "Upstream {upstream_id} is flapping ({threshold}+ transitions within {window:?})"
                 ),
@@ -76,9 +76,9 @@ pub(super) fn record_circuit_transition(
         ));
     } else if !is_flapping && was_flapping {
         let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Info,
+        event_sink.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Info,
                 message: format!(
                     "Upstream {upstream_id} flapping resolved — transitions have stabilized"
                 ),
@@ -98,13 +98,13 @@ pub(super) fn record_circuit_transition(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_flapping_metric(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
     value: u64,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, Measurement, MetricEvent, MetricValue};
+    use ferric_observability::{Event, Measurement, MetricEvent, MetricValue};
 
     let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
@@ -153,7 +153,7 @@ mod tests {
             flapping_window: Duration::from_secs(10),
             ..Default::default()
         };
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let now = Instant::now();
 
         assert!(!record_circuit_transition(
@@ -183,7 +183,7 @@ mod tests {
             flapping_window: Duration::from_secs(10),
             ..Default::default()
         };
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let now = Instant::now();
 
         record_circuit_transition(
@@ -221,7 +221,7 @@ mod tests {
             flapping_window: Duration::from_millis(50),
             ..Default::default()
         };
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let now = Instant::now();
 
         // Trigger flapping
@@ -261,7 +261,7 @@ mod tests {
             flapping_window: Duration::from_secs(10),
             ..Default::default()
         };
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let now = Instant::now();
 
         assert!(!record_circuit_transition(
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn test_none_map_returns_false() {
         let cb = CircuitBreakerConfig::default();
-        let event_sink = ferron_observability::CompositeEventSink::new(vec![]);
+        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let now = Instant::now();
 
         assert!(!record_circuit_transition(

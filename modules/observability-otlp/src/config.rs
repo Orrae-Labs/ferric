@@ -2,8 +2,8 @@ use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
 /// Log style for OTLP log records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -165,17 +165,17 @@ impl SignalConfig {
 
         let export_interval = children
             .get_value("export_interval")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_duration);
+            .and_then(ferric_core::config::ServerConfigurationValue::as_duration);
 
         let export_batch_size = children
             .get_value("export_batch_size")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             // A negative size, or one beyond `usize` on this target, saturates.
             .and_then(|n| usize::try_from(n).map_or(Some(NonZeroUsize::MAX), NonZeroUsize::new));
 
         let read_interval = children
             .get_value("read_interval")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_duration);
+            .and_then(ferric_core::config::ServerConfigurationValue::as_duration);
 
         let gzip = children.get_flag("gzip");
 
@@ -183,13 +183,13 @@ impl SignalConfig {
             .directives
             .get("exemplars")
             .and_then(|entries| entries.last())
-            .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
+            .map(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         let native_histograms = children
             .directives
             .get("native_histograms")
             .and_then(|entries| entries.last())
-            .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
+            .map(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         Some(Self {
             endpoint,

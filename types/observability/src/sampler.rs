@@ -1,5 +1,5 @@
-use ferron_core::config::validator::ConfigurationValidatorContext;
-use ferron_core::config::{
+use ferric_core::config::validator::ConfigurationValidatorContext;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
@@ -186,7 +186,7 @@ fn trace_id_ratio_sample(trace_id: &TraceId, ratio: f64) -> bool {
     // Normalize correctly to [0.0, 1.0)
     // The top 53 bits fit an f64 mantissa exactly.
     let normalized =
-        ferron_core::cast::u64_to_f64(hash >> 11) / ferron_core::cast::u64_to_f64(1u64 << 53);
+        ferric_core::cast::u64_to_f64(hash >> 11) / ferric_core::cast::u64_to_f64(1u64 << 53);
 
     normalized < ratio
 }
@@ -240,7 +240,7 @@ pub fn parse_trace_sampling_config(
                 .children
                 .as_ref()
                 .and_then(|c| c.get_value("ratio"))
-                .and_then(ferron_core::config::ServerConfigurationValue::as_float)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_float)
                 .unwrap_or(1.0);
             TraceSamplingMode::TraceIdRatioBased { ratio }
         }
@@ -249,7 +249,7 @@ pub fn parse_trace_sampling_config(
                 .children
                 .as_ref()
                 .and_then(|c| c.get_value("ratio"))
-                .and_then(ferron_core::config::ServerConfigurationValue::as_float)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_float)
                 .unwrap_or(1.0);
             TraceSamplingMode::ParentBasedTraceIdRatio { ratio }
         }

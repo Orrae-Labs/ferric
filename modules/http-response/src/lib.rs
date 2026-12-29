@@ -23,22 +23,22 @@ use validator::HttpResponseValidator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
 
 /// Module loader for the http-response module.
 #[derive(Default)]
 pub struct HttpResponseModuleLoader;
 
 impl ModuleLoader for HttpResponseModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         register_access_directives(registry);
         register_status_directives(registry);
     }
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(HttpResponseValidator));
     }
@@ -47,7 +47,7 @@ impl ModuleLoader for HttpResponseModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -59,17 +59,17 @@ impl ModuleLoader for HttpResponseModuleLoader {
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
         let engine = Arc::new(ResponseEngine::new());
         registry
-            .with_stage::<ferron_http::HttpContext, _>(move || {
+            .with_stage::<ferric_http::HttpContext, _>(move || {
                 Arc::new(HttpResponseStage::new(engine.clone()))
             })
-            .with_stage::<ferron_http::HttpContext, _>(|| Arc::new(StatusContentStage))
-            .with_stage::<ferron_http::HttpContext, _>(|| Arc::new(EarlyHintsStage))
+            .with_stage::<ferric_http::HttpContext, _>(|| Arc::new(StatusContentStage))
+            .with_stage::<ferric_http::HttpContext, _>(|| Arc::new(EarlyHintsStage))
     }
 }
 
 /// Registers the connection access directives (`abort`, `block`, `allow`).
-fn register_access_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_access_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
             .register(
                 Directive {
@@ -109,8 +109,8 @@ fn register_access_directives(registry: &mut ferron_core::directives::DirectiveR
 }
 
 /// Registers the `status` directive and the directives allowed in its block.
-fn register_status_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_status_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
             .register(
                 Directive {

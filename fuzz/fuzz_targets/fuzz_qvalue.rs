@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use ferron_http::util::parse_q_value_header::parse_q_value_header;
-use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::util::parse_q_value_header::parse_q_value_header;
+use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &[u8]| {

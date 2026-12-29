@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use ferron_core::pipeline::Pipeline;
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
-use ferron_http_server::fuzz::{
+use ferric_core::pipeline::Pipeline;
+use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext};
+use ferric_http_server::fuzz::{
     ClientIpFromHeaderStage, ConnectionSecurity, HttpTraceSettings, HttpsRedirectStage,
     RequestHandlerInput, ThreeStageResolver, request_handler,
 };
-use ferron_observability::CompositeEventSink;
+use ferric_observability::CompositeEventSink;
 use libfuzzer_sys::fuzz_target;
 
 #[path = "common/http_request.rs"]

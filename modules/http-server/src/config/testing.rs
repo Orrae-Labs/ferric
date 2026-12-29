@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::io::Write;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationHostFilters,
 };
-use ferron_core::loader::ModuleLoader;
+use ferric_core::loader::ModuleLoader;
 
-/// Parses `config` with the `ferronconf` adapter, as Ferron does on startup.
+/// Parses `config` with the `ferricconf` adapter, as Ferron does on startup.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -16,10 +16,10 @@ pub(crate) fn parse(config: &str) -> ServerConfiguration {
     file.write_all(config.as_bytes()).unwrap();
 
     let mut adapters = HashMap::new();
-    ferron_config_ferronconf::FerronConfConfigurationAdapterModuleLoader
+    ferric_config_ferricconf::FerricConfConfigurationAdapterModuleLoader
         .register_configuration_adapters(&mut adapters);
     let params = HashMap::from([("file".to_string(), file.path().display().to_string())]);
-    let (configuration, _, _) = adapters["ferronconf"].adapt(&params).unwrap();
+    let (configuration, _, _) = adapters["ferricconf"].adapt(&params).unwrap();
     configuration
 }
 

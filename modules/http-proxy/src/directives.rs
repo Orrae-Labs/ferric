@@ -3,9 +3,9 @@
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_core_proxy_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
-    use ferron_core::directives::DirectiveSubblock;
+    use ferric_core::directives::DirectiveSubblock;
     register_directive_with_link(
         registry,
         "proxy",
@@ -44,7 +44,7 @@ pub(crate) fn register_core_proxy_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_health_check_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive_with_link(
         registry,
@@ -124,7 +124,7 @@ pub(crate) fn register_health_check_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_upstream_connection_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive(
         registry,
@@ -203,7 +203,7 @@ pub(crate) fn register_upstream_connection_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_circuit_breaker_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive_with_link(
         registry,
@@ -276,7 +276,7 @@ pub(crate) fn register_circuit_breaker_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_retry_budget_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive_with_link(
         registry,
@@ -335,7 +335,7 @@ pub(crate) fn register_retry_budget_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_connection_feature_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive(
         registry,
@@ -400,7 +400,7 @@ pub(crate) fn register_connection_feature_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_affinity_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive_with_link(
         registry,
@@ -473,7 +473,7 @@ pub(crate) fn register_affinity_directives(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn register_algorithm_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
     register_directive(
         registry,
@@ -516,13 +516,13 @@ pub(crate) fn register_algorithm_directives(
 
 #[inline]
 fn register_directive(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
     name: &'static str,
     usage: &'static str,
     description: &'static str,
-    parent: ferron_core::directives::DirectiveSubblock,
+    parent: ferric_core::directives::DirectiveSubblock,
 ) {
-    use ferron_core::directives::Directive;
+    use ferric_core::directives::Directive;
     registry.register(
         Directive {
             name,
@@ -538,14 +538,14 @@ fn register_directive(
 
 #[inline]
 fn register_directive_with_link(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
     name: &'static str,
     usage: &'static str,
     description: &'static str,
-    link: ferron_core::directives::DirectiveSubblock,
-    parent: ferron_core::directives::DirectiveSubblock,
+    link: ferric_core::directives::DirectiveSubblock,
+    parent: ferric_core::directives::DirectiveSubblock,
 ) {
-    use ferron_core::directives::Directive;
+    use ferric_core::directives::Directive;
     registry.register(
         Directive {
             name,
@@ -560,6 +560,6 @@ fn register_directive_with_link(
 }
 
 #[inline]
-const fn subblock(name: &'static str) -> ferron_core::directives::DirectiveSubblock {
-    ferron_core::directives::DirectiveSubblock::custom(name)
+const fn subblock(name: &'static str) -> ferric_core::directives::DirectiveSubblock {
+    ferric_core::directives::DirectiveSubblock::custom(name)
 }

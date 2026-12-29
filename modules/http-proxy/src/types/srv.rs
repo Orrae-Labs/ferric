@@ -68,7 +68,7 @@ async fn resolve_srv_targets(
 
     let Some((runtime, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
     else {
-        ferron_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
+        ferric_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
         return Vec::new();
     };
 
@@ -78,14 +78,14 @@ async fn resolve_srv_targets(
 
 /// Looks up the SRV records of `srv_name`.
 async fn look_up_targets(
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
     srv_name: String,
     dns_servers: Vec<IpAddr>,
 ) -> LookupOutcome<SrvTarget> {
     let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
+        event_sink.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Warn,
                 message: "Failed to create DNS resolver".to_string(),
                 summary: "Failed to create DNS resolver".into(),
                 target: crate::LOG_TARGET,
@@ -98,20 +98,20 @@ async fn look_up_targets(
 
     let answer = resolver.look_up(&srv_name, TARGETS).await;
     if let Some(e) = answer.error() {
-        event_sink.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
-                level: ferron_observability::LogLevel::Warn,
+        event_sink.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
+                level: ferric_observability::LogLevel::Warn,
                 message: format!("SRV lookup failed for {srv_name}: {e}"),
                 summary: "SRV lookup failed".into(),
                 target: crate::LOG_TARGET,
                 attributes: vec![
                     (
                         "dns.name",
-                        ferron_observability::LogAttributeValue::String(srv_name),
+                        ferric_observability::LogAttributeValue::String(srv_name),
                     ),
                     (
                         "error.message",
-                        ferron_observability::LogAttributeValue::String(e.to_string()),
+                        ferric_observability::LogAttributeValue::String(e.to_string()),
                     ),
                 ],
                 trace_context: None,

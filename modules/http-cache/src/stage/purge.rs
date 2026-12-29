@@ -1,23 +1,23 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use ferron_http::HttpContext;
-use ferron_http::trace_context;
-use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
+use ferric_http::HttpContext;
+use ferric_http::trace_context;
+use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::header::HeaderName;
 
 use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 use crate::store::{CacheStore, PrivatePurge};
-use ferron_observability::{
+use ferric_observability::{
     Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
 
 pub(super) const PURGE_SOURCE_HEADER: HeaderName = HeaderName::from_static("x-purge-source");
 pub(super) const PURGE_SECRET_HEADER: HeaderName = HeaderName::from_static("x-purge-secret");
 
-const LOG_TARGET: &str = "ferron-http-cache";
+const LOG_TARGET: &str = "ferric-http-cache";
 
 pub(super) type PropagationClient = hyper_util::client::legacy::Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
@@ -286,9 +286,9 @@ fn build_propagation_client() -> Result<PropagationClient, Box<dyn std::error::E
 {
     use hyper_rustls::HttpsConnectorBuilder;
 
-    let root_store = ferron_tls::config::default_server_roots()?;
+    let root_store = ferric_tls::config::default_server_roots()?;
 
-    let tls_config = ferron_tls::builder::client_config_builder()?
+    let tls_config = ferric_tls::builder::client_config_builder()?
         .with_root_certificates(root_store)
         .with_no_client_auth();
 

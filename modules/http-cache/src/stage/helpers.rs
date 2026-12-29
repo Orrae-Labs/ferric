@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use cidr::IpCidr;
-use ferron_http::entity_tag::{EntityTag, EntityTagCondition};
+use ferric_http::entity_tag::{EntityTag, EntityTagCondition};
 use http::{HeaderMap, HeaderValue, Method, header};
 
 use crate::config::{CacheConfig, CacheZoneId, has_host_max_entries};
@@ -11,7 +11,7 @@ use super::purge::PURGE_SECRET_HEADER;
 /// Current configuration generation, bumped on every config reload.
 #[inline]
 pub(super) fn active_config_generation() -> u64 {
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .reload_metrics
         .read()
         .active_generation
@@ -79,7 +79,7 @@ pub(super) fn client_conditionals_indicate_not_modified(
 pub(super) fn resolve_zone_id(
     hostname: Option<&str>,
     config: &CacheConfig,
-    configuration: &ferron_core::config::layer::LayeredConfiguration,
+    configuration: &ferric_core::config::layer::LayeredConfiguration,
 ) -> CacheZoneId {
     config.zone.as_ref().map_or_else(
         || {

@@ -15,7 +15,7 @@ These directives belong in top-level global blocks:
 > [!note]
 > These directives affect startup and listener construction, not per-request routing.
 >
-> The `config-ferronconf` module parses `.conf` files and the `config-json` module parses `.json` files.
+> The `config-ferricconf` module parses `.conf` files and the `config-json` module parses `.json` files.
 
 > [!info]
 > For observability settings, see [Observability and logging](/docs/configuration/observability/logging). For per-host HTTP settings, see [HTTP host directives](/docs/configuration/server/host). For admin API hardening, see [Admin API security](#admin-api-security).

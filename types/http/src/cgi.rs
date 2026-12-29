@@ -3,8 +3,8 @@
 use std::net::IpAddr;
 
 use bytes::BytesMut;
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use http::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use http::uri::Authority;
 use http_body_util::{BodyExt, Full};
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn unusable_request_buffers_are_refused() {
         use ServerConfigurationValue::{Boolean, Number, String as Text};
-        use ferron_core::config::ServerConfigurationDirectiveEntry;
+        use ferric_core::config::ServerConfigurationDirectiveEntry;
 
         for (args, expected) in [
             (vec![Number(0, None)], Some(0)),

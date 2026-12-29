@@ -3,8 +3,8 @@
 //! Any client can name any hostname in a TLS handshake, so everything here is
 //! bounded, except for the hostnames that were accepted.
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
 };
 use std::collections::{HashMap, HashSet};
@@ -158,7 +158,7 @@ pub fn validate_ask_url(
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::ServerConfigurationValue;
+    use ferric_core::config::ServerConfigurationValue;
 
     use super::*;
 

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ferron_http::HttpContext;
+use ferric_http::HttpContext;
 
 use crate::stage::ScgiStage;
 
@@ -16,16 +16,16 @@ mod socket_tests;
 
 pub struct ScgiModuleLoader;
 
-impl ferron_core::loader::ModuleLoader for ScgiModuleLoader {
+impl ferric_core::loader::ModuleLoader for ScgiModuleLoader {
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(validator::ScgiConfigurationValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -77,7 +77,7 @@ impl ferron_core::loader::ModuleLoader for ScgiModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -88,8 +88,8 @@ impl ferron_core::loader::ModuleLoader for ScgiModuleLoader {
 
     fn register_stages(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         registry.with_stage::<HttpContext, _>(|| Arc::new(ScgiStage))
     }
 }

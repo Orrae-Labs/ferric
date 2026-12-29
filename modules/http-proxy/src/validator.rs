@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use ferron_core::config::parse_duration;
-use ferron_core::config::validator::{
+use ferric_core::config::parse_duration;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, first_entry_span,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
 };
@@ -29,8 +29,8 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
         if is_global && config.directives.contains_key("proxy_concurrent_conns") {
@@ -54,7 +54,7 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
 fn validate_proxy_entries(
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &mut ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in entries {
         if entry.args.len() > 1 {
             return Err(ConfigurationValidationError::from(
@@ -82,8 +82,8 @@ fn validate_lb_algorithm(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     sub: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    ferron_core::validate_nested!(block, used(sub), algorithm, args(1) => [ServerConfigurationValue::String(_, _)]);
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
+    ferric_core::validate_nested!(block, used(sub), algorithm, args(1) => [ServerConfigurationValue::String(_, _)]);
     if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.last())
         && algorithm
             .args
@@ -92,8 +92,8 @@ fn validate_lb_algorithm(
         && let Some(algo_children) = &algorithm.children
     {
         let mut sub = std::collections::HashSet::new();
-        ferron_core::validate_nested!(algo_children, used(sub), alpha, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
-        ferron_core::validate_nested!(algo_children, used(sub), connection_penalty, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
+        ferric_core::validate_nested!(algo_children, used(sub), alpha, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
+        ferric_core::validate_nested!(algo_children, used(sub), connection_penalty, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
         if algo_children.directives.contains_key("decay_half_life") {
             sub.insert("decay_half_life".to_string());
         }
@@ -103,7 +103,7 @@ fn validate_lb_algorithm(
         }
         validate_duration(algo_children, "default_ewma")?;
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             algo_children,
             sub,
             &mut ctx.diagnostics,
@@ -119,7 +119,7 @@ fn validate_lb_algorithm(
 fn validate_affinity(
     block: &ServerConfigurationBlock,
     sub: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entry) = block.directives.get("affinity").and_then(|a| a.last())
         && let Some(affinity_type) = entry.args.first().and_then(|v| v.as_str())
     {
@@ -135,13 +135,13 @@ fn validate_affinity(
 fn validate_proxy_block(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
     validate_lb_algorithm(block, ctx, &mut sub)?;
     validate_affinity(block, &mut sub)?;
     validate_circuit_breaker_directives(block, ctx, &mut sub)?;
-    ferron_core::validate_nested!(block, used(sub), retry_connection, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), retry_connection, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     validate_retry_budget_directives(block, ctx, &mut sub)?;
     if block.directives.contains_key("max_retries_per_upstream") {
         sub.insert("max_retries_per_upstream".to_string());
@@ -152,20 +152,20 @@ fn validate_proxy_block(
     }
     validate_duration(block, "retry_interval")?;
     validate_duration_or_false(block, "tunnel_timeout", &mut sub)?;
-    ferron_core::validate_nested!(block, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), http2, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), http2_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), intercept_errors, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), http2, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), http2_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), intercept_errors, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     if block_flag(block, "no_verification") == Some(true) {
         ctx.add_best_practice_violation(
             "`proxy.no_verification` disables TLS certificate verification for HTTPS upstreams; use it only for testing or tightly controlled internal networks",
             first_entry_span(block, "no_verification"),
         );
     }
-    ferron_core::validate_nested!(block, used(sub), ca, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), ca, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     validate_ca_bundle(block, ctx)?;
-    ferron_core::validate_nested!(block, used(sub), proxy_header, optional args(1) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), proxy_header, optional args(1) => [ServerConfigurationValue::String(_, _)]);
     if block.directives.contains_key("request_header") {
         sub.insert("request_header".to_string());
     }
@@ -173,7 +173,7 @@ fn validate_proxy_block(
     validate_upstream_directives(block, ctx, &mut sub)?;
     validate_srv_directives(block, ctx, &mut sub)?;
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
 }
 
@@ -181,13 +181,13 @@ fn validate_number(
     block: &ServerConfigurationBlock,
     name: &str,
     min: i64,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get(name) {
         for e in entries {
             if let Some(number) = e
                 .args
                 .first()
-                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             {
                 if number < min {
                     return Err(ConfigurationValidationError::from(format!(
@@ -209,7 +209,7 @@ fn validate_number(
 /// Rejects `dns_servers` with an entry that is not an IP address.
 fn validate_dns_servers(
     block: &ServerConfigurationBlock,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in block.directives.get("dns_servers").into_iter().flatten() {
         if let Some(servers) = entry.args.first().and_then(|value| value.as_str()) {
             crate::config::parse_dns_servers(servers).map_err(|error| {
@@ -223,7 +223,7 @@ fn validate_dns_servers(
 /// Rejects a `priority` outside 0 to 65535, which the parser would otherwise clamp.
 fn validate_priority(
     block: &ServerConfigurationBlock,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in block.directives.get("priority").into_iter().flatten() {
         let in_range = entry
             .args
@@ -244,7 +244,7 @@ fn validate_priority(
 fn validate_duration(
     block: &ServerConfigurationBlock,
     name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get(name) {
         for entry in entries {
             if let Some(duration) = entry.args.first().and_then(|v| v.as_str()) {
@@ -270,7 +270,7 @@ fn validate_duration(
 fn validate_positive_duration(
     block: &ServerConfigurationBlock,
     name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     validate_nonzero_duration(block, name, "")
 }
 
@@ -280,7 +280,7 @@ fn validate_nonzero_duration(
     block: &ServerConfigurationBlock,
     name: &str,
     replacement: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     validate_duration(block, name)?;
     let zero = block
         .directives
@@ -307,7 +307,7 @@ fn validate_duration_or_false(
     block: &ServerConfigurationBlock,
     name: &str,
     used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let Some(timeout) = block.directives.get(name) else {
         return Ok(());
     };
@@ -327,7 +327,7 @@ fn validate_duration_or_false(
 
 fn validate_request_header(
     block: &ServerConfigurationBlock,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("request_header") {
         for entry in entries {
             let Some(first_arg) = entry.args.first() else {
@@ -372,7 +372,7 @@ fn validate_upstream_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("upstream") {
         parent_used.insert("upstream".to_string());
         for e in entries {
@@ -402,23 +402,23 @@ fn validate_upstream_directives(
 fn validate_upstream_block(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
     validate_active_check_directives(block, ctx, &mut sub)?;
-    ferron_core::validate_nested!(block, used(sub), limit, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), limit, args(1) => [ServerConfigurationValue::Number(_, _)]);
     if block.directives.contains_key("idle_timeout") {
         sub.insert("idle_timeout".to_string());
     }
     validate_duration(block, "idle_timeout")?;
-    ferron_core::validate_nested!(block, used(sub), unix, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), unix, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
     validate_priority(block)?;
-    ferron_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), logical_dns, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), logical_dns, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     validate_dns_servers(block)?;
     validate_duration_or_false(block, "connection_timeout", &mut sub)?;
     // STUB: Intentional platform stub. The `unix` subdirective is rejected on non-Unix
@@ -431,7 +431,7 @@ fn validate_upstream_block(
         .with_span(first_entry_span(block, "unix")));
     }
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
 }
 
@@ -533,9 +533,9 @@ fn refuse_unused_client_certificate(
 
 fn validate_srv_directives(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("srv") {
         parent_used.insert("srv".to_string());
         for e in entries {
@@ -557,8 +557,8 @@ fn validate_srv_directives(
 
 fn validate_srv_block(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
     if block.directives.contains_key("limit") {
@@ -570,15 +570,15 @@ fn validate_srv_block(
     }
     validate_duration(block, "idle_timeout")?;
     validate_duration_or_false(block, "connection_timeout", &mut sub)?;
-    ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     validate_dns_servers(block)?;
-    ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
     validate_priority(block)?;
-    ferron_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
 }
 
@@ -586,14 +586,14 @@ fn validate_active_check_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(ac_entry) = block.directives.get("active_check").and_then(|d| d.last()) {
         parent_used.insert("active_check".to_string());
         if let Some(active_block) = ac_entry.children.as_ref() {
             let mut sub = std::collections::HashSet::new();
 
-            ferron_core::validate_nested!(active_block, used(sub), uri, args(1) => [ServerConfigurationValue::String(_, _)]);
-            ferron_core::validate_nested!(active_block, used(sub), method, args(1) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(active_block, used(sub), uri, args(1) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(active_block, used(sub), method, args(1) => [ServerConfigurationValue::String(_, _)]);
             if active_block.directives.contains_key("interval") {
                 sub.insert("interval".to_string());
             }
@@ -602,7 +602,7 @@ fn validate_active_check_directives(
                 sub.insert("timeout".to_string());
             }
             validate_positive_duration(active_block, "timeout")?;
-            ferron_core::validate_nested!(active_block, used(sub), expect_status, args(1) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(active_block, used(sub), expect_status, args(1) => [ServerConfigurationValue::String(_, _)]);
             if active_block
                 .directives
                 .contains_key("response_time_threshold")
@@ -610,7 +610,7 @@ fn validate_active_check_directives(
                 sub.insert("response_time_threshold".to_string());
             }
             validate_positive_duration(active_block, "response_time_threshold")?;
-            ferron_core::validate_nested!(active_block, used(sub), body_match, args(1) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(active_block, used(sub), body_match, args(1) => [ServerConfigurationValue::String(_, _)]);
             if active_block.directives.contains_key("consecutive_fails") {
                 sub.insert("consecutive_fails".to_string());
             }
@@ -619,7 +619,7 @@ fn validate_active_check_directives(
                 sub.insert("consecutive_passes".to_string());
             }
             validate_number(active_block, "consecutive_passes", 1)?;
-            ferron_core::validate_nested!(active_block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            ferric_core::validate_nested!(active_block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             if block_flag(active_block, "no_verification") == Some(true) {
                 ctx.add_best_practice_violation(
                 "`active_check.no_verification` disables TLS certificate verification for health checks; keep verification enabled unless probes target a strictly internal endpoint",
@@ -627,7 +627,7 @@ fn validate_active_check_directives(
             );
             }
 
-            ferron_core::check_unused_subdirectives!(
+            ferric_core::check_unused_subdirectives!(
                 active_block,
                 sub,
                 &mut ctx.diagnostics,
@@ -643,7 +643,7 @@ fn validate_circuit_breaker_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(cb_entry) = block
         .directives
         .get("circuit_breaker")
@@ -673,7 +673,7 @@ fn validate_circuit_breaker_directives(
                 sub.insert("consecutive_passes".to_string());
             }
             validate_number(cb_block, "consecutive_passes", 1)?;
-            ferron_core::validate_nested!(cb_block, used(sub), record_5xx, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            ferric_core::validate_nested!(cb_block, used(sub), record_5xx, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             if cb_block.directives.contains_key("latency_threshold") {
                 sub.insert("latency_threshold".to_string());
             }
@@ -695,7 +695,7 @@ fn validate_circuit_breaker_directives(
             }
             validate_duration(cb_block, "slow_start")?;
 
-            ferron_core::check_unused_subdirectives!(
+            ferric_core::check_unused_subdirectives!(
                 cb_block,
                 sub,
                 &mut ctx.diagnostics,
@@ -711,7 +711,7 @@ fn validate_retry_budget_directives(
     block: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
     parent_used: &mut std::collections::HashSet<String>,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(rb_entry) = block.directives.get("retry_budget").and_then(|d| d.last()) {
         parent_used.insert("retry_budget".to_string());
         if let Some(rb_block) = rb_entry.children.as_ref() {
@@ -725,7 +725,7 @@ fn validate_retry_budget_directives(
                     if let Some(arg) = e.args.first() {
                         let rate = arg
                             .as_number()
-                            .map(|n| ferron_core::cast::i64_to_f64(n) / 100.0)
+                            .map(|n| ferric_core::cast::i64_to_f64(n) / 100.0)
                             .or_else(|| arg.as_float());
                         match rate {
                             Some(r) if (0.0..=1.0).contains(&r) => {}
@@ -756,7 +756,7 @@ fn validate_retry_budget_directives(
                     if let Some(arg) = e.args.first() {
                         let rate = arg
                             .as_number()
-                            .map(ferron_core::cast::i64_to_f64)
+                            .map(ferric_core::cast::i64_to_f64)
                             .or_else(|| arg.as_float());
                         match rate {
                             Some(r) if r >= 0.0 => {}
@@ -776,7 +776,7 @@ fn validate_retry_budget_directives(
                 }
             }
 
-            ferron_core::check_unused_subdirectives!(
+            ferric_core::check_unused_subdirectives!(
                 rb_block,
                 sub,
                 &mut ctx.diagnostics,

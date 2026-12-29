@@ -360,7 +360,7 @@ impl MtlsCredentials {
         chain: Vec<rustls::pki_types::CertificateDer<'static>>,
         key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Result<Self, rustls::Error> {
-        let provider = ferron_tls::builder::post_quantum_provider();
+        let provider = ferric_tls::builder::post_quantum_provider();
         rustls::sign::CertifiedKey::from_der(chain, key, &provider)
             .map(|certified_key| Self(Arc::new(certified_key)))
     }

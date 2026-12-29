@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
 
@@ -153,7 +153,7 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
             let Some(weight) = variant_entry
                 .args
                 .get(1)
-                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             else {
                 continue;
             };
@@ -228,7 +228,7 @@ fn parse_cookie_config(block: &ServerConfigurationBlock) -> CookieConfig {
                     if let Some(ttl) = entry
                         .args
                         .first()
-                        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+                        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
                     {
                         cookie.ttl = ttl;
                     }

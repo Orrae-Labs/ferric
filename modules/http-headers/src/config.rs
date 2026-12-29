@@ -4,8 +4,8 @@ use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_http::HttpContext;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_http::HttpContext;
 use http::header::{HeaderName, InvalidHeaderName};
 
 #[expect(
@@ -214,7 +214,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
             "credentials" => {
                 if let Some(credentials) = entries
                     .last()
-                    .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
+                    .map(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag)
                 {
                     cors.credentials = credentials;
                 }
@@ -223,7 +223,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
                 if let Some(max_age_secs) = entries
                     .last()
                     .and_then(|e| e.args.first())
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+                    .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
                     .map(|d| d.as_secs())
                 {
                     // `Access-Control-Max-Age` above `u32::MAX` seconds is capped, not wrapped.
@@ -249,7 +249,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_headers_config(
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<Option<HeadersConfig>, HeaderEntryError> {
     // The actions run one after another, so the most specific ones come last.
     let header_entries = ctx
@@ -321,7 +321,7 @@ mod tests {
             args: args
                 .iter()
                 .map(|arg| {
-                    ferron_core::config::ServerConfigurationValue::String((*arg).to_string(), None)
+                    ferric_core::config::ServerConfigurationValue::String((*arg).to_string(), None)
                 })
                 .collect(),
             children,
@@ -399,7 +399,7 @@ mod tests {
 
         let mut off = entry(&[], None);
         off.args
-            .push(ferron_core::config::ServerConfigurationValue::Boolean(
+            .push(ferric_core::config::ServerConfigurationValue::Boolean(
                 false, None,
             ));
         let config = parse_layers(policy("*"), block("cors", vec![off]));

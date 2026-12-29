@@ -7,7 +7,7 @@
 //! # Example
 //!
 //! ```rust
-//! # use ferronconf::Config;
+//! # use ferricconf::Config;
 //! # use std::str::FromStr;
 //! let config = Config::from_str("example.com { root /var/www }").unwrap();
 //! println!("{}", config); // Prints the formatted configuration

@@ -4,19 +4,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, validate_scoped_block_flat,
 };
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::Registry;
-use ferron_core::{Module, config_validator_scoped_key, log_debug, log_error, log_info, log_warn};
-use ferron_observability::module::{
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::Registry;
+use ferric_core::{Module, config_validator_scoped_key, log_debug, log_error, log_info, log_warn};
+use ferric_observability::module::{
     ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
     try_send_event,
 };
-use ferron_observability::{
+use ferric_observability::{
     AccessEvent, Event, EventSink, LogFormatterContext, ObservabilityContext,
 };
 struct ConsoleEventSink {
@@ -78,7 +78,7 @@ impl Module for ConsoleObservabilityModule {
 
     fn start(
         &self,
-        _runtime: &mut ferron_core::runtime::Runtime,
+        _runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let registry = self.registry.clone();
@@ -103,12 +103,12 @@ impl Module for ConsoleObservabilityModule {
                             None
                         }
                     } {
-                        ferron_core::admin::ADMIN_METRICS
+                        ferric_core::admin::ADMIN_METRICS
                             .observability_event_queue_len
                             .fetch_sub(1, Ordering::Relaxed);
 
                         match &*msg.event {
-                            ferron_observability::Event::Access(ae) => {
+                            ferric_observability::Event::Access(ae) => {
                                 // Prefer event-level metadata over provider-level metadata
                                 let effective_metadata = ae
                                     .control_plane_metadata()
@@ -119,29 +119,29 @@ impl Module for ConsoleObservabilityModule {
                                     log_info!("{}{}", cp_prefix, message);
                                 }
                             }
-                            ferron_observability::Event::Log(le) => {
+                            ferric_observability::Event::Log(le) => {
                                 let trace_id_part = le
                                     .trace_context
                                     .as_ref()
                                     .map_or_default(|t| format!("[trace={}] ", t.trace_id));
                                 match le.level {
-                                    ferron_observability::LogLevel::Error => {
+                                    ferric_observability::LogLevel::Error => {
                                         log_error!("{}{}", trace_id_part, le.message);
                                     }
-                                    ferron_observability::LogLevel::Warn => {
+                                    ferric_observability::LogLevel::Warn => {
                                         log_warn!("{}{}", trace_id_part, le.message);
                                     }
-                                    ferron_observability::LogLevel::Info => {
+                                    ferric_observability::LogLevel::Info => {
                                         log_info!("{}{}", trace_id_part, le.message);
                                     }
-                                    ferron_observability::LogLevel::Debug => {
+                                    ferric_observability::LogLevel::Debug => {
                                         log_debug!("{}{}", trace_id_part, le.message);
                                     }
                                 }
                             }
                             // Console logging does not print metrics or traces.
-                            ferron_observability::Event::Metric(_)
-                            | ferron_observability::Event::Trace(_) => (),
+                            ferric_observability::Event::Metric(_)
+                            | ferric_observability::Event::Trace(_) => (),
                         }
                     }
                 });
@@ -228,8 +228,8 @@ impl Default for ConsoleObservabilityModuleLoader {
 impl ModuleLoader for ConsoleObservabilityModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         let shared = self.shared.clone();
 
         registry.with_provider::<ObservabilityContext, _>(move || {
@@ -241,9 +241,9 @@ impl ModuleLoader for ConsoleObservabilityModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !config_uses_provider(&config, "console") {
             return Ok(());
@@ -262,8 +262,8 @@ impl ModuleLoader for ConsoleObservabilityModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry.register(
             Directive {
                 name: "format",
@@ -280,8 +280,8 @@ impl ModuleLoader for ConsoleObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -296,8 +296,8 @@ struct ConsoleObservabilityConfigValidator;
 impl ConfigurationValidator for ConsoleObservabilityConfigValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         validate_scoped_block_flat(config, validator_ctx, "format", "logformat", Some("text"))?;
 

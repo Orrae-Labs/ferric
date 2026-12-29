@@ -4,13 +4,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
-use ferron_observability::{
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
+use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
+use ferric_observability::{
     AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat,
 };
-use ferron_tls::config::TlsClientAuthConfig;
+use ferric_tls::config::TlsClientAuthConfig;
 use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;

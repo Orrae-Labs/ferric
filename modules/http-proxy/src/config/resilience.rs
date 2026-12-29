@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferric_core::config::ServerConfigurationBlock;
 
 use super::types::{CircuitBreakerConfig, RetryBudgetConfig};
 use super::{last_duration, last_flag, last_float, last_number, last_positive_u64, last_str};
@@ -135,7 +135,7 @@ pub(super) fn parse_retry_budget(
             "max_retry_rate" => {
                 // An integer is a percentage; a float is a fraction.
                 let rate = last_number(entries)
-                    .map(|percent| ferron_core::cast::i64_to_f64(percent) / 100.0)
+                    .map(|percent| ferric_core::cast::i64_to_f64(percent) / 100.0)
                     .or_else(|| last_float(entries));
                 if let Some(rate) = rate
                     && (0.0..=1.0).contains(&rate)
@@ -150,7 +150,7 @@ pub(super) fn parse_retry_budget(
             }
             "refill_rate" => {
                 let rate = last_number(entries)
-                    .map(ferron_core::cast::i64_to_f64)
+                    .map(ferric_core::cast::i64_to_f64)
                     .or_else(|| last_float(entries));
                 if let Some(rate) = rate
                     && rate >= 0.0
@@ -224,7 +224,7 @@ pub(super) fn parse_circuit_breaker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use std::sync::Arc;
 
     // Requirement: `flapping_transitions 0` turns flapping detection off.

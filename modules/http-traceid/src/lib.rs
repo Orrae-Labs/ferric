@@ -9,10 +9,10 @@ pub use validator::HttpTraceIdConfigurationValidator;
 
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::HttpContext;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::HttpContext;
 
 #[derive(Default)]
 pub struct HttpTraceIdModuleLoader;
@@ -25,8 +25,8 @@ impl ModuleLoader for HttpTraceIdModuleLoader {
         registry.push(Box::new(HttpTraceIdConfigurationValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {

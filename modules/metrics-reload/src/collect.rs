@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::shutdown::RELOAD_STATE;
-use ferron_observability::{
+use ferric_core::shutdown::RELOAD_STATE;
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue,
     MetricEvent, UnsignedOrFloat,
 };
@@ -26,13 +26,13 @@ pub(crate) async fn collect_reload_metrics(
         }
 
         if event_sink.is_empty() {
-            ferron_core::log_info!("Reloading configuration...");
+            ferric_core::log_info!("Reloading configuration...");
         } else {
             event_sink.emit(Event::Log(LogEvent {
-                level: ferron_observability::LogLevel::Info,
+                level: ferric_observability::LogLevel::Info,
                 message: "Reloading configuration...".to_string(),
                 summary: "Configuration reload".into(),
-                target: "ferron-metrics-reload",
+                target: "ferric-metrics-reload",
                 attributes: vec![],
                 trace_context: None,
             }));
@@ -46,13 +46,13 @@ pub(crate) async fn collect_reload_metrics(
             // not start. The main log tells which one.
             let message = format!("The reload reported an error: {error}");
             if event_sink.is_empty() {
-                ferron_core::log_warn!("{message}");
+                ferric_core::log_warn!("{message}");
             } else {
                 event_sink.emit(Event::Log(LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
+                    level: ferric_observability::LogLevel::Warn,
                     message,
                     summary: "Configuration reload error".into(),
-                    target: "ferron-metrics-reload",
+                    target: "ferric-metrics-reload",
                     attributes: vec![("error.message", LogAttributeValue::String(error.clone()))],
                     trace_context: None,
                 }));

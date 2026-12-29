@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ferron_core::registry::{Registry, RegistryBuilder, StageFactory, StageRegistry};
-use ferron_http::HttpContext;
+use ferric_core::registry::{Registry, RegistryBuilder, StageFactory, StageRegistry};
+use ferric_http::HttpContext;
 
 /// Stages that redirect, refuse or limit a request.
 const GUARDS: [&str; 7] = [
@@ -35,7 +35,7 @@ const HANDLERS: [&str; 8] = [
 /// left before a handler answers it.
 #[test]
 fn guards_run_before_handlers_in_every_build() {
-    let registry: Arc<Registry> = ferron_entrypoint::default_profile()
+    let registry: Arc<Registry> = ferric_entrypoint::default_profile()
         .iter_mut()
         .fold(RegistryBuilder::new(), |builder, loader| {
             loader.register_stages(builder)

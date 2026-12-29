@@ -6,7 +6,7 @@
 //! # Usage
 //!
 //! ```ignore
-//! use ferron_core::shutdown::SHUTDOWN_TOKEN;
+//! use ferric_core::shutdown::SHUTDOWN_TOKEN;
 //!
 //! // In a background task
 //! let token = SHUTDOWN_TOKEN.load_full();

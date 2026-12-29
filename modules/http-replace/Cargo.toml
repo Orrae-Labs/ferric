@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-replace"
+name = "ferric-http-replace"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -15,13 +15,13 @@ typemap_rev = "0.4"
 pin-project-lite = "0.2"
 memchr = "2"
 
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http" }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http" }
+ferric-observability = { path = "../../types/observability" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
-ferron-observability = { path = "../../types/observability" }
+ferric-observability = { path = "../../types/observability" }
 typemap_rev = "0.4"
 
 [lints]

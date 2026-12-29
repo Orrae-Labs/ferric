@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ferron_dns::DnsContext;
+use ferric_dns::DnsContext;
 
 pub(super) fn required_string(
     ctx: &DnsContext,
@@ -22,21 +22,21 @@ pub(super) fn opt_string(ctx: &DnsContext, key: &str) -> Option<String> {
 pub(super) fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
     ctx.config
         .get_value(key)
-        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
 }
 
 macro_rules! dns_provider {
     ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr_2021) => {
         pub(super) struct $struct;
 
-        impl ::ferron_core::providers::Provider<::ferron_dns::DnsContext> for $struct {
+        impl ::ferric_core::providers::Provider<::ferric_dns::DnsContext> for $struct {
             fn name(&self) -> &'static str {
                 $name
             }
 
             fn execute(
                 &self,
-                ctx: &mut ::ferron_dns::DnsContext,
+                ctx: &mut ::ferric_dns::DnsContext,
             ) -> ::std::result::Result<(), Box<dyn ::std::error::Error>> {
                 let credential = $crate::providers::util::required_string(ctx, $key, $name)?;
                 ctx.client = ::std::option::Option::Some(::std::sync::Arc::new(
@@ -57,7 +57,7 @@ macro_rules! dns_provider {
 macro_rules! register_providers {
     ($registry:ident, $($mod:ident => $provider:ident),+ $(,)?) => {
         $registry $(
-            .with_provider::<::ferron_dns::DnsContext, _>(
+            .with_provider::<::ferric_dns::DnsContext, _>(
                 || ::std::sync::Arc::new($mod::$provider)
             )
         )+
@@ -67,7 +67,7 @@ macro_rules! register_providers {
 macro_rules! register_simple_providers {
     ($registry:ident, $($provider:ident),+ $(,)?) => {
         $registry $(
-            .with_provider::<::ferron_dns::DnsContext, _>(
+            .with_provider::<::ferric_dns::DnsContext, _>(
                 || ::std::sync::Arc::new(simple::$provider)
             )
         )+

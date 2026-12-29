@@ -4,9 +4,9 @@
 //! for HTTP 4xx/5xx error responses.
 
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpErrorContext;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpErrorContext;
 use http::{HeaderValue, Response, header};
 use http_body_util::{BodyExt, Full};
 
@@ -85,7 +85,7 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
     #[inline]
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("json_errors")
@@ -193,13 +193,13 @@ fn build_simple_json(status: u16, description: &str, trace_id: Option<&str>) -> 
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
 
     use super::*;
-    use ferron_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::layer::LayeredConfiguration;
 
     fn block(
         directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
@@ -341,7 +341,7 @@ mod tests {
         let mut ctx = HttpErrorContext::default();
         ctx.error_code = status;
         ctx.configuration = configuration;
-        ctx.trace_context = Some(ferron_http::trace_context::TraceContext {
+        ctx.trace_context = Some(ferric_http::trace_context::TraceContext {
             trace_id: TRACE_ID.parse().unwrap(),
             span_id: "00f067aa0ba902b7".parse().unwrap(),
             sampled: true,

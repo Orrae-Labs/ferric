@@ -1,11 +1,11 @@
 [package]
-name = "ferron-dns-stalwartlite"
+name = "ferric-dns-stalwartlite"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferron-core = { path = "../../core" }
-ferron-dns = { path = "../../types/dns" }
+ferric-core = { path = "../../core" }
+ferric-dns = { path = "../../types/dns" }
 dns-update-lite = "0.5.9"
 async-trait = "0.1.89"
 base64 = "0.23.0"

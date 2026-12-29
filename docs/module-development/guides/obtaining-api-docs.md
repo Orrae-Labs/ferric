@@ -14,10 +14,10 @@ cd ferron
 
 ## Generate Rust docs
 
-For `ferron-core` and all domain types:
+For `ferric-core` and all domain types:
 
 ```bash
-cargo doc --no-deps -p ferron-core -p ferron-http -p ferron-observability -p ferron-tls -p ferron-dns -p ferron-ocsp
+cargo doc --no-deps -p ferric-core -p ferric-http -p ferric-observability -p ferric-tls -p ferric-dns -p ferric-ocsp
 ```
 
 Open the docs:
@@ -29,19 +29,19 @@ open target/doc/ferron_core/index.html      # macOS
 
 Key entry points:
 
-- `ferron_core::loader::ModuleLoader`
-- `ferron_core::pipeline::Stage` and `Pipeline`
-- `ferron_core::registry::Registry` and `StageConstraint`
-- `ferron_core::providers::Provider`
-- `ferron_core::config::adapter::ConfigurationAdapter`
-- `ferron_core::runtime::Runtime`
+- `ferric_core::loader::ModuleLoader`
+- `ferric_core::pipeline::Stage` and `Pipeline`
+- `ferric_core::registry::Registry` and `StageConstraint`
+- `ferric_core::providers::Provider`
+- `ferric_core::config::adapter::ConfigurationAdapter`
+- `ferric_core::runtime::Runtime`
 
 Domain crates:
 
-- `ferron-http` (`types/http`): `HttpContext`, `HttpResponse`
-- `ferron-observability` (`types/observability`): `Event`, `EventSink`, `ObservabilityContext`
-- `ferron-tls` (`types/tls`): `TlsContext`, `TlsResolver`
-- `ferron-dns` (`types/dns`): `DnsContext`, `DnsClient`
+- `ferric-http` (`types/http`): `HttpContext`, `HttpResponse`
+- `ferric-observability` (`types/observability`): `Event`, `EventSink`, `ObservabilityContext`
+- `ferric-tls` (`types/tls`): `TlsContext`, `TlsResolver`
+- `ferric-dns` (`types/dns`): `DnsContext`, `DnsClient`
 
 > [!tip]
 > Run `cargo doc --document-private-items --no-deps` to include internal helpers. Some are not public, but they still show useful examples.

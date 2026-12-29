@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -77,11 +77,11 @@ impl TlsHttpConfig {
             })?;
         let refresh_interval = config
             .get_value("refresh_interval")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
             .unwrap_or(Duration::from_hours(1));
         let verification = Verification::from_no_verification_flag(config, "no_verification");
         let mode = if config.get_flag("on_demand") {
-            let ask_url = ferron_tls::on_demand::ask_url(config)
+            let ask_url = ferric_tls::on_demand::ask_url(config)
                 .map_err(|error| anyhow::anyhow!("Invalid `on_demand_ask`: {error}"))?;
             Mode::OnDemand {
                 ask: ask_url.map(|url| AskEndpoint {

@@ -4,7 +4,7 @@
 //! custom attributes to the current trace span. Attributes are collected
 //! during request processing and included when the span is emitted.
 
-use ferron_observability::TraceAttributeValue;
+use ferric_observability::TraceAttributeValue;
 use rustc_hash::FxHashMap;
 
 use crate::{HttpContext, HttpFileContext};

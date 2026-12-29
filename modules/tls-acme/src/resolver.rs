@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use ferron_tls::TlsResolver;
-use ferron_tls::builder::SessionResumption;
+use ferric_tls::TlsResolver;
+use ferric_tls::builder::SessionResumption;
 use rustls::server::{ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
 use tokio::sync::RwLock;
@@ -80,7 +80,7 @@ impl ResolvesServerCert for AcmeResolver {
     }
 }
 
-use ferron_tls::config::OcspConfig;
+use ferric_tls::config::OcspConfig;
 
 /// A `TlsResolver` implementation for ACME-managed TLS.
 ///
@@ -101,7 +101,7 @@ pub struct TlsAcmeResolver {
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
 }
 
-type OcspHandle = Option<ferron_ocsp::OcspServiceHandle>;
+type OcspHandle = Option<ferric_ocsp::OcspServiceHandle>;
 
 /// Per-listener settings applied to every served `ServerConfig`.
 pub struct TlsServingOptions {
@@ -183,7 +183,7 @@ impl TlsAcmeResolver {
 
         // Attach OCSP stapler if enabled
         if let Some(ref handle) = self.ocsp_handle {
-            config.cert_resolver = Arc::new(ferron_ocsp::OcspStapler::new(
+            config.cert_resolver = Arc::new(ferric_ocsp::OcspStapler::new(
                 config.cert_resolver.clone(),
                 handle,
             ));
@@ -203,8 +203,8 @@ impl TlsResolver for TlsAcmeResolver {
 
     async fn handshake(
         &self,
-        io: StartHandshake<ferron_tls::TlsInnerSocket>,
-    ) -> Result<Option<TlsStream<ferron_tls::TlsInnerSocket>>, std::io::Error> {
+        io: StartHandshake<ferric_tls::TlsInnerSocket>,
+    ) -> Result<Option<TlsStream<ferric_tls::TlsInnerSocket>>, std::io::Error> {
         let client_hello = io.client_hello();
 
         let is_acme_challenge = self.tls_alpn_01_resolvers.is_some()
@@ -257,7 +257,7 @@ impl TlsResolver for TlsAcmeResolver {
 #[must_use]
 pub fn get_ocsp_handle_if_enabled(ocsp_config: &OcspConfig) -> OcspHandle {
     if ocsp_config.enabled {
-        Some(ferron_ocsp::get_service_handle())
+        Some(ferric_ocsp::get_service_handle())
     } else {
         None
     }
@@ -267,7 +267,7 @@ pub fn get_ocsp_handle_if_enabled(ocsp_config: &OcspConfig) -> OcspHandle {
 ///
 /// Fails only if rustls rejects Ferron's post-quantum crypto provider.
 fn build_challenge_config(certified_key: Arc<CertifiedKey>) -> Result<ServerConfig, rustls::Error> {
-    let mut config = ferron_tls::builder::server_config_builder()?
+    let mut config = ferric_tls::builder::server_config_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertResolver(certified_key)));
     config.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];

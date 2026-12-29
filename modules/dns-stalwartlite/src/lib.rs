@@ -4,26 +4,26 @@ mod client;
 mod providers;
 pub(crate) mod validator;
 
-use ferron_core::loader::ModuleLoader;
+use ferric_core::loader::ModuleLoader;
 
 pub struct StalwartDnsModuleLoader;
 
 impl ModuleLoader for StalwartDnsModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         providers::register_providers(registry)
     }
 
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
-        use ferron_core::config_validator_scoped_key;
+        use ferric_core::config_validator_scoped_key;
 
         for kind in validator::DnsProviderKind::ALL {
             registry.insert(

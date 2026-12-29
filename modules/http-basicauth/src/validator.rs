@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
     validate_flag,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::validate_directive;
+use ferric_core::validate_directive;
 
 use crate::brute_force::BruteForceLimits;
 use crate::config::turns_login_off;
@@ -29,8 +29,8 @@ impl ConfigurationValidator for BasicAuthValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         if is_global {
             validate_directive!(config, ctx.used_directives, basic_auth_concurrency, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Boolean(false, _)], {});
@@ -85,8 +85,8 @@ fn is_valid_header_value(value: &str) -> bool {
 impl BasicAuthValidator {
     fn validate_basic_auth_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut used_subdirectives = std::collections::HashSet::new();
 
         for directive_name in block.directives.keys() {
@@ -144,7 +144,7 @@ impl BasicAuthValidator {
             }
         }
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             used_subdirectives,
             &mut ctx.diagnostics,
@@ -155,8 +155,8 @@ impl BasicAuthValidator {
 
     fn validate_users_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if block.directives.is_empty() {
             return Err(ConfigurationValidationError::from(
                 "Invalid `basic_auth` — `users` block must contain at least one user",
@@ -190,7 +190,7 @@ impl BasicAuthValidator {
     fn validate_password_hash(
         hash: &str,
         username: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         // FIXME: this checks only the prefix, and `validate_users_block` skips
         // interpolated values, so a truncated hash or a plaintext value from the
         // environment passes validation and then fails at every login. Parse into
@@ -239,8 +239,8 @@ impl BasicAuthValidator {
 
     fn validate_brute_force_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut used_subdirectives = std::collections::HashSet::new();
 
         for directive_name in block.directives.keys() {
@@ -274,7 +274,7 @@ impl BasicAuthValidator {
             }
         }
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             used_subdirectives,
             &mut ctx.diagnostics,
@@ -286,7 +286,7 @@ impl BasicAuthValidator {
     fn validate_single_string_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let value = entry.args.first().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `basic_auth` — {name} must have a value"
@@ -317,7 +317,7 @@ impl BasicAuthValidator {
     fn validate_positive_number_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let value = entry.args.first().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `basic_auth` — {name} must have a value"
@@ -345,7 +345,7 @@ impl BasicAuthValidator {
     fn validate_duration_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let value = entry.args.first().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `basic_auth` — {name} must have a value"
@@ -380,7 +380,7 @@ impl BasicAuthValidator {
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferric_core::config::validator::ConfigurationValidatorContext;
 
     use super::*;
 

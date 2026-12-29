@@ -1,6 +1,6 @@
 #![no_main]
 
-use ferron_http::trace_context::parse_traceparent;
+use ferric_http::trace_context::parse_traceparent;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &[u8]| {

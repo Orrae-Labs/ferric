@@ -4,9 +4,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use bytes::Bytes;
-use ferron_http::HttpContext;
-use ferron_http::backend::BoundedReads;
-use ferron_observability::{
+use ferric_http::HttpContext;
+use ferric_http::backend::BoundedReads;
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
@@ -20,7 +20,7 @@ use zincio_hyper::ZincioIo;
 use crate::config::{ForwardProxyConfig, domain_matches, ip_denied, port_allowed};
 use crate::error::{ConnectErrorKind, ForwardErrorKind, ForwardProxyError};
 
-const LOG_TARGET: &str = "ferron-http-fproxy";
+const LOG_TARGET: &str = "ferric-http-fproxy";
 
 /// Type alias for the HTTP request body used by Ferron's HTTP pipeline.
 type HttpBody = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -131,7 +131,7 @@ fn respond_error(
     result: &'static str,
 ) {
     emit_error_log(ctx, err);
-    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
+    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
     emit_forward_proxy_metric(ctx, mode, result, status, None);
 }
 
@@ -231,7 +231,7 @@ async fn handle_connect(
     };
 
     let events = ctx.events.clone();
-    let trace_context = ferron_http::trace_context::current_event_trace_context(ctx);
+    let trace_context = ferric_http::trace_context::current_event_trace_context(ctx);
 
     let (request, upgrade_future) = {
         let mut req = request;
@@ -249,8 +249,8 @@ async fn handle_connect(
     }));
 
     ctx.extensions
-        .insert::<ferron_http::connection::OpensTunnel>(());
-    ctx.res = Some(ferron_http::HttpResponse::Custom(empty_response(
+        .insert::<ferric_http::connection::OpensTunnel>(());
+    ctx.res = Some(ferric_http::HttpResponse::Custom(empty_response(
         StatusCode::OK,
     )));
     emit_forward_proxy_metric(
@@ -276,13 +276,13 @@ struct Tunnel<U> {
     /// Event sink for logs and metrics.
     events: CompositeEventSink,
     /// Trace context of the request.
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 }
 
 /// Records a failed tunnel setup or copy as a log and a metric.
 fn report_tunnel_error(
     events: &CompositeEventSink,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     connect_address: &str,
     kind: ConnectErrorKind,
     result: &'static str,
@@ -352,7 +352,7 @@ where
         }
     };
 
-    ferron_core::tcp::enable_keepalive(&backend_stream);
+    ferric_core::tcp::enable_keepalive(&backend_stream);
     if let Err(err) = backend_stream.set_nodelay(true) {
         emit_log_to_events(
             &events,
@@ -461,7 +461,7 @@ async fn connect_backend(
                 },
             };
             emit_error_log(ctx, &err);
-            ctx.res = Some(ferron_http::HttpResponse::BuiltinError(
+            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
                 status.as_u16(),
                 None,
             ));
@@ -476,7 +476,7 @@ async fn connect_backend(
         }
     };
 
-    ferron_core::tcp::enable_keepalive(&stream);
+    ferric_core::tcp::enable_keepalive(&stream);
     if let Err(err) = stream.set_nodelay(true) {
         emit_log_with_attrs(
             ctx,
@@ -503,7 +503,7 @@ async fn connect_backend(
                 },
             };
             emit_error_log(ctx, &err);
-            ctx.res = Some(ferron_http::HttpResponse::BuiltinError(502, None));
+            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(502, None));
             emit_forward_proxy_metric(
                 ctx,
                 ForwardProxyMode::Forward,
@@ -540,7 +540,7 @@ fn rewrite_for_backend(
 
     // RFC 9110 section 7.6.1. Upgrades are not forwarded, because clients use CONNECT for them.
     let connection_options: Vec<HeaderName> =
-        ferron_http::field_list::token_list_of_lines(parts.headers.get_all(header::CONNECTION))
+        ferric_http::field_list::token_list_of_lines(parts.headers.get_all(header::CONNECTION))
             .into_iter()
             .filter_map(|option| HeaderName::from_bytes(option).ok())
             .collect();
@@ -626,7 +626,7 @@ async fn handle_http_forward(
     if let Err(err) = rewrite_for_backend(&mut parts, config) {
         let err = ForwardProxyError::from(err);
         emit_error_log(ctx, &err);
-        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(502, None));
+        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(502, None));
         emit_forward_proxy_metric(
             ctx,
             ForwardProxyMode::Forward,
@@ -654,7 +654,7 @@ async fn handle_http_forward(
         status_code,
         (status_code >= 400).then(|| "backend_error".to_string()),
     );
-    ctx.res = Some(ferron_http::HttpResponse::Custom(result));
+    ctx.res = Some(ferric_http::HttpResponse::Custom(result));
     ForwardProxyResult::Handled(ForwardProxyMode::Forward)
 }
 
@@ -869,7 +869,7 @@ fn emit_error_log(ctx: &HttpContext, err: &ForwardProxyError) {
         summary: err.summary().into(),
         target: LOG_TARGET,
         attributes,
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 }
 
@@ -878,7 +878,7 @@ fn emit_error_log(ctx: &HttpContext, err: &ForwardProxyError) {
 fn emit_error_log_to_events(
     events: &CompositeEventSink,
     err: &ForwardProxyError,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     let mut attributes = vec![
         ("error.type", LogAttributeValue::StaticStr(err.error_type())),
@@ -950,7 +950,7 @@ fn emit_log_with_attrs(
         summary: summary.into(),
         target: LOG_TARGET,
         attributes,
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 }
 
@@ -960,7 +960,7 @@ fn emit_log_to_events(
     summary: &'static str,
     message: &str,
     attributes: Vec<(&'static str, LogAttributeValue)>,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     events.emit(Event::Log(LogEvent {
         level,
@@ -985,7 +985,7 @@ fn emit_forward_proxy_metric(
         result,
         status_code,
         error_type,
-        ferron_http::trace_context::current_event_trace_context(ctx),
+        ferric_http::trace_context::current_event_trace_context(ctx),
     );
 }
 
@@ -995,7 +995,7 @@ fn emit_forward_proxy_metric_to_events(
     result: &'static str,
     status_code: u16,
     error_type: Option<String>,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
     let mut attributes = vec![
         (

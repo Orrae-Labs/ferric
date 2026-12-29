@@ -1,6 +1,6 @@
 use std::net::AddrParseError;
 
-use ferron_dns::{DnsClient, separate_subdomain_from_domain_name};
+use ferric_dns::{DnsClient, separate_subdomain_from_domain_name};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -25,8 +25,8 @@ impl DnsClient for DnsStalwartClient {
 
     async fn update_record(
         &self,
-        record: &ferron_dns::DnsRecord,
-    ) -> Result<(), ferron_dns::DnsProviderError> {
+        record: &ferric_dns::DnsRecord,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
         let name = &record.name;
         let (_, origin) = separate_subdomain_from_domain_name(name).await;
         let ttl = record.ttl.max(self.min_ttl);
@@ -41,7 +41,7 @@ impl DnsClient for DnsStalwartClient {
             self.inner
                 .add_to_rrset(name, record.as_type(), ttl, vec![record], &origin)
                 .await
-                .map_err(|e| ferron_dns::DnsProviderError::new(e.to_string()))?;
+                .map_err(|e| ferric_dns::DnsProviderError::new(e.to_string()))?;
         }
 
         Ok(())
@@ -50,8 +50,8 @@ impl DnsClient for DnsStalwartClient {
     async fn delete_record(
         &self,
         name: &str,
-        record_type: ferron_dns::DnsRecordType,
-    ) -> Result<(), ferron_dns::DnsProviderError> {
+        record_type: ferric_dns::DnsRecordType,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
         let (_, origin) = separate_subdomain_from_domain_name(name).await;
 
         // In `dns_update_lite` 0.5.x, set_rrset with no records deletes the record set.
@@ -59,17 +59,17 @@ impl DnsClient for DnsStalwartClient {
             .set_rrset(
                 name,
                 match record_type {
-                    ferron_dns::DnsRecordType::A => dns_update_lite::DnsRecordType::A,
-                    ferron_dns::DnsRecordType::AAAA => dns_update_lite::DnsRecordType::AAAA,
-                    ferron_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecordType::CNAME,
-                    ferron_dns::DnsRecordType::TXT => dns_update_lite::DnsRecordType::TXT,
-                    ferron_dns::DnsRecordType::MX => dns_update_lite::DnsRecordType::MX,
-                    ferron_dns::DnsRecordType::NS => dns_update_lite::DnsRecordType::NS,
-                    ferron_dns::DnsRecordType::SRV => dns_update_lite::DnsRecordType::SRV,
-                    ferron_dns::DnsRecordType::CAA => dns_update_lite::DnsRecordType::CAA,
-                    ferron_dns::DnsRecordType::TLSA => dns_update_lite::DnsRecordType::TLSA,
-                    ferron_dns::DnsRecordType::HTTPS => {
-                        return Err(ferron_dns::DnsProviderError::new(
+                    ferric_dns::DnsRecordType::A => dns_update_lite::DnsRecordType::A,
+                    ferric_dns::DnsRecordType::AAAA => dns_update_lite::DnsRecordType::AAAA,
+                    ferric_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecordType::CNAME,
+                    ferric_dns::DnsRecordType::TXT => dns_update_lite::DnsRecordType::TXT,
+                    ferric_dns::DnsRecordType::MX => dns_update_lite::DnsRecordType::MX,
+                    ferric_dns::DnsRecordType::NS => dns_update_lite::DnsRecordType::NS,
+                    ferric_dns::DnsRecordType::SRV => dns_update_lite::DnsRecordType::SRV,
+                    ferric_dns::DnsRecordType::CAA => dns_update_lite::DnsRecordType::CAA,
+                    ferric_dns::DnsRecordType::TLSA => dns_update_lite::DnsRecordType::TLSA,
+                    ferric_dns::DnsRecordType::HTTPS => {
+                        return Err(ferric_dns::DnsProviderError::new(
                             "HTTPS record type not supported",
                         ));
                     }
@@ -79,37 +79,37 @@ impl DnsClient for DnsStalwartClient {
                 origin,
             )
             .await
-            .map_err(|e| ferron_dns::DnsProviderError::new(e.to_string()))?;
+            .map_err(|e| ferric_dns::DnsProviderError::new(e.to_string()))?;
 
         Ok(())
     }
 }
 
 fn make_dns_record(
-    record_type: ferron_dns::DnsRecordType,
+    record_type: ferric_dns::DnsRecordType,
     value: &str,
-) -> Result<dns_update_lite::DnsRecord, ferron_dns::DnsProviderError> {
+) -> Result<dns_update_lite::DnsRecord, ferric_dns::DnsProviderError> {
     Ok(match record_type {
-        ferron_dns::DnsRecordType::A => dns_update_lite::DnsRecord::A(
+        ferric_dns::DnsRecordType::A => dns_update_lite::DnsRecord::A(
             value
                 .parse()
-                .map_err(|e: AddrParseError| ferron_dns::DnsProviderError::new(e.to_string()))?,
+                .map_err(|e: AddrParseError| ferric_dns::DnsProviderError::new(e.to_string()))?,
         ),
-        ferron_dns::DnsRecordType::AAAA => dns_update_lite::DnsRecord::AAAA(
+        ferric_dns::DnsRecordType::AAAA => dns_update_lite::DnsRecord::AAAA(
             value
                 .parse()
-                .map_err(|e: AddrParseError| ferron_dns::DnsProviderError::new(e.to_string()))?,
+                .map_err(|e: AddrParseError| ferric_dns::DnsProviderError::new(e.to_string()))?,
         ),
-        ferron_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecord::CNAME(value.to_owned()),
-        ferron_dns::DnsRecordType::TXT => dns_update_lite::DnsRecord::TXT(value.to_owned()),
-        ferron_dns::DnsRecordType::MX => dns_update_lite::DnsRecord::MX(parse_mx_record(value)?),
-        ferron_dns::DnsRecordType::NS => dns_update_lite::DnsRecord::NS(value.to_owned()),
-        ferron_dns::DnsRecordType::SRV => dns_update_lite::DnsRecord::SRV(parse_srv_record(value)?),
-        ferron_dns::DnsRecordType::CAA => dns_update_lite::DnsRecord::CAA(parse_caa_record(value)?),
-        ferron_dns::DnsRecordType::TLSA => {
+        ferric_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecord::CNAME(value.to_owned()),
+        ferric_dns::DnsRecordType::TXT => dns_update_lite::DnsRecord::TXT(value.to_owned()),
+        ferric_dns::DnsRecordType::MX => dns_update_lite::DnsRecord::MX(parse_mx_record(value)?),
+        ferric_dns::DnsRecordType::NS => dns_update_lite::DnsRecord::NS(value.to_owned()),
+        ferric_dns::DnsRecordType::SRV => dns_update_lite::DnsRecord::SRV(parse_srv_record(value)?),
+        ferric_dns::DnsRecordType::CAA => dns_update_lite::DnsRecord::CAA(parse_caa_record(value)?),
+        ferric_dns::DnsRecordType::TLSA => {
             dns_update_lite::DnsRecord::TLSA(parse_tlsa_record(value)?)
         }
-        ferron_dns::DnsRecordType::HTTPS => {
+        ferric_dns::DnsRecordType::HTTPS => {
             dns_update_lite::DnsRecord::HTTPS(parse_https_record(value)?)
         }
     })
@@ -120,13 +120,13 @@ fn make_dns_record(
 /// Fields are separated by exactly one space; any further space is part of the exchange.
 // FIXME: a second space after the priority is kept as a leading space in the exchange name
 // instead of being refused.
-fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferron_dns::DnsProviderError> {
+fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferric_dns::DnsProviderError> {
     let (priority, exchange) = value
         .split_once(' ')
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid MX record"))?;
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid MX record"))?;
     let priority = priority
         .parse()
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid MX priority"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid MX priority"))?;
     Ok(dns_update_lite::MXRecord {
         exchange: exchange.to_string(),
         priority,
@@ -138,20 +138,20 @@ fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferron_dns:
 /// Fields are separated by exactly one space; any other separator is refused.
 fn parse_srv_record(
     value: &str,
-) -> Result<dns_update_lite::SRVRecord, ferron_dns::DnsProviderError> {
+) -> Result<dns_update_lite::SRVRecord, ferric_dns::DnsProviderError> {
     let fields = value.split(' ').collect::<Vec<_>>();
     let [priority, weight, port, target] = fields.as_slice() else {
-        return Err(ferron_dns::DnsProviderError::new("invalid SRV record"));
+        return Err(ferric_dns::DnsProviderError::new("invalid SRV record"));
     };
     let priority = priority
         .parse()
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid SRV record"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
     let weight = weight
         .parse()
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid SRV record"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
     let port = port
         .parse()
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid SRV record"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
     Ok(dns_update_lite::SRVRecord {
         priority,
         weight,
@@ -165,16 +165,16 @@ fn parse_srv_record(
 /// Fields are separated by exactly one space; any further space is part of the value.
 fn parse_caa_record(
     value: &str,
-) -> Result<dns_update_lite::CAARecord, ferron_dns::DnsProviderError> {
+) -> Result<dns_update_lite::CAARecord, ferric_dns::DnsProviderError> {
     let (flags, rest) = value
         .split_once(' ')
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid CAA record"))?;
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid CAA record"))?;
     let flags: u8 = flags
         .parse::<u8>()
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid CAA flags"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid CAA flags"))?;
     let (tag, tag_value) = rest
         .split_once(' ')
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid CAA record"))?;
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid CAA record"))?;
     // FIXME: the issuer critical bit is only seen when `flags` is exactly 128, so a value with
     // other bits also set (such as 129) is treated as non-critical.
     Ok(match tag {
@@ -192,7 +192,7 @@ fn parse_caa_record(
             name: Some(tag_value.to_string()),
             options: vec![],
         },
-        _ => return Err(ferron_dns::DnsProviderError::new("invalid CAA record")),
+        _ => return Err(ferric_dns::DnsProviderError::new("invalid CAA record")),
     })
 }
 
@@ -201,31 +201,31 @@ fn parse_caa_record(
 /// Fields are separated by exactly one space; any other separator is refused.
 fn parse_tlsa_record(
     value: &str,
-) -> Result<dns_update_lite::TLSARecord, ferron_dns::DnsProviderError> {
+) -> Result<dns_update_lite::TLSARecord, ferric_dns::DnsProviderError> {
     let fields = value.split(' ').collect::<Vec<_>>();
     let [cert_usage, selector, matching, cert_data] = fields.as_slice() else {
-        return Err(ferron_dns::DnsProviderError::new("invalid TLSA record"));
+        return Err(ferric_dns::DnsProviderError::new("invalid TLSA record"));
     };
     let cert_usage = match *cert_usage {
         "0" => dns_update_lite::TlsaCertUsage::PkixTa,
         "1" => dns_update_lite::TlsaCertUsage::PkixEe,
         "2" => dns_update_lite::TlsaCertUsage::DaneTa,
         "3" => dns_update_lite::TlsaCertUsage::DaneEe,
-        _ => return Err(ferron_dns::DnsProviderError::new("invalid TLSA record")),
+        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
     };
     let selector = match *selector {
         "0" => dns_update_lite::TlsaSelector::Full,
         "1" => dns_update_lite::TlsaSelector::Spki,
-        _ => return Err(ferron_dns::DnsProviderError::new("invalid TLSA record")),
+        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
     };
     let matching = match *matching {
         "0" => dns_update_lite::TlsaMatching::Raw,
         "1" => dns_update_lite::TlsaMatching::Sha256,
         "2" => dns_update_lite::TlsaMatching::Sha512,
-        _ => return Err(ferron_dns::DnsProviderError::new("invalid TLSA record")),
+        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
     };
     let cert_data: Vec<u8> = hex::decode(cert_data)
-        .map_err(|_| ferron_dns::DnsProviderError::new("invalid TLSA record"))?;
+        .map_err(|_| ferric_dns::DnsProviderError::new("invalid TLSA record"))?;
     Ok(dns_update_lite::TLSARecord {
         cert_usage,
         selector,
@@ -243,21 +243,21 @@ fn parse_tlsa_record(
 // an empty key and value, and a parameter without `=` gets an empty value.
 fn parse_https_record(
     value: &str,
-) -> Result<dns_update_lite::HTTPSRecord, ferron_dns::DnsProviderError> {
+) -> Result<dns_update_lite::HTTPSRecord, ferric_dns::DnsProviderError> {
     let mut fields = value.splitn(3, ' ');
     let svc_priority = fields
         .next()
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid HTTPS record"))?
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
         .parse::<u16>()
         // FIXME: a priority that is not a `u16` becomes 0 (alias mode) instead of being refused.
         .unwrap_or(0);
     let target_name = fields
         .next()
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid HTTPS record"))?
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
         .to_string();
     let svc_params_orig = fields
         .next()
-        .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid HTTPS record"))?
+        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
         .to_string();
     let svc_params = svc_params_orig
         .split(' ')
@@ -287,7 +287,7 @@ mod tests {
         parse_caa_record, parse_https_record, parse_mx_record, parse_srv_record, parse_tlsa_record,
     };
 
-    fn error_text<T: std::fmt::Debug>(result: Result<T, ferron_dns::DnsProviderError>) -> String {
+    fn error_text<T: std::fmt::Debug>(result: Result<T, ferric_dns::DnsProviderError>) -> String {
         result.unwrap_err().to_string()
     }
 

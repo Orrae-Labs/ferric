@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ferron_http::backend::{BoundedReads, http2_builder};
-use ferron_tls::client::ResumingClient;
+use ferric_http::backend::{BoundedReads, http2_builder};
+use ferric_tls::client::ResumingClient;
 use hyper::body::Incoming;
 use hyper::{Request, Response, Uri};
 use parking_lot::Mutex;
@@ -147,7 +147,7 @@ where
 /// Returns an error when the crypto provider does not support the safe default protocol versions.
 fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     Ok(Arc::new(
-        ferron_tls::builder::client_config_builder()?
+        ferric_tls::builder::client_config_builder()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth(),
@@ -161,8 +161,8 @@ fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
 /// Returns an error when none of the certificates can be used.
 fn verified_tls_client() -> Result<Arc<ResumingClient>, Box<dyn std::error::Error + Send + Sync>> {
     Ok(Arc::new(ResumingClient::new(
-        ferron_tls::builder::client_config_builder()?
-            .with_root_certificates(ferron_tls::config::default_server_roots()?)
+        ferric_tls::builder::client_config_builder()?
+            .with_root_certificates(ferric_tls::config::default_server_roots()?)
             .with_no_client_auth(),
     )))
 }
@@ -263,7 +263,7 @@ async fn establish_connection(
     let stream = zincio::net::TcpStream::connect(format!("{host}:{port}"))
         .await?
         .into_poll()?;
-    ferron_core::tcp::enable_keepalive(&stream);
+    ferric_core::tcp::enable_keepalive(&stream);
 
     let transport = if https {
         Transport::tls(host.to_owned(), no_verification, tls_client)?

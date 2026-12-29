@@ -5,8 +5,8 @@
 //!
 //! ```rust,ignore
 //! fn main() {
-//!     ferron_entrypoint::init();
-//!     ferron_entrypoint::main(ferron_entrypoint::default_profile());
+//!     ferric_entrypoint::init();
+//!     ferric_entrypoint::main(ferric_entrypoint::default_profile());
 //! }
 //! ```
 
@@ -21,22 +21,22 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use clap::Parser;
-use ferron_core::config::adapter::ConfigurationAdapter;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::validator::{
+use ferric_core::config::adapter::ConfigurationAdapter;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::validator::{
     ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
     ConfigurationValidatorDiagnosticKind,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationSpan};
-use ferron_core::directives::{DirectiveRegistry, DirectiveSubblock};
-use ferron_core::loader::ModuleLoader;
-use ferron_core::logging::LogLevel;
-use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::runtime::{Runtime, RuntimeSettings};
-use ferron_core::shutdown::{
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationSpan};
+use ferric_core::directives::{DirectiveRegistry, DirectiveSubblock};
+use ferric_core::loader::ModuleLoader;
+use ferric_core::logging::LogLevel;
+use ferric_core::registry::{Registry, RegistryBuilder};
+use ferric_core::runtime::{Runtime, RuntimeSettings};
+use ferric_core::shutdown::{
     ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, SHUTDOWN_TOKEN,
 };
-use ferron_core::{log_debug, log_info, log_warn};
+use ferric_core::{log_debug, log_info, log_warn};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -51,22 +51,22 @@ use crate::cli::{Cli, Commands, ConfigSource, parse_config_params};
 use crate::panic::install_panic_hook;
 
 /// A configuration validator registered by a module loader.
-type ConfigValidator = Box<dyn ferron_core::config::validator::ConfigurationValidator>;
+type ConfigValidator = Box<dyn ferric_core::config::validator::ConfigurationValidator>;
 
 /// Validators registered per protocol name.
 type PerProtocolValidators = HashMap<&'static str, Vec<ConfigValidator>>;
 
 /// Validators registered per scope, shared with each validator context.
 type ScopedValidators = std::rc::Rc<
-    HashMap<ferron_core::config::validator::ConfigurationValidatorScopedKey, ConfigValidator>,
+    HashMap<ferric_core::config::validator::ConfigurationValidatorScopedKey, ConfigValidator>,
 >;
 
 /// What [`load_modules_config`] produces for one configuration load.
 type LoadedConfiguration = (
-    Arc<ferron_core::config::ServerConfiguration>,
-    Box<dyn ferron_core::config::adapter::ConfigurationWatcher>,
-    Vec<Arc<dyn ferron_core::Module>>,
-    ferron_core::config::adapter::ConfigurationMetadata,
+    Arc<ferric_core::config::ServerConfiguration>,
+    Box<dyn ferric_core::config::adapter::ConfigurationWatcher>,
+    Vec<Arc<dyn ferric_core::Module>>,
+    ferric_core::config::adapter::ConfigurationMetadata,
 );
 
 #[cfg(windows)]
@@ -85,50 +85,50 @@ shadow_rs::shadow!(build);
 #[must_use]
 pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
     vec![
-        Box::new(ferron_core::builtin::BuiltinModuleLoader),
-        Box::new(ferron_http_server::BasicHttpModuleLoader::default()),
-        Box::new(ferron_http_ratelimit::HttpRateLimitModuleLoader),
-        Box::new(ferron_http_abuseban::HttpAbuseProtectionModuleLoader),
-        Box::new(ferron_http_response::HttpResponseModuleLoader),
-        Box::new(ferron_http_rewrite::HttpRewriteModuleLoader),
-        Box::new(ferron_http_map::HttpMapModuleLoader),
-        Box::new(ferron_http_variables::HttpVariablesModuleLoader),
-        Box::new(ferron_http_canary::HttpCanaryModuleLoader::default()),
-        Box::new(ferron_http_cache::HttpCacheModuleLoader::default()),
-        Box::new(ferron_http_buffer::HttpBufferModuleLoader),
-        Box::new(ferron_http_compression::HttpCompressionModuleLoader::default()),
-        Box::new(ferron_http_replace::HttpReplaceModuleLoader),
-        Box::new(ferron_http_fauth::ForwardedAuthenticationModuleLoader::default()),
-        Box::new(ferron_http_cgi::CgiModuleLoader),
-        Box::new(ferron_http_scgi::ScgiModuleLoader),
-        Box::new(ferron_http_fcgi::FcgiModuleLoader::default()),
-        Box::new(ferron_http_static::StaticFileModuleLoader),
-        Box::new(ferron_http_jsonerror::HttpJsonErrorModuleLoader),
-        Box::new(ferron_http_headers::HttpHeadersModuleLoader),
-        Box::new(ferron_http_proxy::ReverseProxyModuleLoader::default()),
-        Box::new(ferron_http_fproxy::ForwardProxyModuleLoader),
-        Box::new(ferron_http_basicauth::HttpBasicAuthModuleLoader::default()),
-        Box::new(ferron_http_traceid::HttpTraceIdModuleLoader),
-        Box::new(ferron_admin_api::AdminApiModuleLoader::default()),
-        Box::new(ferron_config_json::JsonConfigurationAdapterModuleLoader),
-        Box::new(ferron_config_ferronconf::FerronConfConfigurationAdapterModuleLoader),
-        Box::new(ferron_ocsp_stapler::OcspStaplerModuleLoader),
-        Box::new(ferron_tls_manual::TlsManualModuleLoader),
-        Box::new(ferron_tls_acme::TlsAcmeModuleLoader),
-        Box::new(ferron_tls_local::LocalTlsModuleLoader),
-        Box::new(ferron_tls_http::TlsHttpModuleLoader::default()),
-        Box::new(ferron_observability_consolelog::ConsoleObservabilityModuleLoader::default()),
-        Box::new(ferron_observability_logfile::LogFileObservabilityModuleLoader::default()),
-        Box::new(ferron_observability_otlp::OtlpObservabilityModuleLoader::default()),
-        Box::new(ferron_observability_prometheus::PrometheusObservabilityModuleLoader::default()),
-        Box::new(ferron_observability_statsd::StatsdObservabilityModuleLoader::default()),
-        Box::new(ferron_logformat_json::JsonFormatObservabilityModuleLoader),
-        Box::new(ferron_logformat_text::TextFormatObservabilityModuleLoader),
-        Box::new(ferron_metrics_process::ProcessMetricsModuleLoader::default()),
-        Box::new(ferron_metrics_admin::AdminMetricsModuleLoader::default()),
-        Box::new(ferron_metrics_reload::ReloadMetricsModuleLoader::default()),
-        Box::new(ferron_dns_stalwartlite::StalwartDnsModuleLoader),
-        Box::new(ferron_dns_command::CommandDnsModuleLoader),
+        Box::new(ferric_core::builtin::BuiltinModuleLoader),
+        Box::new(ferric_http_server::BasicHttpModuleLoader::default()),
+        Box::new(ferric_http_ratelimit::HttpRateLimitModuleLoader),
+        Box::new(ferric_http_abuseban::HttpAbuseProtectionModuleLoader),
+        Box::new(ferric_http_response::HttpResponseModuleLoader),
+        Box::new(ferric_http_rewrite::HttpRewriteModuleLoader),
+        Box::new(ferric_http_map::HttpMapModuleLoader),
+        Box::new(ferric_http_variables::HttpVariablesModuleLoader),
+        Box::new(ferric_http_canary::HttpCanaryModuleLoader::default()),
+        Box::new(ferric_http_cache::HttpCacheModuleLoader::default()),
+        Box::new(ferric_http_buffer::HttpBufferModuleLoader),
+        Box::new(ferric_http_compression::HttpCompressionModuleLoader::default()),
+        Box::new(ferric_http_replace::HttpReplaceModuleLoader),
+        Box::new(ferric_http_fauth::ForwardedAuthenticationModuleLoader::default()),
+        Box::new(ferric_http_cgi::CgiModuleLoader),
+        Box::new(ferric_http_scgi::ScgiModuleLoader),
+        Box::new(ferric_http_fcgi::FcgiModuleLoader::default()),
+        Box::new(ferric_http_static::StaticFileModuleLoader),
+        Box::new(ferric_http_jsonerror::HttpJsonErrorModuleLoader),
+        Box::new(ferric_http_headers::HttpHeadersModuleLoader),
+        Box::new(ferric_http_proxy::ReverseProxyModuleLoader::default()),
+        Box::new(ferric_http_fproxy::ForwardProxyModuleLoader),
+        Box::new(ferric_http_basicauth::HttpBasicAuthModuleLoader::default()),
+        Box::new(ferric_http_traceid::HttpTraceIdModuleLoader),
+        Box::new(ferric_admin_api::AdminApiModuleLoader::default()),
+        Box::new(ferric_config_json::JsonConfigurationAdapterModuleLoader),
+        Box::new(ferric_config_ferricconf::FerricConfConfigurationAdapterModuleLoader),
+        Box::new(ferric_ocsp_stapler::OcspStaplerModuleLoader),
+        Box::new(ferric_tls_manual::TlsManualModuleLoader),
+        Box::new(ferric_tls_acme::TlsAcmeModuleLoader),
+        Box::new(ferric_tls_local::LocalTlsModuleLoader),
+        Box::new(ferric_tls_http::TlsHttpModuleLoader::default()),
+        Box::new(ferric_observability_consolelog::ConsoleObservabilityModuleLoader::default()),
+        Box::new(ferric_observability_logfile::LogFileObservabilityModuleLoader::default()),
+        Box::new(ferric_observability_otlp::OtlpObservabilityModuleLoader::default()),
+        Box::new(ferric_observability_prometheus::PrometheusObservabilityModuleLoader::default()),
+        Box::new(ferric_observability_statsd::StatsdObservabilityModuleLoader::default()),
+        Box::new(ferric_logformat_json::JsonFormatObservabilityModuleLoader),
+        Box::new(ferric_logformat_text::TextFormatObservabilityModuleLoader),
+        Box::new(ferric_metrics_process::ProcessMetricsModuleLoader::default()),
+        Box::new(ferric_metrics_admin::AdminMetricsModuleLoader::default()),
+        Box::new(ferric_metrics_reload::ReloadMetricsModuleLoader::default()),
+        Box::new(ferric_dns_stalwartlite::StalwartDnsModuleLoader),
+        Box::new(ferric_dns_command::CommandDnsModuleLoader),
     ]
 }
 
@@ -169,12 +169,12 @@ pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) -> ! {
 }
 
 fn report_failure(error: &EntrypointError) {
-    if !ferron_core::logging::is_init() {
+    if !ferric_core::logging::is_init() {
         // On failure the `eprintln!` fallback below reports the error.
-        let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Error);
+        let _stdio_logger_failed = ferric_core::logging::init_stdio_logger(LogLevel::Error);
     }
-    if ferron_core::logging::is_init() {
-        ferron_core::log_error!("{}", error);
+    if ferric_core::logging::is_init() {
+        ferric_core::log_error!("{}", error);
     } else {
         eprintln!("Error: {error}");
     }
@@ -306,8 +306,8 @@ fn run_daemon(
     pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), EntrypointError> {
-    use ferron_core::log_info;
-    use ferron_core::logging::LogLevel;
+    use ferric_core::log_info;
+    use ferric_core::logging::LogLevel;
 
     let log_level = if verbose {
         LogLevel::Debug
@@ -315,8 +315,8 @@ fn run_daemon(
         LogLevel::Info
     };
 
-    if !ferron_core::logging::is_init() {
-        ferron_core::logging::init_stdio_logger(log_level)?;
+    if !ferric_core::logging::is_init() {
+        ferric_core::logging::init_stdio_logger(log_level)?;
     }
 
     log_info!("Validating configuration before daemonizing...");
@@ -358,7 +358,7 @@ fn run_daemon(
                 let shutdown_token = SHUTDOWN_TOKEN.load();
                 shutdown_token.cancelled().await;
                 if let Err(e) = daemon::remove_pid_file(&pid_path) {
-                    ferron_core::log_warn!("{e:#}");
+                    ferric_core::log_warn!("{e:#}");
                 }
             });
         });
@@ -492,7 +492,7 @@ fn load_config_adapters(
 #[derive(Serialize)]
 pub struct ConfigurationValidationResult {
     valid: bool,
-    diagnostics: Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
+    diagnostics: Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic>,
 }
 
 impl ConfigurationValidationResult {
@@ -517,7 +517,7 @@ impl ConfigurationValidationResult {
 /// validator marked as used.
 fn push_unused_directive_diagnostics(
     validator_ctx: &mut ConfigurationValidatorContext,
-    block: &ferron_core::config::ServerConfigurationBlock,
+    block: &ferric_core::config::ServerConfigurationBlock,
 ) {
     let unused_directives: Vec<(String, Option<ServerConfigurationSpan>)> = block
         .directives
@@ -589,7 +589,7 @@ fn unknown_global_directives(
 /// Without it, a host with a mistyped protocol, such as `https example.com`, would silently
 /// be left out.
 fn unserved_host_block(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     is_served: impl Fn(&str) -> bool,
 ) -> Option<ConfigurationValidatorDiagnostic> {
     let (protocol, port, (filters, block)) = config
@@ -657,7 +657,7 @@ fn validate_global_block(
 
 fn run_configuration_validators(
     loaders: &mut [Box<dyn ModuleLoader>],
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     global_validator_registry: &[ConfigValidator],
     per_protocol_validator_registry: &PerProtocolValidators,
     scoped_validator_registry: &ScopedValidators,
@@ -793,13 +793,13 @@ pub(crate) fn run(
         LogLevel::Info
     };
 
-    if !ferron_core::logging::is_init() {
-        ferron_core::logging::init_stdio_logger(log_level)?;
+    if !ferric_core::logging::is_init() {
+        ferric_core::logging::init_stdio_logger(log_level)?;
     }
 
     #[cfg(unix)]
     if let Err(e) = daemon::setup_signal_handlers() {
-        ferron_core::log_warn!("{e:#}");
+        ferric_core::log_warn!("{e:#}");
     }
 
     let mut config_registry = ConfigAdapterRegistry::new();
@@ -869,9 +869,9 @@ fn check_configuration(
     let report = if json {
         Report::Json
     } else {
-        if !ferron_core::logging::is_init() {
+        if !ferric_core::logging::is_init() {
             // Without a logger the validation result is still printed to stdout.
-            let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
+            let _stdio_logger_failed = ferric_core::logging::init_stdio_logger(LogLevel::Info);
         }
         Report::Log(CleanResult::Announce)
     };
@@ -983,7 +983,7 @@ fn adapt(
 }
 
 /// Build the runtime settings from the global `runtime` block.
-fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> RuntimeSettings {
+fn runtime_settings(config: &ferric_core::config::ServerConfiguration) -> RuntimeSettings {
     let mut layered_config = LayeredConfiguration::new();
     layered_config.add_layer(config.global_config.clone());
     let runtime_block = layered_config
@@ -1013,7 +1013,7 @@ fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> Runtim
 ///
 /// Returns the first error when the server starts.
 fn start_modules(
-    mut modules: Vec<Arc<dyn ferron_core::Module>>,
+    mut modules: Vec<Arc<dyn ferric_core::Module>>,
     runtime: &mut Runtime,
     first_time: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
@@ -1025,7 +1025,7 @@ fn start_modules(
             if first_time {
                 return Err(error);
             }
-            ferron_core::log_error!(
+            ferric_core::log_error!(
                 "A part of the new configuration does not work, but the rest is in use: {error}"
             );
             start_error = Some(error.to_string());
@@ -1037,11 +1037,11 @@ fn start_modules(
 /// Record a successful configuration load in the admin metrics: reload
 /// counters (except on the first load) and the drift-detection metadata.
 fn record_successful_load(
-    metadata: ferron_core::config::adapter::ConfigurationMetadata,
+    metadata: ferric_core::config::adapter::ConfigurationMetadata,
     first_time: bool,
     start_error: Option<String>,
 ) {
-    let metrics = &ferron_core::admin::ADMIN_METRICS;
+    let metrics = &ferric_core::admin::ADMIN_METRICS;
     if !first_time {
         let mut reload_metrics = metrics.reload_metrics.write();
         reload_metrics.last_reload_error = start_error;
@@ -1073,7 +1073,7 @@ fn load_modules(
     let drift_hints_enabled = config_adapter_params
         .get("drift_hints")
         .is_none_or(|v| v != "false" && v != "0");
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .config_drift_hints_enabled
         .store(drift_hints_enabled, std::sync::atomic::Ordering::Relaxed);
 
@@ -1112,13 +1112,13 @@ fn load_modules(
             }
             Err(e) => match (runtime.as_mut(), watcher.take()) {
                 (Some(runtime), Some(watcher)) => {
-                    ferron_core::log_error!(
+                    ferric_core::log_error!(
                         "The configuration reload was refused, so the previous configuration \
                          stays in use: {e}"
                     );
                     {
                         let mut reload_metrics =
-                            ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
+                            ferric_core::admin::ADMIN_METRICS.reload_metrics.write();
                         reload_metrics.last_reload_error = Some(e.to_string());
                     }
 
@@ -1162,14 +1162,14 @@ fn load_modules(
 
         if shutdown {
             log_info!("Shutting down the server...");
-            ferron_core::shutdown::run_exit_hooks();
+            ferric_core::shutdown::run_exit_hooks();
             return Ok(());
         }
-        ferron_core::admin::ADMIN_METRICS
+        ferric_core::admin::ADMIN_METRICS
             .reloads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
-            let mut reload_metrics = ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
+            let mut reload_metrics = ferric_core::admin::ADMIN_METRICS.reload_metrics.write();
             reload_metrics.last_reload_time = std::time::SystemTime::now();
         }
     }
@@ -1193,7 +1193,7 @@ fn print_version() {
 fn print_directives(
     mut loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut directive_registry = ferron_core::directives::DirectiveRegistry::new();
+    let mut directive_registry = ferric_core::directives::DirectiveRegistry::new();
     for loader in &mut loaders {
         loader.register_directives(&mut directive_registry);
     }
@@ -1251,7 +1251,7 @@ mod tests {
         fn adapt(
             &self,
             _params: &HashMap<String, String>,
-        ) -> ferron_core::config::adapter::AdaptResult {
+        ) -> ferric_core::config::adapter::AdaptResult {
             Err("test adapters read no configuration".into())
         }
 
@@ -1291,7 +1291,7 @@ mod tests {
         started: std::sync::mpsc::Sender<&'static str>,
     }
 
-    impl ferron_core::Module for RecordsStart {
+    impl ferric_core::Module for RecordsStart {
         fn name(&self) -> &'static str {
             self.name
         }
@@ -1315,7 +1315,7 @@ mod tests {
                     name,
                     accepts_clients,
                     started: sender.clone(),
-                }) as Arc<dyn ferron_core::Module>
+                }) as Arc<dyn ferric_core::Module>
             })
             .collect();
         let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
@@ -1324,7 +1324,7 @@ mod tests {
         assert_eq!(order, ["proxy", "metrics", "server"]);
     }
 
-    const JSON_AND_CONF: &[(&str, &[&str])] = &[("json", &["json"]), ("ferronconf", &["conf"])];
+    const JSON_AND_CONF: &[(&str, &[&str])] = &[("json", &["json"]), ("ferricconf", &["conf"])];
 
     #[test]
     fn extension_selects_adapter_and_path_becomes_file_param() {
@@ -1347,7 +1347,7 @@ mod tests {
     fn named_adapter_overrides_extension() {
         let mut registry = registry(JSON_AND_CONF);
         let resolved = resolve_config_adapter(
-            &source(Some("site.json"), None, Some("ferronconf")),
+            &source(Some("site.json"), None, Some("ferricconf")),
             &mut registry,
         )
         .unwrap();
@@ -1441,10 +1441,10 @@ mod tests {
     impl ModuleLoader for RefusesConfiguration {
         fn validate_configuration(
             &self,
-            _config: &ferron_core::config::ServerConfiguration,
+            _config: &ferric_core::config::ServerConfiguration,
         ) -> Result<
             Vec<ConfigurationValidatorDiagnostic>,
-            ferron_core::config::validator::ConfigurationValidationError,
+            ferric_core::config::validator::ConfigurationValidationError,
         > {
             Err("blocks do not fit together".into())
         }
@@ -1455,10 +1455,10 @@ mod tests {
     impl ModuleLoader for WarnsAboutConfiguration {
         fn validate_configuration(
             &self,
-            _config: &ferron_core::config::ServerConfiguration,
+            _config: &ferric_core::config::ServerConfiguration,
         ) -> Result<
             Vec<ConfigurationValidatorDiagnostic>,
-            ferron_core::config::validator::ConfigurationValidationError,
+            ferric_core::config::validator::ConfigurationValidationError,
         > {
             Ok(vec![ConfigurationValidatorDiagnostic {
                 kind: ConfigurationValidatorDiagnosticKind::SecurityWarning,
@@ -1477,7 +1477,7 @@ mod tests {
     // invalid, with the module's message.
     #[test]
     fn a_module_can_refuse_the_whole_configuration() {
-        let mut config = ferron_core::config::ServerConfiguration::default();
+        let mut config = ferric_core::config::ServerConfiguration::default();
         config.ports.insert("http".to_string(), Vec::new());
         let run = |loaders: &mut [Box<dyn ModuleLoader>]| {
             run_configuration_validators(
@@ -1515,10 +1515,10 @@ mod tests {
         impl ModuleLoader for ServesTcp {
             fn register_per_protocol_configuration_blocks<'a>(
                 &mut self,
-                _config: &'a ferron_core::config::ServerConfiguration,
+                _config: &'a ferric_core::config::ServerConfiguration,
                 registry: &mut HashMap<
                     &'static str,
-                    Vec<(String, &'a ferron_core::config::ServerConfigurationBlock)>,
+                    Vec<(String, &'a ferric_core::config::ServerConfigurationBlock)>,
                 >,
             ) {
                 registry.entry("tcp").or_default();
@@ -1527,15 +1527,15 @@ mod tests {
 
         let http = HashMap::from([("http", Vec::new())]);
         for (protocol, accepted) in [("http", true), ("tcp", true), ("www", false)] {
-            let mut config = ferron_core::config::ServerConfiguration::default();
-            let port = ferron_core::config::ServerConfigurationPort {
+            let mut config = ferric_core::config::ServerConfiguration::default();
+            let port = ferric_core::config::ServerConfigurationPort {
                 port: Some(8099),
                 hosts: vec![(
-                    ferron_core::config::ServerConfigurationHostFilters {
+                    ferric_core::config::ServerConfigurationHostFilters {
                         ip: None,
                         host: Some("*.example.test".to_owned()),
                     },
-                    ferron_core::config::ServerConfigurationBlock::default(),
+                    ferric_core::config::ServerConfigurationBlock::default(),
                 )],
             };
             config.ports.insert(protocol.to_owned(), vec![port]);
@@ -1567,7 +1567,7 @@ mod tests {
                     ("weight", DirectiveSubblock::custom("canary")),
                 ] {
                     registry.register(
-                        ferron_core::directives::Directive {
+                        ferric_core::directives::Directive {
                             name,
                             ..Default::default()
                         },
@@ -1579,12 +1579,12 @@ mod tests {
 
         struct UsesRoot;
 
-        impl ferron_core::config::validator::ConfigurationValidator for UsesRoot {
+        impl ferric_core::config::validator::ConfigurationValidator for UsesRoot {
             fn validate_block(
                 &self,
                 _config: &ServerConfigurationBlock,
                 ctx: &mut ConfigurationValidatorContext,
-            ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError>
+            ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError>
             {
                 ctx.used_directives.insert("root".to_owned());
                 Ok(())
@@ -1592,7 +1592,7 @@ mod tests {
         }
 
         let run = |names: &[&str]| {
-            let entry = |line| ferron_core::config::ServerConfigurationDirectiveEntry {
+            let entry = |line| ferric_core::config::ServerConfigurationDirectiveEntry {
                 span: Some(ServerConfigurationSpan {
                     line,
                     column: 1,
@@ -1604,7 +1604,7 @@ mod tests {
                 .zip(names)
                 .map(|(line, &name)| (name.to_owned(), vec![entry(line)]))
                 .collect();
-            let config = ferron_core::config::ServerConfiguration {
+            let config = ferric_core::config::ServerConfiguration {
                 global_config: Arc::new(ServerConfigurationBlock {
                     directives: Arc::new(directives),
                     ..ServerConfigurationBlock::default()

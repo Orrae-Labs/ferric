@@ -1,6 +1,6 @@
 //! `/config` endpoint: returns sanitized server configuration as JSON.
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationHostFilters, ServerConfigurationPort,
 };
 use serde_json::{Map, Value};
@@ -64,24 +64,24 @@ fn redact_url_credentials(text: &str) -> String {
     redacted
 }
 
-fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value {
+fn value_to_json(value: &ferric_core::config::ServerConfigurationValue) -> Value {
     match value {
-        ferron_core::config::ServerConfigurationValue::String(s, _) => {
+        ferric_core::config::ServerConfigurationValue::String(s, _) => {
             Value::String(redact_url_credentials(s))
         }
-        ferron_core::config::ServerConfigurationValue::Number(n, _) => Value::Number((*n).into()),
-        ferron_core::config::ServerConfigurationValue::Float(f, _) => {
+        ferric_core::config::ServerConfigurationValue::Number(n, _) => Value::Number((*n).into()),
+        ferric_core::config::ServerConfigurationValue::Float(f, _) => {
             serde_json::Number::from_f64(*f).map_or(Value::Null, Value::Number)
         }
-        ferron_core::config::ServerConfigurationValue::Boolean(b, _) => Value::Bool(*b),
-        ferron_core::config::ServerConfigurationValue::InterpolatedString(parts, _) => {
+        ferric_core::config::ServerConfigurationValue::Boolean(b, _) => Value::Bool(*b),
+        ferric_core::config::ServerConfigurationValue::InterpolatedString(parts, _) => {
             let mut s = String::new();
             for part in parts {
                 match part {
-                    ferron_core::config::ServerConfigurationInterpolatedStringPart::String(t) => {
+                    ferric_core::config::ServerConfigurationInterpolatedStringPart::String(t) => {
                         s.push_str(t);
                     }
-                    ferron_core::config::ServerConfigurationInterpolatedStringPart::Variable(v) => {
+                    ferric_core::config::ServerConfigurationInterpolatedStringPart::Variable(v) => {
                         s.push_str("{{");
                         s.push_str(v);
                         s.push_str("}}");
@@ -95,7 +95,7 @@ fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value
 
 /// Serialize a configuration block to JSON, recursively redacting sensitive directives.
 fn block_to_json(
-    block: &ferron_core::config::ServerConfigurationBlock,
+    block: &ferric_core::config::ServerConfigurationBlock,
     sanitize_all: bool,
 ) -> Value {
     let mut map = Map::new();
@@ -120,7 +120,7 @@ fn block_to_json(
                 entry_map.insert("args".to_string(), Value::Array(args_json));
 
                 if let Some(children) = &entry.children {
-                    // FIXME: this is ferron-http-basicauth's redaction rule kept here as a
+                    // FIXME: this is ferric-http-basicauth's redaction rule kept here as a
                     // name compare. If that block is renamed, or another module adds a
                     // credential block, its contents are shown by /config and nothing
                     // fails. Redaction should be declared with the directive.
@@ -245,16 +245,16 @@ mod tests {
     #[test]
     fn credentials_are_redacted() {
         let block =
-            |directives: &[(&str, &[&str])]| ferron_core::config::ServerConfigurationBlock {
+            |directives: &[(&str, &[&str])]| ferric_core::config::ServerConfigurationBlock {
                 directives: std::sync::Arc::new(
                     directives
                         .iter()
                         .map(|(name, args)| {
-                            let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+                            let entry = ferric_core::config::ServerConfigurationDirectiveEntry {
                                 args: args
                                     .iter()
                                     .map(|arg| {
-                                        ferron_core::config::ServerConfigurationValue::String(
+                                        ferric_core::config::ServerConfigurationValue::String(
                                             (*arg).to_string(),
                                             None,
                                         )
@@ -326,14 +326,14 @@ mod tests {
                                 ip: Some(std::net::IpAddr::from([192, 0, 2, 1])),
                                 host: Some("example.com".to_string()),
                             },
-                            ferron_core::config::ServerConfigurationBlock::default(),
+                            ferric_core::config::ServerConfigurationBlock::default(),
                         )],
                     },
                     ServerConfigurationPort {
                         port: None,
                         hosts: vec![(
                             ServerConfigurationHostFilters::default(),
-                            ferron_core::config::ServerConfigurationBlock::default(),
+                            ferric_core::config::ServerConfigurationBlock::default(),
                         )],
                     },
                 ],

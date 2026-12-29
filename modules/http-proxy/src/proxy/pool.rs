@@ -4,8 +4,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_http::HttpContext;
-use ferron_http::trace_context::current_event_trace_context;
+use ferric_http::HttpContext;
+use ferric_http::trace_context::current_event_trace_context;
 use http_body_util::BodyExt;
 use hyper::body::Body;
 use rustls::pki_types::ServerName;
@@ -169,7 +169,7 @@ pub(super) async fn try_send_with_pool(
     tracked_connection: Option<Arc<()>>,
     choice: ConnectionChoice,
     metrics: &mut ProxyMetrics,
-) -> Result<ferron_http::HttpResponse, ProxyError> {
+) -> Result<ferric_http::HttpResponse, ProxyError> {
     metrics.last_connection = ConnectionOrigin::New;
     let mut item = pull_item(target, metrics).await?;
     if choice == ConnectionChoice::New {
@@ -348,15 +348,15 @@ async fn connect_tcp(
     let tcp = match zincio::net::PollTcpStream::connect(addr)
         .await
         .map_err(|e| {
-            ctx.events.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
+            ctx.events.emit(ferric_observability::Event::Log(
+                ferric_observability::LogEvent {
+                    level: ferric_observability::LogLevel::Warn,
                     message: format!("Reverse proxy: TCP connect to {addr} failed: {e}"),
                     summary: "Reverse proxy: TCP connect to backend failed".into(),
-                    target: "ferron-http-proxy",
+                    target: "ferric-http-proxy",
                     attributes: vec![(
                         "upstream.address",
-                        ferron_observability::LogAttributeValue::String(addr.to_string()),
+                        ferric_observability::LogAttributeValue::String(addr.to_string()),
                     )],
                     trace_context: current_event_trace_context(ctx),
                 },
@@ -366,7 +366,7 @@ async fn connect_tcp(
         Ok(s) => s,
         Err(e) => return Err(classify_connect_error(Transport::Tcp, e)),
     };
-    ferron_core::tcp::enable_keepalive(&tcp);
+    ferric_core::tcp::enable_keepalive(&tcp);
     Ok(tcp)
 }
 
@@ -477,20 +477,20 @@ where
                     return Err(ProxyError::ExtendedConnectUnsupported);
                 }
                 metrics.tls_handshake_failures += 1;
-                ctx.events.emit(ferron_observability::Event::Log(
-                    ferron_observability::LogEvent {
-                        level: ferron_observability::LogLevel::Warn,
+                ctx.events.emit(ferric_observability::Event::Log(
+                    ferric_observability::LogEvent {
+                        level: ferric_observability::LogLevel::Warn,
                         message: format!("Reverse proxy: TLS handshake with {label} failed: {e}"),
                         summary: "Reverse proxy: TLS handshake with backend failed".into(),
-                        target: "ferron-http-proxy",
+                        target: "ferric-http-proxy",
                         attributes: vec![
                             (
                                 "upstream.address",
-                                ferron_observability::LogAttributeValue::String(label.to_string()),
+                                ferric_observability::LogAttributeValue::String(label.to_string()),
                             ),
                             (
                                 "error.message",
-                                ferron_observability::LogAttributeValue::String(e.to_string()),
+                                ferric_observability::LogAttributeValue::String(e.to_string()),
                             ),
                         ],
                         trace_context: current_event_trace_context(ctx),
@@ -629,7 +629,7 @@ where
                 return false;
             };
             let length = frame.data_ref().map_or(0, bytes::Bytes::len);
-            let Some(rest) = left.checked_sub(ferron_core::cast::usize_to_u64(length)) else {
+            let Some(rest) = left.checked_sub(ferric_core::cast::usize_to_u64(length)) else {
                 return false;
             };
             left = rest;
@@ -676,7 +676,7 @@ fn build_tracked_response(
     (mut parts, body, expected_length): (http::response::Parts, hyper::body::Incoming, Option<u64>),
     in_use: InUse,
     enable_keepalive: bool,
-) -> ferron_http::HttpResponse {
+) -> ferric_http::HttpResponse {
     let status = parts.status;
 
     let backend_url = item.key().map_or_default(|k| k.upstream.proxy_to.clone());
@@ -711,7 +711,7 @@ fn build_tracked_response(
                 }
             });
         }
-        return ferron_http::HttpResponse::BuiltinError(status.as_u16(), None);
+        return ferric_http::HttpResponse::BuiltinError(status.as_u16(), None);
     }
 
     let tracking_state = BodyTrackingState::new(expected_length);
@@ -722,7 +722,7 @@ fn build_tracked_response(
         tracking_state,
         backend_url,
         ctx.events.clone(),
-        ferron_http::trace_context::current_event_trace_context(ctx),
+        ferric_http::trace_context::current_event_trace_context(ctx),
     );
 
     let tracked_body = TrackedBody::new(
@@ -738,7 +738,7 @@ fn build_tracked_response(
     let mut response = http::Response::from_parts(parts, tracked_body.boxed_unsync());
     *response.version_mut() = http::Version::default();
 
-    ferron_http::HttpResponse::Custom(response)
+    ferric_http::HttpResponse::Custom(response)
 }
 
 /// Puts the request back after `error`, if it can be sent again.
@@ -771,7 +771,7 @@ async fn send_via_wrapper(
     tracked_connection: Option<Arc<()>>,
     enable_keepalive: bool,
     metrics: &mut ProxyMetrics,
-) -> Result<ferron_http::HttpResponse, ProxyError> {
+) -> Result<ferric_http::HttpResponse, ProxyError> {
     let config = target.config;
     let extended_connect = wrapper.extended_connect();
     let is_tunnel = extended_connect
@@ -874,7 +874,7 @@ async fn send_via_wrapper(
 
     crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
 
-    Ok(ferron_http::HttpResponse::Custom(
+    Ok(ferric_http::HttpResponse::Custom(
         http::Response::from_parts(parts, empty_body()),
     ))
 }
@@ -931,12 +931,12 @@ fn handle_upgrade(
     let mut upstream_attrs = Vec::with_capacity(2);
     upstream_attrs.push((
         "ferron.proxy.backend_url",
-        ferron_observability::LogAttributeValue::String(backend.proxy_to.clone()),
+        ferric_observability::LogAttributeValue::String(backend.proxy_to.clone()),
     ));
     if let Some(ref unix_path) = backend.proxy_unix {
         upstream_attrs.push((
             "ferron.proxy.backend_unix_path",
-            ferron_observability::LogAttributeValue::String(unix_path.clone()),
+            ferric_observability::LogAttributeValue::String(unix_path.clone()),
         ));
     }
 
@@ -959,12 +959,12 @@ fn handle_upgrade(
         let (level, message, error) = match copied {
             Ok(TunnelEnd::Closed) => return,
             Ok(TunnelEnd::Silent) => (
-                ferron_observability::LogLevel::Info,
+                ferric_observability::LogLevel::Info,
                 "Reverse proxy: closed a silent tunnel",
                 None,
             ),
             Err(error) => (
-                ferron_observability::LogLevel::Warn,
+                ferric_observability::LogLevel::Warn,
                 error.summary(),
                 error.detail(),
             ),
@@ -972,16 +972,16 @@ fn handle_upgrade(
         if let Some(error) = &error {
             upstream_attrs.push((
                 "error.message",
-                ferron_observability::LogAttributeValue::String(error.clone()),
+                ferric_observability::LogAttributeValue::String(error.clone()),
             ));
         }
-        events.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
+        events.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
                 level,
                 message: error
                     .map_or_else(|| message.to_owned(), |error| format!("{message}: {error}")),
                 summary: message.into(),
-                target: "ferron-http-proxy",
+                target: "ferric-http-proxy",
                 attributes: upstream_attrs,
                 trace_context,
             },

@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use ferron_http::entity_tag::{EntityTagCondition, InvalidEntityTagList};
+use ferric_http::entity_tag::{EntityTagCondition, InvalidEntityTagList};
 use http::header::{self, HeaderValue};
 
 use crate::util::compression::ContentCoding;
@@ -161,7 +161,7 @@ pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
 /// opaque tag is `opaque`: a listed entity tag matches by weak comparison
 /// (RFC 9110 sections 8.8.3.2 and 13.1.2), and `*` matches any current
 /// representation. The lines are parsed as one `#entity-tag` list with
-/// [`ferron_http::entity_tag`]; a field that is not a valid list matches
+/// [`ferric_http::entity_tag`]; a field that is not a valid list matches
 /// nothing.
 #[expect(
     clippy::redundant_pub_crate,

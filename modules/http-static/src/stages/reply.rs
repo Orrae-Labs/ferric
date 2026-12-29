@@ -4,10 +4,10 @@
 use std::io;
 
 use bytes::Bytes;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::{HttpFileContext, HttpRequest, HttpResponse};
-use ferron_observability::{
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpFileContext, HttpRequest, HttpResponse};
+use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::{self, HeaderValue};
@@ -166,7 +166,7 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
 #[cfg(test)]
 mod tests {
     use super::{Outcome, Reply, empty_body, head_body, method_reply};
-    use ferron_http::HttpResponse;
+    use ferric_http::HttpResponse;
     use http::{Method, Response, StatusCode, header};
     use http_body::Body;
 

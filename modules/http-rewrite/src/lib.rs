@@ -12,15 +12,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::RegistryBuilder;
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpContext;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_observability::{
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::RegistryBuilder;
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpContext;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_observability::{
     Event, LogAttributeValue, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue,
     UnsignedOrFloat,
 };
@@ -56,8 +56,8 @@ impl Default for RewriteEngine {
 pub struct HttpRewriteModuleLoader;
 
 impl ModuleLoader for HttpRewriteModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -140,7 +140,7 @@ impl ModuleLoader for HttpRewriteModuleLoader {
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(RewriteValidator));
     }
@@ -149,7 +149,7 @@ impl ModuleLoader for HttpRewriteModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -192,7 +192,7 @@ impl Stage<HttpContext> for RewriteStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("rewrite"))
     }
@@ -242,7 +242,7 @@ impl Stage<HttpContext> for RewriteStage {
                 return Ok(StageOutcome::Continue);
             }
             RewriteResult::InvalidRewrite { rule_index } => {
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
+                ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
                 record_invalid_rewrite(ctx, &rules, rule_index);
                 return Ok(StageOutcome::Stop);
             }
@@ -259,7 +259,7 @@ impl Stage<HttpContext> for RewriteStage {
         let new_path_and_query = if let Ok(uri) = rewritten.parse::<http::Uri>() {
             uri.into_parts().path_and_query
         } else {
-            ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
+            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
             return Ok(StageOutcome::Stop);
         };
         uri_parts.path_and_query = new_path_and_query;
@@ -267,7 +267,7 @@ impl Stage<HttpContext> for RewriteStage {
         if let Ok(new_uri) = http::Uri::from_parts(uri_parts) {
             *req.uri_mut() = new_uri;
         } else {
-            ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
+            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
             return Ok(StageOutcome::Stop);
         }
 
@@ -356,14 +356,14 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
                 LogAttributeValue::String(name.to_string()),
             ));
         }
-        ctx.events.emit(ferron_observability::Event::Log(
-            ferron_observability::LogEvent {
+        ctx.events.emit(ferric_observability::Event::Log(
+            ferric_observability::LogEvent {
                 target: "ferron-rewrite",
-                level: ferron_observability::LogLevel::Debug,
+                level: ferric_observability::LogLevel::Debug,
                 message: format!("URL rewritten from \"{}\" to \"{}\"", step.from, step.to),
                 summary: "URL rewritten".into(),
                 attributes,
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
             },
         ));
     }
@@ -447,12 +447,12 @@ fn record_rewrite_applied(ctx: &mut HttpContext, rules: &[RewriteRule], steps: &
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap as StdHashMap;
@@ -566,7 +566,7 @@ mod tests {
     }
 
     fn span_attr(ctx: &mut HttpContext, key: &str) -> Option<TraceAttributeValue> {
-        use ferron_http::span::HttpContextSpanExt;
+        use ferric_http::span::HttpContextSpanExt;
         ctx.get_span_attributes().get(key).cloned()
     }
 
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         assert!(matches!(
             ctx.res,
-            Some(ferron_http::HttpResponse::BuiltinError(400, None))
+            Some(ferric_http::HttpResponse::BuiltinError(400, None))
         ));
         assert_eq!(
             span_attr(&mut ctx, "ferron.rewrite.rule_index"),

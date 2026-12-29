@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine;
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_dns::DnsClient;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_dns::DnsClient;
 use instant_acme::ExternalAccountKey;
 use rustls::ClientConfig;
 use tokio::sync::RwLock;
@@ -487,14 +487,14 @@ pub fn build_rustls_client_config(
             }
         }
 
-        Ok(ferron_tls::builder::client_config_builder()?
+        Ok(ferric_tls::builder::client_config_builder()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth())
     } else {
-        let root_store = ferron_tls::config::default_server_roots()?;
+        let root_store = ferric_tls::config::default_server_roots()?;
 
-        Ok(ferron_tls::builder::client_config_builder()?
+        Ok(ferric_tls::builder::client_config_builder()?
             .with_root_certificates(root_store)
             .with_no_client_auth())
     }
@@ -544,7 +544,7 @@ pub(crate) fn parse_cert_key_spec(
 
     let key_size = config
         .get_value("key_size")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .map(|sz| match sz {
             2048 => Ok(rcgen::RsaKeySize::_2048),
             3072 => Ok(rcgen::RsaKeySize::_3072),
@@ -566,7 +566,7 @@ pub(crate) fn parse_cert_key_spec(
 /// the key if it is set. They can be in one directive or in two.
 pub(crate) fn save_values(
     config: &ServerConfigurationBlock,
-) -> impl Iterator<Item = &ferron_core::config::ServerConfigurationValue> {
+) -> impl Iterator<Item = &ferric_core::config::ServerConfigurationValue> {
     let entries = config.directives.get("save").into_iter().flatten();
     entries.flat_map(|entry| &entry.args)
 }
@@ -630,7 +630,7 @@ pub fn parse_acme_config(
     if on_demand {
         let cache_path = resolve_cache_path(config);
 
-        let ask_url = ferron_tls::on_demand::ask_url(config)
+        let ask_url = ferric_tls::on_demand::ask_url(config)
             .map_err(|error| format!("Invalid `on_demand_ask`: {error}"))?;
         let on_demand_ask = ask_url.map(|url| AskEndpoint {
             url,
@@ -720,7 +720,7 @@ pub enum AcmeConfigOrOnDemand {
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 
     use super::*;
 

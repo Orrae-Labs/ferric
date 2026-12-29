@@ -4,7 +4,7 @@ use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ipnet::IpNet;
 
 /// Default denied IP ranges: addresses that are not public destinations. The list is documented
@@ -176,7 +176,7 @@ impl Default for ForwardProxyConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_forward_proxy_config(
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<Option<ForwardProxyConfig>, Box<dyn Error + Send + Sync>> {
     let Some(entry) = ctx.configuration.get_entry("forward_proxy", false) else {
         return Ok(None);
@@ -499,7 +499,7 @@ mod tests {
                     .map(|(name, args)| {
                         (
                             name.to_string(),
-                            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
+                            vec![ferric_core::config::ServerConfigurationDirectiveEntry {
                                 args,
                                 children: None,
                                 span: None,

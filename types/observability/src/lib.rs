@@ -9,7 +9,7 @@
 //!
 //! - [`Event`] — the top-level enum that wraps access, log, metric, and trace events.
 //! - [`CompositeEventSink`] — the per-host event dispatcher that routes events to sinks.
-//! - [`ObservabilityContext`] — passed to observability [`Provider`](ferron_core::providers::Provider) implementations.
+//! - [`ObservabilityContext`] — passed to observability [`Provider`](ferric_core::providers::Provider) implementations.
 //!
 //! # For module authors
 //!

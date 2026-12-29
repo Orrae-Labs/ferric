@@ -1,5 +1,5 @@
 [package]
-name = "ferron-entrypoint"
+name = "ferric-entrypoint"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -12,52 +12,52 @@ tokio-util = "0.7.18"
 anyhow = "1.0.102"
 shadow-rs = { version = "2.0.0", default-features = false }
 
-ferron-core = { path = "../core" }
+ferric-core = { path = "../core" }
 
 # Default Ferron modules
-ferron-http-server = { path = "../modules/http-server", optional = true }
-ferron-http-static = { path = "../modules/http-static", optional = true }
-ferron-http-proxy = { path = "../modules/http-proxy", optional = true }
-ferron-http-fproxy = { path = "../modules/http-fproxy", optional = true }
-ferron-http-basicauth = { path = "../modules/http-basicauth", optional = true }
-ferron-http-cache = { path = "../modules/http-cache", optional = true }
-ferron-http-headers = { path = "../modules/http-headers", optional = true }
-ferron-http-ratelimit = { path = "../modules/http-ratelimit", optional = true }
-ferron-http-abuseban = { path = "../modules/http-abuseban", optional = true }
-ferron-http-response = { path = "../modules/http-response", optional = true }
-ferron-http-rewrite = { path = "../modules/http-rewrite", optional = true }
-ferron-http-map = { path = "../modules/http-map", optional = true }
-ferron-http-variables = { path = "../modules/http-variables", optional = true }
-ferron-http-canary = { path = "../modules/http-canary", optional = true }
-ferron-http-compression = { path = "../modules/http-compression", optional = true }
-ferron-http-buffer = { path = "../modules/http-buffer", optional = true }
-ferron-http-replace = { path = "../modules/http-replace", optional = true }
-ferron-http-fauth = { path = "../modules/http-fauth", optional = true }
-ferron-http-cgi = { path = "../modules/http-cgi", optional = true }
-ferron-http-scgi = { path = "../modules/http-scgi", optional = true }
-ferron-http-fcgi = { path = "../modules/http-fcgi", optional = true }
-ferron-http-traceid = { path = "../modules/http-traceid", optional = true }
-ferron-http-jsonerror = { path = "../modules/http-jsonerror", optional = true }
-ferron-admin-api = { path = "../modules/admin-api", optional = true }
-ferron-config-json = { path = "../modules/config-json", optional = true }
-ferron-config-ferronconf = { path = "../modules/config-ferronconf", optional = true }
-ferron-dns-stalwartlite = { path = "../modules/dns-stalwartlite", optional = true }
-ferron-dns-command = { path = "../modules/dns-command", optional = true }
-ferron-tls-manual = { path = "../modules/tls-manual", optional = true }
-ferron-tls-acme = { path = "../modules/tls-acme", optional = true }
-ferron-tls-local = { path = "../modules/tls-local", optional = true }
-ferron-tls-http = { path = "../modules/tls-http", optional = true }
-ferron-ocsp-stapler = { path = "../modules/ocsp-stapler", optional = true }
-ferron-observability-consolelog = { path = "../modules/observability-consolelog", optional = true }
-ferron-observability-logfile = { path = "../modules/observability-logfile", optional = true }
-ferron-observability-otlp = { path = "../modules/observability-otlp", optional = true }
-ferron-observability-prometheus = { path = "../modules/observability-prometheus", optional = true }
-ferron-observability-statsd = { path = "../modules/observability-statsd", optional = true }
-ferron-logformat-json = { path = "../modules/logformat-json", optional = true }
-ferron-logformat-text = { path = "../modules/logformat-text", optional = true }
-ferron-metrics-process = { path = "../modules/metrics-process", optional = true }
-ferron-metrics-admin = { path = "../modules/metrics-admin", optional = true }
-ferron-metrics-reload = { path = "../modules/metrics-reload", optional = true }
+ferric-http-server = { path = "../modules/http-server", optional = true }
+ferric-http-static = { path = "../modules/http-static", optional = true }
+ferric-http-proxy = { path = "../modules/http-proxy", optional = true }
+ferric-http-fproxy = { path = "../modules/http-fproxy", optional = true }
+ferric-http-basicauth = { path = "../modules/http-basicauth", optional = true }
+ferric-http-cache = { path = "../modules/http-cache", optional = true }
+ferric-http-headers = { path = "../modules/http-headers", optional = true }
+ferric-http-ratelimit = { path = "../modules/http-ratelimit", optional = true }
+ferric-http-abuseban = { path = "../modules/http-abuseban", optional = true }
+ferric-http-response = { path = "../modules/http-response", optional = true }
+ferric-http-rewrite = { path = "../modules/http-rewrite", optional = true }
+ferric-http-map = { path = "../modules/http-map", optional = true }
+ferric-http-variables = { path = "../modules/http-variables", optional = true }
+ferric-http-canary = { path = "../modules/http-canary", optional = true }
+ferric-http-compression = { path = "../modules/http-compression", optional = true }
+ferric-http-buffer = { path = "../modules/http-buffer", optional = true }
+ferric-http-replace = { path = "../modules/http-replace", optional = true }
+ferric-http-fauth = { path = "../modules/http-fauth", optional = true }
+ferric-http-cgi = { path = "../modules/http-cgi", optional = true }
+ferric-http-scgi = { path = "../modules/http-scgi", optional = true }
+ferric-http-fcgi = { path = "../modules/http-fcgi", optional = true }
+ferric-http-traceid = { path = "../modules/http-traceid", optional = true }
+ferric-http-jsonerror = { path = "../modules/http-jsonerror", optional = true }
+ferric-admin-api = { path = "../modules/admin-api", optional = true }
+ferric-config-json = { path = "../modules/config-json", optional = true }
+ferric-config-ferricconf = { path = "../modules/config-ferricconf", optional = true }
+ferric-dns-stalwartlite = { path = "../modules/dns-stalwartlite", optional = true }
+ferric-dns-command = { path = "../modules/dns-command", optional = true }
+ferric-tls-manual = { path = "../modules/tls-manual", optional = true }
+ferric-tls-acme = { path = "../modules/tls-acme", optional = true }
+ferric-tls-local = { path = "../modules/tls-local", optional = true }
+ferric-tls-http = { path = "../modules/tls-http", optional = true }
+ferric-ocsp-stapler = { path = "../modules/ocsp-stapler", optional = true }
+ferric-observability-consolelog = { path = "../modules/observability-consolelog", optional = true }
+ferric-observability-logfile = { path = "../modules/observability-logfile", optional = true }
+ferric-observability-otlp = { path = "../modules/observability-otlp", optional = true }
+ferric-observability-prometheus = { path = "../modules/observability-prometheus", optional = true }
+ferric-observability-statsd = { path = "../modules/observability-statsd", optional = true }
+ferric-logformat-json = { path = "../modules/logformat-json", optional = true }
+ferric-logformat-text = { path = "../modules/logformat-text", optional = true }
+ferric-metrics-process = { path = "../modules/metrics-process", optional = true }
+ferric-metrics-admin = { path = "../modules/metrics-admin", optional = true }
+ferric-metrics-reload = { path = "../modules/metrics-reload", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
@@ -82,55 +82,55 @@ shadow-rs = { version = "2.0.0", default-features = false, features = [
 
 [features]
 profile-default = [
-    "ferron-http-server",
-    "ferron-http-static",
-    "ferron-http-proxy",
-    "ferron-http-fproxy",
-    "ferron-http-basicauth",
-    "ferron-http-cache",
-    "ferron-http-headers",
-    "ferron-http-ratelimit",
-    "ferron-http-abuseban",
-    "ferron-http-response",
-    "ferron-http-rewrite",
-    "ferron-http-map",
-    "ferron-http-variables",
-    "ferron-http-canary",
-    "ferron-http-compression",
-    "ferron-http-buffer",
-    "ferron-http-replace",
-    "ferron-http-fauth",
-    "ferron-http-cgi",
-    "ferron-http-scgi",
-    "ferron-http-fcgi",
-    "ferron-http-traceid",
-    "ferron-http-jsonerror",
-    "ferron-admin-api",
-    "ferron-config-json",
-    "ferron-config-ferronconf",
-    "ferron-dns-stalwartlite",
-    "ferron-dns-command",
-    "ferron-tls-manual",
-    "ferron-tls-acme",
-    "ferron-tls-local",
-    "ferron-tls-http",
-    "ferron-ocsp-stapler",
-    "ferron-observability-consolelog",
-    "ferron-observability-logfile",
-    "ferron-observability-otlp",
-    "ferron-observability-prometheus",
-    "ferron-observability-statsd",
-    "ferron-logformat-json",
-    "ferron-logformat-text",
-    "ferron-metrics-process",
-    "ferron-metrics-admin",
-    "ferron-metrics-reload",
+    "ferric-http-server",
+    "ferric-http-static",
+    "ferric-http-proxy",
+    "ferric-http-fproxy",
+    "ferric-http-basicauth",
+    "ferric-http-cache",
+    "ferric-http-headers",
+    "ferric-http-ratelimit",
+    "ferric-http-abuseban",
+    "ferric-http-response",
+    "ferric-http-rewrite",
+    "ferric-http-map",
+    "ferric-http-variables",
+    "ferric-http-canary",
+    "ferric-http-compression",
+    "ferric-http-buffer",
+    "ferric-http-replace",
+    "ferric-http-fauth",
+    "ferric-http-cgi",
+    "ferric-http-scgi",
+    "ferric-http-fcgi",
+    "ferric-http-traceid",
+    "ferric-http-jsonerror",
+    "ferric-admin-api",
+    "ferric-config-json",
+    "ferric-config-ferricconf",
+    "ferric-dns-stalwartlite",
+    "ferric-dns-command",
+    "ferric-tls-manual",
+    "ferric-tls-acme",
+    "ferric-tls-local",
+    "ferric-tls-http",
+    "ferric-ocsp-stapler",
+    "ferric-observability-consolelog",
+    "ferric-observability-logfile",
+    "ferric-observability-otlp",
+    "ferric-observability-prometheus",
+    "ferric-observability-statsd",
+    "ferric-logformat-json",
+    "ferric-logformat-text",
+    "ferric-metrics-process",
+    "ferric-metrics-admin",
+    "ferric-metrics-reload",
 ]
 
 fips = [
-    "ferron-http-basicauth/fips",
-    "ferron-http-server/fips",
-    "ferron-ocsp-stapler/fips",
+    "ferric-http-basicauth/fips",
+    "ferric-http-server/fips",
+    "ferric-ocsp-stapler/fips",
 ]
 
 [lints]

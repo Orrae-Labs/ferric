@@ -45,7 +45,7 @@
 /// # Example
 ///
 /// ```ignore
-/// use ferron_core::providers::Provider;
+/// use ferric_core::providers::Provider;
 ///
 /// struct MyCacheProvider;
 ///

@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::listeners::listen_when_released;
+use ferric_core::listeners::listen_when_released;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
@@ -84,7 +84,7 @@ pub(crate) async fn endpoint_listener_fn(
         return Ok(());
     };
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    ferron_core::log_info!("Prometheus endpoint listening on {}", listen);
+    ferric_core::log_info!("Prometheus endpoint listening on {}", listen);
     let server = async {
         let mut accept_backoff = ACCEPT_BACKOFF_MIN;
         loop {
@@ -94,7 +94,7 @@ pub(crate) async fn endpoint_listener_fn(
                     sock
                 }
                 Err(err) => {
-                    ferron_core::log_warn!(
+                    ferric_core::log_warn!(
                         "Prometheus endpoint failed to accept a connection: {err}"
                     );
                     // Errors such as EMFILE repeat until descriptors are freed,
@@ -139,7 +139,7 @@ pub(crate) async fn endpoint_listener_fn(
 
     tokio::select! {
         () = configuration_token.cancelled() => {
-            ferron_core::log_info!("Prometheus endpoint shutting down (reload)");
+            ferric_core::log_info!("Prometheus endpoint shutting down (reload)");
         }
         _ = server => {}
     }
@@ -227,7 +227,7 @@ async fn endpoint_inner_fn(
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::listeners::HeldPort;
+    use ferric_core::listeners::HeldPort;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;

@@ -4,12 +4,12 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{Pipeline, PipelineError};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::file_descriptor::{InvalidSymlinkMode, ReusedFile, SymlinkMode};
-use ferron_http::{HttpContext, HttpFileContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::pipeline::{Pipeline, PipelineError};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::file_descriptor::{InvalidSymlinkMode, ReusedFile, SymlinkMode};
+use ferric_http::{HttpContext, HttpFileContext, HttpResponse};
+use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, Parent, TraceAttributeValue, TraceEvent,
     UnsignedOrFloat,
 };
@@ -430,7 +430,7 @@ fn redirect_to_trailing_slash(
         .get_value("trailing_slash_redirect", false)
         .map_or(
             Some(true),
-            ferron_core::config::ServerConfigurationValue::as_boolean,
+            ferric_core::config::ServerConfigurationValue::as_boolean,
         )
         .unwrap_or(true);
 
@@ -489,7 +489,7 @@ fn redirect_to_trailing_slash(
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{redirect}"),
         description: Some("Number of HTTP redirects emitted by the server."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     true
 }
@@ -543,7 +543,7 @@ async fn apply_resolved_file_to_context(
         is_index_file: _,
     } = resolved_file;
     ctx.variables.insert(
-        ferron_http::variables::var::REQUEST_PATH_INFO.into(),
+        ferric_http::variables::var::REQUEST_PATH_INFO.into(),
         path_info.clone().unwrap_or_default(),
     );
 

@@ -1,5 +1,5 @@
 [package]
-name = "ferron-fuzz"
+name = "ferric-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -20,15 +20,15 @@ rustc-hash = "2"
 ahash = "0.8"
 cidr = "0.3"
 
-ferron-http = { path = "../types/http" }
-ferron-http-server = { path = "../modules/http-server", features = ["fuzz"] }
-ferron-http-proxy = { path = "../modules/http-proxy", features = ["fuzz"] }
-ferron-http-cache = { path = "../modules/http-cache", features = ["fuzz"] }
-ferron-http-ratelimit = { path = "../modules/http-ratelimit", features = ["fuzz"] }
-ferron-core = { path = "../core" }
-ferronconf = { path = "../vendor/ferronconf" }
-ferron-observability = { path = "../types/observability" }
-ferron-observability-otlp = { path = "../modules/observability-otlp", features = ["fuzz"] }
+ferric-http = { path = "../types/http" }
+ferric-http-server = { path = "../modules/http-server", features = ["fuzz"] }
+ferric-http-proxy = { path = "../modules/http-proxy", features = ["fuzz"] }
+ferric-http-cache = { path = "../modules/http-cache", features = ["fuzz"] }
+ferric-http-ratelimit = { path = "../modules/http-ratelimit", features = ["fuzz"] }
+ferric-core = { path = "../core" }
+ferricconf = { path = "../vendor/ferricconf" }
+ferric-observability = { path = "../types/observability" }
+ferric-observability-otlp = { path = "../modules/observability-otlp", features = ["fuzz"] }
 serde_json = "1"
 prost = "0.14.4"
 http-body-util = "0.1"
@@ -98,7 +98,7 @@ test = false
 doc = false
 
 [[bin]]
-name = "fuzz_ferronconf"
-path = "fuzz_targets/fuzz_ferronconf.rs"
+name = "fuzz_ferricconf"
+path = "fuzz_targets/fuzz_ferricconf.rs"
 test = false
 doc = false

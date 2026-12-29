@@ -1,4 +1,4 @@
-use ferron_observability::{EventTraceContext, HexId, SpanId, TraceId};
+use ferric_observability::{EventTraceContext, HexId, SpanId, TraceId};
 
 use crate::proto::opentelemetry::proto::trace::v1::Span;
 

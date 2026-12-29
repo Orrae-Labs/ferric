@@ -7,12 +7,12 @@ use std::io;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LAST_MODIFIED};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -211,7 +211,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else {
             return false;
@@ -246,11 +246,11 @@ impl Stage<HttpContext> for HttpReplaceStage {
 mod tests {
     use super::*;
     use crate::config::MimeTypes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_observability::CompositeEventSink;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Full};
     use rustc_hash::FxHashMap;
@@ -281,7 +281,7 @@ mod tests {
         res: Option<HttpResponse>,
         directives: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
     ) -> HttpContext {
-        let req: ferron_http::HttpRequest = Request::builder()
+        let req: ferric_http::HttpRequest = Request::builder()
             .uri("/test")
             .body(
                 Full::new(Bytes::from(""))

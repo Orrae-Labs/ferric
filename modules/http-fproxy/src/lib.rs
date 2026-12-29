@@ -14,19 +14,19 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use ferron_core::Module;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::{RegistryBuilder, StageConstraint};
-use ferron_core::runtime::Runtime;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
+use ferric_core::Module;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::{RegistryBuilder, StageConstraint};
+use ferric_core::runtime::Runtime;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 
 use validator::ForwardProxyConfigurationValidator;
 
-const LOG_TARGET: &str = "ferron-http-fproxy";
+const LOG_TARGET: &str = "ferric-http-fproxy";
 
 /// Global accessor for the secondary Tokio runtime handle.
 ///
@@ -72,8 +72,8 @@ fn get_secondary_runtime_handle(
 pub struct ForwardProxyModuleLoader;
 
 impl ModuleLoader for ForwardProxyModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -145,7 +145,7 @@ impl ModuleLoader for ForwardProxyModuleLoader {
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(ForwardProxyConfigurationValidator));
     }
@@ -154,7 +154,7 @@ impl ModuleLoader for ForwardProxyModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -169,9 +169,9 @@ impl ModuleLoader for ForwardProxyModuleLoader {
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
+        _registry: Arc<ferric_core::registry::Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        _config: Arc<ferron_core::config::ServerConfiguration>,
+        _config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         modules.push(Arc::new(ForwardProxyModule));
         Ok(())
@@ -234,7 +234,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("forward_proxy"))
     }
@@ -251,7 +251,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
                     summary: "Forward proxy config error".into(),
                     target: LOG_TARGET,
                     attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 return Ok(StageOutcome::Continue);
             }

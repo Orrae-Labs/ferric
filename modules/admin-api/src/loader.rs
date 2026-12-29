@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, LazyLock};
 
-use ferron_core::admin::ADMIN_METRICS;
-use ferron_core::loader::ModuleLoader;
+use ferric_core::admin::ADMIN_METRICS;
+use ferric_core::loader::ModuleLoader;
 
 use crate::config::AdminConfig;
 use crate::server::AdminApiModule;
@@ -56,13 +56,13 @@ pub struct AdminApiModuleLoader {
 impl ModuleLoader for AdminApiModuleLoader {
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(AdminConfigurationValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -115,9 +115,9 @@ impl ModuleLoader for AdminApiModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         LazyLock::force(&ADMIN_METRICS);
 

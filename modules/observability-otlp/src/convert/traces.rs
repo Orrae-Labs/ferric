@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferron_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
-use ferron_observability::{EventTraceContext, Parent, SpanLink, TraceAttributeValue, TraceEvent};
+use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::{EventTraceContext, Parent, SpanLink, TraceAttributeValue, TraceEvent};
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 use crate::proto::opentelemetry::proto::trace::v1::{Span, Status, span, status};

@@ -1,7 +1,7 @@
 use std::num::NonZeroU16;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
 /// The `StatsD` default UDP port, 8125.
 const DEFAULT_STATSD_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8124);
@@ -52,7 +52,7 @@ impl StatsdBackendConfig {
 
         let port = config
             .get_value("port")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             .and_then(port_from_number)
             .unwrap_or(DEFAULT_STATSD_PORT);
 
@@ -67,7 +67,7 @@ impl StatsdBackendConfig {
         // it as `false`. `get_flag` is the documented reading.
         let datadog = config
             .get_value("datadog")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
             .unwrap_or(false);
 
         let dialect = if datadog {

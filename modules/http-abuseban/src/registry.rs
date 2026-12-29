@@ -3,8 +3,8 @@
 use cidr::IpCidr;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
-use ferron_http::HttpContext;
-use ferron_http::util::expiry_queue::ExpiryQueue;
+use ferric_http::HttpContext;
+use ferric_http::util::expiry_queue::ExpiryQueue;
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use typemap_rev::TypeMapKey;
 
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult};
+use ferric_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult};
 
 use crate::config::AbuseProtection;
 
@@ -590,41 +590,41 @@ impl AbuseRecorder for AbuseRegistry {
         };
 
         if result == EventResult::BanTriggered {
-            ctx.events.emit(ferron_observability::Event::Log(
-                ferron_observability::LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
+            ctx.events.emit(ferric_observability::Event::Log(
+                ferric_observability::LogEvent {
+                    level: ferric_observability::LogLevel::Warn,
                     message: format!("Ban triggered: IP {} - {}", event.ip, event.reason),
                     summary: "Ban triggered".into(),
-                    target: "ferron-http-abuseban",
+                    target: "ferric-http-abuseban",
                     attributes: vec![
                         (
                             "client.address",
-                            ferron_observability::LogAttributeValue::String(
+                            ferric_observability::LogAttributeValue::String(
                                 event.ip.to_canonical().to_string(),
                             ),
                         ),
                         (
                             "ferron.abuseban.reason",
-                            ferron_observability::LogAttributeValue::String(event.reason.clone()),
+                            ferric_observability::LogAttributeValue::String(event.reason.clone()),
                         ),
                     ],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 },
             ));
 
-            ctx.events.emit(ferron_observability::Event::Metric(
-                ferron_observability::MetricEvent {
+            ctx.events.emit(ferric_observability::Event::Metric(
+                ferric_observability::MetricEvent {
                     name: "ferron.abuseban.triggered",
                     attributes: vec![(
                         "ferron.abuseban.reason",
-                        ferron_observability::MetricAttributeValue::String(event.reason.clone()),
+                        ferric_observability::MetricAttributeValue::String(event.reason.clone()),
                     )],
-                    measurement: ferron_observability::Measurement::Counter(
-                        ferron_observability::UnsignedOrFloat::U64(1),
+                    measurement: ferric_observability::Measurement::Counter(
+                        ferric_observability::UnsignedOrFloat::U64(1),
                     ),
                     unit: Some("{request}"),
                     description: Some("Requests that triggered an IP ban."),
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 },
             ));
 
@@ -663,39 +663,39 @@ impl AbuseRecorder for AbuseRegistry {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, active_bans: u64) {
-    ctx.events.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
-            level: ferron_observability::LogLevel::Info,
+    ctx.events.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Info,
             message: format!("Ban expired: IP {ip} - {reason}"),
             summary: "Ban expired".into(),
-            target: "ferron-http-abuseban",
+            target: "ferric-http-abuseban",
             attributes: vec![
                 (
                     "client.address",
-                    ferron_observability::LogAttributeValue::String(ip.to_string()),
+                    ferric_observability::LogAttributeValue::String(ip.to_string()),
                 ),
                 (
                     "ferron.abuseban.reason",
-                    ferron_observability::LogAttributeValue::String(reason.to_string()),
+                    ferric_observability::LogAttributeValue::String(reason.to_string()),
                 ),
             ],
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         },
     ));
 
-    ctx.events.emit(ferron_observability::Event::Metric(
-        ferron_observability::MetricEvent {
+    ctx.events.emit(ferric_observability::Event::Metric(
+        ferric_observability::MetricEvent {
             name: "ferron.abuseban.expired",
             attributes: vec![(
                 "ferron.abuseban.reason",
-                ferron_observability::MetricAttributeValue::String(reason.to_string()),
+                ferric_observability::MetricAttributeValue::String(reason.to_string()),
             )],
-            measurement: ferron_observability::Measurement::Counter(
-                ferron_observability::UnsignedOrFloat::U64(1),
+            measurement: ferric_observability::Measurement::Counter(
+                ferric_observability::UnsignedOrFloat::U64(1),
             ),
             unit: Some("{ban}"),
             description: Some("IP bans that expired."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         },
     ));
 
@@ -703,16 +703,16 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
 }
 
 fn emit_active_bans_gauge(ctx: &HttpContext, active_bans: u64) {
-    ctx.events.emit(ferron_observability::Event::Metric(
-        ferron_observability::MetricEvent {
+    ctx.events.emit(ferric_observability::Event::Metric(
+        ferric_observability::MetricEvent {
             name: "ferron.abuseban.active_bans",
             attributes: vec![],
-            measurement: ferron_observability::Measurement::Gauge(
-                ferron_observability::MetricValue::U64(active_bans),
+            measurement: ferric_observability::Measurement::Gauge(
+                ferric_observability::MetricValue::U64(active_bans),
             ),
             unit: Some("{ban}"),
             description: Some("Current number of active IP bans."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         },
     ));
 }
@@ -724,7 +724,7 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use ferron_http::abuse::{AbuseEvent, AbuseEventType, EventResult};
+    use ferric_http::abuse::{AbuseEvent, AbuseEventType, EventResult};
 
     fn make_test_config() -> AbuseRegistryConfig {
         AbuseRegistryConfig {

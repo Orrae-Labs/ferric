@@ -1,5 +1,5 @@
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
 
 use crate::config::parse_output_timeout;
 
@@ -9,16 +9,16 @@ use crate::config::parse_output_timeout;
 )]
 pub(crate) struct CgiConfigurationValidator;
 
-impl ferron_core::config::validator::ConfigurationValidator for CgiConfigurationValidator {
+impl ferric_core::config::validator::ConfigurationValidator for CgiConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
-        ferron_core::validate_directive!(config, used_directives, cgi, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
+        ferric_core::validate_directive!(config, used_directives, cgi, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
-            ferron_core::validate_nested!(cgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(cgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
 
             if let Some(directives) = cgi.directives.get(stringify!(interpreter)) {
                 sub.insert(stringify!(interpreter).to_string());
@@ -60,7 +60,7 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
                 }
             }
 
-            ferron_core::validate_nested!(cgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_core::validate_nested!(cgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
             for entry in cgi.directives.get("output_timeout").into_iter().flatten() {
                 sub.insert("output_timeout".to_string());
                 let is_usable =
@@ -72,9 +72,9 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
                     .with_span(entry_span(entry)));
                 }
             }
-            ferron_http::cgi::validate_request_buffer(cgi)?;
+            ferric_http::cgi::validate_request_buffer(cgi)?;
             sub.insert("request_buffer".to_string());
-            ferron_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
+            ferric_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         Ok(())
@@ -84,7 +84,7 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
 #[cfg(test)]
 mod tests {
     use super::parse_output_timeout;
-    use ferron_core::config::ServerConfigurationValue as Value;
+    use ferric_core::config::ServerConfigurationValue as Value;
     use std::time::Duration;
 
     // Requirement: a limit that cannot be applied is refused, and does not

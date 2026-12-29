@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use ferron_core::runtime::Runtime;
+use ferric_core::runtime::Runtime;
 
 use crate::types::dns_resolver::DnsResolver;
 
@@ -11,7 +11,7 @@ use crate::types::dns_resolver::DnsResolver;
 /// Used for SRV record resolution via `hickory_resolver`.
 static SECONDARY_RUNTIME_HANDLE: OnceLock<(
     tokio::runtime::Handle,
-    parking_lot::RwLock<Arc<ferron_observability::CompositeEventSink>>,
+    parking_lot::RwLock<Arc<ferric_observability::CompositeEventSink>>,
 )> = OnceLock::new();
 
 /// Cache of Hickory DNS resolvers keyed by DNS server IP list.
@@ -34,7 +34,7 @@ static RESOLVER_CACHE: OnceLock<
 )]
 pub(crate) fn try_get_secondary_runtime_handle() -> Option<(
     tokio::runtime::Handle,
-    Arc<ferron_observability::CompositeEventSink>,
+    Arc<ferric_observability::CompositeEventSink>,
 )> {
     SECONDARY_RUNTIME_HANDLE
         .get()
@@ -57,11 +57,11 @@ pub(crate) fn try_get_secondary_runtime_handle() -> Option<(
 )]
 pub(crate) fn get_secondary_runtime_handle(
     runtime: &Runtime,
-    sink: Arc<ferron_observability::CompositeEventSink>,
+    sink: Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<
     (
         tokio::runtime::Handle,
-        Arc<ferron_observability::CompositeEventSink>,
+        Arc<ferric_observability::CompositeEventSink>,
     ),
     std::sync::mpsc::RecvError,
 > {

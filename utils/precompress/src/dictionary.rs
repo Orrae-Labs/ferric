@@ -14,7 +14,7 @@ use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ferron_compression_dictionary::{
+use ferric_compression_dictionary::{
     AssetKey, DictionaryCoding, DictionaryHash, VersionedName, brotli_window_log,
     sidecar_file_name, zstd_window_log,
 };

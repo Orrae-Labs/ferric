@@ -3,8 +3,8 @@ mod status;
 
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfiguration;
-use ferron_observability::{
+use ferric_core::config::ServerConfiguration;
+use ferric_observability::{
     CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     UnsignedOrFloat,
 };
@@ -150,7 +150,7 @@ fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summa
         level,
         message,
         summary: std::borrow::Cow::Borrowed(summary),
-        target: "ferron-admin-api",
+        target: "ferric-admin-api",
         attributes: vec![],
         trace_context: None,
     }));
@@ -162,7 +162,7 @@ fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summa
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn health_handler() -> Response<Full<Bytes>> {
-    let shutdown_token = ferron_core::shutdown::SHUTDOWN_TOKEN.load();
+    let shutdown_token = ferric_core::shutdown::SHUTDOWN_TOKEN.load();
     if shutdown_token.is_cancelled() {
         plain_response(
             http::StatusCode::SERVICE_UNAVAILABLE,
@@ -222,14 +222,14 @@ pub(crate) async fn config_handler(state: &AdminState) -> Response<Full<Bytes>> 
 pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> {
     let start = std::time::Instant::now();
     {
-        let previous_state = ferron_core::shutdown::RELOAD_STATE.load_full();
-        ferron_core::shutdown::RELOAD_TOKEN
+        let previous_state = ferric_core::shutdown::RELOAD_STATE.load_full();
+        ferric_core::shutdown::RELOAD_TOKEN
             .swap(Arc::new(CancellationToken::new()))
             .cancel();
         previous_state.0.cancelled().await;
     }
     let duration = start.elapsed().as_secs_f64();
-    let current_state = ferron_core::shutdown::RELOAD_STATE.load_full();
+    let current_state = ferric_core::shutdown::RELOAD_STATE.load_full();
     let Some(error) = current_state.1.get_state().await else {
         emit_log(
             &state.events,
@@ -276,7 +276,7 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn reload_get_handler() -> Response<Full<Bytes>> {
-    let metrics = ferron_core::admin::ADMIN_METRICS.reload_metrics.read();
+    let metrics = ferric_core::admin::ADMIN_METRICS.reload_metrics.read();
     json_response(
         http::StatusCode::OK,
         serde_json::json!({
@@ -294,7 +294,7 @@ pub(crate) async fn reload_get_handler() -> Response<Full<Bytes>> {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn runtime_handler() -> Response<Full<Bytes>> {
-    let metrics = ferron_core::admin::ADMIN_METRICS.runtime_metrics.read();
+    let metrics = ferric_core::admin::ADMIN_METRICS.runtime_metrics.read();
     json_response(
         http::StatusCode::OK,
         serde_json::json!({

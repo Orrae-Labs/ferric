@@ -13,10 +13,10 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::HttpErrorContext;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::HttpErrorContext;
 
 pub use stage::JsonErrorStage;
 pub use validator::JsonErrorConfigurationValidator;
@@ -33,8 +33,8 @@ impl ModuleLoader for HttpJsonErrorModuleLoader {
         registry.push(Box::new(JsonErrorConfigurationValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {

@@ -1,14 +1,14 @@
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
     ServerConfigurationMatcherOperand, ServerConfigurationMatcherOperator,
     ServerConfigurationValue,
 };
-use ferron_http::{HttpContext, HttpRequest};
-use ferron_observability::CompositeEventSink;
+use ferric_http::{HttpContext, HttpRequest};
+use ferric_observability::CompositeEventSink;
 use http_body_util::{BodyExt, Empty};
 
 use super::super::prepare::{

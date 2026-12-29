@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::EntrypointError;
 use crate::cli::ConfigSource;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::logging::LogLevel;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::logging::LogLevel;
 use windows_service::{
     define_windows_service,
     service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStatus, ServiceType},
@@ -49,8 +49,8 @@ pub(crate) fn run_service(
     } else {
         LogLevel::Info
     };
-    ferron_core::logging::init_service_logger(SERVICE_NAME, log_level)?;
-    ferron_core::log_info!(
+    ferric_core::logging::init_service_logger(SERVICE_NAME, log_level)?;
+    ferric_core::log_info!(
         "Starting {} in Windows service mode",
         env!("CARGO_PKG_NAME")
     );
@@ -87,16 +87,16 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop => {
-                ferron_core::log_debug!("Service stop signal received");
-                ferron_core::shutdown::SHUTDOWN_TOKEN
+                ferric_core::log_debug!("Service stop signal received");
+                ferric_core::shutdown::SHUTDOWN_TOKEN
                     .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
                     .cancel();
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::ParamChange => {
                 // Treat parameter change as a config reload signal
-                ferron_core::log_debug!("Service config reload signal received (ParamChange)");
-                ferron_core::shutdown::RELOAD_TOKEN
+                ferric_core::log_debug!("Service config reload signal received (ParamChange)");
+                ferric_core::shutdown::RELOAD_TOKEN
                     .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
                     .cancel();
                 ServiceControlHandlerResult::NoError
@@ -126,7 +126,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         return Err(anyhow::anyhow!("Windows service command line parameters not set").into());
     };
 
-    ferron_core::log_info!("{} service started", SERVICE_NAME,);
+    ferric_core::log_info!("{} service started", SERVICE_NAME,);
 
     let mut status = ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -142,7 +142,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(mut program_dir) = std::env::current_exe() {
         program_dir.pop();
         if let Err(e) = std::env::set_current_dir(&program_dir) {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Failed to change the working directory to {}: {e}",
                 program_dir.display()
             );
@@ -152,13 +152,13 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     let server_result = crate::run(&launch.config, launch.verbose, launch.loaders);
 
     if let Err(e) = server_result {
-        ferron_core::log_error!("Server error: {}", e);
+        ferric_core::log_error!("Server error: {}", e);
     }
 
     status.current_state = ServiceState::Stopped;
     status_handle.set_service_status(status)?;
 
-    ferron_core::log_info!("{} service stopped", SERVICE_NAME);
+    ferric_core::log_info!("{} service stopped", SERVICE_NAME);
 
     Ok(())
 }

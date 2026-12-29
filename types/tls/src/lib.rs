@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
 use rustls::ServerConfig;
 use tokio_rustls::StartHandshake;
 use tokio_rustls::server::TlsStream;
@@ -73,7 +73,7 @@ pub struct TlsContext {
     pub resolver: Option<Arc<dyn TlsResolver>>,
     /// The server's registry, for providers that look up other providers
     /// (the ACME provider resolves its DNS-01 provider here).
-    pub registry: Arc<ferron_core::registry::Registry>,
+    pub registry: Arc<ferric_core::registry::Registry>,
 }
 
 /// Resolves TLS configuration for incoming connections.

@@ -1,5 +1,5 @@
 use super::*;
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
     ServerConfigurationValue,
 };
@@ -776,7 +776,7 @@ fn creating_a_key_file_does_not_wait_forever() {
     let path = dir.path().join("locked.keys");
     let path = path.to_str().unwrap();
     let _lock = lock_key_file(path).unwrap();
-    let registry = ferron_core::registry::Registry::new();
+    let registry = ferric_core::registry::Registry::new();
     let wait_for = |patience| {
         let start = Instant::now();
         let result = create_ticket_keys_within(path, 3, &registry.shared(), patience);

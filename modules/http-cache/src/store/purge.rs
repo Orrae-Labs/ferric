@@ -98,7 +98,7 @@ pub(crate) fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
     // `"` or obs-text in one element cannot hide the options after it.
     // Elements that are not tokens name no field and are skipped.
     let connection_names: Vec<http::header::HeaderName> =
-        ferron_http::field_list::token_list_of_lines(headers.get_all(header::CONNECTION))
+        ferric_http::field_list::token_list_of_lines(headers.get_all(header::CONNECTION))
             .into_iter()
             .filter_map(|element| http::header::HeaderName::from_bytes(element).ok())
             .collect();

@@ -10,7 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use cidr::{IpCidr, Ipv4Cidr};
 
-use ferron_core::config::ServerConfigurationDirectiveEntry;
+use ferric_core::config::ServerConfigurationDirectiveEntry;
 
 use crate::HttpContext;
 
@@ -379,7 +379,7 @@ pub fn canonical_cidr(cidr: IpCidr) -> IpCidr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationInterpolatedStringPart,
         ServerConfigurationValue,
     };

@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-server"
+name = "ferric-http-server"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -43,13 +43,13 @@ smallvec = "1.15.2"
 hex = "0.4.3"
 memchr = "2.8.3"
 
-ferron-core = { path = "../../core" }
-ferron-observability = { path = "../../types/observability" }
-ferron-http = { path = "../../types/http", features = ["util", "mtls"] }
-ferron-tls = { path = "../../types/tls", features = ["observability"] }
+ferric-core = { path = "../../core" }
+ferric-observability = { path = "../../types/observability" }
+ferric-http = { path = "../../types/http", features = ["util", "mtls"] }
+ferric-tls = { path = "../../types/tls", features = ["observability"] }
 
 [dev-dependencies]
-ferron-config-ferronconf = { path = "../config-ferronconf" }
+ferric-config-ferricconf = { path = "../config-ferricconf" }
 rcgen = { version = "0.14.1", default-features = false, features = [
     "crypto",
     "aws_lc_rs",
@@ -62,7 +62,7 @@ nix = { version = "0.32", features = ["fs", "user"] }
 
 [features]
 fuzz = []
-fips = ["rustls/fips", "ferron-tls/fips"]
+fips = ["rustls/fips", "ferric-tls/fips"]
 
 [lints]
 workspace = true

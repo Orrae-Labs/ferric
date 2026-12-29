@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferron_http::backend::{BoundedReads, MAX_STREAMS, http2_builder};
+use ferric_http::backend::{BoundedReads, MAX_STREAMS, http2_builder};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
 use hyper::body::{Body as _, Incoming};
@@ -285,7 +285,7 @@ impl hyper::body::Body for ProxyBody {
                 Some(Ok(frame)) => {
                     inner.recycleable = false;
                     if let (Some(missing), Some(data)) = (&mut inner.missing, frame.data_ref()) {
-                        let length = ferron_core::cast::usize_to_u64(data.len());
+                        let length = ferric_core::cast::usize_to_u64(data.len());
                         let Some(rest) = missing.checked_sub(length) else {
                             // HTTP/3 clients can do this.
                             inner.is_broken_off = true;
@@ -945,7 +945,7 @@ where
         match &result {
             std::task::Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
-                    let len = ferron_core::cast::usize_to_u64(data.len());
+                    let len = ferric_core::cast::usize_to_u64(data.len());
                     self.state
                         .bytes_received
                         .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
@@ -994,8 +994,8 @@ where
 pub(crate) struct TruncatedTracker {
     state: Arc<BodyTrackingState>,
     backend_url: String,
-    events: ferron_observability::CompositeEventSink,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    events: ferric_observability::CompositeEventSink,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 }
 
 impl TruncatedTracker {
@@ -1003,8 +1003,8 @@ impl TruncatedTracker {
     pub(crate) const fn new(
         state: Arc<BodyTrackingState>,
         backend_url: String,
-        events: ferron_observability::CompositeEventSink,
-        trace_context: Option<ferron_observability::EventTraceContext>,
+        events: ferric_observability::CompositeEventSink,
+        trace_context: Option<ferric_observability::EventTraceContext>,
     ) -> Self {
         Self {
             state,
@@ -1025,7 +1025,7 @@ impl TruncatedTracker {
 
 impl Drop for TruncatedTracker {
     fn drop(&mut self) {
-        use ferron_observability::{
+        use ferric_observability::{
             Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue,
             MetricEvent, UnsignedOrFloat,
         };
@@ -1061,7 +1061,7 @@ impl Drop for TruncatedTracker {
                 "Upstream response ended prematurely: received {bytes}/{expected} bytes"
             ),
             summary: "Upstream response truncated".into(),
-            target: "ferron-http-proxy",
+            target: "ferric-http-proxy",
             attributes: vec![
                 (
                     "ferron.proxy.backend_url",
@@ -1243,7 +1243,7 @@ mod tests {
         let tracker = TruncatedTracker::new(
             state.clone(),
             "http://backend".to_string(),
-            ferron_observability::CompositeEventSink::with_sampler(vec![], None),
+            ferric_observability::CompositeEventSink::with_sampler(vec![], None),
             None,
         );
         let tracked_body = TrackedBody::new(tracking, None, None, Some(tracker), None);

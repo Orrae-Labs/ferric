@@ -7,7 +7,7 @@
 //! # For module authors
 //!
 //! To implement a DNS provider, create a struct that implements
-//! [`DnsClient`] and a [`Provider<DnsContext>`](ferron_core::providers::Provider)
+//! [`DnsClient`] and a [`Provider<DnsContext>`](ferric_core::providers::Provider)
 //! that initializes the client from configuration.
 
 #![forbid(unsafe_code)]
@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ferron_core::config::ServerConfigurationBlock;
+use ferric_core::config::ServerConfigurationBlock;
 
 /// A DNS record that can be created or updated via a [`DnsClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +114,7 @@ impl std::error::Error for DnsProviderError {}
 
 /// Async trait for DNS provider clients.
 ///
-/// Implementations are created by [`Provider<DnsContext>`](ferron_core::providers::Provider) implementations
+/// Implementations are created by [`Provider<DnsContext>`](ferric_core::providers::Provider) implementations
 /// and stored in [`DnsContext::client`].
 #[async_trait]
 pub trait DnsClient: Send + Sync {
@@ -132,7 +132,7 @@ pub trait DnsClient: Send + Sync {
     ) -> Result<(), DnsProviderError>;
 }
 
-/// Context passed to DNS [`Provider`](ferron_core::providers::Provider) implementations.
+/// Context passed to DNS [`Provider`](ferric_core::providers::Provider) implementations.
 ///
 /// A provider reads [`DnsContext::config`] to obtain API credentials
 /// (token, zone ID, endpoint, etc.) and sets [`DnsContext::client`]
@@ -156,7 +156,7 @@ pub trait DnsClient: Send + Sync {
 pub struct DnsContext {
     /// Configuration block from the server config (e.g. `dns { ... }`).
     pub config: ServerConfigurationBlock,
-    /// The initialized DNS client, set by the provider during [`execute`](ferron_core::providers::Provider::execute).
+    /// The initialized DNS client, set by the provider during [`execute`](ferric_core::providers::Provider::execute).
     pub client: Option<Arc<dyn DnsClient>>,
 }
 

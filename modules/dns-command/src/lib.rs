@@ -12,16 +12,16 @@ mod client;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorScopedKey,
 };
-use ferron_core::config_validator_scoped_key;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::RegistryBuilder;
-use ferron_dns::DnsContext;
+use ferric_core::config_validator_scoped_key;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::RegistryBuilder;
+use ferric_dns::DnsContext;
 
 pub struct CommandDnsModuleLoader;
 
@@ -60,7 +60,7 @@ impl Provider<DnsContext> for CommandDnsProvider {
         let min_ttl = ctx
             .config
             .get_value("min_ttl")
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(60);
 
@@ -76,7 +76,7 @@ impl ConfigurationValidator for CommandDnsConfigurationValidator {
         &self,
         config: &ServerConfigurationBlock,
         validator_ctx: &mut ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let has_command = config
             .get_value("command")
             .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))

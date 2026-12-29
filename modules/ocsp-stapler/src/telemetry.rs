@@ -1,6 +1,6 @@
 //! Logging and metric emission helpers.
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent,
 };

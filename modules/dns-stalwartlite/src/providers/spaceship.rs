@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use dns_update_lite::DnsUpdater;
-use ferron_core::providers::Provider;
-use ferron_dns::DnsContext;
+use ferric_core::providers::Provider;
+use ferric_dns::DnsContext;
 
 use crate::client::DnsStalwartClient;
 use crate::providers::util::required_string;

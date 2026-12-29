@@ -8,8 +8,8 @@
 //! configuration load time and looked up per request through a host map
 //! keyed the same way as the observability sinks.
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_observability::sampler::{TraceSampler, TraceSamplingConfig, TraceSamplingMode};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_observability::sampler::{TraceSampler, TraceSamplingConfig, TraceSamplingMode};
 
 /// Trace behaviour for one host.
 #[derive(Clone, Debug)]
@@ -144,7 +144,7 @@ pub(crate) fn resolve_trace_settings(
         sampling: sampling_host
             .or(sampling_global)
             .map_or_else(TraceSamplingConfig::default, |entry| {
-                ferron_observability::sampler::parse_trace_sampling_config(entry)
+                ferric_observability::sampler::parse_trace_sampling_config(entry)
             }),
     }
 }

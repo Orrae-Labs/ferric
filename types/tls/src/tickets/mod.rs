@@ -35,8 +35,8 @@ use std::{fmt, fs};
 
 use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     parse_duration,
 };
@@ -65,7 +65,7 @@ impl TicketKeyRotationConfig {
         };
         let max_keys = match settings.max_keys {
             0..=1 => {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "ticket_keys.max_keys={} is too small, using minimum of 2",
                     settings.max_keys
                 );
@@ -73,7 +73,7 @@ impl TicketKeyRotationConfig {
             }
             in_range @ 2..=MAX_TICKET_KEYS => in_range,
             _ => {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "ticket_keys.max_keys={} is too large, using maximum of 5",
                     settings.max_keys
                 );
@@ -257,7 +257,7 @@ const MAX_TICKET_LIFETIME: u32 = 604_800;
 /// # Example
 ///
 /// ```
-/// use ferron_tls::tickets::generate_ticket_key;
+/// use ferric_tls::tickets::generate_ticket_key;
 ///
 /// let key = generate_ticket_key().unwrap();
 /// assert_eq!(key.len(), 80);
@@ -283,7 +283,7 @@ pub fn generate_ticket_key() -> std::io::Result<[u8; TICKET_KEY_RECORD_SIZE]> {
 /// # Example
 ///
 /// ```no_run
-/// use ferron_tls::tickets::generate_initial_ticket_keys;
+/// use ferric_tls::tickets::generate_initial_ticket_keys;
 ///
 /// generate_initial_ticket_keys("/path/to/session_tickets.keys", 3)
 ///     .expect("Failed to generate ticket keys");
@@ -429,7 +429,7 @@ fn create_ticket_keys_within(
                 ));
             }
             Err(TryLockError::Error(error)) => {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "Cannot lock the TLS session ticket key file {filename}: {error}. If another \
                      server creates it at the same time, the servers can have different keys"
                 );
@@ -440,7 +440,7 @@ fn create_ticket_keys_within(
     if path.exists() {
         return Ok(());
     }
-    ferron_core::log_info!("Generating initial ticket keys at {filename} ({num_keys} keys)");
+    ferric_core::log_info!("Generating initial ticket keys at {filename} ({num_keys} keys)");
     generate_initial_ticket_keys(filename, num_keys)
 }
 
@@ -483,7 +483,7 @@ fn write_key_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// # Example
 ///
 /// ```no_run
-/// use ferron_tls::tickets::validate_ticket_keys_file;
+/// use ferric_tls::tickets::validate_ticket_keys_file;
 ///
 /// let num_keys = validate_ticket_keys_file("/path/to/session_tickets.keys")
 ///     .expect("Failed to validate ticket keys file");
@@ -517,7 +517,7 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
     })?;
 
     if num_keys > MAX_TICKET_KEYS {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
              Consider removing older keys to avoid confusion.",
             num_keys,
@@ -564,7 +564,7 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
     let num_keys = data.len() / TICKET_KEY_RECORD_SIZE;
 
     if num_keys > MAX_TICKET_KEYS {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "TLS ticket key file contains {} keys, but only the first {} will be used. \
              Consider removing older keys to avoid confusion.",
             num_keys,
@@ -581,7 +581,7 @@ pub fn load_ticket_keys(filename: &str) -> std::io::Result<Vec<TicketKey>> {
     keys.retain(TicketKey::is_filled);
     let skipped = num_keys - keys.len();
     if skipped > 0 {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Skipped {skipped} of {num_keys} TLS session ticket keys in {filename}, because their \
              name, AES key or HMAC key is all zeros. Replace them with random keys"
         );
@@ -757,7 +757,7 @@ impl Delay {
             return;
         }
         self.is_reported = true;
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "The TLS session ticket keys have not been rotated for more than two intervals, \
              because another process holds the lock on the file next to {key_file} with `.lock` \
              at the end. Until it releases the lock, the old keys stay in use"
@@ -784,21 +784,21 @@ enum Rotation {
 impl Rotation {
     fn log(&self, key_file: &str) {
         match self {
-            Self::Reloaded => ferron_core::log_info!(
+            Self::Reloaded => ferric_core::log_info!(
                 "TLS session ticket keys already rotated, keys reloaded successfully"
             ),
             Self::PutOff => {}
             Self::Saved { unlocked: None } => {
-                ferron_core::log_info!("TLS session ticket keys rotated successfully");
+                ferric_core::log_info!("TLS session ticket keys rotated successfully");
             }
             Self::Saved {
                 unlocked: Some(error),
-            } => ferron_core::log_warn!(
+            } => ferric_core::log_warn!(
                 "Rotated the TLS session ticket keys without a lock on the key file {key_file}: \
                  {error}. If another server rotates the keys in it at the same time, one of the \
                  new keys is lost"
             ),
-            Self::InMemoryOnly(error) => ferron_core::log_warn!(
+            Self::InMemoryOnly(error) => ferric_core::log_warn!(
                 "Rotated the TLS session ticket keys only in memory, because the key file \
                  {key_file} cannot be updated: {error}. After a restart and on other servers that \
                  share the file, sessions with the new key cannot be resumed"

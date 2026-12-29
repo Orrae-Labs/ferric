@@ -1,10 +1,10 @@
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_tls::TlsContext;
+use ferric_tls::TlsContext;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -25,7 +25,7 @@ pub(crate) enum TlsAutoSelection {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn select_auto_tls_provider(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     host: Option<&str>,
     ip: Option<&str>,
 ) -> TlsAutoSelection {
@@ -88,14 +88,14 @@ pub(crate) fn create_synthetic_tls_directive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::registry::Registry;
+    use ferric_core::registry::Registry;
 
     fn create_test_registry(local_available: bool, acme_available: bool) -> Registry {
         let registry = Registry::new();
 
         if local_available {
             registry.register_provider::<TlsContext, _>(|| {
-                use ferron_core::providers::Provider;
+                use ferric_core::providers::Provider;
                 struct MockLocalProvider;
                 impl Provider<TlsContext> for MockLocalProvider {
                     fn name(&self) -> &'static str {
@@ -114,7 +114,7 @@ mod tests {
 
         if acme_available {
             registry.register_provider::<TlsContext, _>(|| {
-                use ferron_core::providers::Provider;
+                use ferric_core::providers::Provider;
                 struct MockAcmeProvider;
                 impl Provider<TlsContext> for MockAcmeProvider {
                     fn name(&self) -> &'static str {

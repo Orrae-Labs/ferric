@@ -9,10 +9,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ferron_compression_dictionary::{
+use ferric_compression_dictionary::{
     DictionaryCoding, DictionaryHash, DictionaryOffer, OfferRefusal, read_offer, sidecar_file_name,
 };
-use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
+use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
 use http::header::HeaderMap;
 
 /// Why a request that offered a dictionary did not get a delta.

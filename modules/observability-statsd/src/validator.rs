@@ -1,9 +1,9 @@
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::validator::{
     ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
 };
-use ferron_core::{validate_directive, validate_nested};
-use ferron_observability::baggage::BaggageKeyPromotion;
+use ferric_core::{validate_directive, validate_nested};
+use ferric_observability::baggage::BaggageKeyPromotion;
 
 use crate::config::port_from_number;
 
@@ -19,9 +19,9 @@ pub(crate) struct StatsdObservabilityConfigurationValidator;
 impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_directive!(config, validator_ctx.used_directives, host, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, port, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, prefix, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -41,7 +41,7 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
             // this warning even though the docs say it enables DogStatsD.
             let datadog_enabled = config
                 .get_value("datadog")
-                .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                 .unwrap_or(false);
             if !datadog_enabled {
                 validator_ctx.add_best_practice_violation(
@@ -86,9 +86,9 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
 // FIXME: directives other than `key` directly inside `baggage` are neither
 // validated nor reported as unknown.
 fn validate_baggage_block(
-    block: &ferron_core::config::ServerConfigurationBlock,
-    validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    block: &ferric_core::config::ServerConfigurationBlock,
+    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(key_entries) = block.directives.get("key") {
         for key_entry in key_entries {
             let [key_arg] = key_entry.args.as_slice() else {
@@ -156,7 +156,7 @@ fn validate_baggage_block(
                     }
                 }
 
-                ferron_core::check_unused_subdirectives!(
+                ferric_core::check_unused_subdirectives!(
                     children,
                     sub,
                     &mut validator_ctx.diagnostics,

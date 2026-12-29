@@ -5,7 +5,7 @@ description: "Overview of Ferron 3 module development, what modules are, and whe
 
 Ferron supports custom external modules, written in Rust, that add functionality to a Ferron server.
 
-A Ferron 3 module is a Rust library crate. The server loads it at compile time through the `ferron-entrypoint` crate. You add a module to a custom Ferron binary, and the server calls its `ModuleLoader` hooks during start-up.
+A Ferron 3 module is a Rust library crate. The server loads it at compile time through the `ferric-entrypoint` crate. You add a module to a custom Ferron binary, and the server calls its `ModuleLoader` hooks during start-up.
 
 This section covers how modules work, how to write the first one, and how to package and test it.
 
@@ -21,7 +21,7 @@ A module can:
 - Load configuration from a new source (`ConfigurationAdapter`).
 - Format access or application logs (`Provider<LogFormatterContext>`).
 
-Each capability corresponds to a trait in `ferron-core` or a shared type in
+Each capability corresponds to a trait in `ferric-core` or a shared type in
 `types/*`. You implement only the traits your module needs.
 
 ## Prerequisites
@@ -38,7 +38,7 @@ Each capability corresponds to a trait in `ferron-core` or a shared type in
 - [Module API](/docs/module-development/concepts/module-api): introduction to the traits you implement.
 - [Naming conventions](/docs/module-development/guides/naming-conventions): how to name directives and crates.
 - [Example modules](/docs/module-development/guides/examples): runnable examples for each extension point.
-- [Obtaining API docs](/docs/module-development/guides/obtaining-api-docs): how to generate local Rust docs for `ferron-core` and `types/*`.
+- [Obtaining API docs](/docs/module-development/guides/obtaining-api-docs): how to generate local Rust docs for `ferric-core` and `types/*`.
 
 > [!tip]
 > Start with a minimal HTTP stage (see the `ferron-http-header-append` example). It is the shortest path to a working module and covers most concepts you need for other kinds.

@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationValue,
 };
-use ferron_core::providers::Provider;
-use ferron_tls::{TlsContext, TlsResolver};
+use ferric_core::providers::Provider;
+use ferric_tls::{TlsContext, TlsResolver};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::{OnDemandState, TlsHttpProvider};
@@ -124,7 +124,7 @@ impl Fixture {
             },
             port,
             resolver: None,
-            registry: ferron_core::registry::RegistryBuilder::new().build(),
+            registry: ferric_core::registry::RegistryBuilder::new().build(),
         };
         self.provider.execute(&mut ctx)?;
         ctx.resolver.ok_or_else(|| "no resolver".into())
@@ -135,7 +135,7 @@ impl Fixture {
         resolver: &dyn TlsResolver,
         sni: &str,
     ) -> Result<bool, Box<dyn std::error::Error>> {
-        let client_config = ferron_tls::builder::client_config_builder()?
+        let client_config = ferric_tls::builder::client_config_builder()?
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
         let mut client =

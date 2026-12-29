@@ -21,7 +21,7 @@
 //!    and spawn the returned receiver task on the module's runtime.
 //! 3. In your TLS provider, call `get_service_handle()` and wrap your resolver:
 //!    ```ignore
-//!    let handle = ferron_ocsp::get_service_handle();
+//!    let handle = ferric_ocsp::get_service_handle();
 //!    config.cert_resolver = Arc::new(OcspStapler::new(inner_resolver, &handle));
 //!    ```
 
@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
 use parking_lot::RwLock;

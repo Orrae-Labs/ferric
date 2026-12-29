@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ferron_observability::{Event, LogEvent, LogLevel};
+use ferric_observability::{Event, LogEvent, LogLevel};
 use http::header;
 use http::{HeaderMap, HeaderValue, Method, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use ferron_core::pipeline::{PipelineError, StageOutcome};
-use ferron_http::{HttpContext, HttpResponse};
+use ferric_core::pipeline::{PipelineError, StageOutcome};
+use ferric_http::{HttpContext, HttpResponse};
 
 use crate::config::{CacheConfig, CacheZoneId};
 use crate::lscache::{
@@ -49,7 +49,7 @@ use super::{
     HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey, StaleRole,
 };
 
-const LOG_TARGET: &str = "ferron-http-cache";
+const LOG_TARGET: &str = "ferric-http-cache";
 
 /// Body type of the responses this stage builds and forwards.
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -1048,7 +1048,7 @@ fn apply_litespeed_purge(
             ),
             summary: "LSCache stale purge".into(),
             attributes: Vec::new(),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
     }
     if purge_ops.is_empty() {
@@ -1275,7 +1275,7 @@ fn serve_overflow(
             .to_owned(),
         summary: "Skipping cache store because response body exceeded maximum size".into(),
         attributes: Vec::new(),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     let mut response = response_from_streaming_parts(parts, prefix, remainder);
     annotate_response_headers(

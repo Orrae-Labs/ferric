@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidator, ConfigurationValidatorContext, entry_span,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationSpan, ServerConfigurationValue,
 };
-use ferron_core::validate_directive;
-use ferron_tls::validate_tls_common;
+use ferric_core::validate_directive;
+use ferric_tls::validate_tls_common;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -18,9 +18,9 @@ pub(crate) struct TlsHttpConfigurationValidator;
 impl ConfigurationValidator for TlsHttpConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_tls_common!(config, validator_ctx);
 
         validate_directive!(config, validator_ctx.used_directives, url, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -29,7 +29,7 @@ impl ConfigurationValidator for TlsHttpConfigurationValidator {
 
         validate_directive!(config, validator_ctx.used_directives, on_demand, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        ferron_tls::on_demand::validate_ask_url(config)?;
+        ferric_tls::on_demand::validate_ask_url(config)?;
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_auth, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
 
@@ -95,7 +95,7 @@ fn add_http_tls_best_practice_diagnostics(
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
     };
 

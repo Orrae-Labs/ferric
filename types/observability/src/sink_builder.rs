@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::registry::Registry;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::registry::Registry;
 
 use crate::control_plane::ControlPlaneConfig;
 use crate::sampler::{TraceSampler, TraceSamplingConfig};
@@ -65,10 +65,10 @@ pub fn build_composite_sink(
 mod tests {
     use std::sync::mpsc::{Sender, channel};
 
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
-    use ferron_core::providers::Provider;
-    use ferron_core::registry::RegistryBuilder;
-    use ferron_core::shutdown::ConfigurationLoad;
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::providers::Provider;
+    use ferric_core::registry::RegistryBuilder;
+    use ferric_core::shutdown::ConfigurationLoad;
 
     use super::*;
     use crate::{Event, EventSink, Measurement, MetricEvent, UnsignedOrFloat};

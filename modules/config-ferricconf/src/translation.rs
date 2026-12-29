@@ -9,14 +9,14 @@ use std::sync::Arc;
 use crate::error::{
     CrossFileHost, MAX_INCLUDE_DEPTH, PlainStringUse, SourcePosition, TranslationError,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
     ServerConfigurationMatcher, ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
     ServerConfigurationMatcherOperator, ServerConfigurationPort, ServerConfigurationSpan,
     ServerConfigurationValue,
 };
-use ferronconf::{
+use ferricconf::{
     Block, Config, Directive, HostLabels, MAX_BLOCK_DEPTH, MatchBlock, Operand, Operator,
     SnippetBlock, Statement, StringPart, Value,
 };
@@ -424,7 +424,7 @@ impl SourceLocation<'_> {
 impl<'a> HostCollector<'a> {
     fn add_host_block(
         &mut self,
-        host_block: &ferronconf::HostBlock,
+        host_block: &ferricconf::HostBlock,
         file: &'a Path,
         host_config: MergedBlock,
     ) {
@@ -734,7 +734,7 @@ fn resolve_snippet_directive<'a>(
     )
 }
 
-fn translate_host_pattern(host_pattern: &ferronconf::HostPattern) -> HostMergeKey {
+fn translate_host_pattern(host_pattern: &ferricconf::HostPattern) -> HostMergeKey {
     let protocol = host_pattern
         .protocol
         .clone()
@@ -783,7 +783,7 @@ fn translate_match_block(match_block: &MatchBlock, file: &Path) -> ServerConfigu
 }
 
 fn translate_match_expression(
-    expression: &ferronconf::MatcherExpression,
+    expression: &ferricconf::MatcherExpression,
 ) -> ServerConfigurationMatcherExpr {
     ServerConfigurationMatcherExpr {
         left: translate_operand(&expression.left),

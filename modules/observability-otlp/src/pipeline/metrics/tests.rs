@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ferron_observability::MetricEvent;
+use ferric_observability::MetricEvent;
 use tokio::sync::Mutex;
 
 use super::histogram::EXPO_MAX_SCALE;
@@ -556,7 +556,7 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
     let mock = mock_exporter();
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
-    let ctx = |trace: &str, span: &str| ::ferron_observability::EventTraceContext {
+    let ctx = |trace: &str, span: &str| ::ferric_observability::EventTraceContext {
         trace_id: trace.parse().unwrap(),
         span_id: span.parse().unwrap(),
         baggage: None,
@@ -599,7 +599,7 @@ async fn exemplars_disabled_do_not_attach_samples() {
     );
 
     let mut event = event("hits", Measurement::Counter(UnsignedOrFloat::U64(2)));
-    event.trace_context = Some(::ferron_observability::EventTraceContext {
+    event.trace_context = Some(::ferric_observability::EventTraceContext {
         trace_id: "a".repeat(32).parse().unwrap(),
         span_id: "b".repeat(16).parse().unwrap(),
         baggage: None,
@@ -624,7 +624,7 @@ async fn zero_trace_ids_do_not_produce_exemplars() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     let mut e = event("hits", Measurement::Counter(UnsignedOrFloat::U64(2)));
-    e.trace_context = Some(ferron_observability::EventTraceContext {
+    e.trace_context = Some(ferric_observability::EventTraceContext {
         trace_id: "0".repeat(32).parse().unwrap(),
         span_id: "0".repeat(16).parse().unwrap(),
         baggage: None,

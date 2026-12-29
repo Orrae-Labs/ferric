@@ -25,7 +25,7 @@ pub(super) fn try_get_secondary_handle() -> Option<tokio::runtime::Handle> {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn capture_secondary_handle(
-    runtime: &ferron_core::runtime::Runtime,
+    runtime: &ferric_core::runtime::Runtime,
 ) -> tokio::runtime::Handle {
     let handle = runtime.block_on(async move { tokio::runtime::Handle::current() });
     // A second capture keeps the first handle; both point at the same secondary runtime.

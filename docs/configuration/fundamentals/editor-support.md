@@ -21,10 +21,10 @@ Two independent grammars give syntax highlighting. Use the one compatible with y
 
 ### TextMate grammar
 
-The [ferronweb/ferronconf](https://github.com/ferronweb/ferronconf) repository hosts the TextMate grammar and distributes it as `ferron.tmLanguage.json`.
+The [ferronweb/ferricconf](https://github.com/ferronweb/ferricconf) repository hosts the TextMate grammar and distributes it as `ferron.tmLanguage.json`.
 
 ```text
-https://raw.githubusercontent.com/ferronweb/ferronconf/refs/heads/main/ferron.tmLanguage.json
+https://raw.githubusercontent.com/ferronweb/ferricconf/refs/heads/main/ferron.tmLanguage.json
 ```
 
 This grammar works with any editor that accepts TextMate grammars, including:
@@ -87,7 +87,7 @@ If you prefer not to use the extension, you can install the TextMate grammar man
 1. Download the grammar file:
 
    ```bash
-   curl -L https://raw.githubusercontent.com/ferronweb/ferronconf/refs/heads/main/ferron.tmLanguage.json \
+   curl -L https://raw.githubusercontent.com/ferronweb/ferricconf/refs/heads/main/ferron.tmLanguage.json \
      -o ~/.vscode/extensions/ferron.tmLanguage.json
    ```
 

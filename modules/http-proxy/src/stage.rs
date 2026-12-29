@@ -1,16 +1,16 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ferron_core::cast::usize_to_u64;
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::StageOutcome;
-use ferron_http::HttpContext;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_observability::TraceAttributeValue;
-use ferron_observability::{
+use ferric_core::cast::usize_to_u64;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::StageOutcome;
+use ferric_http::HttpContext;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_observability::TraceAttributeValue;
+use ferric_observability::{
     Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
 use tokio_util::sync::CancellationToken;
@@ -39,7 +39,7 @@ pub(crate) struct ReverseProxyStage {
 }
 
 #[async_trait::async_trait(?Send)]
-impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
+impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     #[inline]
     fn name(&self) -> &'static str {
         "reverse_proxy"
@@ -48,7 +48,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     #[inline]
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("proxy"))
     }
@@ -56,7 +56,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     async fn run(
         &self,
         ctx: &mut HttpContext,
-    ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError> {
+    ) -> Result<ferric_core::pipeline::StageOutcome, ferric_core::pipeline::PipelineError> {
         let entries = ctx.configuration.get_entries("proxy", false);
         if entries.is_empty() {
             return Ok(StageOutcome::Continue);
@@ -158,7 +158,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     async fn run_inverse(
         &self,
         _ctx: &mut HttpContext,
-    ) -> Result<(), ferron_core::pipeline::PipelineError> {
+    ) -> Result<(), ferric_core::pipeline::PipelineError> {
         Ok(())
     }
 }
@@ -196,7 +196,7 @@ struct MetricSpec {
 
 fn emit_metric(ctx: &HttpContext, spec: MetricSpec, attributes: MetricAttributes) {
     ctx.events
-        .emit(ferron_observability::Event::Metric(MetricEvent {
+        .emit(ferric_observability::Event::Metric(MetricEvent {
             name: spec.name,
             attributes,
             measurement: spec.measurement,
@@ -214,15 +214,15 @@ const fn histogram(buckets: &'static [f64], sample: f64) -> Measurement {
 }
 
 fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
-    ctx.events.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
+    ctx.events.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
             target: "ferron-proxy",
-            level: ferron_observability::LogLevel::Error,
+            level: ferric_observability::LogLevel::Error,
             message: format!("Proxy config error: {e}"),
             summary: "Reverse proxy config error".into(),
             attributes: vec![(
                 "error.message",
-                ferron_observability::LogAttributeValue::String(e.to_string()),
+                ferric_observability::LogAttributeValue::String(e.to_string()),
             )],
             trace_context: current_event_trace_context(ctx),
         },
@@ -230,20 +230,20 @@ fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
 }
 
 fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
-    ctx.events.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
+    ctx.events.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
             target: "ferron-proxy",
-            level: ferron_observability::LogLevel::Error,
+            level: ferric_observability::LogLevel::Error,
             message: format!("Proxy error: {e}"),
             summary: e.summary().into(),
             attributes: vec![
                 (
                     "error.type",
-                    ferron_observability::LogAttributeValue::String(e.error_type().to_string()),
+                    ferric_observability::LogAttributeValue::String(e.error_type().to_string()),
                 ),
                 (
                     "error.message",
-                    ferron_observability::LogAttributeValue::String(e.to_string()),
+                    ferric_observability::LogAttributeValue::String(e.to_string()),
                 ),
             ],
             trace_context: current_event_trace_context(ctx),
@@ -260,7 +260,7 @@ fn set_failure_response(ctx: &mut HttpContext, status_code: u16, error_type: &'s
         error_type,
         current_event_trace_context(ctx),
     );
-    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status_code, None));
+    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status_code, None));
     ctx.get_span_attributes().insert(
         "http.response.status_code",
         TraceAttributeValue::I64(i64::from(status_code)),
@@ -327,7 +327,7 @@ fn emit_circuit_state_metrics(ctx: &HttpContext, metrics: &ProxyMetrics, resolve
             &ctx.events,
             &backend,
             "ferron.proxy.circuit.state",
-            ferron_observability::Measurement::Gauge(ferron_observability::MetricValue::U64(
+            ferric_observability::Measurement::Gauge(ferric_observability::MetricValue::U64(
                 u64::from(status.code()),
             )),
             current_event_trace_context(ctx),

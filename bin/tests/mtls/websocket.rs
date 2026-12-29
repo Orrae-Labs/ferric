@@ -325,11 +325,11 @@ fn echo(stream: &mut TcpStream, message: &[u8]) {
 fn mtls_server(lab: &Lab, alpn: &[&[u8]]) -> rustls::ServerConfig {
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         lab.ca.roots(),
-        Arc::new(ferron_tls::builder::post_quantum_provider()),
+        Arc::new(ferric_tls::builder::post_quantum_provider()),
     )
     .build()
     .unwrap();
-    let mut config = ferron_tls::builder::server_config_builder()
+    let mut config = ferric_tls::builder::server_config_builder()
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(lab.server.chain(), lab.server.private_key())

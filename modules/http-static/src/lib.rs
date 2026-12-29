@@ -13,10 +13,10 @@ mod validator;
 
 use std::sync::Arc;
 
-use ferron_core::directives::{Directive, DirectiveSubblock};
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::{HttpErrorContext, HttpFileContext};
+use ferric_core::directives::{Directive, DirectiveSubblock};
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::{HttpErrorContext, HttpFileContext};
 
 pub use stages::{DirectoryListingStage, ErrorPageStage, StaticFileStage};
 pub use validator::HttpStaticConfigurationValidator;
@@ -33,7 +33,7 @@ pub use validator::HttpStaticConfigurationValidator;
 pub struct StaticFileModuleLoader;
 
 impl ModuleLoader for StaticFileModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         register_compression_directives(registry);
         register_response_directives(registry);
         register_error_page_directives(registry);
@@ -41,7 +41,7 @@ impl ModuleLoader for StaticFileModuleLoader {
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(HttpStaticConfigurationValidator));
     }
@@ -50,7 +50,7 @@ impl ModuleLoader for StaticFileModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -67,7 +67,7 @@ impl ModuleLoader for StaticFileModuleLoader {
     }
 }
 
-fn register_compression_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+fn register_compression_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
     registry
         .register(
             Directive {
@@ -104,7 +104,7 @@ fn register_compression_directives(registry: &mut ferron_core::directives::Direc
         );
 }
 
-fn register_response_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+fn register_response_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
     registry
         .register(
             Directive {
@@ -152,7 +152,7 @@ fn register_response_directives(registry: &mut ferron_core::directives::Directiv
         );
 }
 
-fn register_error_page_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+fn register_error_page_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
     registry
         .register(
             Directive {

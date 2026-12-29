@@ -78,14 +78,14 @@ fn build_https_connector(
     no_verify: bool,
 ) -> Result<HttpsConnector<HttpConnector>, Box<dyn Error + Send + Sync>> {
     let tls_config = if no_verify {
-        ferron_tls::builder::client_config_builder()
+        ferric_tls::builder::client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth()
     } else {
-        let root_store = ferron_tls::config::default_server_roots()?;
-        ferron_tls::builder::client_config_builder()
+        let root_store = ferric_tls::config::default_server_roots()?;
+        ferric_tls::builder::client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .with_root_certificates(root_store)
             .with_no_client_auth()

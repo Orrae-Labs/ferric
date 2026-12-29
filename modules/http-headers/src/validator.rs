@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
     validate_flag, validate_single_entry_or_off,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use http::header::HeaderName;
@@ -19,8 +19,8 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
         if let Some(entries) = config.directives.get("header") {
             used_directives.insert("header".to_string());
@@ -77,14 +77,14 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
 
 fn validate_cors_block(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
-    ferron_core::validate_nested!(block, used(sub), origins, args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), methods, args(*) => [ServerConfigurationValue::String(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), headers, args(*) => [ServerConfigurationValue::String(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), credentials, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-    ferron_core::validate_nested!(block, used(sub), max_age, optional args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _) | ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), origins, args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), methods, args(*) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), headers, args(*) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), credentials, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), max_age, optional args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _) | ServerConfigurationValue::String(_, _)]);
     for entry in block.directives.get("max_age").into_iter().flatten() {
         if entry
             .args
@@ -97,7 +97,7 @@ fn validate_cors_block(
             .with_span(entry_span(entry)));
         }
     }
-    ferron_core::validate_nested!(block, used(sub), expose_headers, args(*) => [ServerConfigurationValue::String(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), expose_headers, args(*) => [ServerConfigurationValue::String(_, _)]);
 
     if block_flag(block, "credentials") == Some(true) && origins_allow_all(block) {
         ctx.add_best_practice_violation(
@@ -106,7 +106,7 @@ fn validate_cors_block(
         );
     }
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
 }
 
@@ -147,7 +147,7 @@ mod tests {
                 ),
                 ..ServerConfigurationBlock::default()
             };
-            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+            let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
                 used_directives: std::collections::HashSet::new(),
                 is_global: false,
                 scoped_validators: std::rc::Rc::default(),
@@ -178,7 +178,7 @@ mod tests {
                 matchers: HashMap::default(),
                 span: None,
             };
-            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+            let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
                 used_directives: std::collections::HashSet::new(),
                 is_global: false,
                 scoped_validators: std::rc::Rc::default(),

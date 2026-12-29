@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::{AccessEvent, EventSink, LogEvent};
-use ferron_core::config::ServerConfigurationBlock;
+use ferric_core::config::ServerConfigurationBlock;
 
-/// Context passed to observability [`Provider`](ferron_core::providers::Provider) implementations.
+/// Context passed to observability [`Provider`](ferric_core::providers::Provider) implementations.
 ///
 /// A provider reads [`log_config`](ObservabilityContext::log_config) to
 /// obtain backend-specific settings (file path, format, OTLP endpoint, etc.)

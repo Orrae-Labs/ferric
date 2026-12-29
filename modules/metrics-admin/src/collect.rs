@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::admin::{ADMIN_METRICS, AdminMetrics, check_config_drift};
-use ferron_observability::{
+use ferric_core::admin::{ADMIN_METRICS, AdminMetrics, check_config_drift};
+use ferric_observability::{
     CompositeEventSink, Event, LogEvent, Measurement, MetricEvent, MetricValue,
 };
 
@@ -229,20 +229,20 @@ fn emit_drift_check(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
 
     if is_drift && !was_drift {
         event_sink.emit(Event::Log(LogEvent {
-            level: ferron_observability::LogLevel::Warn,
+            level: ferric_observability::LogLevel::Warn,
             message: "Configuration drift detected: configuration source has changed but has not been reloaded".to_string(),
             summary: "Configuration drift detected".into(),
-            target: "ferron-metrics-admin",
+            target: "ferric-metrics-admin",
             attributes: vec![],
             trace_context: None,
 
         }));
     } else if !is_drift && was_drift {
         event_sink.emit(Event::Log(LogEvent {
-            level: ferron_observability::LogLevel::Info,
+            level: ferric_observability::LogLevel::Info,
             message: "Configuration drift resolved: configuration has been reloaded".to_string(),
             summary: "Configuration drift resolved".into(),
-            target: "ferron-metrics-admin",
+            target: "ferric-metrics-admin",
             attributes: vec![],
             trace_context: None,
         }));

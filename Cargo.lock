@@ -1061,39 +1061,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "ferron"
-version = "3.0.0-rc.11"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "bytes",
- "ferron-core",
- "ferron-entrypoint",
- "ferron-http",
- "ferron-kdl2ferron",
- "ferron-tls",
- "h2",
- "h3",
- "h3-quinn",
- "http",
- "parking_lot",
- "rcgen",
- "rustls",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "winresource",
-]
-
-[[package]]
-name = "ferron-admin-api"
+name = "ferric-admin-api"
 version = "3.0.0-rc.11"
 dependencies = [
  "arc-swap",
  "chrono",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "http",
  "http-body-util",
  "hyper",
@@ -1105,7 +1079,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-compression-dictionary"
+name = "ferric-compression-dictionary"
 version = "3.0.0-rc.11"
 dependencies = [
  "base64 0.23.1",
@@ -1114,13 +1088,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-config-ferronconf"
+name = "ferric-config-ferricconf"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
- "ferron-core",
- "ferronconf",
+ "ferric-core",
+ "ferricconf",
  "glob",
  "notify",
  "notify-debouncer-full",
@@ -1131,12 +1105,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-config-json"
+name = "ferric-config-json"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
- "ferron-core",
+ "ferric-core",
  "notify",
  "notify-debouncer-full",
  "serde_json",
@@ -1145,7 +1119,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-core"
+name = "ferric-core"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
@@ -1164,90 +1138,90 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-dns"
+name = "ferric-dns"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
- "ferron-core",
+ "ferric-core",
  "hickory-resolver",
 ]
 
 [[package]]
-name = "ferron-dns-command"
+name = "ferric-dns-command"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
- "ferron-core",
- "ferron-dns",
+ "ferric-core",
+ "ferric-dns",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
-name = "ferron-dns-stalwartlite"
+name = "ferric-dns-stalwartlite"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
  "dns-update-lite",
- "ferron-core",
- "ferron-dns",
+ "ferric-core",
+ "ferric-dns",
  "hex",
  "hyper",
 ]
 
 [[package]]
-name = "ferron-entrypoint"
+name = "ferric-entrypoint"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "clap",
- "ferron-admin-api",
- "ferron-config-ferronconf",
- "ferron-config-json",
- "ferron-core",
- "ferron-dns-command",
- "ferron-dns-stalwartlite",
- "ferron-http-abuseban",
- "ferron-http-basicauth",
- "ferron-http-buffer",
- "ferron-http-cache",
- "ferron-http-canary",
- "ferron-http-cgi",
- "ferron-http-compression",
- "ferron-http-fauth",
- "ferron-http-fcgi",
- "ferron-http-fproxy",
- "ferron-http-headers",
- "ferron-http-jsonerror",
- "ferron-http-map",
- "ferron-http-proxy",
- "ferron-http-ratelimit",
- "ferron-http-replace",
- "ferron-http-response",
- "ferron-http-rewrite",
- "ferron-http-scgi",
- "ferron-http-server",
- "ferron-http-static",
- "ferron-http-traceid",
- "ferron-http-variables",
- "ferron-logformat-json",
- "ferron-logformat-text",
- "ferron-metrics-admin",
- "ferron-metrics-process",
- "ferron-metrics-reload",
- "ferron-observability-consolelog",
- "ferron-observability-logfile",
- "ferron-observability-otlp",
- "ferron-observability-prometheus",
- "ferron-observability-statsd",
- "ferron-ocsp-stapler",
- "ferron-tls-acme",
- "ferron-tls-http",
- "ferron-tls-local",
- "ferron-tls-manual",
+ "ferric-admin-api",
+ "ferric-config-ferricconf",
+ "ferric-config-json",
+ "ferric-core",
+ "ferric-dns-command",
+ "ferric-dns-stalwartlite",
+ "ferric-http-abuseban",
+ "ferric-http-basicauth",
+ "ferric-http-buffer",
+ "ferric-http-cache",
+ "ferric-http-canary",
+ "ferric-http-cgi",
+ "ferric-http-compression",
+ "ferric-http-fauth",
+ "ferric-http-fcgi",
+ "ferric-http-fproxy",
+ "ferric-http-headers",
+ "ferric-http-jsonerror",
+ "ferric-http-map",
+ "ferric-http-proxy",
+ "ferric-http-ratelimit",
+ "ferric-http-replace",
+ "ferric-http-response",
+ "ferric-http-rewrite",
+ "ferric-http-scgi",
+ "ferric-http-server",
+ "ferric-http-static",
+ "ferric-http-traceid",
+ "ferric-http-variables",
+ "ferric-logformat-json",
+ "ferric-logformat-text",
+ "ferric-metrics-admin",
+ "ferric-metrics-process",
+ "ferric-metrics-reload",
+ "ferric-observability-consolelog",
+ "ferric-observability-logfile",
+ "ferric-observability-otlp",
+ "ferric-observability-prometheus",
+ "ferric-observability-statsd",
+ "ferric-ocsp-stapler",
+ "ferric-tls-acme",
+ "ferric-tls-http",
+ "ferric-tls-local",
+ "ferric-tls-manual",
  "mimalloc",
  "nix",
  "parking_lot",
@@ -1263,22 +1237,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-fmt"
-version = "3.0.0-rc.11"
-dependencies = [
- "clap",
- "ferronconf",
- "winresource",
-]
-
-[[package]]
-name = "ferron-http"
+name = "ferric-http"
 version = "3.0.0-rc.11"
 dependencies = [
  "bytes",
  "cidr",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "hex",
  "http",
  "http-body-util",
@@ -1299,16 +1264,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-abuseban"
+name = "ferric-http-abuseban"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "cidr",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "parking_lot",
@@ -1318,7 +1283,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-basicauth"
+name = "ferric-http-basicauth"
 version = "3.0.0-rc.11"
 dependencies = [
  "argon2",
@@ -1329,9 +1294,9 @@ dependencies = [
  "bcrypt",
  "bytes",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "rustc-hash",
@@ -1341,14 +1306,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-buffer"
+name = "ferric-http-buffer"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "futures-util",
  "http",
  "http-body",
@@ -1359,7 +1324,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-cache"
+name = "ferric-http-cache"
 version = "3.0.0-rc.11"
 dependencies = [
  "ahash",
@@ -1369,10 +1334,10 @@ dependencies = [
  "cidr",
  "crc32fast",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
- "ferron-tls",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
+ "ferric-tls",
  "futures-util",
  "http",
  "http-body",
@@ -1393,15 +1358,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-canary"
+name = "ferric-http-canary"
 version = "3.0.0-rc.11"
 dependencies = [
  "ahash",
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "parking_lot",
@@ -1412,16 +1377,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-cgi"
+name = "ferric-http-cgi"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
  "cegla-cgi",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "futures-util",
  "http",
  "http-body",
@@ -1439,7 +1404,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-compression"
+name = "ferric-http-compression"
 version = "3.0.0-rc.11"
 dependencies = [
  "arc-swap",
@@ -1449,10 +1414,10 @@ dependencies = [
  "brotli",
  "brotli-decompressor",
  "bytes",
- "ferron-compression-dictionary",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-compression-dictionary",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "flate2",
  "futures-channel",
  "futures-executor",
@@ -1469,17 +1434,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-fauth"
+name = "ferric-http-fauth"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
  "connpool",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
- "ferron-tls",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
+ "ferric-tls",
  "http",
  "http-body",
  "http-body-util",
@@ -1495,16 +1460,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-fcgi"
+name = "ferric-http-fcgi"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "cegla-fcgi",
  "connpool",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "futures-util",
  "http",
  "http-body",
@@ -1518,14 +1483,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-fproxy"
+name = "ferric-http-fproxy"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "hyper",
@@ -1539,27 +1504,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-headers"
+name = "ferric-http-headers"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "typemap_rev",
 ]
 
 [[package]]
-name = "ferron-http-jsonerror"
+name = "ferric-http-jsonerror"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
+ "ferric-core",
+ "ferric-http",
  "http",
  "http-body-util",
  "rustc-hash",
@@ -1568,14 +1533,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-map"
+name = "ferric-http-map"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "regex",
@@ -1584,7 +1549,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-proxy"
+name = "ferric-http-proxy"
 version = "3.0.0-rc.11"
 dependencies = [
  "ahash",
@@ -1596,10 +1561,10 @@ dependencies = [
  "bytes",
  "crossbeam-queue",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
- "ferron-tls",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
+ "ferric-tls",
  "futures-util",
  "h2",
  "hickory-proto",
@@ -1628,15 +1593,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-ratelimit"
+name = "ferric-http-ratelimit"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "parking_lot",
@@ -1648,14 +1613,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-replace"
+name = "ferric-http-replace"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "futures-util",
  "http",
  "http-body",
@@ -1668,16 +1633,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-response"
+name = "ferric-http-response"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "cidr",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "regex",
@@ -1688,15 +1653,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-rewrite"
+name = "ferric-http-rewrite"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "dashmap",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "regex",
@@ -1707,15 +1672,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-scgi"
+name = "ferric-http-scgi"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
  "cegla-scgi",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "futures-util",
  "http",
  "http-body",
@@ -1728,7 +1693,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-server"
+name = "ferric-http-server"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
@@ -1737,11 +1702,11 @@ dependencies = [
  "bytes",
  "chrono",
  "cidr",
- "ferron-config-ferronconf",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
- "ferron-tls",
+ "ferric-config-ferricconf",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
+ "ferric-tls",
  "hex",
  "http",
  "http-body-util",
@@ -1770,17 +1735,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-static"
+name = "ferric-http-static"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-compression",
  "async-trait",
  "bytes",
  "chrono",
- "ferron-compression-dictionary",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-compression-dictionary",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "flate2",
  "futures-core",
  "futures-util",
@@ -1802,26 +1767,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-http-traceid"
+name = "ferric-http-traceid"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "typemap_rev",
 ]
 
 [[package]]
-name = "ferron-http-variables"
+name = "ferric-http-variables"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-http",
- "ferron-observability",
+ "ferric-core",
+ "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "regex",
@@ -1830,56 +1795,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-kdl2ferron"
+name = "ferric-logformat-json"
 version = "3.0.0-rc.11"
 dependencies = [
- "anyhow",
- "clap",
- "ferronconf",
- "glob",
- "kdlite",
- "rand 0.10.4",
- "regex",
- "regex-syntax",
- "urlencoding",
- "winresource",
-]
-
-[[package]]
-name = "ferron-logformat-json"
-version = "3.0.0-rc.11"
-dependencies = [
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "serde_json",
 ]
 
 [[package]]
-name = "ferron-logformat-text"
+name = "ferric-logformat-text"
 version = "3.0.0-rc.11"
 dependencies = [
  "chrono",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "parking_lot",
 ]
 
 [[package]]
-name = "ferron-metrics-admin"
+name = "ferric-metrics-admin"
 version = "3.0.0-rc.11"
 dependencies = [
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "ferron-metrics-process"
+name = "ferric-metrics-process"
 version = "3.0.0-rc.11"
 dependencies = [
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "num_cpus",
  "procfs",
  "tokio",
@@ -1888,21 +1837,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-metrics-reload"
+name = "ferric-metrics-reload"
 version = "3.0.0-rc.11"
 dependencies = [
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "ferron-observability"
+name = "ferric-observability"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
- "ferron-core",
+ "ferric-core",
  "parking_lot",
  "rustc-hash",
  "tokio-util",
@@ -1911,30 +1860,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-observability-consolelog"
+name = "ferric-observability-consolelog"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "ferron-observability-logfile"
+name = "ferric-observability-logfile"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "tempfile",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "ferron-observability-otlp"
+name = "ferric-observability-otlp"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
@@ -1942,9 +1891,9 @@ dependencies = [
  "bytes",
  "crossbeam-queue",
  "dashmap",
- "ferron-core",
- "ferron-observability",
- "ferron-tls",
+ "ferric-core",
+ "ferric-observability",
+ "ferric-tls",
  "find_git",
  "flate2",
  "foldhash 0.2.0",
@@ -1972,13 +1921,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-observability-prometheus"
+name = "ferric-observability-prometheus"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-channel",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "http",
  "http-body-util",
  "hyper",
@@ -1990,22 +1939,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-observability-statsd"
+name = "ferric-observability-statsd"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "rustc-hash",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
-name = "ferron-ocsp"
+name = "ferric-ocsp"
 version = "3.0.0-rc.11"
 dependencies = [
- "ferron-observability",
+ "ferric-observability",
  "parking_lot",
  "rustls",
  "tokio",
@@ -2013,16 +1962,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-ocsp-stapler"
+name = "ferric-ocsp-stapler"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
  "chrono",
- "ferron-core",
- "ferron-observability",
- "ferron-ocsp",
- "ferron-tls",
+ "ferric-core",
+ "ferric-observability",
+ "ferric-ocsp",
+ "ferric-tls",
  "hex",
  "http-body-util",
  "hyper",
@@ -2039,50 +1988,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-passwd"
-version = "3.0.0-rc.11"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "clap",
- "getrandom 0.4.3",
- "password-auth",
- "rpassword",
- "winresource",
-]
-
-[[package]]
-name = "ferron-precompress"
-version = "3.0.0-rc.11"
-dependencies = [
- "brotli",
- "brotli-decompressor",
- "clap",
- "ferron-compression-dictionary",
- "flate2",
- "rayon",
- "tempfile",
- "winresource",
- "zstd",
-]
-
-[[package]]
-name = "ferron-serve"
-version = "3.0.0-rc.11"
-dependencies = [
- "clap",
- "tempfile",
- "winresource",
-]
-
-[[package]]
-name = "ferron-tls"
+name = "ferric-tls"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
- "ferron-core",
- "ferron-observability",
+ "ferric-core",
+ "ferric-observability",
  "getrandom 0.4.3",
  "num-bigint",
  "parking_lot",
@@ -2101,7 +2013,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-tls-acme"
+name = "ferric-tls-acme"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
@@ -2112,12 +2024,12 @@ dependencies = [
  "bytes",
  "chrono",
  "dirs",
- "ferron-core",
- "ferron-dns",
- "ferron-http",
- "ferron-observability",
- "ferron-ocsp",
- "ferron-tls",
+ "ferric-core",
+ "ferric-dns",
+ "ferric-http",
+ "ferric-observability",
+ "ferric-ocsp",
+ "ferric-tls",
  "futures-util",
  "http",
  "http-body-util",
@@ -2147,17 +2059,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-tls-http"
+name = "ferric-tls-http"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-channel",
  "async-trait",
  "bytes",
- "ferron-core",
- "ferron-observability",
- "ferron-ocsp",
- "ferron-tls",
+ "ferric-core",
+ "ferric-observability",
+ "ferric-ocsp",
+ "ferric-tls",
  "http-body-util",
  "hyper",
  "hyper-rustls",
@@ -2174,16 +2086,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-tls-local"
+name = "ferric-tls-local"
 version = "3.0.0-rc.11"
 dependencies = [
  "aws-lc-rs",
  "chrono",
  "dirs",
- "ferron-core",
- "ferron-observability",
- "ferron-ocsp",
- "ferron-tls",
+ "ferric-core",
+ "ferric-observability",
+ "ferric-ocsp",
+ "ferric-tls",
  "rasn",
  "rasn-pkix",
  "rcgen",
@@ -2194,21 +2106,109 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferron-tls-manual"
+name = "ferric-tls-manual"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
- "ferron-core",
- "ferron-observability",
- "ferron-ocsp",
- "ferron-tls",
+ "ferric-core",
+ "ferric-observability",
+ "ferric-ocsp",
+ "ferric-tls",
  "rustls",
  "rustls-pki-types",
 ]
 
 [[package]]
-name = "ferronconf"
+name = "ferricconf"
 version = "0.5.4"
+
+[[package]]
+name = "ferron"
+version = "3.0.0-rc.11"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bytes",
+ "ferric-core",
+ "ferric-entrypoint",
+ "ferric-http",
+ "ferric-tls",
+ "ferron-kdl2ferron",
+ "h2",
+ "h3",
+ "h3-quinn",
+ "http",
+ "parking_lot",
+ "rcgen",
+ "rustls",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "winresource",
+]
+
+[[package]]
+name = "ferron-fmt"
+version = "3.0.0-rc.11"
+dependencies = [
+ "clap",
+ "ferricconf",
+ "winresource",
+]
+
+[[package]]
+name = "ferron-kdl2ferron"
+version = "3.0.0-rc.11"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ferricconf",
+ "glob",
+ "kdlite",
+ "rand 0.10.4",
+ "regex",
+ "regex-syntax",
+ "urlencoding",
+ "winresource",
+]
+
+[[package]]
+name = "ferron-passwd"
+version = "3.0.0-rc.11"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "clap",
+ "getrandom 0.4.3",
+ "password-auth",
+ "rpassword",
+ "winresource",
+]
+
+[[package]]
+name = "ferron-precompress"
+version = "3.0.0-rc.11"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+ "clap",
+ "ferric-compression-dictionary",
+ "flate2",
+ "rayon",
+ "tempfile",
+ "winresource",
+ "zstd",
+]
+
+[[package]]
+name = "ferron-serve"
+version = "3.0.0-rc.11"
+dependencies = [
+ "clap",
+ "tempfile",
+ "winresource",
+]
 
 [[package]]
 name = "file-id"

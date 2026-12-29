@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
-use ferron_observability::{
+use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
+use ferric_observability::{
     AccessEvent, AccessVisitor, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
     MetricAttributeValue, Parent, SpanLink, TraceAttributeValue, TraceEvent,
 };
@@ -677,7 +677,7 @@ fn build_log_record_legacy_uses_message_as_body() {
         level: LogLevel::Info,
         message: "Legacy message".to_string(),
         summary: "Summary ignored in legacy".into(),
-        target: "ferron-http-proxy",
+        target: "ferric-http-proxy",
         attributes: vec![(
             "upstream.address",
             LogAttributeValue::String("backend.example:8080".to_string()),
@@ -692,7 +692,7 @@ fn build_log_record_legacy_uses_message_as_body() {
     );
     assert_eq!(
         str_value(find_attr(&record.attributes, "log.target").unwrap()).unwrap(),
-        "ferron-http-proxy"
+        "ferric-http-proxy"
     );
     // Legacy mode does not expose typed attributes.
     assert!(find_attr(&record.attributes, "upstream.address").is_none());
@@ -883,8 +883,8 @@ impl AccessEvent for MetadataAccess {
 #[test]
 fn build_access_log_record_prefers_event_control_plane_metadata() {
     // Requirement: event-level metadata replaces provider-level metadata.
-    let registry = ferron_core::registry::Registry::new();
-    let log_config = Arc::new(ferron_core::config::ServerConfigurationBlock::default());
+    let registry = ferric_core::registry::Registry::new();
+    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
     let event: Arc<dyn AccessEvent> = Arc::new(MetadataAccess {
         metadata: BTreeMap::from([("tenant".to_string(), "acme".to_string())]),
     });
@@ -922,8 +922,8 @@ fn build_access_log_record_prefers_event_control_plane_metadata() {
 
 #[test]
 fn build_access_log_record_modern_maps_semantic_conventions() {
-    let registry = ferron_core::registry::Registry::new();
-    let log_config = Arc::new(ferron_core::config::ServerConfigurationBlock::default());
+    let registry = ferric_core::registry::Registry::new();
+    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
     let record = build_access_log_record(
         &dummy_access("http"),
         &log_config,
@@ -955,8 +955,8 @@ fn build_access_log_record_modern_maps_semantic_conventions() {
 
 #[test]
 fn build_access_log_record_modern_uses_event_time() {
-    let registry = ferron_core::registry::Registry::new();
-    let log_config = Arc::new(ferron_core::config::ServerConfigurationBlock::default());
+    let registry = ferric_core::registry::Registry::new();
+    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
     let event: Arc<dyn AccessEvent> = Arc::new(DummyAccess {
         proto: "http",
         event_time: Some(UNIX_EPOCH),
@@ -976,8 +976,8 @@ fn build_access_log_record_modern_uses_event_time() {
 
 #[test]
 fn build_access_log_record_legacy_falls_back_without_formatter() {
-    let registry = ferron_core::registry::Registry::new();
-    let log_config = Arc::new(ferron_core::config::ServerConfigurationBlock::default());
+    let registry = ferric_core::registry::Registry::new();
+    let log_config = Arc::new(ferric_core::config::ServerConfigurationBlock::default());
     let record = build_access_log_record(
         &dummy_access("http"),
         &log_config,
@@ -1312,7 +1312,7 @@ fn events_keep_the_metadata_of_their_own_host() {
     let mut entries = crate::PipelineEntries::init(
         &config,
         tokio_util::sync::CancellationToken::new(),
-        &ferron_observability::CompositeEventSink::new(Vec::new()),
+        &ferric_observability::CompositeEventSink::new(Vec::new()),
     );
     for tenant in ["first", "second"] {
         let event = TraceEvent::StartSpan {
@@ -1326,7 +1326,7 @@ fn events_keep_the_metadata_of_their_own_host() {
             control_plane_metadata: None,
         };
         let message = crate::ConfiguredEvent {
-            event: Arc::new(ferron_observability::Event::Trace(event)),
+            event: Arc::new(ferric_observability::Event::Trace(event)),
             log_config: Arc::default(),
             control_plane_metadata: Some(Arc::new(BTreeMap::from([(
                 "tenant".to_string(),
@@ -1336,7 +1336,7 @@ fn events_keep_the_metadata_of_their_own_host() {
         crate::route_event(
             &message,
             &config,
-            &ferron_core::registry::Registry::new(),
+            &ferric_core::registry::Registry::new(),
             &mut entries,
         );
         let span = entries.trace.correlation.get_span(tenant).unwrap();
@@ -1348,8 +1348,8 @@ fn events_keep_the_metadata_of_their_own_host() {
 // Requirement: a value that is no boolean does not turn the certificate check off.
 #[test]
 fn no_verification_takes_only_a_boolean() {
-    use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
-    use ferron_core::config::{
+    use ferric_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
 
@@ -1359,7 +1359,7 @@ fn no_verification_takes_only_a_boolean() {
             &self,
             _config: &ServerConfigurationBlock,
             _ctx: &mut ConfigurationValidatorContext,
-        ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
             Ok(())
         }
     }
@@ -1379,7 +1379,7 @@ fn no_verification_takes_only_a_boolean() {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
             scoped_validators: std::rc::Rc::new(std::collections::HashMap::from([(
-                ferron_core::config_validator_scoped_key!("logformat", "text"),
+                ferric_core::config_validator_scoped_key!("logformat", "text"),
                 Box::new(AnyFormat) as Box<dyn ConfigurationValidator>,
             )])),
             diagnostics: Vec::new(),

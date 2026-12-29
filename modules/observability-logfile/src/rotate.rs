@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use ferron_core::config::ServerConfigurationBlock;
+use ferric_core::config::ServerConfigurationBlock;
 
 /// Shifts each `<name>.N` to `<name>.N+1`, oldest first, then renames
 /// `<name>` to `<name>.1`. Only the unbroken run `<name>.1`, `<name>.2`, ...
@@ -94,13 +94,13 @@ impl Rotation {
     ) -> Option<Self> {
         let size = log_config
             .get_value(rotate_size_directive)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             .and_then(|v| u64::try_from(v).ok())
             .and_then(NonZeroU64::new)?;
 
         let keep = log_config
             .get_value(rotate_keep_directive)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             .and_then(|v| usize::try_from(v).ok())
             .map_or(Keep::Unlimited, |count| {
                 NonZeroUsize::new(count).map_or(Keep::Delete, Keep::Last)
@@ -112,7 +112,7 @@ impl Rotation {
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 
     use crate::FileWriter;
 

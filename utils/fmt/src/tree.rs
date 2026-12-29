@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::str::FromStr as _;
 
-use ferronconf::{Block, Config, Statement};
+use ferricconf::{Block, Config, Statement};
 
 /// Whether `text` is a configuration that equals `config`, except for blank lines.
 #[expect(

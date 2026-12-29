@@ -8,11 +8,11 @@ The default `ferron` binary includes a broad set of modules. You can build a cus
 ## Prerequisites
 
 - Rust toolchain from [rustup.rs](https://rustup.rs/).
-- Access to the Ferron source. Either clone the repository, or reference `ferron-entrypoint` by git or path.
+- Access to the Ferron source. Either clone the repository, or reference `ferric-entrypoint` by git or path.
 
 ## Creating a custom binary project
 
-Create a new Rust binary crate that depends on `ferron-entrypoint`.
+Create a new Rust binary crate that depends on `ferric-entrypoint`.
 
 ### 1. Initialize the project
 
@@ -23,7 +23,7 @@ cd my-custom-ferron
 
 ### 2. Configure `Cargo.toml`
 
-Add `ferron-entrypoint` and the custom modules to the dependencies. The `profile-default` feature selects the default module set.
+Add `ferric-entrypoint` and the custom modules to the dependencies. The `profile-default` feature selects the default module set.
 
 ```toml
 [package]
@@ -33,7 +33,7 @@ edition = "2021"
 
 [dependencies]
 # Include the entrypoint. profile-default includes all standard modules.
-ferron-entrypoint = { git = "https://github.com/ferronweb/ferron.git", branch = "3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/ferronweb/ferron.git", branch = "3.x", features = ["profile-default"] }
 
 # Add your custom Ferron module
 ferron-http-custom = { git = "https://git.example.com/ferron-http-custom.git" }
@@ -46,33 +46,33 @@ The `main` function initializes the entrypoint, gets a profile (a list of module
 ```rust
 fn main() {
     // Initialize global allocators and panic hooks
-    ferron_entrypoint::init();
+    ferric_entrypoint::init();
 
     // Start with the default set of modules as a base
-    let mut profile = ferron_entrypoint::default_profile();
+    let mut profile = ferric_entrypoint::default_profile();
 
     // Register your custom module loader
     // Assumes your module provides a 'CustomModuleLoader' struct
     profile.push(Box::new(ferron_http_custom::CustomModuleLoader));
 
     // Transfer control to the Ferron entrypoint
-    ferron_entrypoint::main(profile);
+    ferric_entrypoint::main(profile);
 }
 ```
 
 > [!tip]
-> For a minimal binary, disable `profile-default` for `ferron-entrypoint` and add only the modules you need to `Cargo.toml`.
+> For a minimal binary, disable `profile-default` for `ferric-entrypoint` and add only the modules you need to `Cargo.toml`.
 
 > [!note]
-> Keep the custom modules compatible with the `ferron-core` and `ferron-entrypoint` versions that you use. Ferron links modules statically, so any change to the module list needs a recompile.
+> Keep the custom modules compatible with the `ferric-core` and `ferric-entrypoint` versions that you use. Ferron links modules statically, so any change to the module list needs a recompile.
 
 ## Building with FIPS-certified cryptography
 
-To build a custom binary with only FIPS-approved cryptography, enable the `fips` feature on `ferron-entrypoint`:
+To build a custom binary with only FIPS-approved cryptography, enable the `fips` feature on `ferric-entrypoint`:
 
 ```toml
 [dependencies]
-ferron-entrypoint = { git = "https://github.com/ferronweb/ferron.git", branch = "3.x", features = ["profile-default", "fips"] }
+ferric-entrypoint = { git = "https://github.com/ferronweb/ferron.git", branch = "3.x", features = ["profile-default", "fips"] }
 ```
 
 A FIPS build restricts cryptography to FIPS-approved algorithms:
@@ -165,8 +165,8 @@ Check that the archive contains the custom binary under the expected name. Check
 
 ## How it works
 
-Ferron uses a module profile system. The `ferron-entrypoint` crate contains the CLI logic and runtime management. It does not know the modules until you register them in the `Vec<Box<dyn ModuleLoader>>` passed to its `main` function.
+Ferron uses a module profile system. The `ferric-entrypoint` crate contains the CLI logic and runtime management. It does not know the modules until you register them in the `Vec<Box<dyn ModuleLoader>>` passed to its `main` function.
 
-- `ferron_entrypoint::init()`: sets up `malloc-best-effort` and crash reporting.
-- `ferron_entrypoint::default_profile()`: returns the loaders for the modules bundled with Ferron.
-- `ferron_entrypoint::main(profile)`: parses command-line arguments such as `run`, `validate`, and `adapt`, loads the configuration, and starts the lifecycle for every module in the profile.
+- `ferric_entrypoint::init()`: sets up `malloc-best-effort` and crash reporting.
+- `ferric_entrypoint::default_profile()`: returns the loaders for the modules bundled with Ferron.
+- `ferric_entrypoint::main(profile)`: parses command-line arguments such as `run`, `validate`, and `adapt`, loads the configuration, and starts the lifecycle for every module in the profile.

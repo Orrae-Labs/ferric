@@ -256,7 +256,7 @@ impl Program {
         self.group.kill();
         #[cfg(not(unix))]
         if let Err(error) = self.process.borrow_mut().kill() {
-            ferron_core::log_warn!("Cannot stop a CGI program: {error}");
+            ferric_core::log_warn!("Cannot stop a CGI program: {error}");
         }
     }
 

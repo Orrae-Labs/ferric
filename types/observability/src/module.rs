@@ -5,8 +5,8 @@ use std::hash::Hash;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use tokio_util::sync::CancellationToken;
 
 use crate::Event;
@@ -20,7 +20,7 @@ use crate::Event;
 pub struct ConfiguredEvent {
     pub event: Arc<Event>,
     /// The observability configuration block for the target backend.
-    pub log_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+    pub log_config: Arc<ferric_core::config::ServerConfigurationBlock>,
     /// Control plane metadata to include as attributes.
     pub control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
@@ -232,7 +232,7 @@ fn in_use<T: Send + Sync>(
 
 /// Counts an event that was taken from the channel of a backend.
 fn count_received(event: ConfiguredEvent) -> ConfiguredEvent {
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .observability_event_queue_len
         .fetch_sub(1, Ordering::Relaxed);
     event
@@ -249,9 +249,9 @@ fn count_received(event: ConfiguredEvent) -> ConfiguredEvent {
 /// Those can come from a request that a replaced configuration still serves.
 #[must_use]
 pub fn provider_blocks(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     provider_name: &str,
-) -> Vec<ferron_core::config::ServerConfigurationBlock> {
+) -> Vec<ferric_core::config::ServerConfigurationBlock> {
     use crate::config::ObservabilityConfigExtractor;
 
     let hosts = config
@@ -269,7 +269,7 @@ pub fn provider_blocks(
 /// Returns true if any of the [`provider_blocks`] selects `provider_name`.
 #[must_use]
 pub fn config_uses_provider(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     provider_name: &str,
 ) -> bool {
     !provider_blocks(config, provider_name).is_empty()
@@ -286,7 +286,7 @@ static DROPPED_EVENT: Once = Once::new();
 pub fn try_send_event(
     sender: &async_channel::Sender<ConfiguredEvent>,
     event: Arc<Event>,
-    log_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
+    log_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
     control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
     backend_name: &str,
 ) {
@@ -298,16 +298,16 @@ pub fn try_send_event(
         }),
         Ok(())
     ) {
-        ferron_core::admin::ADMIN_METRICS
+        ferric_core::admin::ADMIN_METRICS
             .observability_event_queue_len
             .fetch_add(1, Ordering::Relaxed);
     } else {
-        ferron_core::admin::ADMIN_METRICS
+        ferric_core::admin::ADMIN_METRICS
             .observability_events_dropped
             .fetch_add(1, Ordering::Relaxed);
 
         DROPPED_EVENT.call_once(|| {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Observability event dropped (`{}` observability backend). \
                  This may be caused by high server load.",
                 backend_name
@@ -335,8 +335,8 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
-    use ferron_core::shutdown::ConfigurationLoad;
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::shutdown::ConfigurationLoad;
 
     use super::*;
     use crate::{Measurement, MetricEvent, UnsignedOrFloat};

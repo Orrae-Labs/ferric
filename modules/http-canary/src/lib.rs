@@ -22,18 +22,18 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::RegistryBuilder;
-use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::variables::{resolve_variable, var};
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::RegistryBuilder;
+use ferric_core::registry::StageConstraint;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::variables::{resolve_variable, var};
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use parking_lot::RwLock;
@@ -123,8 +123,8 @@ pub struct HttpCanaryModuleLoader {
 }
 
 impl ModuleLoader for HttpCanaryModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -196,9 +196,9 @@ impl ModuleLoader for HttpCanaryModuleLoader {
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        _config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        _config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Rings are keyed by configuration layer pointer identity; drop them
         // on reload so the next request rebuilds against the new generation.
@@ -230,7 +230,7 @@ impl Stage<HttpContext> for CanaryStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("canary"))
     }
@@ -442,8 +442,8 @@ fn random_key() -> String {
     )
 }
 
-fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_cookie_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -518,11 +518,11 @@ fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveR
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap;

@@ -124,7 +124,7 @@ impl LogBuffer {
     #[inline]
     fn record_dropped(&self, n: u64) {
         self.inner.dropped.fetch_add(n, Ordering::Relaxed);
-        ferron_core::admin::ADMIN_METRICS
+        ferric_core::admin::ADMIN_METRICS
             .observability_events_dropped
             .fetch_add(n, Ordering::Relaxed);
         warn_once();
@@ -136,7 +136,7 @@ static DROPPED_RECORDS: Once = Once::new();
 #[inline]
 fn warn_once() {
     DROPPED_RECORDS.call_once(|| {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "OTLP log records dropped (`otlp` observability backend). \
         This may be caused by a full buffer or a failing OTLP receiver."
         );
@@ -306,7 +306,7 @@ mod tests {
 
     use crate::config::LogStyle;
     use crate::convert::{any_string, build_log_record};
-    use ferron_observability::{LogAttributeValue, LogEvent, LogLevel};
+    use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
     #[inline]
     fn test_config() -> BatchConfig {
         BatchConfig {

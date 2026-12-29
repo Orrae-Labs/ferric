@@ -1,6 +1,6 @@
 //! Configuration parsing for the `json_errors` directive.
 
-use ferron_core::config::layer::LayeredConfiguration;
+use ferric_core::config::layer::LayeredConfiguration;
 
 /// Output format for JSON error responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,7 +65,7 @@ impl JsonErrorConfig {
 
                 if let Some(trace_id) = children
                     .get_value("trace_id")
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                    .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                 {
                     result.trace_id = trace_id;
                 }

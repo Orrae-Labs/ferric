@@ -1,8 +1,8 @@
 //! Configuration for abuse protection.
 
 use cidr::IpCidr;
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_http::abuse::AbuseEventType;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_http::abuse::AbuseEventType;
 
 use crate::registry::{AbuseRegistryConfig, ErrorRateThresholdConfig, EventThreshold};
 
@@ -46,7 +46,7 @@ impl typemap_rev::TypeMapKey for AbuseProtection {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_abuse_protection_config(
-    config: &ferron_core::config::layer::LayeredConfiguration,
+    config: &ferric_core::config::layer::LayeredConfiguration,
 ) -> Option<AbuseProtection> {
     let entry = config.get_entry("abuse_protection", true)?;
     if !entry.get_flag() {
@@ -101,7 +101,7 @@ fn parse_abuse_protection_block(
 ) -> Result<AbuseRegistryConfig, ConfigParseError> {
     let ban_duration_secs = block
         .get_value("ban_duration")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .unwrap_or(AbuseRegistryConfig::DEFAULT_BAN_DURATION)
         .as_secs();
 
@@ -139,7 +139,7 @@ fn parse_abuse_protection_block(
                 if let Some(s) = arg.as_str()
                     && let Ok(cidr) = s.parse::<IpCidr>()
                 {
-                    allowlist.push(ferron_http::client_ip::canonical_cidr(cidr));
+                    allowlist.push(ferric_http::client_ip::canonical_cidr(cidr));
                 }
             }
         }
@@ -159,14 +159,14 @@ fn parse_threshold_block(
 ) -> Result<EventThreshold, ConfigParseError> {
     let events_count = block
         .get_value("events")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
         .and_then(|n| usize::try_from(n).ok())
         .ok_or(ConfigParseError::ThresholdEvents)?;
 
     let window_secs = block
         .get_value("window")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
         .ok_or(ConfigParseError::ThresholdWindow)?;
 
@@ -178,14 +178,14 @@ fn parse_error_rate_threshold_block(
 ) -> Result<ErrorRateThresholdConfig, ConfigParseError> {
     let events_count = block
         .get_value("events")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(50);
 
     let window_secs = block
         .get_value("window")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .map_or(60, |d| d.as_secs());
 
     let mut status_codes = Vec::new();
@@ -223,7 +223,7 @@ fn parse_error_rate_threshold_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
 
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn a_bare_directive_enables_the_defaults() {
         let parse = |args| {
-            let mut config = ferron_core::config::layer::LayeredConfiguration::new();
+            let mut config = ferric_core::config::layer::LayeredConfiguration::new();
             config.add_layer(Arc::new(block(&[("abuse_protection", args)])));
             parse_abuse_protection_config(&config).unwrap()
         };

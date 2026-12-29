@@ -1,8 +1,8 @@
-use ferron_http::HttpContext;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context;
-use ferron_observability::{
+use ferric_http::HttpContext;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context;
+use ferric_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     MetricValue, TraceAttributeValue, UnsignedOrFloat,
 };
@@ -13,7 +13,7 @@ use crate::store::{CacheStore, StoreStats};
 
 use super::key::cache_key_fingerprint;
 
-const LOG_TARGET: &str = "ferron-http-cache";
+const LOG_TARGET: &str = "ferric-http-cache";
 
 #[derive(Clone, Copy)]
 pub(super) enum CacheResult {

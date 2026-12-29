@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::layer::LayeredConfiguration;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::layer::LayeredConfiguration;
 use regex::{Regex, RegexBuilder};
 
 use crate::RewriteEngine;
@@ -129,7 +129,7 @@ pub(crate) fn parse_rewrite_config(
 }
 
 fn parse_rewrite_entry(
-    entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
+    entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     engine: &RewriteEngine,
 ) -> Option<RewriteRule> {
     let [regex_str, replacement, ..] = entry.args.as_slice() else {
@@ -183,7 +183,7 @@ fn parse_rewrite_options(block: &ServerConfigurationBlock) -> RewriteOptions {
     let flag = |option: &str, default: bool| {
         block.directives.get(option).and_then(|e| e.last()).map_or(
             default,
-            ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
+            ferric_core::config::ServerConfigurationDirectiveEntry::get_flag,
         )
     };
     RewriteOptions {
@@ -201,7 +201,7 @@ fn parse_rewrite_options(block: &ServerConfigurationBlock) -> RewriteOptions {
 pub(crate) fn is_rewrite_log_enabled(config: &LayeredConfiguration) -> bool {
     config
         .get_entry("rewrite_log", true)
-        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
+        .is_some_and(ferric_core::config::ServerConfigurationDirectiveEntry::get_flag)
 }
 
 #[expect(

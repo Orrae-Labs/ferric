@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use ferron_tls::client::ResumingClient;
+use ferric_tls::client::ResumingClient;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
@@ -43,14 +43,14 @@ fn default_roots() -> RootCertStore {
     let mut roots = RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
     for error in &native.errors {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Reverse proxy: skipped system CA certificates that could not be loaded: {}",
             with_causes(error)
         );
     }
     let (_, unsupported) = roots.add_parsable_certificates(native.certs);
     if unsupported > 0 {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Reverse proxy: skipped {unsupported} system CA certificates with an unsupported encoding"
         );
     }
@@ -62,7 +62,7 @@ fn build_tls_config(
     key: &TlsClientKey,
     cache: &TlsClientCache,
 ) -> Result<ClientConfig, rustls::Error> {
-    let builder = ferron_tls::builder::client_config_builder()?;
+    let builder = ferric_tls::builder::client_config_builder()?;
     let builder = match (key.verification, &key.ca_bundle) {
         (ServerVerification::Skip, _) => builder
             .dangerous()
@@ -236,11 +236,11 @@ mod tests {
         for client in clients {
             roots.add(client.cert.clone()).unwrap();
         }
-        let provider = Arc::new(ferron_tls::builder::post_quantum_provider());
+        let provider = Arc::new(ferric_tls::builder::post_quantum_provider());
         let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .unwrap();
-        let config = ferron_tls::builder::server_config_builder()
+        let config = ferric_tls::builder::server_config_builder()
             .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![identity.cert.clone()], identity.key())

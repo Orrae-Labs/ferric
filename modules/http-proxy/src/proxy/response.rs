@@ -3,7 +3,7 @@
 /// Removes the header fields that are only for the connection to the backend
 /// (RFC 9110 section 7.6.1), except `Upgrade`.
 pub(super) fn remove_hop_by_hop_headers(headers: &mut http::HeaderMap) {
-    ferron_http::connection::remove_connection_fields(headers);
+    ferric_http::connection::remove_connection_fields(headers);
     headers.remove(http::header::CONNECTION);
     headers.remove("keep-alive");
     headers.remove("proxy-connection");

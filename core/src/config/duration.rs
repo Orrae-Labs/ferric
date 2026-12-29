@@ -67,7 +67,7 @@ fn checked_secs(
 /// # Examples
 ///
 /// ```
-/// use ferron_core::config::parse_duration;
+/// use ferric_core::config::parse_duration;
 /// use std::time::Duration;
 ///
 /// assert_eq!(parse_duration("12h").unwrap(), Duration::from_secs(12 * 3600));

@@ -20,14 +20,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorDiagnostic,
     ConfigurationValidatorDiagnosticKind,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationSpan,
 };
-use ferron_core::registry::Registry;
+use ferric_core::registry::Registry;
 
 use super::client_auth_conflicts::{ClientAuthStatement, block_name, located_block, statements};
 use super::tls_resolve::{HostMap, ip_key};

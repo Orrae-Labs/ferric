@@ -6,7 +6,7 @@ use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use ferron_compression_dictionary::{
+use ferric_compression_dictionary::{
     DictionaryCoding, OfferRefusal, USE_AS_DICTIONARY, UncheckedOffer, read_offer,
 };
 use http::header::{self, HeaderMap, HeaderValue};
@@ -14,7 +14,7 @@ use http::{Method, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty, Full};
 
-use ferron_http::HttpContext;
+use ferric_http::HttpContext;
 
 use crate::dictionary::ConfiguredDictionary;
 
@@ -233,7 +233,7 @@ pub(super) fn dictionary_response(
 
 #[cfg(test)]
 mod tests {
-    use ferron_compression_dictionary::{DictionaryHash, MatchPattern};
+    use ferric_compression_dictionary::{DictionaryHash, MatchPattern};
     use http::header::HeaderName;
 
     use super::*;

@@ -1,6 +1,6 @@
 //! MIME type detection utilities.
 
-use ferron_core::config::layer::LayeredConfiguration;
+use ferric_core::config::layer::LayeredConfiguration;
 
 /// Get content type for a file path, respecting custom MIME type overrides.
 ///
@@ -32,7 +32,7 @@ pub(crate) fn get_content_type(
             if http::HeaderValue::from_str(mime_type).is_ok() {
                 return Some(mime_type.to_string());
             }
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Ignoring `mime_type` mapping for `.{extension}`: the value is not a valid \
                          HTTP header value"
             );
@@ -47,8 +47,8 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
 

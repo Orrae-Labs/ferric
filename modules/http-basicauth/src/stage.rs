@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dashmap::DashMap;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::{HeaderMap, HeaderValue, Method};
 use rustc_hash::FxBuildHasher;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -238,9 +238,9 @@ impl BasicAuthStage {
             level: LogLevel::Debug,
             message: "basicauth: too many requests wait for a password check".to_string(),
             summary: "Basic auth overloaded".into(),
-            target: "ferron-http-basicauth",
+            target: "ferric-http-basicauth",
             attributes: Vec::new(),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         let headers = HeaderMap::from_iter([(
             http::header::RETRY_AFTER,
@@ -257,9 +257,9 @@ impl BasicAuthStage {
             level: LogLevel::Error,
             message: "basicauth: the password check did not finish".to_string(),
             summary: "Basic auth password check failed".into(),
-            target: "ferron-http-basicauth",
+            target: "ferric-http-basicauth",
             attributes: Vec::new(),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         ctx.res = Some(HttpResponse::BuiltinError(500, None));
         record_auth_result(ctx, AuthResult::Error);
@@ -276,9 +276,9 @@ impl BasicAuthStage {
             level: LogLevel::Warn,
             message: format!("basicauth: IP '{client_ip_str}' locked (brute-force protection)"),
             summary: "Basic auth client locked".into(),
-            target: "ferron-http-basicauth",
+            target: "ferric-http-basicauth",
             attributes: vec![("client.address", LogAttributeValue::String(client_ip_str))],
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         let retry_after = ip
             .zip(engine)
@@ -309,9 +309,9 @@ impl BasicAuthStage {
             level: LogLevel::Warn,
             message: format!("basicauth: authentication failed for unknown user '{username}'"),
             summary: "Basic auth failed for unknown user".into(),
-            target: "ferron-http-basicauth",
+            target: "ferric-http-basicauth",
             attributes: vec![("user.name", LogAttributeValue::String(username.to_string()))],
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         ctx.res = Some(Self::make_auth_challenge_response(ctx, realm));
         record_auth_result(ctx, AuthResult::Failure);
@@ -349,13 +349,13 @@ impl BasicAuthStage {
                 }
             ),
             summary: "Basic auth failed".into(),
-            target: "ferron-http-basicauth",
+            target: "ferric-http-basicauth",
             attributes: vec![
                 ("user.name", LogAttributeValue::String(username.to_string())),
                 ("client.address", LogAttributeValue::String(client_ip_str)),
                 ("ferron.basicauth.locked", LogAttributeValue::Bool(locked)),
             ],
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
         ctx.res = Some(Self::make_auth_challenge_response(ctx, realm));
         record_auth_result(ctx, AuthResult::Failure);
@@ -382,7 +382,7 @@ impl Stage<HttpContext> for BasicAuthStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("basic_auth"))
     }
@@ -457,9 +457,9 @@ impl Stage<HttpContext> for BasicAuthStage {
                     level: LogLevel::Debug,
                     message: format!("basicauth: user '{username}' authenticated successfully"),
                     summary: "Basic auth succeeded".into(),
-                    target: "ferron-http-basicauth",
+                    target: "ferric-http-basicauth",
                     attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 ctx.auth_user = Some(username.clone());
                 record_auth_result(ctx, AuthResult::Success);
@@ -565,12 +565,12 @@ mod tests {
     use super::*;
     use base64::Engine;
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap;
@@ -599,7 +599,7 @@ mod tests {
     // Requirement: a client that is redirected to HTTPS or refused is not asked for a password.
     #[test]
     fn redirects_and_denials_run_before_the_login() {
-        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        let registry = ferric_core::registry::StageRegistry::<HttpContext>::new();
         registry.register(|| Arc::new(BasicAuthStage::new(Arc::default())));
         // Stages without an order between them run in reverse order of their names, so
         // these two become ready after `basicauth`.

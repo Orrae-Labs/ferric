@@ -5,7 +5,7 @@
 //! memory growth from one-shot clients.
 
 use dashmap::DashMap;
-use ferron_http::util::expiry_queue::ExpiryQueue;
+use ferric_http::util::expiry_queue::ExpiryQueue;
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::sync::Arc;

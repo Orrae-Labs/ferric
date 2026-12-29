@@ -3,7 +3,7 @@ title: "JSON configuration and adapt command"
 description: "Use ferron adapt to output configuration as JSON. Work with JSON-formatted configurations."
 ---
 
-`ferron adapt` writes a configuration as JSON. The `config-ferronconf` module parses `.conf` files and the `config-json` module parses `.json` files.
+`ferron adapt` writes a configuration as JSON. The `config-ferricconf` module parses `.conf` files and the `config-json` module parses `.json` files.
 
 > [!info]
 > For the configuration format, see [Syntax and file structure](/docs/configuration/fundamentals/syntax), [Conditionals and variables](/docs/configuration/fundamentals/conditionals), and [Core directives](/docs/configuration/server/core-directives).
@@ -307,7 +307,7 @@ Ferron loads configuration through an adapter. An adapter handles one or more fi
 
 | Adapter             | File extensions | Description                                 |
 | ------------------- | --------------- | ------------------------------------------- |
-| `config-ferronconf` | `.conf`         | Parses Ferron's custom configuration syntax |
+| `config-ferricconf` | `.conf`         | Parses Ferron's custom configuration syntax |
 | `config-json`       | `.json`         | Loads JSON configuration directly           |
 
 ### Selecting an adapter
@@ -316,7 +316,7 @@ Ferron detects the adapter from the file extension. To override the detection:
 
 ```bash
 ferron run -c config.json --config-adapter json
-ferron validate -c myconfig.conf --config-adapter ferronconf
+ferron validate -c myconfig.conf --config-adapter ferricconf
 ```
 
 ### Adapter interface

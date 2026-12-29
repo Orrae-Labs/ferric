@@ -18,7 +18,7 @@ pub(crate) async fn install_certified_key(
     certs: Vec<CertificateDer<'static>>,
     private_key: PrivateKeyDer<'static>,
     cache_data: &CertificateCacheData,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = config.domains.join(", ");
     let chain_len = certs.len();
@@ -39,9 +39,9 @@ pub(crate) async fn install_certified_key(
         .as_deref()
         .and_then(|ck| ck.cert.first())
     {
-        ferron_tls::observability::emit_certificate_not_after(
+        ferric_tls::observability::emit_certificate_not_after(
             event_sink,
-            ferron_tls::observability::CertificateProvider::Acme,
+            ferric_tls::observability::CertificateProvider::Acme,
             config.domains.first().map_or("", String::as_str),
             leaf,
         );
@@ -49,18 +49,18 @@ pub(crate) async fn install_certified_key(
 
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Debug,
+        ferric_observability::LogLevel::Debug,
         "ACME certificate installed",
         &format!("Certificate installed for {domains}, chain length: {chain_len}"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             (
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains.clone()),
+                ferric_observability::LogAttributeValue::String(domains.clone()),
             ),
             (
                 "ferron.acme.chain_length",
-                ferron_observability::LogAttributeValue::I64(
+                ferric_observability::LogAttributeValue::I64(
                     i64::try_from(chain_len).unwrap_or(i64::MAX),
                 ),
             ),
@@ -129,30 +129,30 @@ async fn run_post_obtain_command(
     cert_path: &std::path::Path,
     key_path: &std::path::Path,
     domains: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     emit_log(
         event_sink,
-        ferron_observability::LogLevel::Info,
+        ferric_observability::LogLevel::Info,
         "ACME post-obtain command started",
         &format!("Post-obtain command started for {domains}"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![(
             "ferron.acme.domains",
-            ferron_observability::LogAttributeValue::String(domains.to_string()),
+            ferric_observability::LogAttributeValue::String(domains.to_string()),
         )],
     );
 
     let Some(parts) = shlex::split(command) else {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             "ACME post-obtain command malformed",
             &format!("Post-obtain command has malformed quoting for {domains}"),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![(
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains.to_string()),
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
             )],
         );
         return;
@@ -177,18 +177,18 @@ async fn run_post_obtain_command(
             Err(e) => {
                 emit_log(
                     event_sink,
-                    ferron_observability::LogLevel::Warn,
+                    ferric_observability::LogLevel::Warn,
                     "ACME post-obtain command failed",
                     &format!("Post-obtain command failed for {domains}: {e}"),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![
                         (
                             "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.to_string()),
+                            ferric_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
                             "error.message",
-                            ferron_observability::LogAttributeValue::String(e.to_string()),
+                            ferric_observability::LogAttributeValue::String(e.to_string()),
                         ),
                     ],
                 );
@@ -197,13 +197,13 @@ async fn run_post_obtain_command(
     } else {
         emit_log(
             event_sink,
-            ferron_observability::LogLevel::Warn,
+            ferric_observability::LogLevel::Warn,
             "ACME post-obtain command empty",
             &format!("Post-obtain command is empty for {domains}"),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![(
                 "ferron.acme.domains",
-                ferron_observability::LogAttributeValue::String(domains.to_string()),
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
             )],
         );
     }
@@ -262,7 +262,7 @@ mod tests {
             certificate_chain_pem: certificate.pem(),
             private_key_pem: key.serialize_pem(),
         };
-        let event_sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
+        let event_sink = Arc::new(ferric_observability::CompositeEventSink::new(vec![]));
 
         let cert_path = dir.path().join("saved.crt");
 

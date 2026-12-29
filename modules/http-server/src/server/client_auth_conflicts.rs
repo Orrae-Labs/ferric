@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationSpan,
 };
 

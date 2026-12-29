@@ -88,8 +88,8 @@ impl std::error::Error for PipelineError {}
 ///
 /// ```ignore
 /// use async_trait::async_trait;
-/// use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-/// use ferron_core::registry::StageConstraint;
+/// use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+/// use ferric_core::registry::StageConstraint;
 ///
 /// struct AuthStage;
 ///

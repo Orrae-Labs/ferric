@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use ferronconf::{Block, Directive, Span, Statement, Value};
+use ferricconf::{Block, Directive, Span, Statement, Value};
 use kdlite::dom::Node;
 
 use crate::access::{first_value, property, text, text_property};

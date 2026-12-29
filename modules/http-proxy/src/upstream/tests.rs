@@ -61,7 +61,7 @@ fn configuration() -> &'static Arc<tokio_util::sync::CancellationToken> {
 
 fn cb_view<'a>(
     config: &'a crate::config::CircuitBreakerConfig,
-    sink: &'a ferron_observability::CompositeEventSink,
+    sink: &'a ferric_observability::CompositeEventSink,
 ) -> crate::upstream::circuit::CircuitBreaker<'a> {
     crate::upstream::circuit::CircuitBreaker::new(
         None,
@@ -178,7 +178,7 @@ fn test_backend_set_no_upstreams() {
 
     let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let mut backend_set = BackendSet::new(
         &[],
@@ -203,7 +203,7 @@ fn test_backend_set_single_backend() {
 
     let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let mut backend_set = BackendSet::new(
         &upstreams,
@@ -244,7 +244,7 @@ fn test_backend_set_filters_unhealthy() {
 
     let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let mut backend_set = BackendSet::new(
         &upstreams,
@@ -274,7 +274,7 @@ fn test_backend_set_all_healthy() {
 
     let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let mut backend_set = BackendSet::new(
         &upstreams,
@@ -303,7 +303,7 @@ fn test_backend_set_tracks_tried_backends_and_reports_exclusions() {
     ];
     let affinity_map = AffinityMap::new(false);
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = cb_view(&config, &sink);
     let algorithm = LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new());
     let mut backend_set = BackendSet::new(
@@ -368,7 +368,7 @@ fn test_backend_set_reports_overloaded_exclusions() {
     let (circuit, _trial) = circuit_with_a_trial();
     circuit_breaker_state.insert(upstreams[0].clone(), circuit);
     let circuit_breaker = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
         Some(&circuit_breaker_state),
         None,
@@ -417,7 +417,7 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
     let (circuit, trial) = circuit_with_a_trial();
     circuit_breaker_state.insert(upstreams[0].clone(), circuit);
     let circuit_breaker = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let cb = crate::upstream::circuit::CircuitBreaker::new(
         Some(&circuit_breaker_state),
         None,
@@ -736,7 +736,7 @@ fn attempts(
         health.insert(Arc::clone(backend), state);
     }
     let config = crate::config::CircuitBreakerConfig::default();
-    let sink = ferron_observability::CompositeEventSink::new(vec![]);
+    let sink = ferric_observability::CompositeEventSink::new(vec![]);
     let mut backend_set = BackendSet::new(
         backends,
         &LoadBalancerAlgorithmInner::Random,

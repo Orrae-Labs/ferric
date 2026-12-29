@@ -9,11 +9,11 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, LogAttributeValue, LogLevel, Measurement, MetricAttributeValue,
     MetricValue, UnsignedOrFloat,
 };
-use ferron_ocsp::{OcspCache, OcspHostMap};
+use ferric_ocsp::{OcspCache, OcspHostMap};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
@@ -30,7 +30,7 @@ use crate::fetch::{
 use crate::telemetry::{emit_log, emit_metric};
 
 /// Logging target used by all events emitted from this module.
-const LOG_TARGET: &str = "ferron-ocsp-stapler";
+const LOG_TARGET: &str = "ferric-ocsp-stapler";
 
 const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 

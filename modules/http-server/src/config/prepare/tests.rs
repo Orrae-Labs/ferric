@@ -2,7 +2,7 @@ use super::*;
 use crate::config::testing::{
     CLIENT_IP_IN_BLOCKS, REFUSED_BLOCK_ARGUMENTS, client_ip_in_block, http_hosts, parse,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationMatcher, ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
     ServerConfigurationMatcherOperator, ServerConfigurationPort, ServerConfigurationValue,

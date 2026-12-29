@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationDirectiveEntry;
+use ferric_core::config::ServerConfigurationDirectiveEntry;
 
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
@@ -181,7 +181,7 @@ pub(super) fn upstream_from_url(url: String) -> Upstream {
 pub(super) fn parse_upstream_entry(
     entry: &ServerConfigurationDirectiveEntry,
     cfg: &mut ProxyConfig,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let url = entry
         .args
@@ -235,7 +235,7 @@ pub(super) fn parse_upstream_entry(
 pub(super) fn parse_srv_entry(
     entry: &ServerConfigurationDirectiveEntry,
     cfg: &mut ProxyConfig,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let srv_name = entry
         .args
@@ -270,7 +270,7 @@ pub(super) fn parse_srv_entry(
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::ServerConfigurationValue;
+    use ferric_core::config::ServerConfigurationValue;
 
     use super::*;
 

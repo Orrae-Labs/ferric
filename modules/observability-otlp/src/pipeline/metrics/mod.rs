@@ -36,11 +36,11 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime};
 
 use dashmap::DashMap;
-use ferron_core::cast::u64_to_f64;
-use ferron_observability::baggage::{
+use ferric_core::cast::u64_to_f64;
+use ferric_observability::baggage::{
     BaggageKeyPromotion, DistinctValueTracker, SignalSet, extract_promoted_keys,
 };
-use ferron_observability::{Measurement, MetricEvent, MetricValue, SignedOrFloat, UnsignedOrFloat};
+use ferric_observability::{Measurement, MetricEvent, MetricValue, SignedOrFloat, UnsignedOrFloat};
 
 use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
@@ -642,7 +642,7 @@ static FAILED_EXPORT_WARNED: Once = Once::new();
 #[inline]
 fn warn_failed_export() {
     FAILED_EXPORT_WARNED.call_once(|| {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "OTLP metric export failed (`otlp` observability backend). \
         The data is retained and retried on the next read interval. \
         This may be caused by a failing OTLP receiver."

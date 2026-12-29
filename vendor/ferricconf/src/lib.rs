@@ -4,7 +4,7 @@
 //! ```rust
 //! use std::str::FromStr;
 //!
-//! use ferronconf::{Config, Statement};
+//! use ferricconf::{Config, Statement};
 //!
 //! let text = r#"
 //! example.com:8080 {

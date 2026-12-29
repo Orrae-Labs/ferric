@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use ferron_core::cast::usize_to_u64;
-use ferron_http::HttpContext;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_observability::{
+use ferric_core::cast::usize_to_u64;
+use ferric_http::HttpContext;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     TraceAttributeValue, UnsignedOrFloat,
 };
@@ -140,9 +140,9 @@ pub(crate) fn emit_proxy_failure_metric(
     ctx: &HttpContext,
     status_code: u16,
     error_type: &str,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
 ) {
-    use ferron_observability::{
+    use ferric_observability::{
         Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
     };
 
@@ -275,19 +275,19 @@ pub(crate) fn backend_metric_attributes(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_backend_excluded(
-    events: &ferron_observability::CompositeEventSink,
+    events: &ferric_observability::CompositeEventSink,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     reason: &'static str,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat};
+    use ferric_observability::{Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat};
     let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
     attrs.push((
         "ferron.proxy.reason",
         MetricAttributeValue::StaticStr(reason),
     ));
-    events.emit(ferron_observability::Event::Metric(MetricEvent {
+    events.emit(ferric_observability::Event::Metric(MetricEvent {
         name: "ferron.proxy.backends.excluded",
         attributes: attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
@@ -305,10 +305,10 @@ pub(crate) fn emit_backend_excluded(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_backend_unhealthy(
-    events: &ferron_observability::CompositeEventSink,
+    events: &ferric_observability::CompositeEventSink,
     backend: &types::upstream::ResolvedUpstream,
     health_check_type: &'static str,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
     let mut attrs = backend_metric_attributes(backend, metrics_resolved_ip);
@@ -316,7 +316,7 @@ pub(crate) fn emit_backend_unhealthy(
         "ferron.proxy.health_check_type",
         MetricAttributeValue::StaticStr(health_check_type),
     ));
-    events.emit(ferron_observability::Event::Metric(MetricEvent {
+    events.emit(ferric_observability::Event::Metric(MetricEvent {
         name: "ferron.proxy.backends.unhealthy",
         attributes: attrs,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),

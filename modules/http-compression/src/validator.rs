@@ -1,11 +1,11 @@
 //! Configuration validator for the HTTP dynamic compression module.
 
-use ferron_compression_dictionary::MatchPattern;
-use ferron_core::config::validator::{
+use ferric_compression_dictionary::MatchPattern;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
-use ferron_core::validate_directive;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::validate_directive;
 
 use crate::dictionary::{DIRECTIVE, DictionarySource, LoadError, open_dictionary, open_file};
 
@@ -23,7 +23,7 @@ impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
     ) -> Result<(), ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
         validate_directive!(config, used_directives, dynamic_compressed, optional
-            args(1) => [ferron_core::config::ServerConfigurationValue::Boolean(_, _)], {});
+            args(1) => [ferric_core::config::ServerConfigurationValue::Boolean(_, _)], {});
 
         validate_dictionaries(config, ctx, open_file)?;
         check_dictionaries_in_locations(config, ctx);
@@ -128,7 +128,7 @@ fn pattern_within_location(pattern: &MatchPattern, location: &str) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::ServerConfigurationDirectiveEntry;
+    use ferric_core::config::ServerConfigurationDirectiveEntry;
 
     use super::*;
 

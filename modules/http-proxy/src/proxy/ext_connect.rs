@@ -6,7 +6,7 @@
 //! that every module sees the same kind of request.
 
 use base64::Engine as _;
-use ferron_http::connection::has_connection_option;
+use ferric_http::connection::has_connection_option;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, StatusCode, Version};
 

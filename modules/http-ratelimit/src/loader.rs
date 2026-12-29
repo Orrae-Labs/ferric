@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
 
 use crate::backends::check;
 use crate::backends::runtime::capture_secondary_handle;
@@ -21,7 +21,7 @@ pub struct HttpRateLimitModule {
     redis_configs: Vec<RedisConfig>,
 }
 
-impl ferron_core::Module for HttpRateLimitModule {
+impl ferric_core::Module for HttpRateLimitModule {
     #[inline]
     fn name(&self) -> &'static str {
         "http-ratelimit"
@@ -30,14 +30,14 @@ impl ferron_core::Module for HttpRateLimitModule {
     #[inline]
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let handle = capture_secondary_handle(runtime);
         // The server starts without waiting, because it also works while Redis is down.
         for config in self.redis_configs.clone() {
             handle.spawn(async move {
                 if let Err(message) = check(&config).await {
-                    ferron_core::log_error!("{message}");
+                    ferric_core::log_error!("{message}");
                 }
             });
         }
@@ -46,14 +46,14 @@ impl ferron_core::Module for HttpRateLimitModule {
 }
 
 impl ModuleLoader for HttpRateLimitModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         register_rate_limit_directives(registry);
         register_backend_directives(registry);
     }
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(RateLimitValidator));
     }
@@ -62,7 +62,7 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -73,16 +73,16 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
         let engine = Arc::new(RateLimitEngine::new());
-        registry.with_stage::<ferron_http::HttpContext, _>(move || {
+        registry.with_stage::<ferric_http::HttpContext, _>(move || {
             Arc::new(RateLimitStage::new(engine.clone()))
         })
     }
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         modules.push(Arc::new(HttpRateLimitModule {
             redis_configs: redis_configs(&config),
@@ -92,8 +92,8 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
 }
 
 /// Register the `rate_limit` directive and its subdirectives.
-fn register_rate_limit_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_rate_limit_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
                 Directive {
@@ -177,9 +177,9 @@ fn register_rate_limit_directives(registry: &mut ferron_core::directives::Direct
 
 /// Register the `rate_limit` subdirectives that control throttling, logging and zones.
 fn register_rate_limit_behaviour_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
 ) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
             .register(
                 Directive {
@@ -217,8 +217,8 @@ fn register_rate_limit_behaviour_directives(
 }
 
 /// Register the `backend` directive and its subdirectives.
-fn register_backend_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_backend_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {

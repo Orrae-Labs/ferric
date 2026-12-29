@@ -1,5 +1,5 @@
-use ferron_http::format_page;
-use ferron_http::util::anti_xss::anti_xss;
+use ferric_http::format_page;
+use ferric_http::util::anti_xss::anti_xss;
 
 #[must_use]
 #[expect(
@@ -107,7 +107,7 @@ pub(crate) fn generate_default_error_page(
             trace_block.as_deref().unwrap_or("")
         ),
         &status_code_name,
-        vec![ferron_http::util::CSS_COMMON, css_error]
+        vec![ferric_http::util::CSS_COMMON, css_error]
     )
 }
 

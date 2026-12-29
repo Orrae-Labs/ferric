@@ -1,19 +1,19 @@
 use std::collections::HashMap;
 
 use cidr::IpCidr;
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorContext,
     ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span, validate_scoped_block,
     validate_single_entry,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
     ServerConfigurationMatcherOperand, ServerConfigurationMatcherOperator,
     ServerConfigurationValue,
 };
-use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
+use ferric_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
-use ferron_http::variables::is_variable_name;
+use ferric_http::variables::is_variable_name;
 
 use crate::config::{
     BlockDirective, PrepareError, block_argument, check_client_ip_is_unconditional, check_matcher,
@@ -27,12 +27,12 @@ use crate::handler::file_pipeline::is_index_name;
 )]
 pub(crate) struct HttpConfigurationValidator;
 
-impl ferron_core::config::validator::ConfigurationValidator for HttpConfigurationValidator {
+impl ferric_core::config::validator::ConfigurationValidator for HttpConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         // Before the settings of nested `tls` directives, which have no effect.
         crate::server::check_tls_is_used(config)?;
@@ -218,7 +218,7 @@ fn validate_http_block(
             && let Err(e) = crate::server::resolve_http_protocols(Some(http))
         {
             return Err(
-                ferron_core::config::validator::ConfigurationValidationError::from(e)
+                ferric_core::config::validator::ConfigurationValidationError::from(e)
                     .with_span(protocols.span.clone()),
             );
         }
@@ -236,7 +236,7 @@ fn validate_http_block(
             && let Some(ServerConfigurationValue::String(value, span)) = entry.args.first()
             && http::HeaderValue::from_str(value).is_err()
         {
-            return Err(ferron_core::config::validator::ConfigurationValidationError::from(
+            return Err(ferric_core::config::validator::ConfigurationValidationError::from(
                         "`options_allowed_methods` value is not a valid `Allow` header value; it must not contain control bytes or line breaks",
                     ).with_span(span.clone()));
         }
@@ -264,7 +264,7 @@ fn validate_http_block(
         validate_nested!(http, used(sub), h2_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
         if let Err(e) = crate::server::validate_http_settings(Some(http)) {
             return Err(
-                ferron_core::config::validator::ConfigurationValidationError::from(e)
+                ferric_core::config::validator::ConfigurationValidationError::from(e)
                     .with_span(http.span.clone()),
             );
         }
@@ -285,7 +285,7 @@ fn validate_http_block(
         validate_nested!(http, used(sub), trace_sampling, {
             if let Some(entries) = http.directives.get("trace_sampling") {
                 for entry in entries {
-                    ferron_observability::sampler::validate_trace_sampling_directive(entry, ctx)?;
+                    ferric_observability::sampler::validate_trace_sampling_directive(entry, ctx)?;
                 }
             }
         });

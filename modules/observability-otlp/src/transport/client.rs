@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use ferron_core::cast::{f64_to_u64_saturating, u64_to_f64};
+use ferric_core::cast::{f64_to_u64_saturating, u64_to_f64};
 
 use crate::config::OtlpBackendConfig;
 use crate::config::SignalConfig;

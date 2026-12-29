@@ -34,19 +34,19 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidationError;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::{ProviderRegistry, RegistryBuilder};
-use ferron_core::runtime::Runtime;
-use ferron_core::{Module, config_validator_scoped_key};
-use ferron_dns::{DnsClient, DnsContext};
-use ferron_observability::{
+use ferric_core::config::validator::ConfigurationValidationError;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::{ProviderRegistry, RegistryBuilder};
+use ferric_core::runtime::Runtime;
+use ferric_core::{Module, config_validator_scoped_key};
+use ferric_dns::{DnsClient, DnsContext};
+use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat, build_composite_sink,
 };
-use ferron_tls::TlsContext;
-use ferron_tls::on_demand::{MAX_CONCURRENT_REQUESTS, REQUEST_QUEUE_LEN, RequestLog};
+use ferric_tls::TlsContext;
+use ferric_tls::on_demand::{MAX_CONCURRENT_REQUESTS, REQUEST_QUEUE_LEN, RequestLog};
 use futures_util::StreamExt;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -81,7 +81,7 @@ pub struct AcmeTaskState {
     /// Shared memory account cache.
     pub memory_account_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
     /// Event sink for observability.
-    pub event_sink: Arc<parking_lot::RwLock<Option<Arc<ferron_observability::CompositeEventSink>>>>,
+    pub event_sink: Arc<parking_lot::RwLock<Option<Arc<ferric_observability::CompositeEventSink>>>>,
 }
 
 /// One configuration generation's ACME state.
@@ -157,13 +157,13 @@ impl AcmeTaskState {
         }
     }
 
-    fn set_event_sink(&self, event_sink: Arc<ferron_observability::CompositeEventSink>) {
+    fn set_event_sink(&self, event_sink: Arc<ferric_observability::CompositeEventSink>) {
         *self.event_sink.write() = Some(event_sink);
     }
 
     /// The generation for the configuration load currently in progress.
     fn staging_generation(&self) -> Arc<AcmeGeneration> {
-        self.staging_generation_for(ferron_core::shutdown::CONFIGURATION_TOKEN.load_full())
+        self.staging_generation_for(ferric_core::shutdown::CONFIGURATION_TOKEN.load_full())
     }
 
     fn staging_generation_for(
@@ -187,7 +187,7 @@ impl AcmeTaskState {
     /// If no staging generation was built for this attempt (for example because
     /// all ACME configuration was removed), an empty generation is promoted.
     fn promote_generation(&self) -> Arc<AcmeGeneration> {
-        self.promote_generation_for(ferron_core::shutdown::CONFIGURATION_TOKEN.load_full())
+        self.promote_generation_for(ferric_core::shutdown::CONFIGURATION_TOKEN.load_full())
     }
 
     fn promote_generation_for(
@@ -264,7 +264,7 @@ fn spawn_retirement(runtime: &Runtime, state: Arc<AcmeTaskState>, previous: Acti
 static GLOBAL_TASK_STATE: std::sync::OnceLock<Arc<AcmeTaskState>> = std::sync::OnceLock::new();
 
 /// Set the event sink for the ACME module. Call during module initialization.
-pub fn set_event_sink(event_sink: Arc<ferron_observability::CompositeEventSink>) {
+pub fn set_event_sink(event_sink: Arc<ferric_observability::CompositeEventSink>) {
     get_or_init_task_state().set_event_sink(event_sink);
 }
 
@@ -309,8 +309,8 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         )
         .map_err(|e| format!("Failed to parse ACME config: {e}"))?;
 
-        let tls_config = ferron_tls::config::TlsServerConfig::from_config(&ctx.config)?;
-        let tls_config_builder = ferron_tls::builder::build_server_config_builder(
+        let tls_config = ferric_tls::config::TlsServerConfig::from_config(&ctx.config)?;
+        let tls_config_builder = ferric_tls::builder::build_server_config_builder(
             &tls_config.crypto,
             &tls_config.client_auth,
         )?;
@@ -397,12 +397,12 @@ fn shared_handles(task_state: &AcmeTaskState) -> crate::config::AcmeSharedHandle
 
 /// Reads the ALPN, OCSP and session ticket settings for this listener.
 fn serving_options(ctx: &TlsContext) -> Result<TlsServingOptions, ConfigurationValidationError> {
-    let ocsp_config = ferron_tls::config::OcspConfig::from_config(&ctx.config);
+    let ocsp_config = ferric_tls::config::OcspConfig::from_config(&ctx.config);
     let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
     Ok(TlsServingOptions {
         alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
         ocsp_handle,
-        resumption: ferron_tls::builder::SessionResumption::from_config(
+        resumption: ferric_tls::builder::SessionResumption::from_config(
             &ctx.config,
             &ctx.registry,
         )?,
@@ -463,7 +463,7 @@ impl Module for TlsAcmeModule {
                 configs_count,
                 domains.join(", ")
             ),
-            "ferron-tls-acme",
+            "ferric-tls-acme",
             vec![
                 (
                     "ferron.acme.config_count",
@@ -538,7 +538,7 @@ async fn run_acme_background_task(
     shared: crate::config::AcmeSharedHandles,
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
     drain: CancellationToken,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
 ) {
     // The eager and preloaded on-demand configs count as handled, so an
     // on-demand request for one of them doesn't order a second certificate.
@@ -563,7 +563,7 @@ async fn run_acme_background_task(
         LogLevel::Debug,
         "ACME provisioning cycle started",
         "ACME provisioning cycle started",
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         Vec::new(),
     );
 
@@ -609,7 +609,7 @@ async fn run_acme_background_task(
                         "ACME provisioning cycle started — checking {} configurations",
                         configs_guard.len()
                     ),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![(
                         "ferron.acme.config_count",
                         LogAttributeValue::I64(
@@ -667,7 +667,7 @@ async fn preload_cached_on_demand_domains(
     on_demand_configs: &[crate::config::AcmeOnDemandConfigData],
     shared: &crate::config::AcmeSharedHandles,
     configs: &RwLock<Vec<crate::config::AcmeConfig>>,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Vec<OnDemandRequest> {
     let mut preloaded = Vec::new();
     // Insert cached on-demand config domains
@@ -688,7 +688,7 @@ async fn preload_cached_on_demand_domains(
                     "On-demand certificate pre-loaded for SNI {domain}:{}",
                     config.block.port
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     ("tls.sni", LogAttributeValue::String(domain.clone())),
                     (
@@ -723,7 +723,7 @@ async fn preload_cached_on_demand_domains(
 /// placed. Best-effort: entries that fail to parse or install are skipped.
 async fn install_cached_certificates(
     configs: &RwLock<Vec<crate::config::AcmeConfig>>,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     {
         use rustls_pki_types::pem::PemObject;
@@ -760,7 +760,7 @@ async fn install_cached_certificates(
                     &format!(
                         "Failed to install or save the cached ACME certificate for {domains}: {error}"
                     ),
-                    "ferron-tls-acme",
+                    "ferric-tls-acme",
                     vec![
                         ("ferron.acme.domains", LogAttributeValue::String(domains)),
                         (
@@ -789,7 +789,7 @@ struct OnDemandContext {
     /// process would otherwise compete for the lock file and could time out.
     cache_writes: tokio::sync::Mutex<()>,
     drain: CancellationToken,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
 }
 
 /// Handles on-demand certificate requests until `drain` is cancelled or the
@@ -842,7 +842,7 @@ async fn handle_on_demand_request(
         LogLevel::Info,
         "On-demand certificate requested",
         &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
-        "ferron-tls-acme",
+        "ferric-tls-acme",
         vec![
             ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
             ("tls.port", LogAttributeValue::I64(i64::from(port))),
@@ -905,7 +905,7 @@ async fn handle_on_demand_request(
 async fn is_issuance_allowed(
     sni_hostname: &str,
     on_demand_data: &crate::config::AcmeOnDemandConfigData,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> bool {
     match check_ask_endpoint(sni_hostname, on_demand_data.on_demand_ask.as_ref()).await {
         Ok(true) => true,
@@ -918,7 +918,7 @@ async fn is_issuance_allowed(
                     "The TLS certificate cannot be issued for \"{sni_hostname}\" \
                     hostname"
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![(
                     "tls.sni",
                     LogAttributeValue::String(sni_hostname.to_string()),
@@ -935,7 +935,7 @@ async fn is_issuance_allowed(
                     "Error while determining if the TLS certificate \
                     can be issued for \"{sni_hostname}\" hostname: {err}"
                 ),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     (
                         "tls.sni",
@@ -952,7 +952,7 @@ async fn is_issuance_allowed(
 /// Provisions a certificate for one configuration and reports the outcome.
 async fn provision_and_report(
     config: &mut crate::config::AcmeConfig,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     let domains = config.domains.join(", ");
     let challenge_type = format!("{:?}", config.challenge_type).to_lowercase();
@@ -964,7 +964,7 @@ async fn provision_and_report(
                 LogLevel::Info,
                 "ACME certificate issued",
                 &format!("ACME certificate issued for domains: {domains}"),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![("ferron.acme.domains", LogAttributeValue::String(domains))],
             );
             emit_metric(
@@ -995,7 +995,7 @@ async fn provision_and_report(
                 LogLevel::Warn,
                 "ACME certificate provisioning error",
                 &format!("ACME certificate provisioning error for {domains}: {e}"),
-                "ferron-tls-acme",
+                "ferric-tls-acme",
                 vec![
                     ("ferron.acme.domains", LogAttributeValue::String(domains)),
                     ("error.message", LogAttributeValue::String(e.to_string())),
@@ -1023,7 +1023,7 @@ async fn provision_and_report(
 }
 
 pub fn emit_log(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
     message: &str,
@@ -1041,7 +1041,7 @@ pub fn emit_log(
 }
 
 pub(crate) fn emit_metric(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     name: &'static str,
     measurement: Measurement,
     unit: Option<&'static str>,
@@ -1068,7 +1068,7 @@ impl ModuleLoader for TlsAcmeModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_stage::<ferron_http::HttpContext, _>(|| {
+        registry.with_stage::<ferric_http::HttpContext, _>(|| {
             Arc::new(stages::http01_stage::AcmeHttp01ChallengeStage::new(
                 get_or_init_task_state(),
             ))
@@ -1077,9 +1077,9 @@ impl ModuleLoader for TlsAcmeModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None);
         set_event_sink(event_sink);
@@ -1091,8 +1091,8 @@ impl ModuleLoader for TlsAcmeModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        let tls = ferron_core::directives::DirectiveSubblock::custom("tls");
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        let tls = ferric_core::directives::DirectiveSubblock::custom("tls");
         for &(name, usage, description) in ACME_DIRECTIVES {
             register_acme_directive(registry, name, usage, description, tls);
         }
@@ -1101,8 +1101,8 @@ impl ModuleLoader for TlsAcmeModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut std::collections::HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -1205,13 +1205,13 @@ const ACME_DIRECTIVES: &[(&str, &str, &str)] = &[
 ];
 
 fn register_acme_directive(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
+    registry: &mut ferric_core::directives::DirectiveRegistry,
     name: &'static str,
     usage: &'static str,
     description: &'static str,
-    parent: ferron_core::directives::DirectiveSubblock,
+    parent: ferric_core::directives::DirectiveSubblock,
 ) {
-    use ferron_core::directives::Directive;
+    use ferric_core::directives::Directive;
     registry.register(
         Directive {
             name,
@@ -1243,8 +1243,8 @@ fn register_acme_directive(
 /// }
 /// ```
 fn resolve_dns_client_from_config(
-    config: &ferron_core::config::ServerConfigurationBlock,
-    registry: &ferron_core::registry::Registry,
+    config: &ferric_core::config::ServerConfigurationBlock,
+    registry: &ferric_core::registry::Registry,
 ) -> Result<Option<Arc<dyn DnsClient>>, Box<dyn std::error::Error + 'static>> {
     // Look for nested dns { ... } block
     let Some(dns_entries) = config.directives.get("dns") else {

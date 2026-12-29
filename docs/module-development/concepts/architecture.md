@@ -7,9 +7,9 @@ The Ferron core is small. It defines the extension points, and modules plug into
 
 ## Start-up flow
 
-1. `ferron_entrypoint::init()` sets the global allocator and installs the panic hook.
-2. `ferron_entrypoint::default_profile()` returns `Vec<Box<dyn ModuleLoader>>` with all built-in modules. For a custom binary, start from this list and add your loaders.
-3. `ferron_entrypoint::main(profile)` parses CLI arguments (`run`, `validate`, `adapt`, `directives`), loads the configuration through the selected `ConfigurationAdapter`, and runs validators.
+1. `ferric_entrypoint::init()` sets the global allocator and installs the panic hook.
+2. `ferric_entrypoint::default_profile()` returns `Vec<Box<dyn ModuleLoader>>` with all built-in modules. For a custom binary, start from this list and add your loaders.
+3. `ferric_entrypoint::main(profile)` parses CLI arguments (`run`, `validate`, `adapt`, `directives`), loads the configuration through the selected `ConfigurationAdapter`, and runs validators.
 4. Ferron builds the `Registry`: one `StageRegistry<C>` per context type and one `ProviderRegistry<P>` per provider type. `RegistryBuilder` provides `with_stage` and `with_provider` for registration.
 5. `ModuleLoader::prepare_configuration` reads the files that the configuration names. Ferron calls it for every module before the next step.
 6. `ModuleLoader::register_modules` creates `Module` instances and passes them the finalized `ServerConfiguration`.
@@ -51,7 +51,7 @@ Ferron has two observability channels with different purposes.
 
 ### Application logging macros
 
-`ferron_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, file rotation failures, and daemon lifecycle.
+`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, file rotation failures, and daemon lifecycle.
 
 These macros check a global level guard before formatting. The lowest level is `Debug`. There is no `Trace` level. The logger initializes once at startup through `logging::init_stdio_logger(level)`.
 

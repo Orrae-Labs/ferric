@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::pipeline::{PipelineError, Stage};
-use ferron_http::{HttpContext, HttpResponse};
+use ferric_core::pipeline::{PipelineError, Stage};
+use ferric_http::{HttpContext, HttpResponse};
 use futures_util::stream::{self, StreamExt};
 use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;

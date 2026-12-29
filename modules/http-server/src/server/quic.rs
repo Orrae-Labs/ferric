@@ -3,8 +3,8 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use ferron_observability::sampler::TraceSampler;
-use ferron_observability::{CompositeEventSink, LogAttributeValue};
+use ferric_observability::sampler::TraceSampler;
+use ferric_observability::{CompositeEventSink, LogAttributeValue};
 use quinn::Incoming;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -101,7 +101,7 @@ impl QuicTlsResolver {
 fn quic_server_config(
     cert_resolver: Arc<dyn ResolvesServerCert>,
 ) -> Result<quinn::ServerConfig, Box<dyn std::error::Error>> {
-    let mut rustls_config = ferron_tls::builder::server_config_builder()?
+    let mut rustls_config = ferric_tls::builder::server_config_builder()?
         .with_no_client_auth()
         .with_cert_resolver(cert_resolver);
     rustls_config.max_early_data_size = u32::MAX;
@@ -166,11 +166,11 @@ impl QuicListenerHandle {
     pub(super) fn start(
         bound: BoundQuicListeners,
         config: &ConfigArcSwap,
-        runtime: &ferron_core::runtime::Runtime,
+        runtime: &ferric_core::runtime::Runtime,
     ) -> Result<Self, std::io::Error> {
         let cancel_token = Arc::new(CancellationToken::new());
         for (address, udp_socket) in bound.0 {
-            ferron_core::log_info!("HTTP/3 server listening on {address}");
+            ferric_core::log_info!("HTTP/3 server listening on {address}");
             // Fan a single UDP socket out to one independent quinn endpoint per
             // primary (per-CPU) thread. QuinnMTRuntime routes each datagram to the
             // endpoint that owns the connection; the CID generator below makes sure
@@ -249,7 +249,7 @@ fn build_endpoint(
     udp_socket: std::net::UdpSocket,
     quinn_runtime: Arc<QuinnMTRuntime<zincio_quinn::ZincioRuntime>>,
 ) -> io::Result<quinn::Endpoint> {
-    let rustls_server_config = ferron_tls::builder::server_config_builder()
+    let rustls_server_config = ferric_tls::builder::server_config_builder()
         .map_err(|error| {
             io::Error::other(format!(
                 "Failed to create Rustls ServerConfig builder: {error}"
@@ -516,7 +516,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
         )
         .unwrap();
-        let mut client_tls = ferron_tls::builder::client_config_builder()
+        let mut client_tls = ferric_tls::builder::client_config_builder()
             .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
@@ -570,7 +570,7 @@ mod tests {
         .unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert_der).unwrap();
-        let mut client_tls = ferron_tls::builder::client_config_builder()
+        let mut client_tls = ferric_tls::builder::client_config_builder()
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();

@@ -187,7 +187,7 @@ const KEEP_OPEN: Duration = Duration::from_mins(10);
 )]
 pub(crate) struct CountedIn {
     pub status: CircuitStatus,
-    pub event_sink: ferron_observability::CompositeEventSink,
+    pub event_sink: ferric_observability::CompositeEventSink,
     pub metrics_resolved_ip: bool,
     /// The token of the configuration that `event_sink` belongs to. The metrics
     /// start anew with the next one, and do not have the circuit then.

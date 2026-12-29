@@ -237,7 +237,7 @@ macro_rules! compress_streaming {
     ($fn_name:ident, $compression:expr) => {
         #[expect(clippy::redundant_pub_crate, reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`")]
         pub(crate) fn $fn_name(
-            file: ferron_http::file_descriptor::ReusedFile,
+            file: ferric_http::file_descriptor::ReusedFile,
             len: Option<u64>,
         ) -> UnsyncBoxBody<Bytes, std::io::Error> {
             use tokio_util::io::{ReaderStream, StreamReader};
@@ -280,7 +280,7 @@ compress_streaming!(compress_streaming_zstd, |reader| {
 mod tests {
     use std::io::Read;
 
-    use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
+    use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
     use http_body_util::BodyExt;
 
     use super::compress_streaming_deflate;

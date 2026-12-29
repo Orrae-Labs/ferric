@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use ferron_core::config::ServerConfigurationMatcherExpr;
-use ferron_http::HttpContext;
+use ferric_core::config::ServerConfigurationMatcherExpr;
+use ferric_http::HttpContext;
 
 use super::matcher::{CompiledMatcherExpr, evaluate_matcher_conditions};
 

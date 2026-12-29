@@ -3,7 +3,7 @@
 use std::hash::Hasher;
 use std::sync::Arc;
 
-use ferron_core::cast::u64_to_f64;
+use ferric_core::cast::u64_to_f64;
 use parking_lot::RwLock;
 use rustc_hash::FxHashSet;
 

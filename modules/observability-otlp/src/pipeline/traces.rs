@@ -97,7 +97,7 @@ impl TraceBuffer {
     #[inline]
     fn record_dropped(&self, n: u64) {
         self.inner.dropped.fetch_add(n, Ordering::Relaxed);
-        ferron_core::admin::ADMIN_METRICS
+        ferric_core::admin::ADMIN_METRICS
             .observability_events_dropped
             .fetch_add(n, Ordering::Relaxed);
         warn_once();
@@ -109,7 +109,7 @@ static DROPPED_SPANS: Once = Once::new();
 #[inline]
 fn warn_once() {
     DROPPED_SPANS.call_once(|| {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "OTLP trace spans dropped (`otlp` observability backend). \
         This may be caused by a full buffer or a failing OTLP receiver."
         );

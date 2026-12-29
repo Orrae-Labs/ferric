@@ -6,13 +6,13 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::client_ip::TrustedProxies;
-use ferron_http::field_list::elements_of_lines;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::client_ip::TrustedProxies;
+use ferric_http::field_list::elements_of_lines;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
@@ -122,7 +122,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         let redirect_enabled = ctx
             .configuration
             .get_value("https_redirect", false)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
             .unwrap_or(true);
 
         if !redirect_enabled {
@@ -156,7 +156,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{redirect}"),
             description: Some("Number of HTTP redirects emitted by the server."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
 
         ctx.get_span_attributes().insert(
@@ -171,12 +171,12 @@ impl Stage<HttpContext> for HttpsRedirectStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::Empty;
     use rustc_hash::FxHashMap as StdHashMap;

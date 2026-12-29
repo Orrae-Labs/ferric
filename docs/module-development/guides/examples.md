@@ -45,10 +45,10 @@ cargo run -p ferron-example-fixture -- validate -c configs/ferron.conf
 cargo run -p ferron-example-fixture -- directives | jq .
 ```
 
-The fixture `Cargo.toml` depends on `ferron-entrypoint` through git:
+The fixture `Cargo.toml` depends on `ferric-entrypoint` through git:
 
 ```toml
-ferron-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
 ```
 
 When the example repository lives inside the upstream checkout for local development, the parent `Cargo.toml` patches git dependencies to the local path, so builds work offline.

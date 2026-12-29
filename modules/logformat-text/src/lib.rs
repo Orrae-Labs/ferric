@@ -5,14 +5,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, TimeZone};
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::validator::{
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::{config_validator_scoped_key, validate_directive};
-use ferron_observability::{
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::{config_validator_scoped_key, validate_directive};
+use ferric_observability::{
     AccessVisitor, ApplicationLogFormatterContext, LogFormatterContext, LogLevel,
     request_header_field, response_header_field,
 };
@@ -218,7 +218,7 @@ where
 }
 
 fn parse_config(
-    log_config: &ferron_core::config::ServerConfigurationBlock,
+    log_config: &ferric_core::config::ServerConfigurationBlock,
 ) -> (Arc<FormatPattern>, Option<String>, Vec<String>) {
     let pattern_str = log_config
         .directives
@@ -372,8 +372,8 @@ pub struct TextFormatObservabilityModuleLoader;
 impl ModuleLoader for TextFormatObservabilityModuleLoader {
     fn register_providers(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         registry
             .with_provider::<LogFormatterContext, _>(|| Arc::new(TextFormatObservabilityProvider))
             .with_provider::<ApplicationLogFormatterContext, _>(|| {
@@ -381,8 +381,8 @@ impl ModuleLoader for TextFormatObservabilityModuleLoader {
             })
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -422,8 +422,8 @@ impl ModuleLoader for TextFormatObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -442,8 +442,8 @@ struct TextFormatLogFormatConfigurationValidator;
 impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         validate_directive!(config, validator_ctx.used_directives, fields, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, access_pattern, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -485,8 +485,8 @@ struct TextFormatApplicationLogFormatConfigurationValidator;
 impl ConfigurationValidator for TextFormatApplicationLogFormatConfigurationValidator {
     fn validate_block(
         &self,
-        _config: &ferron_core::config::ServerConfigurationBlock,
-        _validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        _config: &ferric_core::config::ServerConfigurationBlock,
+        _validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         // STUB: currently, there are no additional directives that need to be validated
         Ok(())
@@ -701,16 +701,16 @@ mod tests {
     }
 
     fn validate(directive: &str, value: &str) -> Result<(), String> {
-        let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+        let entry = ferric_core::config::ServerConfigurationDirectiveEntry {
             args: vec![ServerConfigurationValue::String(value.to_string(), None)],
             children: None,
             span: None,
         };
-        let config = ferron_core::config::ServerConfigurationBlock {
+        let config = ferric_core::config::ServerConfigurationBlock {
             directives: Arc::new(std::iter::once((directive.to_string(), vec![entry])).collect()),
             ..Default::default()
         };
-        let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+        let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
             scoped_validators: std::rc::Rc::default(),

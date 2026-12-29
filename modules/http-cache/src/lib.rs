@@ -22,10 +22,10 @@ pub mod fuzz {
 
 use std::sync::{Arc, OnceLock};
 
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::HttpContext;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::HttpContext;
 
 pub use stage::HttpCacheStage;
 pub use validator::HttpCacheConfigurationValidator;
@@ -51,7 +51,7 @@ impl Default for HttpCacheModuleLoader {
 
 impl ModuleLoader for HttpCacheModuleLoader {
     #[inline]
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         register_cache_policy_directives(registry);
         register_cache_litespeed_directives(registry);
         register_cache_stale_directives(registry);
@@ -70,7 +70,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -91,14 +91,14 @@ impl ModuleLoader for HttpCacheModuleLoader {
     #[inline]
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Rebuild the event sink handle on every load so persistence log
         // events follow the latest observability configuration.
         let events =
-            ferron_observability::build_composite_sink(&registry, &config.global_config, None);
+            ferric_observability::build_composite_sink(&registry, &config.global_config, None);
         self.persist.attach_events(events);
         if self.cache.is_none() {
             let module = Arc::new(HttpCacheModule {
@@ -112,8 +112,8 @@ impl ModuleLoader for HttpCacheModuleLoader {
     }
 }
 
-fn register_cache_policy_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_cache_policy_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -194,8 +194,8 @@ fn register_cache_policy_directives(registry: &mut ferron_core::directives::Dire
         );
 }
 
-fn register_cache_litespeed_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_cache_litespeed_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -232,8 +232,8 @@ fn register_cache_litespeed_directives(registry: &mut ferron_core::directives::D
         );
 }
 
-fn register_cache_stale_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_cache_stale_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -270,8 +270,8 @@ fn register_cache_stale_directives(registry: &mut ferron_core::directives::Direc
         );
 }
 
-fn register_cache_purge_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_cache_purge_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -346,7 +346,7 @@ pub struct HttpCacheModule {
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
 }
 
-impl ferron_core::Module for HttpCacheModule {
+impl ferric_core::Module for HttpCacheModule {
     #[inline]
     fn name(&self) -> &'static str {
         "http-cache"
@@ -355,7 +355,7 @@ impl ferron_core::Module for HttpCacheModule {
     #[inline]
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let persist = self.persist.clone();
         // A second start keeps the handle from the first one.
@@ -371,8 +371,8 @@ impl ferron_core::Module for HttpCacheModule {
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::Module;
-    use ferron_core::runtime::{Runtime, RuntimeSettings};
+    use ferric_core::Module;
+    use ferric_core::runtime::{Runtime, RuntimeSettings};
 
     use super::*;
 

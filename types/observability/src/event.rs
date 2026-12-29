@@ -41,7 +41,7 @@ pub struct LogEvent {
     pub message: String,
     /// Short summary used by OTLP `log_style modern` as the log body.
     pub summary: Cow<'static, str>,
-    /// Module or component that produced this log (e.g. `"ferron_http_server"`).
+    /// Module or component that produced this log (e.g. `"ferric_http_server"`).
     pub target: &'static str,
     /// Typed structured attributes. Emitted as OpenTelemetry log record
     /// attributes in OTLP `log_style modern`. Ignored by other sinks.

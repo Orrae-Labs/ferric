@@ -2,9 +2,9 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use ferron_core::config::ServerConfigurationSpan;
-use ferron_core::config::adapter::ConfigurationAdapterError;
-use ferronconf::MAX_BLOCK_DEPTH;
+use ferric_core::config::ServerConfigurationSpan;
+use ferric_core::config::adapter::ConfigurationAdapterError;
+use ferricconf::MAX_BLOCK_DEPTH;
 
 /// How many files can include each other in a chain.
 #[expect(
@@ -84,7 +84,7 @@ pub(crate) enum TranslationError {
     },
     Parse {
         path: PathBuf,
-        source: ferronconf::ParseError,
+        source: ferricconf::ParseError,
     },
     /// `chain` starts and ends with the same file.
     IncludeCycle {

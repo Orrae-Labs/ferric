@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use ferron_observability::{
+use ferric_observability::{
     LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     MetricValue, UnsignedOrFloat,
 };
-use ferron_tls::observability;
-use ferron_tls::on_demand::{ASK_TIMEOUT, MAX_CONCURRENT_REQUESTS, RequestLog};
+use ferric_tls::observability;
+use ferric_tls::on_demand::{ASK_TIMEOUT, MAX_CONCURRENT_REQUESTS, RequestLog};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -38,10 +38,10 @@ type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKe
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type EventSinkLock = Arc<RwLock<Arc<ferron_observability::CompositeEventSink>>>;
+pub(crate) type EventSinkLock = Arc<RwLock<Arc<ferric_observability::CompositeEventSink>>>;
 
 fn emit_log_and_record_error(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
     message: &str,
@@ -54,14 +54,14 @@ fn emit_log_and_record_error(
 }
 
 fn emit_log(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
     message: &str,
     target: &'static str,
     attributes: Vec<(&'static str, LogAttributeValue)>,
 ) {
-    event_sink.emit(ferron_observability::Event::Log(LogEvent {
+    event_sink.emit(ferric_observability::Event::Log(LogEvent {
         level,
         message: message.to_string(),
         summary: summary.into(),
@@ -73,14 +73,14 @@ fn emit_log(
 
 #[inline]
 fn emit_metric(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     name: &'static str,
     measurement: Measurement,
     unit: Option<&'static str>,
     description: Option<&'static str>,
     attributes: Vec<(&'static str, MetricAttributeValue)>,
 ) {
-    event_sink.emit(ferron_observability::Event::Metric(MetricEvent {
+    event_sink.emit(ferric_observability::Event::Metric(MetricEvent {
         name,
         attributes,
         measurement,
@@ -109,7 +109,7 @@ async fn fetch_cert_for_domain(
     url: &hyper::Uri,
     domain: &str,
     verification: Verification,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<Arc<rustls::sign::CertifiedKey>, ()> {
     let hyper_client = build_hyper_client(verification)?;
 
@@ -125,7 +125,7 @@ async fn fetch_cert_for_domain(
 async fn request_certified_key(
     hyper_client: &TlsHttpClient,
     endpoint_url: hyper::Uri,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     error_message: Option<&ErrorMessageLock>,
 ) -> Result<Arc<rustls::sign::CertifiedKey>, ()> {
     let warn = WarnLogger {
@@ -285,7 +285,7 @@ fn parse_certified_key(
 /// Logs warnings for a certificate request and, when `error_message` is set,
 /// also stores the message as the resolver's background error.
 struct WarnLogger<'a> {
-    event_sink: &'a Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &'a Arc<ferric_observability::CompositeEventSink>,
     error_message: Option<&'a ErrorMessageLock>,
 }
 
@@ -302,7 +302,7 @@ impl WarnLogger<'_> {
                 LogLevel::Warn,
                 summary,
                 message,
-                "ferron-tls-http",
+                "ferric-tls-http",
                 attributes,
                 error_message,
             );
@@ -312,7 +312,7 @@ impl WarnLogger<'_> {
                 LogLevel::Warn,
                 summary,
                 message,
-                "ferron-tls-http",
+                "ferric-tls-http",
                 attributes,
             );
         }
@@ -531,7 +531,7 @@ async fn handle_on_demand_request(
         LogLevel::Info,
         "On-demand certificate requested",
         &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
-        "ferron-tls-http",
+        "ferric-tls-http",
         request_attributes(),
     );
     emit_metric(
@@ -575,7 +575,7 @@ async fn handle_on_demand_request(
         LogLevel::Info,
         "On-demand certificate fetched",
         &format!("On-demand TLS certificate fetched for {sni_hostname}:{port}"),
-        "ferron-tls-http",
+        "ferric-tls-http",
         request_attributes(),
     );
 
@@ -594,7 +594,7 @@ async fn handle_on_demand_request(
 async fn is_issuance_allowed(
     sni_hostname: &str,
     config: &TlsHttpOnDemandConfigData,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> bool {
     match check_ask_endpoint(sni_hostname, config.ask.as_ref()).await {
         Ok(true) => true,
@@ -604,7 +604,7 @@ async fn is_issuance_allowed(
                 LogLevel::Error,
                 "Certificate issuance denied",
                 &format!("The TLS certificate cannot be issued for \"{sni_hostname}\" hostname"),
-                "ferron-tls-http",
+                "ferric-tls-http",
                 vec![(
                     "tls.sni",
                     LogAttributeValue::String(sni_hostname.to_string()),
@@ -621,7 +621,7 @@ async fn is_issuance_allowed(
                     "Error while determining if the TLS certificate can be issued for \
                      \"{sni_hostname}\" hostname: {err}"
                 ),
-                "ferron-tls-http",
+                "ferric-tls-http",
                 vec![
                     (
                         "tls.sni",
@@ -679,7 +679,7 @@ async fn refresh_on_demand_cert_loop(
                     LogLevel::Info,
                     "TLS-HTTP certificate refreshed",
                     &format!("TLS certificate refreshed successfully from HTTP endpoint for {sni}"),
-                    "ferron-tls-http",
+                    "ferric-tls-http",
                     vec![(
                         "ferron.tls_http.host",
                         LogAttributeValue::String(sni.clone()),
@@ -693,7 +693,7 @@ async fn refresh_on_demand_cert_loop(
     }
 }
 
-fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSink>) {
+fn emit_refreshed_metric(event_sink: &Arc<ferric_observability::CompositeEventSink>) {
     emit_metric(
         event_sink,
         "ferron.tls_http.certificates_refreshed_total",
@@ -705,7 +705,7 @@ fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSi
 }
 
 fn emit_next_refresh_metric(
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
     refresh_interval: std::time::Duration,
 ) {
     emit_metric(
@@ -756,7 +756,7 @@ pub(crate) async fn fetch_tls_cert_loop(
     certified_key: CertifiedKeyLock,
     error_message: ErrorMessageLock,
     host: String,
-    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    event_sink: Arc<ferric_observability::CompositeEventSink>,
 ) {
     let url_string = config.url.to_string();
     emit_log_and_record_error(
@@ -764,7 +764,7 @@ pub(crate) async fn fetch_tls_cert_loop(
         LogLevel::Info,
         "TLS-HTTP polling started",
         &format!("TLS-HTTP certificate polling started for {url_string}"),
-        "ferron-tls-http",
+        "ferric-tls-http",
         vec![("ferron.tls_http.url", LogAttributeValue::String(url_string))],
         &error_message,
     );
@@ -775,7 +775,7 @@ pub(crate) async fn fetch_tls_cert_loop(
             LogLevel::Warn,
             "TLS-HTTP client config build failed",
             "Can't build TLS client configuration for `tls-http`",
-            "ferron-tls-http",
+            "ferric-tls-http",
             Vec::new(),
             &error_message,
         );
@@ -807,7 +807,7 @@ async fn poll_cert_once(
     certified_key: &CertifiedKeyLock,
     error_message: &ErrorMessageLock,
     host: &str,
-    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     let Ok(certified_key_to_write) = request_certified_key(
         hyper_client,
@@ -841,7 +841,7 @@ async fn poll_cert_once(
             LogLevel::Info,
             "TLS-HTTP certificate refreshed",
             "TLS certificate refreshed successfully from HTTP endpoint",
-            "ferron-tls-http",
+            "ferric-tls-http",
             vec![(
                 "ferron.tls_http.host",
                 LogAttributeValue::String(host.to_string()),
@@ -935,15 +935,15 @@ fn build_rustls_client_config(
                 }
             }
 
-            Ok(ferron_tls::builder::client_config_builder()?
+            Ok(ferric_tls::builder::client_config_builder()?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerifier))
                 .with_no_client_auth())
         }
         Verification::Enabled => {
-            let root_store = ferron_tls::config::default_server_roots()?;
+            let root_store = ferric_tls::config::default_server_roots()?;
 
-            Ok(ferron_tls::builder::client_config_builder()?
+            Ok(ferric_tls::builder::client_config_builder()?
                 .with_root_certificates(root_store)
                 .with_no_client_auth())
         }
@@ -1014,7 +1014,7 @@ mod tests {
                 auth: None,
                 verification: Verification::Enabled,
             }),
-            filters: ferron_core::config::ServerConfigurationHostFilters::default(),
+            filters: ferric_core::config::ServerConfigurationHostFilters::default(),
             port: 443,
         };
         let host = Arc::new(OnDemandHost::new(config));
@@ -1030,7 +1030,7 @@ mod tests {
         let task = tokio::spawn(run_tls_http_background_task(
             rx,
             Arc::new(RwLock::new(Arc::new(
-                ferron_observability::CompositeEventSink::new(vec![]),
+                ferric_observability::CompositeEventSink::new(vec![]),
             ))),
         ));
 
@@ -1052,7 +1052,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(serve(listener, String::new()));
-        let event_sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
+        let event_sink = Arc::new(ferric_observability::CompositeEventSink::new(vec![]));
 
         let ask = AskEndpoint {
             url: format!("http://{address}/ask"),

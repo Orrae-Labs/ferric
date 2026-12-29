@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::registry::Registry;
-use ferron_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
-use ferron_observability::{AccessEvent, AccessVisitor, LogFormatterContext};
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::registry::Registry;
+use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::{AccessEvent, AccessVisitor, LogFormatterContext};
 
 use crate::config::LogStyle;
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue};
@@ -185,11 +185,11 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
             }
             _ => {
                 if let Some(header) =
-                    name.strip_prefix(ferron_observability::REQUEST_HEADER_FIELD_PREFIX)
+                    name.strip_prefix(ferric_observability::REQUEST_HEADER_FIELD_PREFIX)
                 {
                     self.push(format!("http.request.header.{header}"), any_string(value));
                 } else if let Some(header) =
-                    name.strip_prefix(ferron_observability::RESPONSE_HEADER_FIELD_PREFIX)
+                    name.strip_prefix(ferric_observability::RESPONSE_HEADER_FIELD_PREFIX)
                 {
                     self.push(format!("http.response.header.{header}"), any_string(value));
                 } else {

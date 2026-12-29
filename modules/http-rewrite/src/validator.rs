@@ -1,7 +1,7 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 /// The value each option of a `rewrite` block takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,8 +53,8 @@ impl ConfigurationValidator for RewriteValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("rewrite") {
             ctx.used_directives.insert("rewrite".to_string());
             for entry in entries {
@@ -75,8 +75,8 @@ impl ConfigurationValidator for RewriteValidator {
 
 impl RewriteValidator {
     fn validate_rewrite_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [regex, replacement] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `rewrite` — must have exactly two arguments (regex and replacement), got {}",
@@ -115,7 +115,7 @@ impl RewriteValidator {
 
     fn validate_rewrite_block_options(
         children: &ServerConfigurationBlock,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         for (key, nested_entries) in children.directives.iter() {
             let Some(kind) = option_kind(key) else {
                 let recognized: Vec<&str> =
@@ -150,8 +150,8 @@ impl RewriteValidator {
     }
 
     fn validate_rewrite_log_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         match entry.args.as_slice() {
             [] | [ServerConfigurationValue::Boolean(_, _)] => Ok(()),
             [_] => Err(ConfigurationValidationError::from(
@@ -171,7 +171,7 @@ impl RewriteValidator {
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;

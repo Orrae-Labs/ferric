@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::TraceAttributeValue;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::TraceAttributeValue;
 use http::{HeaderMap, HeaderValue};
 
 use crate::config::TraceIdConfig;
@@ -39,7 +39,7 @@ impl Stage<HttpContext> for HttpTraceIdStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("trace_id_header")

@@ -5,42 +5,42 @@ use std::hash::Hasher;
 use std::time::SystemTime;
 
 use anyhow::anyhow;
-use ferron_core::config::ServerConfiguration;
-use ferron_core::config::adapter::{
+use ferric_core::config::ServerConfiguration;
+use ferric_core::config::adapter::{
     ConfigurationAdapter, ConfigurationAdapterError, ConfigurationMetadata,
 };
-use ferron_core::loader::ModuleLoader;
+use ferric_core::loader::ModuleLoader;
 
 mod error;
 mod translation;
 mod watcher;
 
 use translation::{LoadedSource, load_configuration, translate_configuration};
-use watcher::{DisabledConfigurationWatcher, FerronConfConfigurationWatcher};
+use watcher::{DisabledConfigurationWatcher, FerricConfConfigurationWatcher};
 
-struct FerronConfConfigurationAdapter;
+struct FerricConfConfigurationAdapter;
 
-impl FerronConfConfigurationAdapter {
+impl FerricConfConfigurationAdapter {
     #[inline]
     const fn new() -> Self {
         Self
     }
 }
 
-impl ConfigurationAdapter for FerronConfConfigurationAdapter {
+impl ConfigurationAdapter for FerricConfConfigurationAdapter {
     fn adapt(
         &self,
         params: &HashMap<String, String>,
     ) -> Result<
         (
             ServerConfiguration,
-            Box<dyn ferron_core::config::adapter::ConfigurationWatcher>,
+            Box<dyn ferric_core::config::adapter::ConfigurationWatcher>,
             ConfigurationMetadata,
         ),
         ConfigurationAdapterError,
     > {
         let filename = params.get("file").ok_or_else(|| {
-            anyhow!("'file' parameter is required for 'ferronconf' configuration adapter")
+            anyhow!("'file' parameter is required for 'ferricconf' configuration adapter")
         })?;
 
         let LoadedSource {
@@ -64,9 +64,9 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
 
         let watch_enabled = params.get("watch").is_some_and(|v| v == "true" || v == "1");
 
-        let watcher: Box<dyn ferron_core::config::adapter::ConfigurationWatcher> = if watch_enabled
+        let watcher: Box<dyn ferric_core::config::adapter::ConfigurationWatcher> = if watch_enabled
         {
-            Box::new(FerronConfConfigurationWatcher::new(&loaded_files)?)
+            Box::new(FerricConfConfigurationWatcher::new(&loaded_files)?)
         } else {
             Box::new(DisabledConfigurationWatcher)
         };
@@ -86,16 +86,16 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
     }
 }
 
-pub struct FerronConfConfigurationAdapterModuleLoader;
+pub struct FerricConfConfigurationAdapterModuleLoader;
 
-impl ModuleLoader for FerronConfConfigurationAdapterModuleLoader {
+impl ModuleLoader for FerricConfConfigurationAdapterModuleLoader {
     fn register_configuration_adapters(
         &mut self,
         registry: &mut HashMap<&'static str, Box<dyn ConfigurationAdapter>>,
     ) {
         registry.insert(
-            "ferronconf",
-            Box::new(FerronConfConfigurationAdapter::new()),
+            "ferricconf",
+            Box::new(FerricConfConfigurationAdapter::new()),
         );
     }
 }

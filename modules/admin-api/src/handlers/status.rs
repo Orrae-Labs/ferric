@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use ferron_core::admin::ADMIN_METRICS;
+use ferric_core::admin::ADMIN_METRICS;
 
 /// Response payload for the `/status` endpoint.
 pub(super) struct StatusResponse {

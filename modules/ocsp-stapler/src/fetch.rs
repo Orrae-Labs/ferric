@@ -37,8 +37,8 @@ pub(crate) fn build_https_connector() -> Result<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     std::io::Error,
 > {
-    let roots = ferron_tls::config::default_server_roots().map_err(std::io::Error::other)?;
-    let tls_config = ferron_tls::builder::client_config_builder()
+    let roots = ferric_tls::config::default_server_roots().map_err(std::io::Error::other)?;
+    let tls_config = ferric_tls::builder::client_config_builder()
         .map_err(std::io::Error::other)?
         .with_root_certificates(roots)
         .with_no_client_auth();

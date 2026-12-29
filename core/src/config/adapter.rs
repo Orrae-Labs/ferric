@@ -18,7 +18,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use ferron_core::config::adapter::{ConfigurationAdapter, AdaptResult};
+//! use ferric_core::config::adapter::{ConfigurationAdapter, AdaptResult};
 //!
 //! struct JsonAdapter;
 //!

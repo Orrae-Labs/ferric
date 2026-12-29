@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::sync::{Arc, LazyLock};
 use std::{fmt, io};
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables,
 };
 use parking_lot::RwLock;
@@ -356,7 +356,7 @@ pub(crate) fn read_ca_bundle(path: &str) -> Result<CaBundle, TlsFileError> {
             path: path.to_owned(),
         })?;
     if left_out > 0 {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Ferron does not trust {left_out} certificates of the `ca` file `{path}`, because it cannot parse them"
         );
     }
@@ -446,7 +446,7 @@ fn fixed_path(
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
 

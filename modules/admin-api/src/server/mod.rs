@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use ferron_core::Module;
-use ferron_core::config::ServerConfiguration;
-use ferron_core::listeners::listen_when_released;
-use ferron_core::registry::Registry;
-use ferron_core::runtime::Runtime;
-use ferron_observability::CompositeEventSink;
+use ferric_core::Module;
+use ferric_core::config::ServerConfiguration;
+use ferric_core::listeners::listen_when_released;
+use ferric_core::registry::Registry;
+use ferric_core::runtime::Runtime;
+use ferric_observability::CompositeEventSink;
 use hyper::service::service_fn;
 use tokio_util::sync::CancellationToken;
 
@@ -48,7 +48,7 @@ impl AdminApiModule {
         full_config: Arc<ServerConfiguration>,
     ) -> Self {
         let events =
-            ferron_observability::build_composite_sink(registry, &full_config.global_config, None);
+            ferric_observability::build_composite_sink(registry, &full_config.global_config, None);
 
         Self {
             generation: ArcSwap::from_pointee(ListenerGeneration {
@@ -69,7 +69,7 @@ impl AdminApiModule {
         full_config: Arc<ServerConfiguration>,
     ) {
         let events =
-            ferron_observability::build_composite_sink(registry, &full_config.global_config, None);
+            ferric_observability::build_composite_sink(registry, &full_config.global_config, None);
 
         let previous = self.generation.swap(Arc::new(ListenerGeneration {
             admin_config: Arc::new(admin_config),
@@ -112,7 +112,7 @@ impl Module for AdminApiModule {
             match bound {
                 Ok(None) => {}
                 Ok(Some((held_port, listener))) => {
-                    ferron_core::log_info!("Admin API listening on {}", config.listen);
+                    ferric_core::log_info!("Admin API listening on {}", config.listen);
                     let accept_loop_reload_token = reload_token.clone();
                     let mut server = Box::pin(async move {
                         let mut accept_backoff = ACCEPT_BACKOFF_MIN;
@@ -129,7 +129,7 @@ impl Module for AdminApiModule {
                                     sock
                                 }
                                 Err(err) => {
-                                    ferron_core::log_warn!(
+                                    ferric_core::log_warn!(
                                         "Admin API failed to accept a connection: {err}"
                                     );
                                     // Errors such as EMFILE repeat until descriptors are
@@ -175,7 +175,7 @@ impl Module for AdminApiModule {
                     });
                     tokio::select! {
                         () = reload_token.cancelled() => {
-                            ferron_core::log_info!("Admin API shutting down (reload)");
+                            ferric_core::log_info!("Admin API shutting down (reload)");
                             server.await;
                         }
                         () = &mut server => {}
@@ -183,7 +183,7 @@ impl Module for AdminApiModule {
                     drop(held_port);
                 }
                 Err(e) => {
-                    ferron_core::log_error!(
+                    ferric_core::log_error!(
                         "Failed to bind admin API listener on {}: {}",
                         config.listen,
                         e
@@ -209,9 +209,9 @@ mod tests {
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::time::Instant;
 
-    use ferron_core::listeners::HeldPort;
-    use ferron_core::registry::RegistryBuilder;
-    use ferron_core::runtime::RuntimeSettings;
+    use ferric_core::listeners::HeldPort;
+    use ferric_core::registry::RegistryBuilder;
+    use ferric_core::runtime::RuntimeSettings;
 
     use super::*;
 

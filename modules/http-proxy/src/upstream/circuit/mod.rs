@@ -35,8 +35,8 @@ pub(crate) struct CircuitBreaker<'a> {
     flapping_state: Option<&'a FlappingStateMap>,
     /// `None` if the circuit breaker is disabled.
     config: Option<&'a CircuitBreakerConfig>,
-    event_sink: &'a ferron_observability::CompositeEventSink,
-    event_trace_context: Option<ferron_observability::EventTraceContext>,
+    event_sink: &'a ferric_observability::CompositeEventSink,
+    event_trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
     /// The token of the configuration that `event_sink` belongs to.
     configuration: &'a Arc<CancellationToken>,
@@ -49,8 +49,8 @@ impl<'a> CircuitBreaker<'a> {
         state: Option<&'a CircuitBreakerStateMap>,
         flapping_state: Option<&'a FlappingStateMap>,
         config: Option<&'a CircuitBreakerConfig>,
-        event_sink: &'a ferron_observability::CompositeEventSink,
-        event_trace_context: Option<ferron_observability::EventTraceContext>,
+        event_sink: &'a ferric_observability::CompositeEventSink,
+        event_trace_context: Option<ferric_observability::EventTraceContext>,
         metrics_resolved_ip: bool,
         configuration: &'a Arc<CancellationToken>,
     ) -> Self {
@@ -175,7 +175,7 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
         transition: CircuitTransition,
     ) {
-        use ferron_observability::{LogAttributeValue, LogEvent, LogLevel};
+        use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
 
         crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
@@ -224,7 +224,7 @@ impl<'a> CircuitBreaker<'a> {
             ),
         };
         self.event_sink
-            .emit(ferron_observability::Event::Log(LogEvent {
+            .emit(ferric_observability::Event::Log(LogEvent {
                 level,
                 message,
                 summary: summary.into(),
@@ -335,14 +335,14 @@ impl<'a> CircuitBreaker<'a> {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_circuit_metric(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
     name: &'static str,
-    measurement: ferron_observability::Measurement,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    measurement: ferric_observability::Measurement,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricEvent};
+    use ferric_observability::{Event, MetricEvent};
 
     let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
@@ -356,14 +356,14 @@ pub(crate) fn emit_circuit_metric(
 }
 
 fn emit_partial_state(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
     state: CircuitStatus,
     change: i64,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferron_observability::{Event, MetricAttributeValue, MetricEvent};
+    use ferric_observability::{Event, MetricAttributeValue, MetricEvent};
 
     let mut attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     attributes.push((
@@ -373,8 +373,8 @@ fn emit_partial_state(
     event_sink.emit(Event::Metric(MetricEvent {
         name: "ferron.proxy.circuit.partial_state",
         attributes,
-        measurement: ferron_observability::Measurement::UpDownCounter(
-            ferron_observability::SignedOrFloat::I64(change),
+        measurement: ferric_observability::Measurement::UpDownCounter(
+            ferric_observability::SignedOrFloat::I64(change),
         ),
         unit: Some("{circuit}"),
         description: Some("Number of circuit breakers in each state for each backend."),
@@ -388,7 +388,7 @@ fn emit_count(
     upstream: &Arc<ResolvedUpstream>,
     count: &CountedIn,
     change: i64,
-    trace_context: Option<&ferron_observability::EventTraceContext>,
+    trace_context: Option<&ferric_observability::EventTraceContext>,
 ) {
     let CountedIn {
         status,
@@ -412,8 +412,8 @@ fn emit_count(
             event_sink,
             upstream,
             "ferron.proxy.circuit.open_total",
-            ferron_observability::Measurement::UpDownCounter(
-                ferron_observability::SignedOrFloat::I64(change),
+            ferric_observability::Measurement::UpDownCounter(
+                ferric_observability::SignedOrFloat::I64(change),
             ),
             trace_context.cloned(),
             *metrics_resolved_ip,
@@ -435,15 +435,15 @@ pub(super) fn report_forgotten_circuit(
 /// Reports a half-open trial that ended without a result, because it was
 /// cancelled or took too long.
 fn report_trial_timeout(
-    event_sink: &ferron_observability::CompositeEventSink,
+    event_sink: &ferric_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
-    trace_context: Option<&ferron_observability::EventTraceContext>,
+    trace_context: Option<&ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
     let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-    event_sink.emit(ferron_observability::Event::Log(
-        ferron_observability::LogEvent {
-            level: ferron_observability::LogLevel::Warn,
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Warn,
             message: format!("Upstream {upstream_id} half-open trial timed out, releasing slot"),
             summary: "Upstream half-open trial timed out".into(),
             target: crate::LOG_TARGET,
@@ -455,7 +455,7 @@ fn report_trial_timeout(
         event_sink,
         upstream,
         "ferron.proxy.circuit.half_open_timeouts",
-        ferron_observability::Measurement::Counter(ferron_observability::UnsignedOrFloat::U64(1)),
+        ferric_observability::Measurement::Counter(ferric_observability::UnsignedOrFloat::U64(1)),
         trace_context.cloned(),
         metrics_resolved_ip,
     );
@@ -472,8 +472,8 @@ pub(crate) struct TrialGuard<'a> {
     upstream: &'a Arc<ResolvedUpstream>,
     admission: Admission,
     is_request_over: bool,
-    event_sink: ferron_observability::CompositeEventSink,
-    event_trace_context: Option<ferron_observability::EventTraceContext>,
+    event_sink: ferric_observability::CompositeEventSink,
+    event_trace_context: Option<ferric_observability::EventTraceContext>,
     metrics_resolved_ip: bool,
 }
 
@@ -484,8 +484,8 @@ impl<'a> TrialGuard<'a> {
         circuits: &'a CircuitBreakerStateMap,
         upstream: &'a Arc<ResolvedUpstream>,
         admission: Admission,
-        event_sink: ferron_observability::CompositeEventSink,
-        event_trace_context: Option<ferron_observability::EventTraceContext>,
+        event_sink: ferric_observability::CompositeEventSink,
+        event_trace_context: Option<ferric_observability::EventTraceContext>,
         metrics_resolved_ip: bool,
     ) -> Self {
         Self {

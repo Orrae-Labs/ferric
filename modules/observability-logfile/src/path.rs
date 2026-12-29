@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use ferron_core::config::{ServerConfigurationValue, Variables};
+use ferric_core::config::{ServerConfigurationValue, Variables};
 
 /// Longest value put into a path, in bytes.
 const MAX_VALUE_LEN: usize = 128;
@@ -77,7 +77,7 @@ fn path_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationInterpolatedStringPart as Part;
+    use ferric_core::config::ServerConfigurationInterpolatedStringPart as Part;
 
     #[test]
     fn a_value_stays_inside_one_path_component() {

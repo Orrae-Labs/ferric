@@ -28,20 +28,20 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use ferron_core::Module;
-use ferron_core::config::validator::ConfigurationValidationError;
-use ferron_core::config::{
+use ferric_core::Module;
+use ferric_core::config::validator::ConfigurationValidationError;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationValue,
 };
-use ferron_core::listeners::{HeldPort, bind_when_released, try_bind};
-use ferron_core::pipeline::Pipeline;
-use ferron_core::runtime::Runtime;
-use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
-use ferron_observability::sampler::TraceSamplingConfig;
-use ferron_observability::{ObservabilityConfigExtractor, ObservabilityContext};
-use ferron_tls::TlsContext;
-use ferron_tls::config::TlsClientAuthConfig;
+use ferric_core::listeners::{HeldPort, bind_when_released, try_bind};
+use ferric_core::pipeline::Pipeline;
+use ferric_core::runtime::Runtime;
+use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext};
+use ferric_observability::sampler::TraceSamplingConfig;
+use ferric_observability::{ObservabilityConfigExtractor, ObservabilityContext};
+use ferric_tls::TlsContext;
+use ferric_tls::config::TlsClientAuthConfig;
 use parking_lot::Mutex;
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
@@ -86,10 +86,10 @@ pub(crate) use client_auth_suppliers::{CheckedListener, ConfiguredBlocks, Suppli
 pub(crate) use ignored_client_auth::check_tls_is_used;
 
 type ObservabilityProviderEntry = (
-    Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,
-    Arc<ferron_core::config::ServerConfigurationBlock>,
+    Arc<dyn ferric_core::providers::Provider<ObservabilityContext>>,
+    Arc<ferric_core::config::ServerConfigurationBlock>,
     Option<Arc<std::collections::BTreeMap<String, String>>>,
-    Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
 );
 
 /// The state of an HTTP server module that a reload replaces as a whole.
@@ -97,7 +97,7 @@ struct HttpServerConfig {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
     pub error_pipeline: Arc<Pipeline<HttpErrorContext>>,
-    pub global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+    pub global_config: Arc<ferric_core::config::ServerConfigurationBlock>,
     pub config_resolver: Arc<crate::config::ThreeStageResolver>,
     /// The TLS settings by host, or `None` for a listener without TLS.
     pub tls_resolver: Option<Arc<TlsHostMap>>,
@@ -119,7 +119,7 @@ struct HttpServerConfig {
     /// Used for sinks that are resolved before a request (and therefore a host)
     /// is known: listener, TLS handshake, and connection errors. Per-request
     /// sinks use `trace_settings_resolver` instead.
-    pub trace_sampling: ferron_observability::sampler::TraceSamplingConfig,
+    pub trace_sampling: ferric_observability::sampler::TraceSamplingConfig,
     /// Whether PROXY protocol v1/v2 parsing is enabled for this listener.
     ///
     /// The PROXY header is read while accepting the connection, before the
@@ -324,7 +324,7 @@ fn merge_host_blocks(host_blocks: &[HostBlock]) -> Vec<HostBlock> {
 #[inline]
 fn get_host_config_iter(
     hosts: &[HostBlock],
-) -> impl Iterator<Item = &ferron_core::config::ServerConfigurationBlock> + '_ {
+) -> impl Iterator<Item = &ferric_core::config::ServerConfigurationBlock> + '_ {
     hosts
         .iter()
         .flat_map(|(_, block)| get_blocks_config_iter(block))
@@ -332,8 +332,8 @@ fn get_host_config_iter(
 
 #[inline]
 fn get_blocks_config_iter<'a>(
-    block: &'a ferron_core::config::ServerConfigurationBlock,
-) -> Box<dyn Iterator<Item = &'a ferron_core::config::ServerConfigurationBlock> + 'a> {
+    block: &'a ferric_core::config::ServerConfigurationBlock,
+) -> Box<dyn Iterator<Item = &'a ferric_core::config::ServerConfigurationBlock> + 'a> {
     Box::new(
         std::iter::once(block)
             .chain(
@@ -374,7 +374,7 @@ fn get_blocks_config_iter<'a>(
 #[inline]
 fn format_location(
     block_name: Option<&str>,
-    span: Option<&ferron_core::config::ServerConfigurationSpan>,
+    span: Option<&ferric_core::config::ServerConfigurationSpan>,
 ) -> String {
     use std::fmt::Write as _;
 
@@ -848,7 +848,7 @@ pub(crate) fn host_label(filters: &ServerConfigurationHostFilters) -> String {
 /// Both the TLS settings and the client authentication policies of a listener
 /// are made from this list, so they cannot differ.
 fn applied_tls<'a>(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     hosts: &'a [HostBlock],
     global_config: &'a ServerConfigurationBlock,
     listener: Listener,
@@ -919,7 +919,7 @@ fn applied_tls<'a>(
 /// host's TLS. An automatic certificate would open the host to clients without
 /// a certificate, although nothing in the configuration says so.
 fn implicit_tls_entries<'a>(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     global_config: &'a ServerConfigurationBlock,
     filters: &ServerConfigurationHostFilters,
     covered_with_client_auth: bool,
@@ -955,7 +955,7 @@ fn implicit_tls_entries<'a>(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn https_policies(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     host_blocks: &[HostBlock],
     global_config: &ServerConfigurationBlock,
     port: u16,
@@ -987,7 +987,7 @@ pub(crate) fn https_policies(
 )]
 pub(crate) fn add_hosts_with_tls(
     policies: &mut HttpsPolicies,
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     host_blocks: &[HostBlock],
     global_config: &ServerConfigurationBlock,
     port: TcpPort,
@@ -1197,7 +1197,7 @@ fn tls_children_with_shorthand(
 /// Builds the provider entry of an observability block, or `None` when the
 /// block names no provider or the provider is not registered.
 fn global_observability_entry(
-    registry: &ferron_core::registry::Registry,
+    registry: &ferric_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
     observability_block: ServerConfigurationBlock,
 ) -> Option<ObservabilityProviderEntry> {
@@ -1210,7 +1210,7 @@ fn global_observability_entry(
         .get_provider_registry::<ObservabilityContext>()?
         .get(&observability_provider_name)?;
     let cp_config =
-        ferron_observability::control_plane::ControlPlaneConfig::from_block(global_config);
+        ferric_observability::control_plane::ControlPlaneConfig::from_block(global_config);
     let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
     let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
     Some((
@@ -1223,7 +1223,7 @@ fn global_observability_entry(
 
 /// The observability providers of the global configuration.
 fn global_observability_entries(
-    registry: &ferron_core::registry::Registry,
+    registry: &ferric_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
 ) -> Vec<ObservabilityProviderEntry> {
     ObservabilityConfigExtractor::new(global_config)
@@ -1238,7 +1238,7 @@ fn global_observability_entries(
 /// Registers the observability providers of a host block (explicit blocks
 /// and aliases) for its host filters.
 fn register_host_observability(
-    registry: &ferron_core::registry::Registry,
+    registry: &ferric_core::registry::Registry,
     (filters, host_block): (&ServerConfigurationHostFilters, &ServerConfigurationBlock),
     global_config: &ServerConfigurationBlock,
     observability_resolver: &mut HostMap<Vec<ObservabilityProviderEntry>>,
@@ -1282,9 +1282,9 @@ fn register_host_observability(
         // This mirrors `ControlPlaneConfig::from_layered` whole-block
         // precedence used for post-resolution events.
         let cp_config =
-            ferron_observability::control_plane::ControlPlaneConfig::from_block(host_block)
+            ferric_observability::control_plane::ControlPlaneConfig::from_block(host_block)
                 .or_else(|| {
-                    ferron_observability::control_plane::ControlPlaneConfig::from_block(
+                    ferric_observability::control_plane::ControlPlaneConfig::from_block(
                         global_config,
                     )
                 });
@@ -1321,13 +1321,13 @@ fn register_host_observability(
 ///
 /// Returns an error when no HTTP stage registry is registered.
 fn build_pipelines(
-    registry: &ferron_core::registry::Registry,
+    registry: &ferric_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
     hosts: &[HostBlock],
 ) -> anyhow::Result<(
-    ferron_core::pipeline::Pipeline<HttpContext>,
-    ferron_core::pipeline::Pipeline<HttpFileContext>,
-    ferron_core::pipeline::Pipeline<HttpErrorContext>,
+    ferric_core::pipeline::Pipeline<HttpContext>,
+    ferric_core::pipeline::Pipeline<HttpFileContext>,
+    ferric_core::pipeline::Pipeline<HttpErrorContext>,
 )> {
     // Build a merged config from global + all host blocks so that
     // `is_applicable` includes a stage if any host uses its directive.
@@ -1364,7 +1364,7 @@ fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSampl
         .and_then(|entries| entries.last())
         .map_or_else(
             TraceSamplingConfig::default,
-            ferron_observability::sampler::parse_trace_sampling_config,
+            ferric_observability::sampler::parse_trace_sampling_config,
         )
 }
 
@@ -1411,9 +1411,9 @@ impl BasicHttpModule {
     /// the later one takes precedence. `listener` tells how its port
     /// was chosen, except for the hosts in `explicit_hosts`, which name it.
     fn build_server_config(
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         host_blocks: &[HostBlock],
-        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
+        global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         listener: Listener,
         explicit_hosts: &[ServerConfigurationHostFilters],
         https_policies: &Arc<HttpsPolicies>,
@@ -1539,7 +1539,7 @@ impl BasicHttpModule {
 
     /// Runs the TLS provider of each directive in `applied`.
     fn tls_resolvers(
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         global_config: &ServerConfigurationBlock,
         applied: &[AppliedTls<'_>],
         port: u16,
@@ -1552,7 +1552,7 @@ impl BasicHttpModule {
     }
 
     fn apply_tls(
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         global_config: &ServerConfigurationBlock,
         applied: &AppliedTls<'_>,
         port: u16,
@@ -1640,9 +1640,9 @@ impl BasicHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn new(
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         hosts: &[HostBlock],
-        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
+        global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
         https_policies: &Arc<HttpsPolicies>,
@@ -1703,9 +1703,9 @@ impl BasicHttpModule {
     /// prepared for routing.
     pub(crate) fn reload(
         &self,
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         hosts: &[HostBlock],
-        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
+        global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
         https_policies: &Arc<HttpsPolicies>,
@@ -1845,7 +1845,7 @@ impl UnixHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn new(
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
         https_policies: &Arc<HttpsPolicies>,
@@ -1914,7 +1914,7 @@ impl UnixHttpModule {
     /// prepared for routing.
     pub(crate) fn reload(
         &self,
-        registry: &Arc<ferron_core::registry::Registry>,
+        registry: &Arc<ferric_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
         https_policies: &Arc<HttpsPolicies>,
@@ -1976,7 +1976,7 @@ impl Module for UnixHttpModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationValue;
+    use ferric_core::config::ServerConfigurationValue;
     use rustc_hash::FxHashMap;
 
     fn entry(
@@ -2277,7 +2277,7 @@ mod tests {
 
     struct TestTlsResolver(Arc<rustls::ServerConfig>);
 
-    impl ferron_tls::TlsResolver for TestTlsResolver {
+    impl ferric_tls::TlsResolver for TestTlsResolver {
         fn get_tls_config(&self) -> Arc<rustls::ServerConfig> {
             Arc::clone(&self.0)
         }
@@ -2285,13 +2285,13 @@ mod tests {
 
     struct TestTlsProvider;
 
-    impl ferron_core::providers::Provider<TlsContext> for TestTlsProvider {
+    impl ferric_core::providers::Provider<TlsContext> for TestTlsProvider {
         fn name(&self) -> &'static str {
             "test"
         }
 
         fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-            let config = ferron_tls::builder::server_config_builder()?
+            let config = ferric_tls::builder::server_config_builder()?
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(common::NoCertResolver));
             ctx.resolver = Some(Arc::new(TestTlsResolver(Arc::new(config))));
@@ -2303,7 +2303,7 @@ mod tests {
     // what the other hosts on that port do.
     #[test]
     fn a_host_that_names_a_port_changes_only_itself() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2352,7 +2352,7 @@ explicit.example:80 {
     // for the hosts that share the port, instead of an automatic one.
     #[test]
     fn a_certificate_for_the_port_covers_hosts_without_a_port() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2390,7 +2390,7 @@ explicit.example:80 {
     #[cfg(unix)]
     #[test]
     fn a_unix_socket_has_no_https_port_before_and_after_a_reload() {
-        let registry = ferron_core::registry::RegistryBuilder::new().build();
+        let registry = ferric_core::registry::RegistryBuilder::new().build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
         let configuration = crate::config::testing::parse("example.test {\n root /x\n}");
         let hosts = crate::config::testing::http_hosts(&configuration);
@@ -2427,7 +2427,7 @@ explicit.example:80 {
     // are equal exactly when one handshake is enough for both.
     #[test]
     fn client_auth_policy_is_that_of_the_host() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2564,7 +2564,7 @@ no-tls-block.wild.example:443 {
     // client that finds a name for which they differ gets past the 421 check.
     #[test]
     fn routing_and_client_auth_use_the_same_host_block() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2674,7 +2674,7 @@ no-tls-block.wild.example:443 {
     // one by one. Settings that add up come from both blocks.
     #[test]
     fn the_last_block_of_a_host_takes_precedence() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2752,7 +2752,7 @@ no-tls-block.wild.example:443 {
 
     /// A server configuration with TLS, and with the PROXY protocol for TCP.
     fn tls_server_config() -> Arc<HttpServerConfig> {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2776,7 +2776,7 @@ no-tls-block.wild.example:443 {
     // of a smart card, which browsers ask for during the handshake.
     #[test]
     fn a_listener_with_client_auth_gives_more_time() {
-        let registry = ferron_core::registry::RegistryBuilder::new()
+        let registry = ferric_core::registry::RegistryBuilder::new()
             .with_provider::<TlsContext, _>(|| Arc::new(TestTlsProvider))
             .build();
         registry.register_stage::<HttpContext, _>(|| Arc::new(UnusedStage));
@@ -2886,7 +2886,7 @@ no-tls-block.wild.example:443 {
     struct UnusedStage;
 
     #[async_trait::async_trait(?Send)]
-    impl ferron_core::pipeline::Stage<HttpContext> for UnusedStage {
+    impl ferric_core::pipeline::Stage<HttpContext> for UnusedStage {
         fn name(&self) -> &'static str {
             "unused"
         }
@@ -2894,9 +2894,9 @@ no-tls-block.wild.example:443 {
         async fn run(
             &self,
             _ctx: &mut HttpContext,
-        ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError>
+        ) -> Result<ferric_core::pipeline::StageOutcome, ferric_core::pipeline::PipelineError>
         {
-            Ok(ferron_core::pipeline::StageOutcome::Continue)
+            Ok(ferric_core::pipeline::StageOutcome::Continue)
         }
     }
 }

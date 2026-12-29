@@ -5,12 +5,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ferron_core::listeners::HeldPort;
-use ferron_core::runtime::Runtime;
-use ferron_core::{log_error, log_info, log_warn};
-use ferron_observability::sampler::TraceSampler;
-use ferron_observability::{CompositeEventSink, LogAttributeValue};
-use ferron_tls::observability::emit_connections_active;
+use ferric_core::listeners::HeldPort;
+use ferric_core::runtime::Runtime;
+use ferric_core::{log_error, log_info, log_warn};
+use ferric_observability::sampler::TraceSampler;
+use ferric_observability::{CompositeEventSink, LogAttributeValue};
+use ferric_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -226,7 +226,7 @@ async fn accept_loop(
         };
         // Disabling Nagle is a latency tweak; the connection works without it.
         let _nodelay_result = socket.set_nodelay(true);
-        ferron_core::tcp::enable_keepalive(&socket);
+        ferric_core::tcp::enable_keepalive(&socket);
 
         // Set TCP buffer sizes on the accepted socket, not just the listener socket.
         // Like the listener's sizes, these are best effort.
@@ -642,7 +642,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn serve_tls_stream(
-    tls_stream: tokio_rustls::server::TlsStream<ferron_tls::TlsInnerSocket>,
+    tls_stream: tokio_rustls::server::TlsStream<ferric_tls::TlsInnerSocket>,
     accepted: AcceptedTcp,
     hinted_hostname: Option<String>,
     negotiated: NegotiatedTls,
@@ -691,11 +691,11 @@ async fn serve_tls_stream(
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
 )]
 async fn reject_without_certificate(
-    start_handshake: tokio_rustls::StartHandshake<ferron_tls::TlsInnerSocket>,
+    start_handshake: tokio_rustls::StartHandshake<ferric_tls::TlsInnerSocket>,
     accepted: &AcceptedTcp,
     hinted_hostname: Option<&str>,
 ) {
-    let Ok(builder) = ferron_tls::builder::server_config_builder() else {
+    let Ok(builder) = ferric_tls::builder::server_config_builder() else {
         return;
     };
     let tls_config = builder

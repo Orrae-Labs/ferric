@@ -19,7 +19,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ferron_core::config::ServerConfigurationValue;
+use ferric_core::config::ServerConfigurationValue;
 use std::collections::HashMap;
 
 /// Symlink handling mode for path resolution.

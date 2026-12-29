@@ -16,11 +16,11 @@ use std::sync::{Arc, OnceLock};
 use ahash::AHashMap;
 use async_trait::async_trait;
 use dashmap::DashMap;
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpContext;
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpContext;
 use http::HeaderMap;
 use rustc_hash::FxHashMap;
 use typemap_rev::TypeMapKey;
@@ -151,7 +151,7 @@ impl Hash for LayerSet {
 /// The configured `max_entries` of a zone.
 fn zone_max_entries(
     zone_id: &CacheZoneId,
-    configuration: &ferron_core::config::layer::LayeredConfiguration,
+    configuration: &ferric_core::config::layer::LayeredConfiguration,
 ) -> usize {
     match zone_id {
         CacheZoneId::Named(name) => {
@@ -244,7 +244,7 @@ impl HttpCacheStage {
     async fn get_or_create_zone(
         &self,
         zone_id: &CacheZoneId,
-        configuration: &ferron_core::config::layer::LayeredConfiguration,
+        configuration: &ferric_core::config::layer::LayeredConfiguration,
     ) -> Arc<CacheStore> {
         let existing = self.zones.get(zone_id).map(|e| Arc::clone(&e));
         let store = match existing {
@@ -288,7 +288,7 @@ impl HttpCacheStage {
     async fn create_zone(
         &self,
         zone_id: &CacheZoneId,
-        configuration: &ferron_core::config::layer::LayeredConfiguration,
+        configuration: &ferric_core::config::layer::LayeredConfiguration,
     ) -> Arc<CacheStore> {
         let _zone_init = self.zone_init.lock().await;
         if let Some(existing) = self.zones.get(zone_id) {
@@ -334,7 +334,7 @@ impl HttpCacheStage {
         )
         .await;
         self.persist.emit_log(
-            ferron_observability::LogLevel::Debug,
+            ferric_observability::LogLevel::Debug,
             format!(
                 "cache persistence: restored zone `{label}`: {} records, {} entries, {} tombstones",
                 stats.records, stats.puts, stats.deletes,
@@ -342,12 +342,12 @@ impl HttpCacheStage {
             "Cache entries restored from disk at startup",
             vec![(
                 "ferron.cache.zone",
-                ferron_observability::LogAttributeValue::String(label.to_string()),
+                ferric_observability::LogAttributeValue::String(label.to_string()),
             )],
         );
         if stats.legacy > 0 {
             self.persist.emit_log(
-                ferron_observability::LogLevel::Info,
+                ferric_observability::LogLevel::Info,
                 format!(
                     "cache persistence: dropped {} entries in `{label}` stored by an older cache policy",
                     stats.legacy,
@@ -355,7 +355,7 @@ impl HttpCacheStage {
                 "Cache entries stored under an older cache policy were dropped at startup",
                 vec![(
                     "ferron.cache.zone",
-                    ferron_observability::LogAttributeValue::String(label.to_string()),
+                    ferric_observability::LogAttributeValue::String(label.to_string()),
                 )],
             );
         }
@@ -363,38 +363,38 @@ impl HttpCacheStage {
             None => {}
             Some(RestoreStop::SnapshotIo | RestoreStop::JournalIo) => {
                 self.persist.emit_log(
-                    ferron_observability::LogLevel::Warn,
+                    ferric_observability::LogLevel::Warn,
                     format!("cache persistence: could not read on-disk state for `{label}`"),
                     "Could not read the persistence files on disk",
                     vec![(
                         "ferron.cache.zone",
-                        ferron_observability::LogAttributeValue::String(label.to_string()),
+                        ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );
             }
             Some(RestoreStop::SnapshotCorrupt | RestoreStop::JournalCorrupt) => {
                 self.persist.emit_log(
-                    ferron_observability::LogLevel::Warn,
+                    ferric_observability::LogLevel::Warn,
                     format!(
                         "cache persistence: corrupted record in `{label}`; replay stopped, newer records were ignored"
                     ),
                     "Corrupted record in the persistence files; replay stopped",
                     vec![(
                         "ferron.cache.zone",
-                        ferron_observability::LogAttributeValue::String(label.to_string()),
+                        ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );
             }
             Some(RestoreStop::SnapshotTruncated | RestoreStop::JournalTruncated) => {
                 self.persist.emit_log(
-                    ferron_observability::LogLevel::Debug,
+                    ferric_observability::LogLevel::Debug,
                     format!(
                         "cache persistence: truncated tail in `{label}`; treating as a clean crash stop"
                     ),
                     "Truncated tail in the persistence files, treated as a clean stop",
                     vec![(
                         "ferron.cache.zone",
-                        ferron_observability::LogAttributeValue::String(label.to_string()),
+                        ferric_observability::LogAttributeValue::String(label.to_string()),
                     )],
                 );
             }
@@ -430,7 +430,7 @@ impl Stage<HttpContext> for HttpCacheStage {
     #[inline]
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|config| config.has_directive("cache"))
     }

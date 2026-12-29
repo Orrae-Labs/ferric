@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
@@ -27,24 +27,24 @@ impl Stage<HttpContext> for ScgiStage {
         "scgi"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
         vec![
-            ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
-            ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
+            ferric_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
+            ferric_core::registry::StageConstraint::After("forward_proxy".to_string()),
             // Without the forward proxy in the build, nothing else orders these.
-            ferron_core::registry::StageConstraint::After("client_ip_from_header".to_string()),
-            ferron_core::registry::StageConstraint::After("https_redirect".to_string()),
-            ferron_core::registry::StageConstraint::After("http_response".to_string()),
-            ferron_core::registry::StageConstraint::After("abuse_protection".to_string()),
-            ferron_core::registry::StageConstraint::After("rate_limit".to_string()),
-            ferron_core::registry::StageConstraint::After("basicauth".to_string()),
-            ferron_core::registry::StageConstraint::After("forwarded_auth".to_string()),
+            ferric_core::registry::StageConstraint::After("client_ip_from_header".to_string()),
+            ferric_core::registry::StageConstraint::After("https_redirect".to_string()),
+            ferric_core::registry::StageConstraint::After("http_response".to_string()),
+            ferric_core::registry::StageConstraint::After("abuse_protection".to_string()),
+            ferric_core::registry::StageConstraint::After("rate_limit".to_string()),
+            ferric_core::registry::StageConstraint::After("basicauth".to_string()),
+            ferric_core::registry::StageConstraint::After("forwarded_auth".to_string()),
         ]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|b| b.has_directive("scgi"))
     }
@@ -59,18 +59,18 @@ impl Stage<HttpContext> for ScgiStage {
         };
 
         let Some(mut request) =
-            ferron_http::cgi::with_content_length(ctx, request, config.request_buffer).await
+            ferric_http::cgi::with_content_length(ctx, request, config.request_buffer).await
         else {
             return Ok(StageOutcome::Stop);
         };
-        ferron_http::cgi::remove_ambiguous_headers(request.headers_mut());
+        ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
-        if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
-            ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
+        if let Some(tc) = ctx.get::<ferric_http::trace_context::TraceContextKey>() {
+            ferric_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
         let env_builder = build_environment(ctx, &request, &config.environment);
-        ferron_http::cgi::remove_overridden_headers(
+        ferric_http::cgi::remove_overridden_headers(
             request.headers_mut(),
             config.environment.keys(),
         );
@@ -207,7 +207,7 @@ fn build_environment<B>(
         ));
     }
 
-    if let Some(name) = ferron_http::cgi::server_name(ctx, request.headers()) {
+    if let Some(name) = ferric_http::cgi::server_name(ctx, request.headers()) {
         env_builder = env_builder.hostname(name);
     }
 
@@ -236,15 +236,15 @@ fn respond_service_unavailable(
     backend_url: &str,
 ) {
     ctx.events.emit(Event::Log(LogEvent {
-        level: ferron_observability::LogLevel::Error,
+        level: ferric_observability::LogLevel::Error,
         message: format!("Service unavailable: {err}"),
         summary: "SCGI service unavailable".into(),
-        target: "ferron-http-scgi",
+        target: "ferric-http-scgi",
         attributes: vec![(
             "upstream.address",
             LogAttributeValue::String(upstream_address),
         )],
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.scgi.failures",
@@ -264,7 +264,7 @@ fn respond_service_unavailable(
             "Number of SCGI requests that failed before a backend \
             response was returned.",
         ),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     ctx.res = Some(HttpResponse::BuiltinError(503, None));
     ctx.get_span_attributes().insert(
@@ -302,7 +302,7 @@ fn record_success(
         },
         unit: Some("s"),
         description: Some("Duration of SCGI upstream request processing."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferron.scgi.requests",
@@ -310,7 +310,7 @@ fn record_success(
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
         description: Some("Number of SCGI requests processed."),
-        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 
     ctx.get_span_attributes().insert(
@@ -332,7 +332,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use http_body_util::Empty;
@@ -356,7 +356,7 @@ mod tests {
     // without the forward proxy, which orders them otherwise.
     #[test]
     fn access_checks_run_before_the_application() {
-        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        let registry = ferric_core::registry::StageRegistry::<HttpContext>::new();
         registry.register(|| Arc::new(ScgiStage));
         for name in ["basicauth", "forwarded_auth", "http_response"] {
             registry.register(move || Arc::new(NamedStage(name)));

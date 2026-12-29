@@ -3,7 +3,7 @@ use std::io;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use ferron_core::pipeline::PipelineError;
+use ferric_core::pipeline::PipelineError;
 use futures_util::stream::{self, StreamExt};
 use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, Response};

@@ -1,17 +1,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use ferron_core::builtin::BuiltinConfigurationValidator;
-use ferron_core::config::validator::{
+use ferric_core::builtin::BuiltinConfigurationValidator;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorDiagnostic,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
 };
-use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::HttpContext;
+use ferric_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::HttpContext;
 
 use crate::client_auth::{HttpsPolicies, PolicyReader};
 use crate::config::{NormalizedPorts, ReplacedSettings, prepare_host_config};
@@ -30,7 +30,7 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 
 /// Returns `None` if the directive is `false` or not a valid port.
 fn resolve_default_port(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     directive: &str,
     default: u16,
 ) -> Option<u16> {
@@ -48,11 +48,11 @@ fn resolve_default_port(
         })
 }
 
-fn resolve_default_http_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
+fn resolve_default_http_port(config: &ferric_core::config::ServerConfiguration) -> Option<u16> {
     resolve_default_port(config, "default_http_port", DEFAULT_HTTP_PORT)
 }
 
-fn resolve_default_https_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
+fn resolve_default_https_port(config: &ferric_core::config::ServerConfiguration) -> Option<u16> {
     resolve_default_port(config, "default_https_port", DEFAULT_HTTPS_PORT)
 }
 
@@ -69,7 +69,7 @@ struct PortListener {
 /// an HTTPS listener. A host joins the HTTPS listener when it has a `tls` directive or
 /// an automatic provider.
 fn expand_default_ports(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     hosts: &[HostBlock],
     default_port: Option<u16>,
     default_https: Option<u16>,
@@ -113,7 +113,7 @@ fn expand_default_ports(
     }
 
     if default_port.is_none() && default_https.is_none() {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Host block without explicit port will be skipped because both default_http_port and default_https_port are disabled"
         );
     }
@@ -121,7 +121,7 @@ fn expand_default_ports(
 
 /// The listeners of every host block. One port can have several.
 fn port_listeners(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
     default_port: Option<u16>,
     default_https: Option<u16>,
@@ -234,7 +234,7 @@ struct MergedListener {
 }
 
 fn merged_listeners(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
     global_config: &ServerConfigurationBlock,
     default_port: Option<u16>,
@@ -297,7 +297,7 @@ fn hosts_of_all_ports(port_configs: &[ServerConfigurationPort]) -> Vec<HostBlock
 /// All blocks without a port count, also those that have no HTTPS listener,
 /// so that the global `tls` directive applies to them too.
 fn default_https_policies(
-    registry: Option<&ferron_core::registry::Registry>,
+    registry: Option<&ferric_core::registry::Registry>,
     port_configs: &[ServerConfigurationPort],
     global_config: &ServerConfigurationBlock,
     default_https: Option<u16>,
@@ -337,7 +337,7 @@ fn default_https_policies(
 
 /// Whether the global `unix` directive replaces the TCP listeners.
 #[cfg(unix)]
-fn uses_unix_sockets(config: &ferron_core::config::ServerConfiguration) -> bool {
+fn uses_unix_sockets(config: &ferric_core::config::ServerConfiguration) -> bool {
     config
         .global_config
         .directives
@@ -345,7 +345,7 @@ fn uses_unix_sockets(config: &ferron_core::config::ServerConfiguration) -> bool 
         .is_some_and(|entries| !entries.is_empty())
 }
 
-fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerging {
+fn block_merging(config: &ferric_core::config::ServerConfiguration) -> BlockMerging {
     #[cfg(unix)]
     if uses_unix_sockets(config) {
         return BlockMerging::AllPorts;
@@ -360,8 +360,8 @@ fn block_merging(config: &ferron_core::config::ServerConfiguration) -> BlockMerg
 /// covers it, and returns warnings. Without a `registry`, every TLS provider
 /// counts as available.
 fn check_client_auth_suppliers(
-    registry: Option<&ferron_core::registry::Registry>,
-    config: &ferron_core::config::ServerConfiguration,
+    registry: Option<&ferric_core::registry::Registry>,
+    config: &ferric_core::config::ServerConfiguration,
     port_configs: &NormalizedPorts,
 ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
     let default_https = resolve_default_https_port(config);
@@ -408,7 +408,7 @@ fn check_client_auth_suppliers(
 
 /// The warnings for blocks of settings that another block for the same host replaces.
 fn replaced_settings(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     port_configs: &NormalizedPorts,
 ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
     let mut replaced = ReplacedSettings::default();
@@ -432,7 +432,7 @@ fn replaced_settings(
 
 /// The host blocks that apply together on each listener, the most specific last.
 fn hosts_by_listener(
-    config: &ferron_core::config::ServerConfiguration,
+    config: &ferric_core::config::ServerConfiguration,
     port_configs: &NormalizedPorts,
 ) -> Vec<Vec<HostBlock>> {
     #[cfg(unix)]
@@ -481,10 +481,10 @@ pub struct BasicHttpModuleLoader {
 impl ModuleLoader for BasicHttpModuleLoader {
     fn register_per_protocol_configuration_blocks<'a>(
         &mut self,
-        config: &'a ferron_core::config::ServerConfiguration,
+        config: &'a ferric_core::config::ServerConfiguration,
         registry: &mut HashMap<
             &'static str,
-            Vec<(String, &'a ferron_core::config::ServerConfigurationBlock)>,
+            Vec<(String, &'a ferric_core::config::ServerConfigurationBlock)>,
         >,
     ) {
         // Hosts without a port can be on either default port. All of them count,
@@ -530,7 +530,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(HttpConfigurationValidator));
     }
@@ -539,7 +539,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -554,7 +554,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
 
     fn validate_configuration(
         &self,
-        config: &ferron_core::config::ServerConfiguration,
+        config: &ferric_core::config::ServerConfiguration,
     ) -> Result<Vec<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
         let Some(port_configs) = config.ports.get("http") else {
             return Ok(Vec::new());
@@ -583,13 +583,13 @@ impl ModuleLoader for BasicHttpModuleLoader {
     }
 
     fn register_directives(&mut self, registry: &mut DirectiveRegistry) {
-        use ferron_core::directives::DirectiveSubblock;
+        use ferric_core::directives::DirectiveSubblock;
 
         register_http_server_base_directives(registry);
         register_http_server_conditional_directives(registry);
         register_http_server_http_protocol_directives(registry);
         register_http_server_trace_directives(registry);
-        ferron_tls::directives::register_tls_common_directives(
+        ferric_tls::directives::register_tls_common_directives(
             registry,
             DirectiveSubblock::custom("tls"),
             Some(&["http"]),
@@ -598,9 +598,9 @@ impl ModuleLoader for BasicHttpModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
-        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        registry: Arc<ferric_core::registry::Registry>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let new = self.build_listeners(&registry, &config)?;
         for module in &new.added {
@@ -651,8 +651,8 @@ impl BasicHttpModuleLoader {
     /// Builds what `config` needs, without a change to what runs.
     pub(crate) fn build_listeners(
         &self,
-        registry: &Arc<ferron_core::registry::Registry>,
-        config: &ferron_core::config::ServerConfiguration,
+        registry: &Arc<ferric_core::registry::Registry>,
+        config: &ferric_core::config::ServerConfiguration,
     ) -> Result<NewListeners, Box<dyn std::error::Error>> {
         let mut new = NewListeners::default();
         if let Some(port_configs) = config.ports.get("http") {
@@ -731,8 +731,8 @@ impl BasicHttpModuleLoader {
     #[cfg(unix)]
     fn build_unix_module(
         &self,
-        registry: &Arc<ferron_core::registry::Registry>,
-        config: &ferron_core::config::ServerConfiguration,
+        registry: &Arc<ferric_core::registry::Registry>,
+        config: &ferric_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
         https_policies: &Arc<HttpsPolicies>,
         new: &mut NewListeners,
@@ -1140,8 +1140,8 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::validator::ConfigurationValidatorDiagnosticKind;
-    use ferron_core::config::{
+    use ferric_core::config::validator::ConfigurationValidatorDiagnosticKind;
+    use ferric_core::config::{
         ServerConfiguration, ServerConfigurationDirectiveEntry, ServerConfigurationPort,
         ServerConfigurationValue,
     };
@@ -1211,7 +1211,7 @@ mod tests {
 
     fn listeners_of(config: &str) -> Vec<PortListener> {
         port_listeners(
-            Some(&ferron_core::registry::Registry::new()),
+            Some(&ferric_core::registry::Registry::new()),
             &crate::config::testing::parse(config).ports["http"],
             Some(80),
             Some(443),
@@ -1356,7 +1356,7 @@ mod tests {
     #[test]
     fn unsupported_wildcard_hosts_are_refused() {
         let build = |config: &ServerConfiguration| {
-            let registry = Arc::new(ferron_core::registry::RegistryBuilder::new().build());
+            let registry = Arc::new(ferric_core::registry::RegistryBuilder::new().build());
             BasicHttpModuleLoader::default()
                 .build_listeners(&registry, config)
                 .map(drop)
@@ -1512,7 +1512,7 @@ example.test:80 {
              implicit.test {\n}\nexplicit.test:80 {\n}\nother.test:8080 {\n}\n",
         );
         let listeners = port_listeners(
-            Some(&ferron_core::registry::Registry::new()),
+            Some(&ferric_core::registry::Registry::new()),
             &config.ports["http"],
             Some(80),
             Some(443),
@@ -1562,7 +1562,7 @@ example.test:80 {
         ] {
             let config = crate::config::testing::parse(config);
             let mut listeners: Vec<_> = merged_listeners(
-                Some(&ferron_core::registry::Registry::new()),
+                Some(&ferric_core::registry::Registry::new()),
                 &config.ports["http"],
                 &config.global_config,
                 Some(80),
@@ -1602,7 +1602,7 @@ example.test:80 {
         let mut listeners = Vec::new();
         // The registry has no TLS provider, so none is selected automatically.
         expand_default_ports(
-            Some(&ferron_core::registry::Registry::new()),
+            Some(&ferric_core::registry::Registry::new()),
             &[
                 make_host_block(Some("localhost"), tls),
                 make_host_block(Some("plain.test"), FxHashMap::default()),

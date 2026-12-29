@@ -1,7 +1,7 @@
 //! Client certificates, which Ferron 2 sets for the whole server and Ferron 3
 //! for each host with TLS.
 
-use ferronconf::{Block, Directive, HostBlock, HostLabels, Span, Statement, Value};
+use ferricconf::{Block, Directive, HostBlock, HostLabels, Span, Statement, Value};
 
 use crate::host_tls::{Server, has_port, tls_blocks};
 use crate::translate::{MigrationDiagnostics, empty_block};

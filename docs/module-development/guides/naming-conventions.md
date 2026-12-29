@@ -11,13 +11,13 @@ Crates use kebab-case with a Ferron prefix:
 
 | Kind               | Pattern                          | Example                                            |
 | ------------------ | -------------------------------- | -------------------------------------------------- |
-| HTTP stage         | `ferron-http-<feature>`          | `ferron-http-rewrite`, `ferron-http-header-append` |
+| HTTP stage         | `ferron-http-<feature>`          | `ferric-http-rewrite`, `ferron-http-header-append` |
 | Custom server      | `ferron-<name>-server`           | `ferron-echo-server`                               |
-| Observability sink | `ferron-observability-<backend>` | `ferron-observability-otlp`                        |
-| TLS provider       | `ferron-tls-<provider>`          | `ferron-tls-acme`                                  |
+| Observability sink | `ferron-observability-<backend>` | `ferric-observability-otlp`                        |
+| TLS provider       | `ferron-tls-<provider>`          | `ferric-tls-acme`                                  |
 | DNS provider       | `ferron-dns-<provider>`          | `ferron-dns-cloudflare`                            |
 | Config adapter     | `ferron-config-<format>`         | `ferron-config-toml`                               |
-| Log formatter      | `ferron-logformat-<format>`      | `ferron-logformat-json`                            |
+| Log formatter      | `ferron-logformat-<format>`      | `ferric-logformat-json`                            |
 
 The module loader struct uses the pattern `<Feature>ModuleLoader`, for example `HttpRewriteModuleLoader` or `MemoryDnsModuleLoader`.
 

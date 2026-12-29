@@ -39,7 +39,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use ferron_observability::build_composite_sink;
+use ferric_observability::build_composite_sink;
 use rustc_hash::FxBuildHasher;
 use types::retry_budget::SharedRetryBudget;
 
@@ -52,12 +52,12 @@ use crate::upstream::lb::{EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::upstream::unused::{BackendMemory, Sweeper};
 use crate::validator::ProxyConfigurationValidator;
 
-use ferron_core::Module;
-use ferron_core::config::validator::ConfigurationValidator;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_core::runtime::Runtime;
-use ferron_http::HttpContext;
+use ferric_core::Module;
+use ferric_core::config::validator::ConfigurationValidator;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_core::runtime::Runtime;
+use ferric_http::HttpContext;
 #[cfg(unix)]
 pub use send_net_io::SendUnixStreamPoll;
 pub use send_net_io::{SendTcpStreamPoll, SendTcpStreamPollDropGuard};
@@ -65,7 +65,7 @@ pub use send_net_io::{SendTcpStreamPoll, SendTcpStreamPollDropGuard};
 pub use metrics::ProxyMetrics;
 
 const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
-const LOG_TARGET: &str = "ferron-http-proxy";
+const LOG_TARGET: &str = "ferric-http-proxy";
 
 /// Global concurrent connections limit, read from config during `register_modules`.
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
@@ -73,11 +73,11 @@ static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
 
 /// The value of `proxy_concurrent_conns`. The validator refuses other numbers.
 fn concurrent_connection_limit(
-    global_config: &ferron_core::config::ServerConfigurationBlock,
+    global_config: &ferric_core::config::ServerConfigurationBlock,
 ) -> usize {
     global_config
         .get_value("proxy_concurrent_conns")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .filter(|limit| *limit > 0)
         .map_or(DEFAULT_CONCURRENT_CONNECTIONS, |limit| {
             usize::try_from(limit).unwrap_or(usize::MAX)
@@ -193,7 +193,7 @@ impl ProxyState {
         // metrics use the sink of the host that owns the upstream, so a host
         // that configures its own observability providers receives them.
         let Some((runtime_handle, _)) = runtime_handle::try_get_secondary_runtime_handle() else {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Health check task not spawned — secondary runtime not yet available"
             );
             return;
@@ -230,7 +230,7 @@ pub struct ReverseProxyModuleLoader {
 
 impl ModuleLoader for ReverseProxyModuleLoader {
     #[inline]
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         directives::register_core_proxy_directives(registry);
         directives::register_health_check_directives(registry);
         directives::register_upstream_connection_directives(registry);
@@ -254,7 +254,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -271,7 +271,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             // Every configuration gets a new stage while it loads.
             Arc::new(ReverseProxyStage {
                 state: Arc::clone(&state),
-                configuration: ferron_core::shutdown::CONFIGURATION_TOKEN.load_full(),
+                configuration: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
             })
         })
     }
@@ -279,7 +279,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
     #[inline]
     fn prepare_configuration(
         &mut self,
-        config: &ferron_core::config::ServerConfiguration,
+        config: &ferric_core::config::ServerConfiguration,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.tls_files = self::config::tls_files::TlsFiles::load(config)?;
         Ok(())
@@ -287,9 +287,9 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 
     fn register_modules(
         &mut self,
-        registry: Arc<ferron_core::registry::Registry>,
+        registry: Arc<ferric_core::registry::Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ref state) = self.state {
             state.set_connection_limit(concurrent_connection_limit(&config.global_config));
@@ -312,7 +312,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 }
 
 struct ReverseProxyModule {
-    sink: Arc<ferron_observability::CompositeEventSink>,
+    sink: Arc<ferric_observability::CompositeEventSink>,
     dns_caches: Arc<DnsCaches>,
 }
 
@@ -341,7 +341,7 @@ impl Module for ReverseProxyModule {
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
 

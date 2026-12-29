@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
-use ferronconf::{
+use ferricconf::{
     Block, Config, Directive, HostBlock, HostPattern, MatchBlock, MatcherExpression, Operand,
     Operator, Span, Statement, StringPart, Value,
 };

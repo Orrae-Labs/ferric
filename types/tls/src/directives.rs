@@ -6,7 +6,7 @@
 //! TLS provider modules call [`register_tls_common_directives`](crate::directives::register_tls_common_directives) during
 //! initialization so the configuration parser recognizes these directives.
 
-use ferron_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
+use ferric_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 
 /// Register the common TLS configuration directives with the directive registry.
 ///

@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-compression"
+name = "ferric-http-compression"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -13,9 +13,9 @@ async-compression = { version = "0.4", features = [
     "zstd",
 ] }
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http", features = ["util"] }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http", features = ["util"] }
+ferric-observability = { path = "../../types/observability" }
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
@@ -26,7 +26,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 typemap_rev = "0.4"
 arc-swap = "1.9.5"
 brotli = "9.1.3"
-ferron-compression-dictionary = { path = "../../types/compression-dictionary" }
+ferric-compression-dictionary = { path = "../../types/compression-dictionary" }
 futures-channel = { version = "0.3.34", features = ["sink"] }
 zstd = "0.14.4"
 

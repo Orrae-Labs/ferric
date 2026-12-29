@@ -1,13 +1,13 @@
 [package]
-name = "ferron-http-cgi"
+name = "ferric-http-cgi"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
 async-trait = "0.1"
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http" }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http" }
+ferric-observability = { path = "../../types/observability" }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"

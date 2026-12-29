@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
-use ferron_core::runtime::Runtime;
-use ferron_core::{log_error, log_info};
-use ferron_observability::sampler::TraceSampler;
-use ferron_observability::{CompositeEventSink, LogAttributeValue};
-use ferron_tls::observability::emit_connections_active;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::runtime::Runtime;
+use ferric_core::{log_error, log_info};
+use ferric_observability::sampler::TraceSampler;
+use ferric_observability::{CompositeEventSink, LogAttributeValue};
+use ferric_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -555,7 +555,7 @@ async fn serve_tls(
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn serve_tls_stream(
-    tls_stream: tokio_rustls::server::TlsStream<ferron_tls::TlsInnerSocket>,
+    tls_stream: tokio_rustls::server::TlsStream<ferric_tls::TlsInnerSocket>,
     accepted: AcceptedUnix,
     hinted_hostname: Option<String>,
     negotiated: NegotiatedTls,
@@ -602,11 +602,11 @@ async fn serve_tls_stream(
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
 )]
 async fn reject_without_certificate(
-    start_handshake: tokio_rustls::StartHandshake<ferron_tls::TlsInnerSocket>,
+    start_handshake: tokio_rustls::StartHandshake<ferric_tls::TlsInnerSocket>,
     accepted: &AcceptedUnix,
     tls_observability: &CompositeEventSink,
 ) {
-    let Ok(builder) = ferron_tls::builder::server_config_builder() else {
+    let Ok(builder) = ferric_tls::builder::server_config_builder() else {
         return;
     };
     let tls_config = builder
@@ -677,7 +677,7 @@ pub(super) fn resolve_unix_listener_options(
         let children = entry.children.as_ref();
         let backlog = children
             .and_then(|c| c.get_value("backlog"))
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
             .map(|n| i32::try_from(n).unwrap_or(-1));
         let mode = permission_value(children, "mode")?
             .map(parse_mode_value)

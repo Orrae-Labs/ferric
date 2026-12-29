@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationValue;
-use ferron_http::HttpContext;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_http::HttpContext;
 
 /*
   cgi {
@@ -54,7 +54,7 @@ impl CgiConfiguration {
                 interpreters: HashMap::new(),
                 environment: HashMap::new(),
                 output_timeout: default_output_timeout(ctx),
-                request_buffer: ferron_http::cgi::request_buffer(None),
+                request_buffer: ferric_http::cgi::request_buffer(None),
             });
         };
 
@@ -114,7 +114,7 @@ impl CgiConfiguration {
             interpreters,
             environment,
             output_timeout,
-            request_buffer: ferron_http::cgi::request_buffer(Some(cgi_children)),
+            request_buffer: ferric_http::cgi::request_buffer(Some(cgi_children)),
         })
     }
 }

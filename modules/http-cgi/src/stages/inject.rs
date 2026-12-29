@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_http::HttpContext;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_http::HttpContext;
 use rustc_hash::FxHashMap;
 
 use crate::config::CgiConfiguration;
@@ -21,16 +21,16 @@ impl Stage<HttpContext> for CgiInjectStage {
         "cgi_inject"
     }
 
-    fn constraints(&self) -> Vec<ferron_core::registry::StageConstraint> {
+    fn constraints(&self) -> Vec<ferric_core::registry::StageConstraint> {
         vec![
-            ferron_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
-            ferron_core::registry::StageConstraint::After("forward_proxy".to_string()),
+            ferric_core::registry::StageConstraint::Before("reverse_proxy".to_string()),
+            ferric_core::registry::StageConstraint::After("forward_proxy".to_string()),
         ]
     }
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|b| b.has_directive("cgi"))
     }

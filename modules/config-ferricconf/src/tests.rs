@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
-use ferron_core::config::ServerConfigurationHostFilters;
+use ferric_core::config::ServerConfigurationHostFilters;
 
 struct TestDir {
     dir: tempfile::TempDir,
@@ -14,7 +14,7 @@ struct TestDir {
 impl TestDir {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
-            .prefix("ferron-config-ferronconf-")
+            .prefix("ferron-config-ferricconf-")
             .tempdir()
             .expect("failed to create test directory");
 
@@ -36,7 +36,7 @@ fn adapt_file(path: &Path) -> ServerConfiguration {
     let mut params = HashMap::new();
     params.insert("file".to_string(), path.display().to_string());
 
-    FerronConfConfigurationAdapter::new()
+    FerricConfConfigurationAdapter::new()
         .adapt(&params)
         .expect("configuration should adapt successfully")
         .0
@@ -224,7 +224,7 @@ fn adapt_file_error(path: &Path) -> ConfigurationAdapterError {
     let mut params = HashMap::new();
     params.insert("file".to_string(), path.display().to_string());
 
-    match FerronConfConfigurationAdapter::new().adapt(&params) {
+    match FerricConfConfigurationAdapter::new().adapt(&params) {
         Ok(_) => panic!("configuration should fail to adapt"),
         Err(error) => error,
     }
@@ -829,7 +829,7 @@ fn a_long_chain_of_snippets_is_refused() {
     };
 
     // The host block is one level, too.
-    let longest = ferronconf::MAX_BLOCK_DEPTH - 1;
+    let longest = ferricconf::MAX_BLOCK_DEPTH - 1;
     adapt_file(&config(longest));
     for snippets in [longest + 1, 20_000] {
         let error = adapt_file_error(&config(snippets));

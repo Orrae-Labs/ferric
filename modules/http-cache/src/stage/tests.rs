@@ -3,13 +3,13 @@ use super::helpers::{
 };
 use super::outcome::{CacheOutcome, CacheResult, report};
 use super::*;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_http::configuration_id::ConfigurationId;
-use ferron_http::mtls::MtlsCertificates;
-use ferron_observability::CompositeEventSink;
+use ferric_http::configuration_id::ConfigurationId;
+use ferric_http::mtls::MtlsCertificates;
+use ferric_observability::CompositeEventSink;
 use http::Request;
 use http::header;
 use http_body_util::BodyExt;
@@ -229,7 +229,7 @@ fn client_conditionals_if_modified_since() {
 fn report_emits_exactly_one_request_metric_per_outcome() {
     use parking_lot::Mutex;
 
-    use ferron_observability::{Event, EventSink, MetricAttributeValue, MetricEvent};
+    use ferric_observability::{Event, EventSink, MetricAttributeValue, MetricEvent};
 
     #[derive(Default)]
     struct CapturingSink(Mutex<Vec<Event>>);
@@ -291,7 +291,7 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
 
 #[test]
 fn stale_serve_is_logged_as_stale() {
-    use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+    use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 
     let zone = CacheZoneId::Host("example.com".to_string());
     let mut ctx = test_context("/stale");
@@ -319,7 +319,7 @@ fn stale_serve_is_logged_as_stale() {
 fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
     use parking_lot::Mutex;
 
-    use ferron_observability::{Event, EventSink, MetricAttributeValue};
+    use ferric_observability::{Event, EventSink, MetricAttributeValue};
 
     #[derive(Default)]
     struct CapturingSink(Mutex<Vec<Event>>);
@@ -405,7 +405,7 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
 
 #[test]
 fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
-    use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+    use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 
     let zone = CacheZoneId::Host("example.com".to_string());
     let mut ctx = test_context("/reason");
@@ -436,7 +436,7 @@ fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
 
 #[test]
 fn report_omits_detail_and_bypass_reason_fields_when_absent() {
-    use ferron_http::access_log::custom_access_log_fields;
+    use ferric_http::access_log::custom_access_log_fields;
 
     let zone = CacheZoneId::Host("example.com".to_string());
     let mut ctx = test_context("/no-reason");
@@ -977,7 +977,7 @@ fn follower_fetches_upstream_when_the_leader_hangs() {
 
 #[test]
 fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
-    use ferron_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::layer::LayeredConfiguration;
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
 
@@ -1048,7 +1048,7 @@ fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
     assert_eq!(stage.get_config(&ctx_a).max_response_size, 1024);
     assert_eq!(stage.configs.len(), 2);
 
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .reload_metrics
         .write()
         .active_generation += 1;
@@ -1158,12 +1158,12 @@ fn upstream_response(
     status: http::StatusCode,
     headers: &[(&'static str, &str)],
     body: &str,
-) -> ferron_http::HttpResponse {
+) -> ferric_http::HttpResponse {
     let mut response = http::Response::builder().status(status);
     for (name, value) in headers {
         response = response.header(*name, *value);
     }
-    ferron_http::HttpResponse::Custom(
+    ferric_http::HttpResponse::Custom(
         response
             .body(
                 http_body_util::Full::new(bytes::Bytes::copy_from_slice(body.as_bytes()))
@@ -1184,7 +1184,7 @@ fn upstream_response(
 async fn exchange(
     stage: &HttpCacheStage,
     ctx: &mut HttpContext,
-    upstream: ferron_http::HttpResponse,
+    upstream: ferric_http::HttpResponse,
 ) -> (bool, http::StatusCode, String) {
     let asked_upstream = match stage.run(ctx).await.unwrap() {
         StageOutcome::Continue => {
@@ -1195,7 +1195,7 @@ async fn exchange(
     };
     stage.run_inverse(ctx).await.unwrap();
     match ctx.res.take() {
-        Some(ferron_http::HttpResponse::Custom(response)) => {
+        Some(ferric_http::HttpResponse::Custom(response)) => {
             let status = response.status();
             let body = response.into_body().collect().await.unwrap().to_bytes();
             (
@@ -1204,12 +1204,12 @@ async fn exchange(
                 String::from_utf8(body.to_vec()).unwrap(),
             )
         }
-        Some(ferron_http::HttpResponse::BuiltinError(status, _)) => (
+        Some(ferric_http::HttpResponse::BuiltinError(status, _)) => (
             asked_upstream,
             http::StatusCode::from_u16(status).unwrap(),
             String::new(),
         ),
-        Some(ferron_http::HttpResponse::Abort) | None => panic!("no response"),
+        Some(ferric_http::HttpResponse::Abort) | None => panic!("no response"),
     }
 }
 
@@ -1822,7 +1822,7 @@ fn listener_request(
     ctx
 }
 
-fn public_page(body: &str) -> ferron_http::HttpResponse {
+fn public_page(body: &str) -> ferric_http::HttpResponse {
     upstream_response(
         http::StatusCode::OK,
         &[("cache-control", "public, max-age=60")],

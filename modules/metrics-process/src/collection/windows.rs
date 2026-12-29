@@ -1,4 +1,4 @@
-use ferron_core::cast::u64_to_f64;
+use ferric_core::cast::u64_to_f64;
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -35,7 +35,7 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
         )
     };
     if let Err(e) = times_result {
-        ferron_core::log_debug!("GetProcessTimes failed: {}", e);
+        ferric_core::log_debug!("GetProcessTimes failed: {}", e);
         return None;
     }
 
@@ -44,7 +44,7 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
 
     let Ok(pmc_size) = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()) else {
         // The struct is a few dozen bytes, so this branch is never taken.
-        ferron_core::log_debug!("PROCESS_MEMORY_COUNTERS size does not fit in u32");
+        ferric_core::log_debug!("PROCESS_MEMORY_COUNTERS size does not fit in u32");
         return None;
     };
     let mut pmc = PROCESS_MEMORY_COUNTERS::default();
@@ -53,7 +53,7 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let memory_result = unsafe { GetProcessMemoryInfo(process_handle, &raw mut pmc, pmc_size) };
     if let Err(e) = memory_result {
-        ferron_core::log_debug!("GetProcessMemoryInfo failed: {}", e);
+        ferric_core::log_debug!("GetProcessMemoryInfo failed: {}", e);
         return None;
     }
 

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::loader::ModuleLoader;
-use ferron_core::registry::RegistryBuilder;
-use ferron_http::abuse;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::registry::RegistryBuilder;
+use ferric_http::abuse;
 
 use crate::registry::AbuseRegistry;
 use crate::stage::AbuseProtectionStage;
@@ -15,13 +15,13 @@ pub struct HttpAbuseProtectionModuleLoader;
 impl ModuleLoader for HttpAbuseProtectionModuleLoader {
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(AbuseProtectionValidator));
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -52,7 +52,7 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -71,15 +71,15 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
             abuse_registry.clone() as Arc<dyn abuse::AbuseRecorder>
         );
 
-        registry.with_stage::<ferron_http::HttpContext, _>(move || {
+        registry.with_stage::<ferric_http::HttpContext, _>(move || {
             Arc::new(AbuseProtectionStage::new(abuse_registry.clone()))
         })
     }
 }
 
 /// Registers the directives inside an `abuse_protection { ... }` block.
-fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_subblock_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {

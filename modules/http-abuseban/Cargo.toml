@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-abuseban"
+name = "ferric-http-abuseban"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -11,9 +11,9 @@ cidr = "0.3"
 parking_lot = "0.12"
 rustc-hash = "2"
 
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http", features = ["abuse", "util"] }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http", features = ["abuse", "util"] }
+ferric-observability = { path = "../../types/observability" }
 typemap_rev = "0.4"
 
 [dev-dependencies]

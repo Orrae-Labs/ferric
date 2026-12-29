@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU64;
 
-use ferron_core::config::{ServerConfiguration, ServerConfigurationBlock};
+use ferric_core::config::{ServerConfiguration, ServerConfigurationBlock};
 
 use crate::key_extractor::KeyExtractor;
 
@@ -127,7 +127,7 @@ impl RedisConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_backend_config(
-    config: &ferron_core::config::layer::LayeredConfiguration,
+    config: &ferric_core::config::layer::LayeredConfiguration,
 ) -> BackendConfig {
     let Some(entry) = config.get_entry("rate_limit_backend", false) else {
         return BackendConfig::default();
@@ -223,7 +223,7 @@ fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
 /// Note: millisecond strings like `"200ms"` are not supported by the shared
 /// duration parser; use a plain number for milliseconds.
 fn parse_timeout_value(
-    value: &ferron_core::config::ServerConfigurationValue,
+    value: &ferric_core::config::ServerConfigurationValue,
 ) -> Option<std::time::Duration> {
     if let Some(millis) = value.as_number() {
         // A negative number of milliseconds is invalid.
@@ -312,7 +312,7 @@ impl RateLimitConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_rate_limit_config(
-    config: &ferron_core::config::layer::LayeredConfiguration,
+    config: &ferric_core::config::layer::LayeredConfiguration,
 ) -> Vec<RateLimitConfig> {
     let mut rules = Vec::new();
 
@@ -340,13 +340,13 @@ fn parse_rate_limit_block(block: &ServerConfigurationBlock) -> Option<RateLimitC
     // `rate` is required
     let rate = block
         .get_value("rate")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .and_then(|n| u64::try_from(n).ok())
         .and_then(NonZeroU64::new)?;
 
     let burst = block
         .get_value("burst")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .and_then(|n| u64::try_from(n).ok())
         .unwrap_or(RateLimitConfig::DEFAULT_BURST);
 
@@ -359,19 +359,19 @@ fn parse_rate_limit_block(block: &ServerConfigurationBlock) -> Option<RateLimitC
 
     let deny_status = block
         .get_value("deny_status")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| (100..=599).contains(&n))
         .and_then(|n| u16::try_from(n).ok())
         .unwrap_or(RateLimitConfig::DEFAULT_DENY_STATUS);
 
     let bucket_ttl_secs = block
         .get_value("bucket_ttl")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_duration)
         .map_or(RateLimitConfig::DEFAULT_BUCKET_TTL_SECS, |d| d.as_secs());
 
     let max_buckets = block
         .get_value("max_buckets")
-        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(ferric_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(RateLimitConfig::DEFAULT_MAX_BUCKETS);
@@ -407,7 +407,7 @@ fn parse_zone_name(block: &ServerConfigurationBlock) -> Option<String> {
 /// Returns `true` if the global (first) layer has a `rate_limit` block
 /// that does NOT contain any `zone` directives, meaning all hosts share
 /// a global zone by default.
-fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfiguration) -> bool {
+fn has_global_zone(configuration: &ferric_core::config::layer::LayeredConfiguration) -> bool {
     // Only check the global layer (first layer), not host layers
     if let Some(global_layer) = configuration.layers.first()
         && let Some(entries) = global_layer.directives.get("rate_limit")
@@ -428,7 +428,7 @@ fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfigurat
 /// Returns `true` if the host-level configuration has a `rate_limit` block
 /// without a `zone` directive, meaning the host opts out of the global zone.
 fn has_own_rate_limit_block(
-    configuration: &ferron_core::config::layer::LayeredConfiguration,
+    configuration: &ferric_core::config::layer::LayeredConfiguration,
 ) -> bool {
     // The host can have several layers, with locations above them.
     configuration
@@ -451,7 +451,7 @@ fn has_own_rate_limit_block(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn resolve_zone_id(
-    configuration: &ferron_core::config::layer::LayeredConfiguration,
+    configuration: &ferric_core::config::layer::LayeredConfiguration,
     hostname: Option<&str>,
 ) -> RateLimitZoneId {
     for entry in configuration.get_entries("rate_limit", false) {
@@ -477,7 +477,7 @@ pub(crate) fn resolve_zone_id(
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters, ServerConfigurationPort,
         ServerConfigurationValue,
     };

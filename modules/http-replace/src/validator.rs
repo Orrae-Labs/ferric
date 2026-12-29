@@ -1,7 +1,7 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 #[derive(Default)]
 pub struct ReplaceConfigurationValidator;
@@ -10,8 +10,8 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
         // Validate `replace` directives manually (complex structure with children)
         if let Some(entries) = config.directives.get("replace") {
@@ -59,7 +59,7 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
                             }
                         }
                     }
-                    ferron_core::check_unused_subdirectives!(
+                    ferric_core::check_unused_subdirectives!(
                         children,
                         used_subdirectives,
                         &mut ctx.diagnostics,

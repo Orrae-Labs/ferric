@@ -1,8 +1,8 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
 use crate::config::BackendType;
 use crate::key_extractor::KeyExtractor;
@@ -47,8 +47,8 @@ impl ConfigurationValidator for RateLimitValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
 
         if let Some(entries) = config.directives.get("rate_limit") {
@@ -125,7 +125,7 @@ type SeenDirectives = std::collections::HashSet<String>;
 impl RateLimitValidator {
     fn validate_backend_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         let mut sub = SeenDirectives::new();
 
@@ -163,7 +163,7 @@ impl RateLimitValidator {
         Self::validate_backend_timeout(block, &mut sub)?;
         Self::validate_optional_boolean(block, &mut sub, "fail_open")?;
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             sub,
             &mut ctx.diagnostics,
@@ -321,7 +321,7 @@ impl RateLimitValidator {
                 && entry
                     .args
                     .first()
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                    .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                     .is_none()
             {
                 return Err(ConfigurationValidationError::from(format!(
@@ -342,7 +342,7 @@ impl RateLimitValidator {
     /// 2. Define named zones (hosts reference them with `zone "name"`)
     fn validate_global_rate_limit_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         if let Some(entries) = block.directives.get("zone") {
             for entry in entries {
@@ -375,14 +375,14 @@ impl RateLimitValidator {
 
     fn validate_host_rate_limit_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         Self::validate_rate_limit_block(block, ctx, HOST_RATE_LIMIT_DIRECTIVES)
     }
 
     fn validate_rate_limit_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
         allowed_directives: &[&str],
     ) -> Result<(), ConfigurationValidationError> {
         let mut sub = SeenDirectives::new();
@@ -416,7 +416,7 @@ impl RateLimitValidator {
         Self::validate_optional_boolean(block, &mut sub, "log_rejections")?;
         Self::validate_zone_reference(block, &mut sub)?;
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             sub,
             &mut ctx.diagnostics,
@@ -432,7 +432,7 @@ impl RateLimitValidator {
     /// Returns an error if a `key` argument is not a string or not a known key type.
     fn validate_key(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
         sub: &mut SeenDirectives,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(entries) = block.directives.get("key") else {
@@ -588,7 +588,7 @@ impl RateLimitValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationValue;
+    use ferric_core::config::ServerConfigurationValue;
     use rustc_hash::FxHashMap;
 
     fn block(

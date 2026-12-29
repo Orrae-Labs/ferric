@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     SignedOrFloat, UnsignedOrFloat,
 };

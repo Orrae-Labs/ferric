@@ -4,10 +4,10 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use cidr::IpCidr;
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_http::HttpContext;
-use ferron_http::client_ip::canonical_cidr;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_http::HttpContext;
+use ferric_http::client_ip::canonical_cidr;
 use http::StatusCode;
 use regex::Regex;
 
@@ -183,7 +183,7 @@ impl StatusRule {
                 url = children
                     .get_value("url")
                     .and_then(|v| v.as_string_with_interpolations(ctx))
-                    .map(|url| ferron_http::path::escape_path(&url).into_owned());
+                    .map(|url| ferric_http::path::escape_path(&url).into_owned());
                 location = children
                     .get_value("location")
                     .and_then(|v| v.as_string_with_interpolations(ctx));

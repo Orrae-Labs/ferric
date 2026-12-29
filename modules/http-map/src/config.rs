@@ -4,8 +4,8 @@
 //! configuration into typed `MapRule` structures and evaluates them
 //! at request time to set destination variables.
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
 use regex::{Regex, RegexBuilder};
 
 /// A compiled mapping rule from configuration.
@@ -77,22 +77,22 @@ enum SourceString<'a> {
     // A variable name (e.g., `request.uri.path`)
     VariableName(&'a str),
     // An interpolated string (e.g., `"{{request.method}} {{request.uri.path}}"`)
-    Interpolated(&'a ferron_core::config::ServerConfigurationValue),
+    Interpolated(&'a ferric_core::config::ServerConfigurationValue),
 }
 
 impl<'a> SourceString<'a> {
     #[inline]
-    fn from_value(value: &'a ferron_core::config::ServerConfigurationValue) -> Option<Self> {
+    fn from_value(value: &'a ferric_core::config::ServerConfigurationValue) -> Option<Self> {
         match value {
-            s @ ferron_core::config::ServerConfigurationValue::InterpolatedString(_, _) => {
+            s @ ferric_core::config::ServerConfigurationValue::InterpolatedString(_, _) => {
                 Some(Self::Interpolated(s))
             }
-            ferron_core::config::ServerConfigurationValue::String(s, _) => {
+            ferric_core::config::ServerConfigurationValue::String(s, _) => {
                 Some(Self::VariableName(s))
             }
-            ferron_core::config::ServerConfigurationValue::Number(..)
-            | ferron_core::config::ServerConfigurationValue::Float(..)
-            | ferron_core::config::ServerConfigurationValue::Boolean(..) => None,
+            ferric_core::config::ServerConfigurationValue::Number(..)
+            | ferric_core::config::ServerConfigurationValue::Float(..)
+            | ferric_core::config::ServerConfigurationValue::Boolean(..) => None,
         }
     }
 

@@ -1,9 +1,9 @@
 use cidr::IpCidr;
-use ferron_core::config::parse_duration;
-use ferron_core::config::validator::{
+use ferric_core::config::parse_duration;
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use http::header::HeaderName;
@@ -61,8 +61,8 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         validate_single_purge_propagation(config)?;
         let used_directives = &mut ctx.used_directives;
@@ -151,9 +151,9 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
 
 fn validate_cache_block(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     scope: CacheBlockScope,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
     for allowed in CACHE_DIRECTIVES {
@@ -173,7 +173,7 @@ fn validate_cache_block(
         }
     }
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
 
     validate_size_and_policy_directives(block, ctx)?;
     validate_purge_access_directives(block, ctx, scope)?;
@@ -183,8 +183,8 @@ fn validate_cache_block(
 
 fn validate_size_and_policy_directives(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("max_entries") {
         for entry in entries {
             validate_single_non_negative_integer(entry, "max_entries")?;
@@ -238,9 +238,9 @@ fn validate_size_and_policy_directives(
 
 fn validate_purge_access_directives(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     scope: CacheBlockScope,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_method") {
         for entry in entries {
             validate_flag(entry, "purge_method")?;
@@ -279,7 +279,7 @@ fn validate_purge_access_directives(
 
 fn validate_header_list_directives(
     block: &ServerConfigurationBlock,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("vary") {
         validate_header_name_list(entries, "vary")?;
     }
@@ -343,9 +343,9 @@ fn validate_single_purge_propagation(
 
 fn validate_propagation_zone_and_persist_directives(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     scope: CacheBlockScope,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_propagation") {
         for entry in entries {
             if let Some(children) = &entry.children {
@@ -413,8 +413,8 @@ const PURGE_PROPAGATION_DIRECTIVES: &[&str] = &["control_plane_url", "shared_sec
 
 fn validate_purge_propagation_block(
     block: &ServerConfigurationBlock,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     let mut sub = std::collections::HashSet::new();
 
     for allowed in PURGE_PROPAGATION_DIRECTIVES {
@@ -443,7 +443,7 @@ fn validate_purge_propagation_block(
         }
     }
 
-    ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
 
     if let Some(entries) = block.directives.get("shared_secret") {
         for entry in entries {
@@ -490,7 +490,7 @@ fn validate_purge_propagation_block(
 
 fn validate_persist_dir(
     entry: &ServerConfigurationDirectiveEntry,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if entry.args.len() != 1 {
         return Err(ConfigurationValidationError::from(
             "Invalid `persist` - expected exactly one string argument (the directory path)",
@@ -508,7 +508,7 @@ fn validate_persist_dir(
 
 fn validate_persist_interval(
     entry: &ServerConfigurationDirectiveEntry,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if entry.args.len() != 1 {
         return Err(ConfigurationValidationError::from(
             "Invalid `persist_interval` - expected exactly one duration argument",
@@ -540,7 +540,7 @@ fn validate_persist_interval(
 fn validate_single_non_negative_integer(
     entry: &ServerConfigurationDirectiveEntry,
     name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if entry.args.len() != 1 {
         return Err(ConfigurationValidationError::from(format!(
             "Invalid `{name}` - expected exactly one integer argument"
@@ -569,7 +569,7 @@ fn validate_single_non_negative_integer(
 fn validate_cidr_list(
     entries: &[ServerConfigurationDirectiveEntry],
     name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in entries {
         if entry.args.is_empty() {
             return Err(ConfigurationValidationError::from(format!(
@@ -598,7 +598,7 @@ fn validate_cidr_list(
 fn validate_header_name_list(
     entries: &[ServerConfigurationDirectiveEntry],
     name: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     for entry in entries {
         if entry.args.is_empty() {
             return Err(ConfigurationValidationError::from(format!(
@@ -633,8 +633,8 @@ const GLOBAL_ZONE_DIRECTIVES: &[&str] = &[
 
 fn validate_global_zone_block(
     entry: &ServerConfigurationDirectiveEntry,
-    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if entry.args.len() != 1 {
         return Err(ConfigurationValidationError::from(
             "Invalid `zone` - expected exactly one string argument (the zone name)",
@@ -670,7 +670,7 @@ fn validate_global_zone_block(
         }
     }
 
-    ferron_core::check_unused_subdirectives!(
+    ferric_core::check_unused_subdirectives!(
         children,
         sub,
         &mut ctx.diagnostics,
@@ -708,7 +708,7 @@ fn validate_global_zone_block(
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferric_core::config::validator::ConfigurationValidatorContext;
     use rustc_hash::FxHashMap;
 
     use super::*;

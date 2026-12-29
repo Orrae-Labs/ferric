@@ -1,10 +1,10 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherExpr};
-use ferron_http::HttpContext;
-use ferron_http::configuration_id::ConfigurationId;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationMatcherExpr};
+use ferric_http::HttpContext;
+use ferric_http::configuration_id::ConfigurationId;
 use rustc_hash::FxHashMap;
 
 #[cfg(test)]

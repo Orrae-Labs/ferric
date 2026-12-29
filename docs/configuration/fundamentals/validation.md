@@ -188,7 +188,7 @@ Each protocol registers its own validators through the module system. Without a 
 The `validate` command works with any configuration adapter. Ferron detects the adapter from the file extension:
 
 ```bash
-ferron validate -c ferron.conf    # uses config-ferronconf adapter
+ferron validate -c ferron.conf    # uses config-ferricconf adapter
 ferron validate -c config.json    # uses config-json adapter
 ```
 

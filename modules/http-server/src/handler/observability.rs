@@ -3,18 +3,18 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ferron_core::pipeline::{PipelineError, Stage, StageHooks, StageOutcome};
-use ferron_http::access_log::CustomAccessLogField;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::variables::canonicalize_ip;
-use ferron_http::{HttpRequest, trace_context};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageHooks, StageOutcome};
+use ferric_http::access_log::CustomAccessLogField;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::variables::canonicalize_ip;
+use ferric_http::{HttpRequest, trace_context};
+use ferric_observability::{
     AccessEvent, AccessVisitor, CompositeEventSink, Event, EventTraceContext, LogAttributeValue,
     MetricAttributeValue, Parent, TraceAttributeValue, TraceEvent,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-pub(super) use ferron_http::trace_context::to_event_trace_context;
+pub(super) use ferric_http::trace_context::to_event_trace_context;
 
 /// Build the OpenTelemetry `http.route` value from the matched location path.
 ///
@@ -328,13 +328,13 @@ impl AccessEvent for HttpAccessLog {
             if is_sensitive_header(name) {
                 continue;
             }
-            visitor.field_string(&ferron_observability::request_header_field(name), value);
+            visitor.field_string(&ferric_observability::request_header_field(name), value);
         }
         for (name, value) in &self.response_headers {
             if is_sensitive_header(name) {
                 continue;
             }
-            visitor.field_string(&ferron_observability::response_header_field(name), value);
+            visitor.field_string(&ferric_observability::response_header_field(name), value);
         }
         if let Some(trace_context) = &self.trace_context {
             visitor.field_string("trace_id", &trace_context.trace_id.to_string());
@@ -729,7 +729,7 @@ mod tests {
         }
     }
 
-    impl ferron_observability::EventSink for RecordingSink {
+    impl ferric_observability::EventSink for RecordingSink {
         fn emit(&self, event: Event) {
             self.events.lock().push(event);
         }
@@ -742,15 +742,15 @@ mod tests {
     struct DummyStage;
 
     #[async_trait::async_trait(?Send)]
-    impl ferron_core::pipeline::Stage<ferron_http::HttpContext> for DummyStage {
+    impl ferric_core::pipeline::Stage<ferric_http::HttpContext> for DummyStage {
         fn name(&self) -> &'static str {
             "dummy"
         }
 
         async fn run(
             &self,
-            _ctx: &mut ferron_http::HttpContext,
-        ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError>
+            _ctx: &mut ferric_http::HttpContext,
+        ) -> Result<ferric_core::pipeline::StageOutcome, ferric_core::pipeline::PipelineError>
         {
             Ok(StageOutcome::Continue)
         }
@@ -758,7 +758,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_flush_attaches_staged_span_attributes() {
-        use ferron_core::pipeline::StageHooks;
+        use ferric_core::pipeline::StageHooks;
 
         let recorder = std::sync::Arc::new(RecordingSink::default());
         let events = CompositeEventSink::new(vec![recorder.clone()]);
@@ -769,7 +769,7 @@ mod tests {
         hooks.before_stage(&DummyStage).await;
 
         // Attributes staged by the stage before the timeout fired.
-        let mut ctx = ferron_http::HttpContext::default();
+        let mut ctx = ferric_http::HttpContext::default();
         ctx.get_span_attributes().insert(
             "ferron.proxy.backend_url",
             TraceAttributeValue::String("http://backend:8080".to_string()),
@@ -831,7 +831,7 @@ mod tests {
     /// single virtual host only work if that holds.
     #[test]
     fn ferron_host_is_visible_to_attribute_based_sampling() {
-        use ferron_observability::sampler::{
+        use ferric_observability::sampler::{
             AttributeBasedDefaultAction, AttributeMatcher, AttributeSamplingRule,
             TraceSamplingConfig, TraceSamplingMode,
         };
@@ -847,7 +847,7 @@ mod tests {
                 default_action: AttributeBasedDefaultAction::Drop,
             },
         };
-        let sampler = ferron_observability::sampler::TraceSampler::new(&config);
+        let sampler = ferric_observability::sampler::TraceSampler::new(&config);
 
         let admin = TraceAttributeValue::String("admin.example.com".to_string());
         assert!(

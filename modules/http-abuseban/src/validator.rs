@@ -1,9 +1,9 @@
 use cidr::IpCidr;
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
     validate_single_entry,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
@@ -39,8 +39,8 @@ impl ConfigurationValidator for AbuseProtectionValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("abuse_protection") {
             ctx.used_directives.insert("abuse_protection".to_string());
             validate_single_entry(config, "abuse_protection")?;
@@ -58,7 +58,7 @@ impl ConfigurationValidator for AbuseProtectionValidator {
             }
         }
 
-        ferron_core::validate_directive!(config, ctx.used_directives, abuse_event, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {});
+        ferric_core::validate_directive!(config, ctx.used_directives, abuse_event, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {});
 
         Ok(())
     }
@@ -67,8 +67,8 @@ impl ConfigurationValidator for AbuseProtectionValidator {
 impl AbuseProtectionValidator {
     fn validate_abuse_protection_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
 
         for (directive_name, entries) in block.directives.iter() {
@@ -94,7 +94,7 @@ impl AbuseProtectionValidator {
                     && entry
                         .args
                         .first()
-                        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
                         .is_none()
                 {
                     return Err(ConfigurationValidationError::from(
@@ -145,7 +145,7 @@ impl AbuseProtectionValidator {
                         ))
                         .with_span(entry_span(entry))
                     })?;
-                    if ferron_http::client_ip::canonical_cidr(network).network_length() == 0 {
+                    if ferric_http::client_ip::canonical_cidr(network).network_length() == 0 {
                         ctx.add_best_practice_violation(
                             "`allowlist` exempts every source address from abuse protection; restrict it to known trusted clients",
                             entry_span(entry),
@@ -155,7 +155,7 @@ impl AbuseProtectionValidator {
             }
         }
 
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             sub,
             &mut ctx.diagnostics,
@@ -180,7 +180,7 @@ impl AbuseProtectionValidator {
     fn validate_threshold_block(
         block: &ServerConfigurationBlock,
         threshold_name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         for (directive_name, entries) in block.directives.iter() {
             if !THRESHOLD_DIRECTIVES.contains(&directive_name.as_str()) {
                 return Err(ConfigurationValidationError::from(format!(
@@ -215,7 +215,7 @@ impl AbuseProtectionValidator {
 
     fn validate_error_rate_threshold_block(
         block: &ServerConfigurationBlock,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         for (directive_name, entries) in block.directives.iter() {
             if !ERROR_RATE_THRESHOLD_DIRECTIVES.contains(&directive_name.as_str()) {
                 return Err(ConfigurationValidationError::from(format!(
@@ -275,7 +275,7 @@ impl AbuseProtectionValidator {
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
         min: i64,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let value = entry.args.first().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `{name}` — must be an integer value"
@@ -300,7 +300,7 @@ impl AbuseProtectionValidator {
     fn validate_duration_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_usable = entry
             .args
             .first()
@@ -322,7 +322,7 @@ impl AbuseProtectionValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferric_core::config::validator::ConfigurationValidatorContext;
 
     fn block(
         name: &str,

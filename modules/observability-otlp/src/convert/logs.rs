@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
-use ferron_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
-use ferron_observability::{LogAttributeValue, LogEvent, LogLevel};
+use ferric_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
+use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
 
 use crate::config::LogStyle;
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;

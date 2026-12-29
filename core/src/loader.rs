@@ -26,8 +26,8 @@
 //! # Example
 //!
 //! ```ignore
-//! use ferron_core::loader::ModuleLoader;
-//! use ferron_core::registry::RegistryBuilder;
+//! use ferric_core::loader::ModuleLoader;
+//! use ferric_core::registry::RegistryBuilder;
 //!
 //! #[derive(Default)]
 //! struct MyModuleLoader;
@@ -67,8 +67,8 @@ use crate::directives::DirectiveRegistry;
 ///
 /// ```ignore
 /// use std::sync::Arc;
-/// use ferron_core::loader::ModuleLoader;
-/// use ferron_core::registry::RegistryBuilder;
+/// use ferric_core::loader::ModuleLoader;
+/// use ferric_core::registry::RegistryBuilder;
 ///
 /// #[derive(Default)]
 /// struct CacheModuleLoader;
@@ -180,7 +180,7 @@ pub trait ModuleLoader: Send {
     /// from a source (file, database, etc.) and produce a
     /// [`ConfigurationWatcher`](crate::config::adapter::ConfigurationWatcher)
     /// for change detection. The `HashMap` keys are adapter names (e.g.
-    /// `"ferronconf"`).
+    /// `"ferricconf"`).
     fn register_configuration_adapters(
         &mut self,
         _registry: &mut HashMap<&'static str, Box<dyn ConfigurationAdapter>>,

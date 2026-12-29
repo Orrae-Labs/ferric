@@ -1,9 +1,9 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use ferron_core::config::ServerConfigurationMatcherExpr;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_http::configuration_id::ConfigurationId;
+use ferric_core::config::ServerConfigurationMatcherExpr;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_http::configuration_id::ConfigurationId;
 
 #[derive(Debug, Clone, Default)]
 #[expect(

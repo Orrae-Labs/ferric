@@ -1,5 +1,5 @@
 [package]
-name = "ferron-http-variables"
+name = "ferric-http-variables"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -8,9 +8,9 @@ rustc-hash = "2.1"
 async-trait = "0.1"
 regex = "1.13.1"
 
-ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http" }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-http = { path = "../../types/http" }
+ferric-observability = { path = "../../types/observability" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

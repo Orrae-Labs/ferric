@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dashmap::DashMap;
-use ferron_core::cast::{u64_to_f64, usize_to_f64};
+use ferric_core::cast::{u64_to_f64, usize_to_f64};
 use rustc_hash::FxBuildHasher;
 
 #[expect(

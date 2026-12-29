@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::str::FromStr;
 
-use ferron_core::config::ServerConfigurationDirectiveEntry;
+use ferric_core::config::ServerConfigurationDirectiveEntry;
 use http::header::HeaderName;
 
 use super::types::ProxyConfig;
@@ -17,7 +17,7 @@ use super::{last_duration, last_flag, last_str};
 pub(super) fn parse_request_header_entry(
     entry: &ServerConfigurationDirectiveEntry,
     cfg: &mut ProxyConfig,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let first_arg = entry
         .args
@@ -74,7 +74,7 @@ fn parse_cookie_affinity(
     entry: &ServerConfigurationDirectiveEntry,
 ) -> Result<crate::types::affinity::CookieAffinityConfig, Box<dyn Error + Send + Sync>> {
     use crate::types::affinity::{CookieAffinityConfig, SameSiteMode};
-    use ferron_http::cookie;
+    use ferric_http::cookie;
 
     let mut cookie_cfg = CookieAffinityConfig::default();
     let Some(block) = &entry.children else {

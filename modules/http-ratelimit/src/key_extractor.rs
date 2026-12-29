@@ -5,7 +5,7 @@
 //! - `uri`: the request URI path
 //! - `request.header.<name>`: value of a specific request header
 
-use ferron_http::HttpContext;
+use ferric_http::HttpContext;
 use http::HeaderName;
 
 /// Strategy for extracting a rate limit key from an HTTP request.

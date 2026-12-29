@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
     ServerConfigurationMatcherOperator, Variables,
 };
-use ferron_http::HttpContext;
-use ferron_http::variables::resolve_variable;
+use ferric_http::HttpContext;
+use ferric_http::variables::resolve_variable;
 use regex::Regex;
 
 /// Why a condition can never work.
@@ -344,10 +344,10 @@ fn resolve_matcher_operand<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::ServerConfigurationMatcherExpr;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_core::config::ServerConfigurationMatcherExpr;
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
 
     fn make_test_context() -> HttpContext {
         let mut ctx = HttpContext::default();

@@ -1,11 +1,11 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
 };
-use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
+use ferric_core::{check_unused_subdirectives, validate_directive, validate_nested};
 use std::collections::HashMap;
 
 use crate::config::{RequestHeaderSpec, parse_header_name};
@@ -19,8 +19,8 @@ pub(crate) struct ForwardedAuthenticationConfigurationValidator;
 impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let mut concurrent_conns_warn: Option<ServerConfigurationSpan> = None;
@@ -235,7 +235,7 @@ mod tests {
             for entry in Arc::make_mut(&mut config.directives).values_mut().flatten() {
                 entry.args = vec![ServerConfigurationValue::Boolean(is_on, None)];
             }
-            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+            let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
                 used_directives: std::collections::HashSet::new(),
                 is_global: false,
                 scoped_validators: std::rc::Rc::default(),
@@ -267,7 +267,7 @@ mod tests {
                 &["http://localhost/"],
                 Some(directive("copy", names, None)),
             );
-            let mut ctx = ferron_core::config::validator::ConfigurationValidatorContext {
+            let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
                 used_directives: std::collections::HashSet::new(),
                 is_global: false,
                 scoped_validators: std::rc::Rc::default(),

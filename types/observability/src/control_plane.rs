@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ferron_core::config::layer::LayeredConfiguration;
+use ferric_core::config::layer::LayeredConfiguration;
 
 use crate::{HexId, SpanId, TraceId};
 
@@ -46,7 +46,7 @@ impl ControlPlaneConfig {
     /// Returns `None` when there is no `control_plane` directive with a block.
     /// The block itself may lack `metadata` and `span_links`.
     #[must_use]
-    pub fn from_block(block: &ferron_core::config::ServerConfigurationBlock) -> Option<Self> {
+    pub fn from_block(block: &ferric_core::config::ServerConfigurationBlock) -> Option<Self> {
         let cp_entry = block.directives.get("control_plane")?.last()?;
         let cp_children = cp_entry.children.as_ref()?;
         Some(Self::extract(cp_children))
@@ -63,7 +63,7 @@ impl ControlPlaneConfig {
         Some(Self::extract(children))
     }
 
-    fn extract(cp_children: &ferron_core::config::ServerConfigurationBlock) -> Self {
+    fn extract(cp_children: &ferric_core::config::ServerConfigurationBlock) -> Self {
         let metadata = Self::extract_metadata(cp_children);
         let span_links = Self::extract_span_links(cp_children);
         Self {
@@ -73,7 +73,7 @@ impl ControlPlaneConfig {
     }
 
     fn extract_metadata(
-        cp_children: &ferron_core::config::ServerConfigurationBlock,
+        cp_children: &ferric_core::config::ServerConfigurationBlock,
     ) -> Arc<BTreeMap<String, String>> {
         let Some(metadata_children) = cp_children
             .directives
@@ -105,7 +105,7 @@ impl ControlPlaneConfig {
     /// optional `sampled`, and optional `attributes`. A block without two valid
     /// ids defines none.
     fn extract_span_links(
-        cp_children: &ferron_core::config::ServerConfigurationBlock,
+        cp_children: &ferric_core::config::ServerConfigurationBlock,
     ) -> Arc<Vec<SpanLinkConfig>> {
         let Some(entries) = cp_children.directives.get("span_links") else {
             return Arc::new(Vec::new());
@@ -159,7 +159,7 @@ impl ControlPlaneConfig {
 }
 
 fn configured_id<const DIGITS: usize>(
-    link: &ferron_core::config::ServerConfigurationBlock,
+    link: &ferric_core::config::ServerConfigurationBlock,
     name: &str,
 ) -> Option<HexId<DIGITS>> {
     link.get_value(name)?.as_str()?.parse().ok()
@@ -167,7 +167,7 @@ fn configured_id<const DIGITS: usize>(
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
 

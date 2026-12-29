@@ -13,7 +13,7 @@
 //! # Usage
 //!
 //! ```ignore
-//! use ferron_core::runtime::Runtime;
+//! use ferric_core::runtime::Runtime;
 //!
 //! let mut runtime = Runtime::new(&Default::default())?;
 //!

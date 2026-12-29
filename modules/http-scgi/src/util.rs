@@ -37,7 +37,7 @@ impl ConnectedSocket {
     pub(crate) async fn connect_tcp(addr: &str) -> Result<Self, std::io::Error> {
         let socket = zincio::net::TcpStream::connect(addr).await?;
         socket.set_nodelay(true)?;
-        ferron_core::tcp::enable_keepalive(&socket);
+        ferric_core::tcp::enable_keepalive(&socket);
         Ok(Self::Tcp {
             socket: socket.into_poll()?,
         })
@@ -156,7 +156,7 @@ impl cegla_scgi::client::Connection for ConnectedSocket {
             OnClose::End => None,
         };
         if let Err(error) = socket.set_linger(linger) {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "Cannot change how the connection to an SCGI application ends: {error}"
             );
         }

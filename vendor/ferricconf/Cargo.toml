@@ -1,5 +1,5 @@
 [package]
-name = "ferronconf"
+name = "ferricconf"
 version = "0.5.4"
 edition = "2024"
 authors = ["Dorian Niemiec <dorian@ferron.sh>"]
@@ -7,8 +7,8 @@ description = "A Rust library for parsing `ferron.conf` configuration files — 
 license = "MIT"
 readme = "README.md"
 keywords = ["config"]
-documentation = "https://docs.rs/ferronconf"
-repository = "https://github.com/ferronweb/ferronconf"
+documentation = "https://docs.rs/ferricconf"
+repository = "https://github.com/ferronweb/ferricconf"
 publish = false
 
 [lints]

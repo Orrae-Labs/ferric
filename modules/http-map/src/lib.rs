@@ -11,13 +11,13 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::RegistryBuilder;
-use ferron_core::registry::StageConstraint;
-use ferron_http::HttpContext;
-use ferron_http::span::HttpContextSpanExt;
-use ferron_observability::TraceAttributeValue;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::RegistryBuilder;
+use ferric_core::registry::StageConstraint;
+use ferric_http::HttpContext;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_observability::TraceAttributeValue;
 
 use crate::config::evaluate_map_directives;
 use crate::validator::MapValidator;
@@ -26,8 +26,8 @@ use crate::validator::MapValidator;
 pub struct HttpMapModuleLoader;
 
 impl ModuleLoader for HttpMapModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -59,7 +59,7 @@ impl ModuleLoader for HttpMapModuleLoader {
         &mut self,
         registry: &mut HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -92,7 +92,7 @@ impl Stage<HttpContext> for MapStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("map"))
     }
@@ -116,13 +116,13 @@ impl Stage<HttpContext> for MapStage {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
         ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
-    use ferron_http::HttpRequest;
-    use ferron_observability::CompositeEventSink;
+    use ferric_http::HttpRequest;
+    use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
     use rustc_hash::FxHashMap;

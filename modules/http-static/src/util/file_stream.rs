@@ -9,7 +9,7 @@ use std::mem;
 use std::rc::Rc;
 
 use bytes::Bytes;
-use ferron_http::file_descriptor::ReusedFile;
+use ferric_http::file_descriptor::ReusedFile;
 use futures_core::Stream;
 use send_wrapper::SendWrapper;
 use std::future::Future;
@@ -215,7 +215,7 @@ async fn read_chunk(
 #[cfg(test)]
 mod tests {
     use super::{FileStream, MAX_BUFFER_SIZE};
-    use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
+    use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
     use futures_core::Stream;
     use futures_util::TryStreamExt;
 

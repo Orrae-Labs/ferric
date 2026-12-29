@@ -8,15 +8,15 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use base64::Engine as _;
 use bytes::Bytes;
-use ferron_compression_dictionary::{DictionaryCoding, DictionaryHash};
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{
+use ferric_compression_dictionary::{DictionaryCoding, DictionaryHash};
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationValue,
 };
-use ferron_core::pipeline::{Stage as _, StageOutcome};
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{CompositeEventSink, TraceAttributeValue};
+use ferric_core::pipeline::{Stage as _, StageOutcome};
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{CompositeEventSink, TraceAttributeValue};
 use http::header::{self, HeaderName, HeaderValue};
 use http_body_util::{BodyExt as _, Full};
 
@@ -243,7 +243,7 @@ fn vary_names(response: &http::Response<impl Sized>) -> Vec<String> {
 }
 
 fn span_text(ctx: &mut HttpContext, name: &str) -> Option<String> {
-    use ferron_http::span::HttpContextSpanExt as _;
+    use ferric_http::span::HttpContextSpanExt as _;
     match ctx.get_span_attributes().get(name) {
         Some(TraceAttributeValue::String(value)) => Some(value.clone()),
         Some(_) | None => None,
@@ -646,7 +646,7 @@ fn the_dictionary_response_itself_gets_plain_compression() {
 
 #[test]
 fn the_serving_stage_runs_after_the_stages_that_refuse_requests() {
-    use ferron_core::registry::StageConstraint;
+    use ferric_core::registry::StageConstraint;
     let fixture = Fixture::new();
     let constraints = fixture.serving.constraints();
     let has = |after: bool, stage: &str| {

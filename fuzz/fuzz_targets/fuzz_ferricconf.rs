@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use ferronconf::{Block, Config, Statement};
+use ferricconf::{Block, Config, Statement};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &str| {

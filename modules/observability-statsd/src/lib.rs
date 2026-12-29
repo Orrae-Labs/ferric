@@ -10,18 +10,18 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::{Arc, Once};
 
-use ferron_core::config::ServerConfigurationBlock;
-use ferron_core::loader::ModuleLoader;
-use ferron_core::providers::Provider;
-use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::shutdown::PerConfiguration;
-use ferron_core::{Module, config_validator_scoped_key};
-use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
-use ferron_observability::module::{
+use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::loader::ModuleLoader;
+use ferric_core::providers::Provider;
+use ferric_core::registry::{Registry, RegistryBuilder};
+use ferric_core::shutdown::PerConfiguration;
+use ferric_core::{Module, config_validator_scoped_key};
+use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
+use ferric_observability::module::{
     ConfiguredEvent, SharedEventChannel, TargetEvent, TargetEvents, Targets, provider_blocks,
     try_send_event,
 };
-use ferron_observability::{
+use ferric_observability::{
     Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     ObservabilityContext,
 };
@@ -259,7 +259,7 @@ impl Module for StatsdObservabilityModule {
 
     fn start(
         &self,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.servers));
@@ -322,7 +322,7 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
 
         if needs_socket {
             let Some(addr) = resolve_target(&config.host, config.port).await else {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
                     config.host,
                     config.port
@@ -339,7 +339,7 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
                         });
                     }
                     Err(err) => {
-                        ferron_core::log_warn!(
+                        ferric_core::log_warn!(
                             "Failed to connect to StatsD server at `{}`: {}",
                             addr,
                             err
@@ -348,7 +348,7 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
                     }
                 },
                 Err(err) => {
-                    ferron_core::log_warn!("Failed to create UDP socket for StatsD: {}", err);
+                    ferric_core::log_warn!("Failed to create UDP socket for StatsD: {}", err);
                     continue;
                 }
             }
@@ -372,7 +372,7 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
         };
 
         if datagram.len() > MAX_DATAGRAM_LEN {
-            ferron_core::log_warn!(
+            ferric_core::log_warn!(
                 "StatsD datagram for metric `{}` exceeds {} bytes and was dropped",
                 metric_event.name,
                 MAX_DATAGRAM_LEN
@@ -382,7 +382,7 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
 
         if let Err(err) = socket.send(datagram.as_bytes()).await {
             FAILED_DATAGRAM_SEND.call_once(move || {
-                ferron_core::log_warn!(
+                ferric_core::log_warn!(
                     "Failed to send StatsD datagram to {} (further errors suppressed): {}",
                     socket
                         .peer_addr()
@@ -450,7 +450,7 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         &mut self,
         _registry: Arc<Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
         let servers: Targets<Server> = Arc::new(
             provider_blocks(&config, "statsd")
@@ -475,8 +475,8 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         Ok(())
     }
 
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -538,8 +538,8 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
     fn register_scoped_configuration_validators(
         &mut self,
         registry: &mut HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
+            ferric_core::config::validator::ConfigurationValidatorScopedKey,
+            Box<dyn ferric_core::config::validator::ConfigurationValidator>,
         >,
     ) {
         registry.insert(
@@ -554,12 +554,12 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use ferron_observability::MetricAttributeValue;
+    use ferric_observability::MetricAttributeValue;
     use rustc_hash::FxHashMap;
 
-    use ferron_core::config::validator::ConfigurationValidatorDiagnosticKind;
-    use ferron_observability::baggage::SignalSet;
-    use ferron_observability::{SignedOrFloat, UnsignedOrFloat};
+    use ferric_core::config::validator::ConfigurationValidatorDiagnosticKind;
+    use ferric_observability::baggage::SignalSet;
+    use ferric_observability::{SignedOrFloat, UnsignedOrFloat};
 
     use super::*;
     use crate::config::StatsdBackendConfig;
@@ -580,10 +580,10 @@ mod tests {
     }
 
     fn entry(
-        args: Vec<ferron_core::config::ServerConfigurationValue>,
+        args: Vec<ferric_core::config::ServerConfigurationValue>,
         children: Option<ServerConfigurationBlock>,
-    ) -> ferron_core::config::ServerConfigurationDirectiveEntry {
-        ferron_core::config::ServerConfigurationDirectiveEntry {
+    ) -> ferric_core::config::ServerConfigurationDirectiveEntry {
+        ferric_core::config::ServerConfigurationDirectiveEntry {
             args,
             children,
             span: None,
@@ -591,7 +591,7 @@ mod tests {
     }
 
     fn block(
-        directives: Vec<(&str, ferron_core::config::ServerConfigurationDirectiveEntry)>,
+        directives: Vec<(&str, ferric_core::config::ServerConfigurationDirectiveEntry)>,
     ) -> ServerConfigurationBlock {
         let mut map: FxHashMap<String, Vec<_>> = FxHashMap::default();
         for (name, directive) in directives {
@@ -604,8 +604,8 @@ mod tests {
         }
     }
 
-    fn string(s: &str) -> ferron_core::config::ServerConfigurationValue {
-        ferron_core::config::ServerConfigurationValue::String(s.to_string(), None)
+    fn string(s: &str) -> ferric_core::config::ServerConfigurationValue {
+        ferric_core::config::ServerConfigurationValue::String(s.to_string(), None)
     }
 
     fn metric(
@@ -932,7 +932,7 @@ mod tests {
 
     #[test]
     fn baggage_keys_promoted_to_tags_in_datadog_mode() {
-        use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
+        use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
         let cfg = StatsdBackendConfig {
             host: "127.0.0.1".to_string(),
@@ -954,7 +954,7 @@ mod tests {
             None,
             vec![("ferron.host", MetricAttributeValue::StaticStr("localhost"))],
         );
-        event.trace_context = Some(ferron_observability::EventTraceContext {
+        event.trace_context = Some(ferric_observability::EventTraceContext {
             trace_id: "0".repeat(32).parse().unwrap(),
             span_id: "0".repeat(16).parse().unwrap(),
             baggage: Some("tenant.id=acme,other=skip".to_string()),
@@ -987,7 +987,7 @@ mod tests {
             None,
             vec![],
         );
-        event.trace_context = Some(ferron_observability::EventTraceContext {
+        event.trace_context = Some(ferric_observability::EventTraceContext {
             trace_id: "0".repeat(32).parse().unwrap(),
             span_id: "0".repeat(16).parse().unwrap(),
             baggage: Some("tenant.id=acme".to_string()),
@@ -1061,8 +1061,8 @@ mod tests {
         let mut directives = FxHashMap::default();
         directives.insert(
             "host".to_string(),
-            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
-                args: vec![ferron_core::config::ServerConfigurationValue::String(
+            vec![ferric_core::config::ServerConfigurationDirectiveEntry {
+                args: vec![ferric_core::config::ServerConfigurationValue::String(
                     "127.0.0.1".to_string(),
                     None,
                 )],
@@ -1072,8 +1072,8 @@ mod tests {
         );
         directives.insert(
             "port".to_string(),
-            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
-                args: vec![ferron_core::config::ServerConfigurationValue::Number(
+            vec![ferric_core::config::ServerConfigurationDirectiveEntry {
+                args: vec![ferric_core::config::ServerConfigurationValue::Number(
                     i64::from(target.port()),
                     None,
                 )],
@@ -1083,8 +1083,8 @@ mod tests {
         );
         directives.insert(
             "prefix".to_string(),
-            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
-                args: vec![ferron_core::config::ServerConfigurationValue::String(
+            vec![ferric_core::config::ServerConfigurationDirectiveEntry {
+                args: vec![ferric_core::config::ServerConfigurationValue::String(
                     "e2e".to_string(),
                     None,
                 )],
@@ -1094,8 +1094,8 @@ mod tests {
         );
         directives.insert(
             "datadog".to_string(),
-            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
-                args: vec![ferron_core::config::ServerConfigurationValue::Boolean(
+            vec![ferric_core::config::ServerConfigurationDirectiveEntry {
+                args: vec![ferric_core::config::ServerConfigurationValue::Boolean(
                     true, None,
                 )],
                 children: None,
@@ -1138,18 +1138,18 @@ mod tests {
         consumer.await.unwrap();
     }
 
-    fn number(n: i64) -> ferron_core::config::ServerConfigurationValue {
-        ferron_core::config::ServerConfigurationValue::Number(n, None)
+    fn number(n: i64) -> ferric_core::config::ServerConfigurationValue {
+        ferric_core::config::ServerConfigurationValue::Number(n, None)
     }
 
-    fn boolean(b: bool) -> ferron_core::config::ServerConfigurationValue {
-        ferron_core::config::ServerConfigurationValue::Boolean(b, None)
+    fn boolean(b: bool) -> ferric_core::config::ServerConfigurationValue {
+        ferric_core::config::ServerConfigurationValue::Boolean(b, None)
     }
 
     fn validate(
         config: &ServerConfigurationBlock,
-    ) -> Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic> {
-        use ferron_core::config::validator::{
+    ) -> Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic> {
+        use ferric_core::config::validator::{
             ConfigurationValidator, ConfigurationValidatorContext,
         };
 
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     fn baggage_key_with(
-        children: Vec<(&str, ferron_core::config::ServerConfigurationDirectiveEntry)>,
+        children: Vec<(&str, ferric_core::config::ServerConfigurationDirectiveEntry)>,
     ) -> ServerConfigurationBlock {
         block(vec![
             ("datadog", entry(vec![boolean(true)], None)),
@@ -1357,7 +1357,7 @@ mod tests {
 
     #[test]
     fn validate_refuses_a_negative_max_distinct() {
-        use ferron_core::config::validator::{
+        use ferric_core::config::validator::{
             ConfigurationValidator, ConfigurationValidatorContext,
         };
 

@@ -1,8 +1,8 @@
 use cidr::IpCidr;
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
@@ -10,7 +10,7 @@ fn validate_ip_directive(
     config: &ServerConfigurationBlock,
     used_directives: &mut std::collections::HashSet<String>,
     directive: &str,
-) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = config.directives.get(directive) {
         for entry in entries {
             if entry.args.is_empty() {
@@ -160,10 +160,10 @@ impl ConfigurationValidator for HttpResponseValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let used_directives = &mut ctx.used_directives;
-        ferron_core::validate_directive!(config, used_directives, abort, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
+        ferric_core::validate_directive!(config, used_directives, abort, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
 
         validate_ip_directive(config, used_directives, "block")?;
         validate_ip_directive(config, used_directives, "allow")?;
@@ -175,10 +175,10 @@ impl ConfigurationValidator for HttpResponseValidator {
             }
         }
 
-        ferron_core::validate_directive!(config, used_directives, early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
+        ferric_core::validate_directive!(config, used_directives, early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
-            ferron_core::validate_nested!(early_hints, used(sub), link, args(*) => [ServerConfigurationValue::String(_, _)]);
-            ferron_core::check_unused_subdirectives!(early_hints, sub, &mut ctx.diagnostics, ctx.scope.clone());
+            ferric_core::validate_nested!(early_hints, used(sub), link, args(*) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::check_unused_subdirectives!(early_hints, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         Ok(())

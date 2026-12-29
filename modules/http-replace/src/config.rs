@@ -1,7 +1,7 @@
 //! Configuration parsing for `replace`, `replace_last_modified`, and `replace_filter_types` directives.
 
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_http::HttpContext;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_http::HttpContext;
 
 const DEFAULT_FILTER_TYPE: &str = "text/html";
 const ANY_FILTER_TYPE: &str = "*";
@@ -170,7 +170,7 @@ fn parse_replace_filter_types(config: &LayeredConfiguration) -> MimeFilter {
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::{
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;

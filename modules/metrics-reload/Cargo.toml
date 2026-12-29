@@ -1,5 +1,5 @@
 [package]
-name = "ferron-metrics-reload"
+name = "ferric-metrics-reload"
 version = "3.0.0-rc.11"
 edition = "2024"
 
@@ -7,8 +7,8 @@ edition = "2024"
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 tokio-util = "0.7.18"
 
-ferron-core = { path = "../../core" }
-ferron-observability = { path = "../../types/observability" }
+ferric-core = { path = "../../core" }
+ferric-observability = { path = "../../types/observability" }
 
 [lints]
 workspace = true

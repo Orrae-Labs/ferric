@@ -8,7 +8,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use ferron_core::directives::{Directive, DirectiveSubblock, DirectiveRegistry};
+//! use ferric_core::directives::{Directive, DirectiveSubblock, DirectiveRegistry};
 //!
 //! fn register(registry: &mut DirectiveRegistry) {
 //!     registry.register(

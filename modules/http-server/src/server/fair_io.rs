@@ -9,7 +9,7 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use ferron_tls::TlsInnerSocket;
+use ferric_tls::TlsInnerSocket;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::server::TlsStream;
 use zincio::io::{AsyncReadPoll as _, AsyncWritePoll as _};

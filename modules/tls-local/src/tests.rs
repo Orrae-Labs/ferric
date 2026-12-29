@@ -1,6 +1,6 @@
 use crate::cache::LocalTlsCache;
 use crate::provision::{compute_san_hash, normalize_san_set, provision_local_cert};
-use ferron_core::config::ServerConfigurationHostFilters;
+use ferric_core::config::ServerConfigurationHostFilters;
 use tempfile::tempdir;
 
 #[test]
@@ -144,7 +144,7 @@ fn test_local_tls_handshake_with_ml_dsa_certificate() {
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
     let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
 
-    let server_config = ferron_tls::builder::server_config_builder()
+    let server_config = ferric_tls::builder::server_config_builder()
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
@@ -152,7 +152,7 @@ fn test_local_tls_handshake_with_ml_dsa_certificate() {
         )));
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cached_ca_der(temp_dir.path())).unwrap();
-    let client_config = ferron_tls::builder::client_config_builder()
+    let client_config = ferric_tls::builder::client_config_builder()
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();

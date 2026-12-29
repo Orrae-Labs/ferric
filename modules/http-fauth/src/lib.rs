@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
-use ferron_http::HttpContext;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_http::HttpContext;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::client::ForwardedAuthClient;
@@ -75,9 +75,9 @@ fn concurrent_connections(global_config: &ServerConfigurationBlock) -> Option<us
     }
 }
 
-impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
-    fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+impl ferric_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
         registry
             .register(
                 Directive {
@@ -106,7 +106,7 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
 
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        registry: &mut Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
     ) {
         registry.push(Box::new(ForwardedAuthenticationConfigurationValidator));
     }
@@ -115,7 +115,7 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
         &mut self,
         registry: &mut std::collections::HashMap<
             &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+            Vec<Box<dyn ferric_core::config::validator::ConfigurationValidator>>,
         >,
     ) {
         registry
@@ -126,8 +126,8 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
 
     fn register_stages(
         &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
+        registry: ferric_core::registry::RegistryBuilder,
+    ) -> ferric_core::registry::RegistryBuilder {
         let client = Arc::new(self.client.clone());
         registry.with_stage::<HttpContext, _>(move || {
             Arc::new(stage::ForwardedAuthenticationStage::new(client.clone()))
@@ -136,9 +136,9 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
 
     fn register_modules(
         &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let hosts = config.ports.values().flatten().flat_map(|port| &port.hosts);
         let mut blocks = hosts
@@ -153,8 +153,8 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
 }
 
 /// Registers the connection directives inside an `auth_to { ... }` block.
-fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_subblock_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -216,8 +216,8 @@ fn register_subblock_directives(registry: &mut ferron_core::directives::Directiv
 }
 
 /// Registers the request and response handling directives inside an `auth_to { ... }` block.
-fn register_request_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
-    use ferron_core::directives::{Directive, DirectiveSubblock};
+fn register_request_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
     registry
         .register(
             Directive {
@@ -289,8 +289,8 @@ fn register_request_directives(registry: &mut ferron_core::directives::Directive
 
 #[cfg(test)]
 mod tests {
-    use ferron_core::config::{ServerConfiguration, ServerConfigurationDirectiveEntry};
-    use ferron_core::loader::ModuleLoader;
+    use ferric_core::config::{ServerConfiguration, ServerConfigurationDirectiveEntry};
+    use ferric_core::loader::ModuleLoader;
 
     use super::*;
 
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn the_global_limit_is_applied_at_each_load() {
         let mut loader = ForwardedAuthenticationModuleLoader::default();
-        let registry = ferron_core::registry::RegistryBuilder::new().build();
+        let registry = ferric_core::registry::RegistryBuilder::new().build();
         let client = loader.client.clone();
         let mut load = |config| {
             loader

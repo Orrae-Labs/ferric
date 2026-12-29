@@ -1,5 +1,5 @@
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -7,12 +7,12 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 )]
 pub(crate) struct FcgiConfigurationValidator;
 
-impl ferron_core::config::validator::ConfigurationValidator for FcgiConfigurationValidator {
+impl ferric_core::config::validator::ConfigurationValidator for FcgiConfigurationValidator {
     fn validate_block(
         &self,
-        config: &ferron_core::config::ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        config: &ferric_core::config::ServerConfigurationBlock,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
         if is_global
@@ -41,25 +41,25 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
             }
         }
 
-        ferron_core::validate_directive!(config, used_directives, fcgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {
+        ferric_core::validate_directive!(config, used_directives, fcgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
-            ferron_core::validate_nested!(fcgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-            ferron_core::validate_nested!(fcgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
-            ferron_core::validate_nested!(fcgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-            ferron_core::validate_nested!(fcgi, used(sub), pass, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-            ferron_core::validate_nested!(fcgi, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            ferric_core::validate_nested!(fcgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_core::validate_nested!(fcgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
+            ferric_core::validate_nested!(fcgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_core::validate_nested!(fcgi, used(sub), pass, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            ferric_core::validate_nested!(fcgi, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             if fcgi.directives.contains_key("limit") {
                 sub.insert("limit".to_string());
             }
             validate_limit(fcgi)?;
-            ferron_http::cgi::validate_request_buffer(fcgi)?;
+            ferric_http::cgi::validate_request_buffer(fcgi)?;
             sub.insert("request_buffer".to_string());
-            ferron_core::check_unused_subdirectives!(fcgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
+            ferric_core::check_unused_subdirectives!(fcgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
-        ferron_core::validate_directive!(config, used_directives, fcgi_php, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
+        ferric_core::validate_directive!(config, used_directives, fcgi_php, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
             validate_limit(fcgi_php)?;
-            ferron_http::cgi::validate_request_buffer(fcgi_php)?;
+            ferric_http::cgi::validate_request_buffer(fcgi_php)?;
         });
 
         Ok(())
@@ -89,8 +89,8 @@ fn validate_limit(block: &ServerConfigurationBlock) -> Result<(), ConfigurationV
 mod tests {
     use std::sync::Arc;
 
-    use ferron_core::config::ServerConfigurationDirectiveEntry;
-    use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
+    use ferric_core::config::ServerConfigurationDirectiveEntry;
+    use ferric_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
 
     use super::*;
 

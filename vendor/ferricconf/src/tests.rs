@@ -2671,12 +2671,12 @@ fn text_without_quotes_is_on_the_line_of_its_operator() {
     assert!(Config::from_str("match a { x ==\n b }").is_err());
 }
 
-// The inputs that made the target `fuzz_ferronconf` fail.
+// The inputs that made the target `fuzz_ferricconf` fail.
 #[test]
 fn seeds_of_the_fuzz_target_read_back_equal() {
     let seeds = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fuzz/seed/fuzz_ferronconf"
+        "/../../fuzz/seed/fuzz_ferricconf"
     );
     let mut count = 0;
     for entry in std::fs::read_dir(seeds).unwrap() {

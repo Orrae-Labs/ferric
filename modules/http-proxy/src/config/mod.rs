@@ -13,7 +13,7 @@ mod upstream;
 use std::error::Error;
 use std::time::Duration;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
 };
@@ -73,7 +73,7 @@ fn last_str(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&str> {
 
 fn last_string(
     entries: &[ServerConfigurationDirectiveEntry],
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Option<String> {
     last_arg(entries).and_then(|arg| arg.as_string_with_interpolations(ctx))
 }
@@ -127,7 +127,7 @@ fn depends_on_request(value: &ServerConfigurationValue) -> bool {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn backends_depend_on_request(ctx: &ferron_http::HttpContext) -> bool {
+pub(crate) fn backends_depend_on_request(ctx: &ferric_http::HttpContext) -> bool {
     ctx.configuration
         .get_entry("proxy", false)
         .is_some_and(upstreams_have_variables)
@@ -158,7 +158,7 @@ fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_proxy_config(
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<Option<ProxyConfig>, Box<dyn Error + Send + Sync>> {
     let Some(entry) = ctx.configuration.get_entry("proxy", false) else {
         return Ok(None);
@@ -205,7 +205,7 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
             "alpha" => {
                 if let Some(alpha) = last_number(entries) {
                     if (0..=1).contains(&alpha) {
-                        ewma_params.alpha = ferron_core::cast::i64_to_f64(alpha);
+                        ewma_params.alpha = ferric_core::cast::i64_to_f64(alpha);
                     }
                 } else if let Some(alpha) = last_float(entries)
                     && (0.0..=1.0).contains(&alpha)
@@ -223,7 +223,7 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
             "connection_penalty" => {
                 if let Some(penalty) = last_number(entries) {
                     if penalty >= 0 {
-                        ewma_params.connection_penalty = ferron_core::cast::i64_to_f64(penalty);
+                        ewma_params.connection_penalty = ferric_core::cast::i64_to_f64(penalty);
                     }
                 } else if let Some(penalty) = last_float(entries)
                     && penalty >= 0.0
@@ -307,7 +307,7 @@ fn parse_proxy_flag(
 fn parse_proxy_block(
     block: &ServerConfigurationBlock,
     cfg: &mut ProxyConfig,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     for (name, entries) in block.directives.iter() {
         if parse_proxy_flag(name, entries, cfg) {
@@ -549,7 +549,7 @@ mod tests {
             .into_iter()
             .map(|directives| bare("proxy", directives))
             .collect();
-        let mut ctx = ferron_http::HttpContext::default();
+        let mut ctx = ferric_http::HttpContext::default();
         ctx.configuration.add_layer(Arc::new(block_of(proxies)));
         parse_proxy_config(&ctx).unwrap().unwrap()
     }

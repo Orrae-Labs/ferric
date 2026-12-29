@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use ferronconf::{Lexer, Span, TokenKind};
+use ferricconf::{Lexer, Span, TokenKind};
 
 #[derive(Debug)]
 #[expect(

@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Instant;
 
-use ferron_http_ratelimit::fuzz::TokenBucketRegistry;
+use ferric_http_ratelimit::fuzz::TokenBucketRegistry;
 
 fuzz_target!(|data: &[u8]| {
     let mut u = Unstructured::new(data);

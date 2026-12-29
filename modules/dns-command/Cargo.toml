@@ -1,11 +1,11 @@
 [package]
-name = "ferron-dns-command"
+name = "ferric-dns-command"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferron-core = { path = "../../core" }
-ferron-dns = { path = "../../types/dns" }
+ferric-core = { path = "../../core" }
+ferric-dns = { path = "../../types/dns" }
 async-trait = "0.1.89"
 anyhow = "1.0.102"
 tokio = { version = "1", features = ["rt", "process", "macros"] }

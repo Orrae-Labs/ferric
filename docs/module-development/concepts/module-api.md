@@ -3,11 +3,11 @@ title: "Module API"
 description: "Introduction to the Ferron 3 module API: ModuleLoader, Stage, Provider, Module, ConfigurationAdapter and helpers."
 ---
 
-A Ferron module implements a few traits from `ferron-core` and registers them. The sections below list each trait, its purpose, and the source file with full details.
+A Ferron module implements a few traits from `ferric-core` and registers them. The sections below list each trait, its purpose, and the source file with full details.
 
 ## `ModuleLoader`
 
-Trait: `ferron_core::loader::ModuleLoader` (file: `core/src/loader.rs`).
+Trait: `ferric_core::loader::ModuleLoader` (file: `core/src/loader.rs`).
 
 `ModuleLoader` is the registration entry point. Derive `Default` and override only the methods the module needs. Every method has a no-op default.
 
@@ -24,7 +24,7 @@ Typical overrides:
 
 ## `Stage<C>`
 
-Trait: `ferron_core::pipeline::Stage<C>` (file: `core/src/pipeline.rs`).
+Trait: `ferric_core::pipeline::Stage<C>` (file: `core/src/pipeline.rs`).
 
 Stages form the request pipeline. `C` is the context type, for example `HttpContext`, `HttpFileContext`, or `HttpErrorContext` (types in `types/http`).
 
@@ -39,7 +39,7 @@ Per-request state goes into `ctx.extensions` (`TypeMap`). Threads share stages, 
 A client takes every success for a `CONNECT` request as an open tunnel. A stage that answers a `CONNECT` and takes over the connection has to say so before it returns:
 
 ```rust
-ctx.extensions.insert::<ferron_http::connection::OpensTunnel>(());
+ctx.extensions.insert::<ferric_http::connection::OpensTunnel>(());
 ```
 
 Without it, the HTTP server replaces a success by `501` and logs a warning. Other responses to a `CONNECT`, such as `403`, need no key. Extended CONNECT, which HTTP/2 clients use for WebSocket, does not use the key: the stage answers with `101 Switching Protocols`, which the client gets as `200`, and any other success becomes `501`.
@@ -51,7 +51,7 @@ A stage that keeps responses or other results for later requests needs to know w
 
 ## `Provider<C>` and `DnsClient`, `TlsResolver`, `EventSink`
 
-Traits: `ferron_core::providers::Provider<C>` (`core/src/providers.rs`), plus domain types in `types/tls`, `types/dns`, and `types/observability`.
+Traits: `ferric_core::providers::Provider<C>` (`core/src/providers.rs`), plus domain types in `types/tls`, `types/dns`, and `types/observability`.
 
 Ferron discovers providers by type and name at runtime:
 
@@ -71,7 +71,7 @@ Scoped validators use `config_validator_scoped_key!(ns, name)` with the namespac
 
 ## `Module`
 
-Trait: `ferron_core::Module` (`core/src/lib.rs`).
+Trait: `ferric_core::Module` (`core/src/lib.rs`).
 
 `Module` represents long-lived components. `Module::start(&self, runtime: &mut Runtime)` spawns tasks. Use:
 
@@ -87,7 +87,7 @@ Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. F
 
 ## `ConfigurationAdapter` and `ConfigurationWatcher`
 
-Traits: `ferron_core::config::adapter::{ConfigurationAdapter, ConfigurationWatcher}` (`core/src/config/adapter.rs`).
+Traits: `ferric_core::config::adapter::{ConfigurationAdapter, ConfigurationWatcher}` (`core/src/config/adapter.rs`).
 
 - `adapt(&self, params: &HashMap<String,String>) -> AdaptResult` returns `(ServerConfiguration, Box<dyn ConfigurationWatcher>, ConfigurationMetadata)`.
 - `file_extensions() -> &'static [&'static str]` selects the adapter by file suffix.
@@ -108,11 +108,11 @@ Ferron has two observability channels. Use the right one for each situation.
 
 ### Application logging macros
 
-`ferron_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, and file rotation errors.
+`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, and file rotation errors.
 
 ```rust
-ferron_core::log_info!("Listening on port {}", port);
-ferron_core::log_error!("TLS handshake failed: {}", err);
+ferric_core::log_info!("Listening on port {}", port);
+ferric_core::log_error!("TLS handshake failed: {}", err);
 ```
 
 The macros check a global level guard. The lowest level is `Debug`.
@@ -123,7 +123,7 @@ Request processing uses `Event` values emitted through `ctx.events` (`CompositeE
 
 A `CompositeEventSink` wraps multiple `EventSink` implementations. It applies trace sampling before dispatch and optimizes the one-sink and zero-sink cases. Use `CompositeEventSink::default()` for tests and no-op sinks.
 
-For events that do not belong to a request, call `ferron_observability::build_composite_sink` in `register_modules`. A task that goes on after a reload can keep this sink: once another configuration is in use, its events go to the global `observability` blocks of that one.
+For events that do not belong to a request, call `ferric_observability::build_composite_sink` in `register_modules`. A task that goes on after a reload can keep this sink: once another configuration is in use, its events go to the global `observability` blocks of that one.
 
 The `Event` enum has these variants:
 

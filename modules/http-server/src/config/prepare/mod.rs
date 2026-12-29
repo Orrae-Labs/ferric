@@ -3,11 +3,11 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferron_core::config::{
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationMatcherExpr,
     ServerConfigurationValue,
 };
-use ferron_http::client_ip::{InvalidTrustedProxy, TrustedProxies};
+use ferric_http::client_ip::{InvalidTrustedProxy, TrustedProxies};
 use rustc_hash::FxHashMap;
 
 use super::path::path_segments;
@@ -264,7 +264,7 @@ pub(crate) struct PreparedHostConfigurationErrorConfig {
 )]
 pub(crate) fn prepare_host_config(
     hosts: Vec<(
-        ferron_core::config::ServerConfigurationHostFilters,
+        ferric_core::config::ServerConfigurationHostFilters,
         ServerConfigurationBlock,
     )>,
 ) -> Result<PreparedConfiguration, PrepareError> {
@@ -453,7 +453,7 @@ pub(crate) fn handle_error_codes(
 
 #[inline]
 fn prepare_host_block(
-    config: ferron_core::config::ServerConfigurationBlock,
+    config: ferric_core::config::ServerConfigurationBlock,
 ) -> Result<PreparedHostConfigurationBlock, PrepareError> {
     let client_ip_entries = config.directives.get("client_ip_from_header");
     for entry in client_ip_entries.into_iter().flatten() {

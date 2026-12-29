@@ -21,16 +21,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::pipeline::Pipeline;
-use ferron_http::access_log::{CustomAccessLogField, CustomAccessLogFields};
-use ferron_http::connection::OpensTunnel;
-use ferron_http::mtls::MtlsCertificates;
-use ferron_http::variables::canonicalize_ip;
-use ferron_http::{
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::pipeline::Pipeline;
+use ferric_http::access_log::{CustomAccessLogField, CustomAccessLogFields};
+use ferric_http::connection::OpensTunnel;
+use ferric_http::mtls::MtlsCertificates;
+use ferric_http::variables::canonicalize_ip;
+use ferric_http::{
     HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse, trace_context,
 };
-use ferron_observability::{
+use ferric_observability::{
     CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, TraceEvent, UnsignedOrFloat,
 };
@@ -60,7 +60,7 @@ use self::request_utils::{
     sanitize_request_url,
 };
 
-const LOG_TARGET: &str = "ferron-http-server";
+const LOG_TARGET: &str = "ferric-http-server";
 
 /// Methods advertised in the `Allow` header for `OPTIONS *` when
 /// `http { options_allowed_methods }` is not set.
@@ -122,7 +122,7 @@ impl RequestMetadata {
     /// Attributes set when the request span is built, so sampling can see them.
     fn span_builder_attributes(
         &self,
-        tls_params: Option<&ferron_tls::TlsConnectionParams>,
+        tls_params: Option<&ferric_tls::TlsConnectionParams>,
         hostname: Option<&str>,
     ) -> Vec<(Cow<'static, str>, TraceAttributeValue)> {
         let mut builder_attributes = vec![
@@ -521,7 +521,7 @@ pub enum ConnectionSecurity {
         /// The client certificate chain, when the client sent one.
         peer_identity: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
         /// `None` for QUIC, whose handshake parameters are not read.
-        params: Option<ferron_tls::TlsConnectionParams>,
+        params: Option<ferric_tls::TlsConnectionParams>,
     },
 }
 
@@ -553,7 +553,7 @@ impl ConnectionSecurity {
         }
     }
 
-    const fn tls_params(&self) -> Option<&ferron_tls::TlsConnectionParams> {
+    const fn tls_params(&self) -> Option<&ferric_tls::TlsConnectionParams> {
         match self {
             Self::Cleartext => None,
             Self::Tls { params, .. } => params.as_ref(),
@@ -665,7 +665,7 @@ pub struct RequestHandlerInput<'a> {
     pub timeout_duration: Option<std::time::Duration>,
     pub host_control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     pub host_control_plane_span_links:
-        Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+        Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
     pub trace_settings: Arc<crate::config::HttpTraceSettings>,
 }
 
@@ -714,7 +714,7 @@ pub async fn request_handler(
 ) -> Result<Response<ResponseBody>, io::Error> {
     // First, so that a client cannot name a field that a stage adds, such as the
     // user from forwarded authentication.
-    ferron_http::connection::remove_connection_fields(request.headers_mut());
+    ferric_http::connection::remove_connection_fields(request.headers_mut());
     if matches!(
         request.version(),
         http::Version::HTTP_2 | http::Version::HTTP_3
@@ -764,7 +764,7 @@ pub async fn request_handler(
     }
     let event_trace_context = request_trace_context.as_ref().map(to_event_trace_context);
 
-    ferron_core::admin::ADMIN_METRICS
+    ferric_core::admin::ADMIN_METRICS
         .requests_total
         .fetch_add(1, Ordering::Relaxed);
 
@@ -839,9 +839,9 @@ fn start_request_span(
     events: &CompositeEventSink,
     request: &HttpRequest,
     builder_attributes: Vec<(Cow<'static, str>, TraceAttributeValue)>,
-    parent: Option<ferron_observability::Parent>,
-    trace_context: Option<ferron_observability::EventTraceContext>,
-    links: Vec<ferron_observability::SpanLink>,
+    parent: Option<ferric_observability::Parent>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
+    links: Vec<ferric_observability::SpanLink>,
     control_plane_metadata: ControlPlaneMetadata,
 ) -> Option<String> {
     let request_span_key = next_span_key("request");
@@ -915,7 +915,7 @@ struct Completion<'a> {
     /// The remote address of the connection, used when no stage changed it.
     remote_address: Option<SocketAddr>,
     request_span_key: Option<String>,
-    trace_context: Option<ferron_observability::EventTraceContext>,
+    trace_context: Option<ferric_observability::EventTraceContext>,
     started: std::time::Instant,
 }
 
@@ -1051,7 +1051,7 @@ fn emit_request_metrics(
     metric_attrs: Vec<(&'static str, MetricAttributeValue)>,
     status_code: u16,
     duration_secs: f64,
-    trace_context: Option<&ferron_observability::EventTraceContext>,
+    trace_context: Option<&ferric_observability::EventTraceContext>,
 ) {
     let status_code_attr = (
         "http.response.status_code",
@@ -1369,7 +1369,7 @@ async fn request_handler_inner(
     let route = route_template(&resolution.location_path.path_segments);
 
     let resolved_control_plane_metadata =
-        ferron_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
+        ferric_observability::control_plane::ControlPlaneConfig::from_layered(&ctx.configuration)
             .map(|cp| cp.metadata);
 
     if let Some(refusal) = needs_tls {
@@ -1525,7 +1525,7 @@ async fn run_request_pipelines(
     let (request_parts, body) = request.into_parts();
     let cloned_request = resolution.has_error_config.then(|| {
         let mut request_parts = request_parts.clone();
-        ferron_http::connection::remove_body_framing(&mut request_parts.headers);
+        ferric_http::connection::remove_body_framing(&mut request_parts.headers);
         http::Request::from_parts(
             request_parts,
             Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync(),

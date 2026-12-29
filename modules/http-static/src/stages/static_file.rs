@@ -5,15 +5,15 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
-use ferron_http::{HttpFileContext, HttpRequest};
-use ferron_observability::TraceAttributeValue;
+use ferric_core::config::ServerConfigurationValue;
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::{HttpFileContext, HttpRequest};
+use ferric_observability::TraceAttributeValue;
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderValue};
 use http::response::Builder;
@@ -27,7 +27,7 @@ use crate::util::compression::{
 };
 mod dictionary;
 
-use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
+use ferric_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
 use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
 use super::reply::{Outcome, Reply, ResponseBody, empty_body, head_body, method_reply, respond};

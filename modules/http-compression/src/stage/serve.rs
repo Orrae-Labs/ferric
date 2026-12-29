@@ -1,8 +1,8 @@
 //! Serves configured dictionaries at their URLs (RFC 9842 section 2.1).
 
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::{HttpContext, HttpResponse};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::{HttpContext, HttpResponse};
 
 use super::compression_enabled;
 use super::negotiation::{dictionary_response, request_path};
@@ -64,7 +64,7 @@ impl Stage<HttpContext> for DictionaryServingStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive(DIRECTIVE))
     }

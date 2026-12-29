@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferron_core::cast::usize_to_f64;
-use ferron_observability::{
+use ferric_core::cast::usize_to_f64;
+use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     SignedOrFloat, UnsignedOrFloat,
 };

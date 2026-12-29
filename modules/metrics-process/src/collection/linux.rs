@@ -1,4 +1,4 @@
-use ferron_core::cast::u64_to_f64;
+use ferric_core::cast::u64_to_f64;
 use procfs::WithCurrentSystemInfo;
 
 use super::ProcessStateSnapshot;
@@ -7,14 +7,14 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     let process = match procfs::process::Process::myself() {
         Ok(s) => s,
         Err(e) => {
-            ferron_core::log_debug!("Failed to read process stats: {}", e);
+            ferric_core::log_debug!("Failed to read process stats: {}", e);
             return None;
         }
     };
     let stat = match process.stat() {
         Ok(s) => s,
         Err(e) => {
-            ferron_core::log_debug!("Failed to read process stats: {}", e);
+            ferric_core::log_debug!("Failed to read process stats: {}", e);
             return None;
         }
     };

@@ -2,7 +2,7 @@
 //!
 //! This module defines the common types for abuse event recording and a global
 //! recorder holder. The actual abuse protection implementation lives in the
-//! `ferron-http-abuseban` crate, while rate limiting and basic auth modules
+//! `ferric-http-abuseban` crate, while rate limiting and basic auth modules
 //! emit events through the shared trait defined here.
 
 use std::net::IpAddr;

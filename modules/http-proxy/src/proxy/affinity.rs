@@ -2,14 +2,14 @@
 
 use std::fmt::Write as _;
 
-use ferron_http::variables::resolve_variable;
+use ferric_http::variables::resolve_variable;
 
 use crate::types::affinity::AffinityType;
 
 /// Extract the affinity key + cookie status from the request.
 pub(super) fn extract_affinity_key(
     affinity: Option<&crate::config::AffinityConfig>,
-    ctx: &ferron_http::HttpContext,
+    ctx: &ferric_http::HttpContext,
 ) -> Option<(Vec<u8>, bool)> {
     let affinity = affinity?;
 
@@ -73,10 +73,10 @@ fn parse_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
 /// Set the affinity cookie on the response if using cookie affinity
 /// and no valid cookie was present in the request.
 pub(super) fn maybe_set_affinity_cookie(
-    resp: ferron_http::HttpResponse,
+    resp: ferric_http::HttpResponse,
     affinity: Option<&crate::config::AffinityConfig>,
     backend_id: Option<String>,
-) -> ferron_http::HttpResponse {
+) -> ferric_http::HttpResponse {
     let Some(affinity) = affinity else {
         return resp;
     };
@@ -115,23 +115,23 @@ pub(super) fn maybe_set_affinity_cookie(
     let _infallible = write!(cookie_value, "; SameSite={}", cookie_cfg.samesite.as_str());
 
     match resp {
-        ferron_http::HttpResponse::Custom(mut resp) => {
+        ferric_http::HttpResponse::Custom(mut resp) => {
             if let Ok(header_value) = http::HeaderValue::from_str(&cookie_value) {
                 // The backend can set cookies of its own.
                 resp.headers_mut()
                     .append(http::header::SET_COOKIE, header_value);
             }
-            ferron_http::HttpResponse::Custom(resp)
+            ferric_http::HttpResponse::Custom(resp)
         }
         other
-        @ (ferron_http::HttpResponse::BuiltinError(..) | ferron_http::HttpResponse::Abort) => other,
+        @ (ferric_http::HttpResponse::BuiltinError(..) | ferric_http::HttpResponse::Abort) => other,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use ferron_http::HttpResponse;
+    use ferric_http::HttpResponse;
     use http::header::SET_COOKIE;
     use http_body_util::{BodyExt as _, Empty};
 

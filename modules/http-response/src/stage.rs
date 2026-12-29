@@ -10,14 +10,14 @@ use std::sync::Arc;
 use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, RuleName, StatusRule};
 use bytes::Bytes;
 use dashmap::DashMap;
-use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
-use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::ConfiguredStatus;
-use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
+use ferric_core::registry::StageConstraint;
+use ferric_http::abuse::ConfiguredStatus;
+use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
@@ -27,7 +27,7 @@ use http_body_util::{BodyExt, Empty, Full};
 use rustc_hash::FxBuildHasher;
 use typemap_rev::TypeMapKey;
 
-const LOG_TARGET: &str = "ferron-http-response";
+const LOG_TARGET: &str = "ferric-http-response";
 
 /// Shared state for the http-response module.
 #[expect(
@@ -356,7 +356,7 @@ impl Stage<HttpContext> for HttpResponseStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("abort")
@@ -410,7 +410,7 @@ impl Stage<HttpContext> for StatusContentStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         config.is_some_and(|c| c.has_directive("status"))
     }
@@ -456,7 +456,7 @@ impl Stage<HttpContext> for EarlyHintsStage {
 
     fn is_applicable(
         &self,
-        config: Option<&ferron_core::config::ServerConfigurationBlock>,
+        config: Option<&ferric_core::config::ServerConfigurationBlock>,
     ) -> bool {
         let Some(c) = config else { return false };
         c.has_directive("early_hints")
@@ -490,7 +490,7 @@ impl Stage<HttpContext> for EarlyHintsStage {
                 message: format!("Failed to send 103 Early Hints: {e}"),
                 summary: "Failed to send 103 Early Hints".into(),
                 attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+                trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
             }));
         }
 
@@ -501,12 +501,12 @@ impl Stage<HttpContext> for EarlyHintsStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::layer::LayeredConfiguration;
-    use ferron_core::config::{
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
         ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
-    use ferron_observability::CompositeEventSink;
+    use ferric_observability::CompositeEventSink;
     use http::{Request, StatusCode};
     use rustc_hash::FxHashMap;
 
@@ -523,7 +523,7 @@ mod tests {
     }
 
     fn make_test_context_with_request(path: &str) -> HttpContext {
-        let req: ferron_http::HttpRequest = Request::builder()
+        let req: ferric_http::HttpRequest = Request::builder()
             .uri(path)
             .body(
                 Empty::<Bytes>::new()
@@ -864,7 +864,7 @@ mod tests {
     // Requirement: a client without a login gets no early hints.
     #[test]
     fn early_hints_run_after_authentication() {
-        let registry = ferron_core::registry::StageRegistry::<HttpContext>::new();
+        let registry = ferric_core::registry::StageRegistry::<HttpContext>::new();
         registry.register(|| Arc::new(EarlyHintsStage));
         for name in ["basicauth", "forwarded_auth", "status_content"] {
             registry.register(move || Arc::new(NamedStage(name)));

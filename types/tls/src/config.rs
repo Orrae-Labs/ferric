@@ -4,8 +4,8 @@
 //! [`ServerConfigurationBlock`].
 //! These types are reusable across any TLS resolver provider.
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
     Variables,
@@ -532,15 +532,15 @@ pub fn build_root_cert_store(
         TlsClientAuthCaSource::SystemRoots => {
             let native_certs = rustls_native_certs::load_native_certs();
             for err in native_certs.errors {
-                ferron_core::log_warn!("Failed to load native root cert: {}", err);
+                ferric_core::log_warn!("Failed to load native root cert: {}", err);
             }
             let count = native_certs.certs.len();
             root_store.add_parsable_certificates(native_certs.certs);
-            ferron_core::log_info!("Loaded {} native root certificates", count);
+            ferric_core::log_info!("Loaded {} native root certificates", count);
         }
         TlsClientAuthCaSource::WebPkiRoots => {
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            ferron_core::log_info!(
+            ferric_core::log_info!(
                 "Loaded {} webpki root certificates",
                 webpki_roots::TLS_SERVER_ROOTS.len()
             );
@@ -619,15 +619,15 @@ fn server_roots(
         return Err(UnusableSystemRoots { source, errors });
     }
     for error in &errors {
-        ferron_core::log_warn!("Skipped system CA certificates that could not be loaded: {error}");
+        ferric_core::log_warn!("Skipped system CA certificates that could not be loaded: {error}");
     }
     if unsupported > 0 {
-        ferron_core::log_warn!(
+        ferric_core::log_warn!(
             "Skipped {unsupported} system CA certificates with an unsupported encoding"
         );
     }
     if roots.is_empty() {
-        ferron_core::log_warn!("No system CA certificates found, using those of Mozilla");
+        ferric_core::log_warn!("No system CA certificates found, using those of Mozilla");
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
     Ok(roots)
@@ -719,7 +719,7 @@ fn ticket_keys_auto_rotate(block: &ServerConfigurationBlock) -> bool {
 /// - `ticket_keys.rotation_interval` longer than 24 hours
 pub fn add_tls_common_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
-    validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
 ) {
     // Invalid settings are an error of their own.
     let client_auth =
@@ -812,8 +812,8 @@ pub fn add_tls_common_best_practice_diagnostics(
 macro_rules! validate_tls_common {
     ($config:expr_2021, $validator_ctx: expr_2021) => {
        {
-           use ferron_core::config::ServerConfigurationValue;
-           use ferron_core::{validate_directive, validate_nested};
+           use ferric_core::config::ServerConfigurationValue;
+           use ferric_core::{validate_directive, validate_nested};
 
            {
            let used = &mut $validator_ctx.used_directives;
@@ -837,7 +837,7 @@ macro_rules! validate_tls_common {
            validate_directive!($config, used, ocsp, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {
                 let mut ocsp_used = std::collections::HashSet::new();
                 validate_nested!(ocsp, used(ocsp_used), enabled, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-                ferron_core::check_unused_subdirectives!(ocsp, ocsp_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());
+                ferric_core::check_unused_subdirectives!(ocsp, ocsp_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());
            });
 
            // Session ticket keys configuration
@@ -850,7 +850,7 @@ macro_rules! validate_tls_common {
                      ServerConfigurationValue::InterpolatedString(_, _) |
                      ServerConfigurationValue::Number(_, _)]);
                  validate_nested!(ticket_keys, used(tk_used), max_keys, args(1) => [ServerConfigurationValue::Number(_, _)]);
-                 ferron_core::check_unused_subdirectives!(ticket_keys, tk_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());
+                 ferric_core::check_unused_subdirectives!(ticket_keys, tk_used, &mut $validator_ctx.diagnostics, $validator_ctx.scope.clone());
            });
            }
 
@@ -1021,7 +1021,7 @@ mod crypto_validation_tests {
 #[cfg(test)]
 mod diagnostics_tests {
     use super::*;
-    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferric_core::config::validator::ConfigurationValidatorContext;
 
     fn block(
         directives: Vec<(&str, Vec<ServerConfigurationDirectiveEntry>)>,

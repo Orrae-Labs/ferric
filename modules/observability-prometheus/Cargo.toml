@@ -1,13 +1,13 @@
 [package]
-name = "ferron-observability-prometheus"
+name = "ferric-observability-prometheus"
 version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
-ferron-observability = { path = "../../types/observability", features = [
+ferric-observability = { path = "../../types/observability", features = [
     "module",
 ] }
-ferron-core = { path = "../../core" }
+ferric-core = { path = "../../core" }
 
 async-channel = "2.5.0"
 http = "1"

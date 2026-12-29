@@ -3,7 +3,7 @@
 
 use std::mem;
 
-use ferronconf::{Block, Config, Directive, HostBlock, HostLabels, HostPattern, Statement, Value};
+use ferricconf::{Block, Config, Directive, HostBlock, HostLabels, HostPattern, Statement, Value};
 
 use crate::client_certificates::{self, ClientCertificates};
 use crate::translate::MigrationDiagnostics;

@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
-use ferron_core::config::{
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-use ferron_tls::config::TlsClientAuthConfig;
+use ferric_tls::config::TlsClientAuthConfig;
 
 use super::client_auth_conflicts::located_block;
 use super::is_tls_disabled;

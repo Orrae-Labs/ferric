@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use ferronconf::{Config, Statement, Value};
+use ferricconf::{Config, Statement, Value};
 
 use crate::config::QuoteStyle;
 
@@ -9,12 +9,12 @@ const fn is_bare_char(c: char) -> bool {
 }
 
 fn is_valid_bare_string(s: &str) -> bool {
-    // Values holding '[' or ']' are always quoted. ferronconf rebuilds some
+    // Values holding '[' or ']' are always quoted. ferricconf rebuilds some
     // bare bracketed values ("[::1]:80"), but no rule here relies on that.
     !s.is_empty() && !s.contains(['[', ']']) && s.chars().all(is_bare_char)
 }
 
-/// Whether ferronconf reads `s` without quotes as the same text. It reads "12.3" as a number and
+/// Whether ferricconf reads `s` without quotes as the same text. It reads "12.3" as a number and
 /// "~/www" as an operator, and refuses "10s".
 fn reads_back_as_text(s: &str) -> bool {
     let Ok(config) = Config::from_str(&format!("name {s}\n")) else {
@@ -26,7 +26,7 @@ fn reads_back_as_text(s: &str) -> bool {
     matches!(directive.args.as_slice(), [Value::String(text, _)] if text == s)
 }
 
-/// Bare words the ferronconf lexer reads as a boolean, an operator or a keyword.
+/// Bare words the ferricconf lexer reads as a boolean, an operator or a keyword.
 const RESERVED_WORDS: [&str; 9] = [
     "true", "false", "in", "==", "!=", "~", "~=", "snippet", "match",
 ];
@@ -179,14 +179,14 @@ mod tests {
             "",
             "multi\n\r\t\\\"escape",
         ];
-        // Requirement: ferronconf reads the escaped string back as the original value.
+        // Requirement: ferricconf reads the escaped string back as the original value.
         for case in cases {
             let escaped = escape_quoted_string(case);
-            let config = ferronconf::Config::from_str(&format!("x \"{escaped}\"")).unwrap();
-            let [ferronconf::Statement::Directive(directive)] = config.statements.as_slice() else {
+            let config = ferricconf::Config::from_str(&format!("x \"{escaped}\"")).unwrap();
+            let [ferricconf::Statement::Directive(directive)] = config.statements.as_slice() else {
                 panic!("expected one directive for {case:?}");
             };
-            let [ferronconf::Value::String(parsed, _)] = directive.args.as_slice() else {
+            let [ferricconf::Value::String(parsed, _)] = directive.args.as_slice() else {
                 panic!("expected one string argument for {case:?}");
             };
             assert_eq!(parsed, case, "Roundtrip failed for: {case:?}");

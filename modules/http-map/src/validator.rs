@@ -1,7 +1,7 @@
-use ferron_core::config::validator::{
+use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use regex::Regex;
 
 use crate::config::{MapBlockDirective, UnknownMapBlockDirective};
@@ -21,8 +21,8 @@ impl ConfigurationValidator for MapValidator {
     fn validate_block(
         &self,
         config: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         if let Some(entries) = config.directives.get("map") {
             ctx.used_directives.insert("map".to_string());
             for entry in entries {
@@ -36,9 +36,9 @@ impl ConfigurationValidator for MapValidator {
 
 impl MapValidator {
     fn validate_map_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [source, destination] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `map` — must have exactly two arguments (source variable and destination variable), got {}",
@@ -83,8 +83,8 @@ impl MapValidator {
 
     fn validate_map_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
             match MapBlockDirective::try_from(key.as_str()) {
@@ -113,7 +113,7 @@ impl MapValidator {
             }
             sub.insert(key.clone());
         }
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             block,
             sub,
             &mut ctx.diagnostics,
@@ -123,8 +123,8 @@ impl MapValidator {
     }
 
     fn validate_default_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [default_value] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `default` inside map block — must have exactly one argument (the default value), got {}",
@@ -148,8 +148,8 @@ impl MapValidator {
     }
 
     fn validate_exact_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [pattern, result] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `exact` inside map block — must have exactly two arguments (pattern and result), got {}",
@@ -184,9 +184,9 @@ impl MapValidator {
     }
 
     fn validate_regex_entry(
-        entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [pattern, result] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `regex` inside map block — must have exactly two arguments (pattern and result), got {}",
@@ -235,8 +235,8 @@ impl MapValidator {
 
     fn validate_regex_block_options(
         children: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, nested_entries) in children.directives.iter() {
             if !REGEX_OPTIONS.contains(&key.as_str()) {
@@ -265,7 +265,7 @@ impl MapValidator {
                 }
             }
         }
-        ferron_core::check_unused_subdirectives!(
+        ferric_core::check_unused_subdirectives!(
             children,
             sub,
             &mut ctx.diagnostics,

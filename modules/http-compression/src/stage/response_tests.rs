@@ -5,11 +5,11 @@ use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use ferron_core::config::layer::LayeredConfiguration;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_core::pipeline::{Stage as _, StageOutcome};
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::CompositeEventSink;
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_core::pipeline::{Stage as _, StageOutcome};
+use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::CompositeEventSink;
 use http::StatusCode;
 use http::header::{self, HeaderName, HeaderValue};
 use http_body_util::{BodyExt as _, Full};
