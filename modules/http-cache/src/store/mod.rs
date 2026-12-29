@@ -57,7 +57,7 @@ pub(crate) use self::types::{
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use self::validators::Validators;
+pub(crate) use self::validators::{HeadMatch, Validators};
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
 /// arbitrary `Vary` combinations cannot grow it without limit.
@@ -112,7 +112,19 @@ fn build_candidate_keys(
     candidate_keys
 }
 
-/// The header fields of a `304`, for the entry it is about.
+/// Whether the entry must not answer the request because of its `Authorization`.
+///
+/// RFC 9111 section 3.5: a shared cache must not use a stored response for a
+/// request with `Authorization` unless the response allows it. Such a request
+/// goes to the origin.
+fn is_refused_for(headers: &HeaderMap, entry: &StoredEntry) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+        && entry.scope == CacheScope::Public
+        && !entry.answers_authorized
+}
+
+/// The header fields of an answer without content, a `304` or one to `HEAD`, for
+/// the entry it is about.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -123,9 +135,9 @@ pub(crate) struct HeaderUpdate<'a> {
     pub vary: Option<&'a VaryRule>,
     pub ls_control: Option<&'a LiteSpeedCacheControl>,
     pub litespeed_override_cache_control: bool,
-    /// When the revalidation request was sent.
+    /// When the request was sent.
     pub request_time: Instant,
-    /// The validators of the entry that was revalidated.
+    /// The validators of the entry that the answer was compared with.
     pub validators: Validators<'a>,
 }
 
@@ -462,7 +474,6 @@ impl CacheStore {
         );
 
         let now = Instant::now();
-        let has_authorization = headers.contains_key(header::AUTHORIZATION);
         let mut miss = if variants
             .iter()
             .any(|variant| variant.scope == CacheScope::Private)
@@ -476,10 +487,7 @@ impl CacheStore {
             let Some(entry) = self.entries.get(&key) else {
                 continue;
             };
-            // RFC 9111 section 3.5: a shared cache must not use a stored
-            // response for a request with `Authorization` unless the
-            // response allows it. Such a request goes to the origin.
-            if has_authorization && entry.scope == CacheScope::Public && !entry.answers_authorized {
+            if is_refused_for(headers, &entry) {
                 miss = LookupMiss::NotForAuthorized;
                 continue;
             }
@@ -505,6 +513,43 @@ impl CacheStore {
             stats,
             items: self.cached_len.load(Ordering::Relaxed),
         }
+    }
+
+    /// The entries that can be chosen for the request, fresh or not, with their
+    /// keys.
+    pub(crate) fn candidates(
+        &self,
+        base_key: &str,
+        headers: &HeaderMap,
+        cookies: &AHashMap<String, String>,
+        private_key: Option<&str>,
+        variables: &FxHashMap<String, String>,
+    ) -> Vec<(String, LookupEntry)> {
+        let Some(variants) = self
+            .variants_by_base
+            .get(base_key)
+            .map(|list| Arc::clone(&list))
+        else {
+            return Vec::new();
+        };
+        build_candidate_keys(
+            base_key,
+            private_key,
+            headers,
+            cookies,
+            variables,
+            &variants,
+        )
+        .into_iter()
+        .filter_map(|key| {
+            let entry = self.entries.get(&key)?;
+            if is_refused_for(headers, &entry) {
+                return None;
+            }
+            let age = entry.created_at.elapsed();
+            Some((key, LookupEntry::from_stored(entry, age)))
+        })
+        .collect()
     }
 
     /// Return the first candidate entry key for `base_key` under this
@@ -681,20 +726,25 @@ impl CacheStore {
 
         stats.purged = keys_to_expire.len();
         for key in keys_to_expire {
-            let Some(mut entry) = self.entries.get(&key) else {
-                continue;
-            };
-            entry.ttl = Duration::ZERO;
-            if self
-                .entries
-                .replace(key.clone(), entry.clone(), false)
-                .is_ok()
-            {
-                self.record_put(&key, &entry);
-            }
+            self.expire(&key);
         }
 
         (stats, self.cached_len.load(Ordering::Relaxed))
+    }
+
+    /// Makes the entry stale and keeps it.
+    pub(crate) fn expire(&self, cache_key: &str) {
+        let Some(mut entry) = self.entries.get(cache_key) else {
+            return;
+        };
+        entry.ttl = Duration::ZERO;
+        if self
+            .entries
+            .replace(cache_key.to_owned(), entry.clone(), false)
+            .is_ok()
+        {
+            self.record_put(cache_key, &entry);
+        }
     }
 
     /// Drop a base key's variant registry once no entry references it, so the

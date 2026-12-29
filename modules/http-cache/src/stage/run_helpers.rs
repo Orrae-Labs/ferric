@@ -24,7 +24,7 @@ use crate::policy::{
     upstream_age,
 };
 use crate::store::{
-    CacheStore, Fetch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
+    CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
     PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
@@ -760,6 +760,8 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     }
 
+    update_from_head(&state, forward, &response);
+
     if let Some(host) = state.invalidated_host(response.status()) {
         invalidate_url(ctx, &state.zone_id, &state.store, host, &state.base_key);
     }
@@ -997,6 +999,48 @@ fn refreshed_headers(
         merge_revalidation_headers(&mut merged_headers, updated.headers);
         Arc::new(merged_headers)
     })
+}
+
+/// Updates the stored `GET` responses from a `200` answer to `HEAD`, or makes
+/// them stale when the upstream has another representation now (RFC 9111 section
+/// 4.3.5).
+fn update_from_head(state: &RequestState, forward: ForwardReason, response: &UpstreamResponse) {
+    if !state.head_only() || response.status() != StatusCode::OK || forward == ForwardReason::Bypass
+    {
+        return;
+    }
+    let updated = UpdateTerms::read(state, response.headers());
+    let candidates = state.store.candidates(
+        &state.base_key,
+        &state.request_headers,
+        &state.request_cookies,
+        state.private_key.as_deref(),
+        &state.request_variables,
+    );
+    for (cache_key, entry) in candidates {
+        // A `HEAD` answer of 200 says nothing about a stored error or redirect,
+        // except that it is out of date.
+        let body_len = entry.body.as_ref().map(Bytes::len);
+        let validators = Validators {
+            etag: entry.etag.as_ref(),
+            last_modified: entry.last_modified.as_ref(),
+        };
+        let comparison = match body_len {
+            Some(body_len) if entry.status == StatusCode::OK => {
+                validators.compare_head(response.headers(), body_len)
+            }
+            Some(_) | None => HeadMatch::Different,
+        };
+        match comparison {
+            HeadMatch::Same if state.request_policy.allow_store => {
+                state
+                    .store
+                    .update_entry_headers_by_key(&cache_key, updated.for_entry(state, validators));
+            }
+            HeadMatch::Different => state.store.expire(&cache_key),
+            HeadMatch::Same | HeadMatch::Unknown => {}
+        }
+    }
 }
 
 /// What a response without content says about an entry.

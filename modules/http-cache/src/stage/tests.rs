@@ -3017,3 +3017,60 @@ fn a_no_store_request_does_not_update_the_entry() {
         });
     }
 }
+
+// Requirement: RFC 9111 section 4.3.5: after a 200 answer to `HEAD`, a cache
+// "SHOULD update or invalidate each of its stored GET responses that could have
+// been chosen for that request".
+#[test]
+fn a_head_answer_updates_or_expires_the_stored_page() {
+    let same = [("etag", "\"v1\""), ("x-updated", "yes")];
+    let changed = [("etag", "\"v2\""), ("x-updated", "yes")];
+    let unknown = [("x-updated", "yes")];
+    let (no_cache, no_store) = ("no-cache", "max-age=0, no-store");
+    for (request, status, answer, is_hit, is_updated) in [
+        (no_cache, 200, &same[..], true, true),
+        (no_cache, 200, &changed[..], false, false),
+        (no_cache, 200, &unknown[..], true, false),
+        (no_cache, 404, &changed[..], true, false),
+        (no_store, 200, &same[..], true, false),
+        (no_store, 200, &changed[..], false, false),
+    ] {
+        let answer = answer.to_vec();
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=300"), ("etag", "\"v1\"")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let request = [("cache-control", request)];
+            let mut head = method_context(http::Method::HEAD, "/page", &request);
+            let status = http::StatusCode::from_u16(status).unwrap();
+            let answer = upstream_response(status, &answer, "");
+            exchange(&stage, &mut head, answer).await;
+
+            let next = upstream_response(http::StatusCode::OK, &[], "next");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, response) = exchange_response(&stage, &mut ctx, next).await;
+            assert_eq!(!asked_upstream, is_hit, "{request:?} {status}");
+            assert_eq!(response.body(), if is_hit { "page" } else { "next" });
+            assert_eq!(response.headers().contains_key("x-updated"), is_updated);
+        });
+    }
+}
+
+#[test]
+fn a_head_answer_for_an_authorized_client_leaves_the_public_page() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [("cache-control", "max-age=300"), ("etag", "\"public\"")];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        let request = [("authorization", "Basic abc")];
+        let mut head = method_context(http::Method::HEAD, "/page", &request);
+        let own = upstream_response(http::StatusCode::OK, &[("etag", "\"own\"")], "");
+        assert!(exchange(&stage, &mut head, own).await.0);
+
+        assert!(is_stored(&stage, cached_context("/page", &[])).await);
+    });
+}
