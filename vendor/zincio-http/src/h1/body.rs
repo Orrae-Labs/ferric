@@ -45,7 +45,7 @@ pub(super) const MAX_CHUNK_EXTENSIONS: usize = 1 << 14;
 /// tasks, so the flag alone is not enough: if the reader is already parked in
 /// a socket read when the handler polls, nothing would wake it and a client
 /// that strictly waits for `100` before sending the body would deadlock
-/// (curl masks this with its 1s expect-timeout fallback; OkHttp does not).
+/// (curl masks this with its 1s expect-timeout fallback; `OkHttp` does not).
 /// The `Notify` closes that race: setting interest always wakes the reader,
 /// and the reader always re-checks interest after waking.
 #[derive(Default)]

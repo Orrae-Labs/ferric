@@ -47,14 +47,14 @@ pub struct Http2Options {
     /// Close a connection when the peer takes none of our output for this long.
     pub(crate) write_timeout: Option<Duration>,
     pub(crate) stream_write_timeout: Option<Duration>,
-    /// How many RST_STREAM frames this endpoint sends in a burst because of what
+    /// How many `RST_STREAM` frames this endpoint sends in a burst because of what
     /// the peer did. `None` disables the limit.
     pub(crate) max_local_error_reset_streams: Option<usize>,
     /// How many streams may end in a burst before this endpoint produced a final
     /// response for them (CVE-2023-44487 rapid reset). `None` disables the limit.
     pub(crate) max_pending_accept_reset_streams: Option<usize>,
     /// Maximum number of frames that may make up a single, not-yet-finalized
-    /// header field block (HEADERS or PUSH_PROMISE without END_HEADERS
+    /// header field block (HEADERS or `PUSH_PROMISE` without `END_HEADERS`
     /// followed by CONTINUATION frames). A peer that keeps a field block
     /// open across more frames than this is running a CONTINUATION flood
     /// (CVE-2024-27919 et al.) and the offending stream is reset with
@@ -178,7 +178,7 @@ impl Http2Options {
     }
 
     /// Sets whether to enable the Extended CONNECT protocol, allowing for
-    /// example for tunneling WebSockets over HTTP/2. Defaults to `false`.
+    /// example for tunneling `WebSockets` over HTTP/2. Defaults to `false`.
     #[inline]
     pub const fn enable_connect_protocol(mut self, enable: bool) -> Self {
         self.enable_connect_protocol = enable;
@@ -241,9 +241,9 @@ impl Http2Options {
     }
 
     /// Sets the maximum number of frames that may compose a single header
-    /// field block that has not yet been terminated by END_HEADERS. A field
-    /// block is opened by a HEADERS (or PUSH_PROMISE) frame without
-    /// END_HEADERS and continued by CONTINUATION frames. When a peer keeps
+    /// field block that has not yet been terminated by `END_HEADERS`. A field
+    /// block is opened by a HEADERS (or `PUSH_PROMISE`) frame without
+    /// `END_HEADERS` and continued by CONTINUATION frames. When a peer keeps
     /// one open past this many frames, it is a CONTINUATION flood and the
     /// connection is closed with `COMPRESSION_ERROR`.
     ///

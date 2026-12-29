@@ -185,7 +185,7 @@ impl Fixture {
     }
 
     /// Like [`Fixture::new`], but advertises `capacity` in
-    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (like Chromium's 65536), so the
+    /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (like Chromium's 65536), so the
     /// server's encoder may use its dynamic table.
     async fn new_with_capacity(conn: quinn::Connection, capacity: u64, blocked: u64) -> Self {
         let mut control = conn.open_uni().await.expect("control stream");

@@ -316,8 +316,8 @@ fn graceful_shutdown_queues_goaway() {
 }
 
 /// A header block carrying only `:method`: decodes fine but fails
-/// request parsing, so the server answers with RST_STREAM
-/// PROTOCOL_ERROR (RFC 9113 Section 8.1.1).
+/// request parsing, so the server answers with `RST_STREAM`
+/// `PROTOCOL_ERROR` (RFC 9113 Section 8.1.1).
 #[inline]
 fn malformed_request_block() -> Vec<u8> {
     let mut encoder = Encoder::new(4096);
@@ -1294,7 +1294,7 @@ fn the_connection_send_window_starts_at_65535() {
     }
 }
 
-/// The code of the RST_STREAM for `id` in `decoded`.
+/// The code of the `RST_STREAM` for `id` in `decoded`.
 fn reset_code(decoded: &[Frame], id: u32) -> Option<u32> {
     decoded.iter().find_map(|frame| match frame {
         Frame::Reset {

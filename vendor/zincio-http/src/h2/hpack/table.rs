@@ -292,7 +292,7 @@ impl Table {
         Self::with_max_size(DEFAULT_MAX_SIZE)
     }
 
-    /// The default dynamic-table size when no SETTINGS_HEADER_TABLE_SIZE
+    /// The default dynamic-table size when no `SETTINGS_HEADER_TABLE_SIZE`
     /// has been exchanged (RFC 7541 Section 4.2).
     #[inline]
     pub(crate) fn with_max_size(max_size: usize) -> Self {

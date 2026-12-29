@@ -146,7 +146,7 @@ async fn run_scenario(tiny: bool) {
 }
 
 /// The user's exact clue: "blocking the large `.mp4` makes the hang disappear".
-/// This models the client aborting the large response mid-flight (STOP_SENDING)
+/// This models the client aborting the large response mid-flight (`STOP_SENDING`)
 /// while small requests are in flight. If the server misclassifies that cancel
 /// as a connection-scoped error, it tears down the whole connection and the
 /// other requests are "ignored". A correct implementation keeps them alive.

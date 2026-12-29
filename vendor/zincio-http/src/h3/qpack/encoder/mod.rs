@@ -28,7 +28,7 @@
 //! below the lower of the Known Received Count and the smallest reference
 //! still outstanding (RFC 9204 Sections 2.1.1 and 2.1.4). The encoder never
 //! evicts above that floor, so the peer's decoder never has to reject an
-//! insert as a QPACK_ENCODER_STREAM_ERROR.
+//! insert as a `QPACK_ENCODER_STREAM_ERROR`.
 //!
 //! Huffman encoding follows RFC 9204 Section 4.1.2: a string is Huffman
 //! encoded when that is shorter, matching HPACK practice.
@@ -106,14 +106,14 @@ pub struct EncodedSection {
 pub struct Encoder {
     dynamic: DynamicTable,
     /// Upper bound on the dynamic table capacity allowed by the decoder's
-    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (RFC 9204 Section 5). The encoded
+    /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (RFC 9204 Section 5). The encoded
     /// Required Insert Count depends on it (Section 4.5.1.1), whatever
     /// capacity is used.
     max_capacity: u64,
     /// The capacity this encoder uses: at most [`MAX_TABLE_CAPACITY`].
     table_capacity: u64,
     /// Maximum number of streams an encoder is permitted to block while
-    /// decompressing QPACK headers, determined by SETTINGS_QPACK_BLOCKED_STREAMS
+    /// decompressing QPACK headers, determined by `SETTINGS_QPACK_BLOCKED_STREAMS`
     max_blocked: u64,
     /// Number of blocked sections per stream.
     blocked_by_stream: rustc_hash::FxHashMap<u64, usize>,
@@ -142,7 +142,7 @@ pub struct Encoder {
 
 impl Encoder {
     /// Creates an encoder bound to a decoder that advertised the given
-    /// `max_capacity` in SETTINGS_QPACK_MAX_TABLE_CAPACITY.
+    /// `max_capacity` in `SETTINGS_QPACK_MAX_TABLE_CAPACITY`.
     #[inline]
     pub fn new(max_capacity: u64, huffman: bool) -> Self {
         Self {
@@ -160,8 +160,8 @@ impl Encoder {
     }
 
     /// Creates an encoder bound to a decoder that advertised the given
-    /// `max_capacity` in SETTINGS_QPACK_MAX_TABLE_CAPACITY and `max_blocked`
-    /// in SETTINGS_QPACK_BLOCKED_STREAMS.
+    /// `max_capacity` in `SETTINGS_QPACK_MAX_TABLE_CAPACITY` and `max_blocked`
+    /// in `SETTINGS_QPACK_BLOCKED_STREAMS`.
     #[inline]
     pub fn with_max_blocked(max_capacity: u64, max_blocked: u64, huffman: bool) -> Self {
         Self {

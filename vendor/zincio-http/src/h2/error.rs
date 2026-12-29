@@ -27,7 +27,7 @@ impl Reason {
     }
 
     /// Looks up a wire value; unknown codes are `None` (they are
-    /// forwarded as opaque numbers by GOAWAY/RST_STREAM).
+    /// forwarded as opaque numbers by `GOAWAY/RST_STREAM`).
     pub const fn from_code(code: u32) -> Option<Self> {
         match code {
             0x00 => Some(Self::NoError),

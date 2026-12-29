@@ -81,7 +81,7 @@ pub struct ConnectionOptions {
     /// `SETTINGS_INITIAL_WINDOW_SIZE`: per-stream DATA credit we start with.
     pub initial_stream_window_size: u32,
     /// Connection-level DATA credit of the peer. Announced with a
-    /// WINDOW_UPDATE when it is above the initial 65,535 octets, which is the
+    /// `WINDOW_UPDATE` when it is above the initial 65,535 octets, which is the
     /// least it can be (RFC 9113 Section 6.9.2). What this endpoint may send
     /// is up to the peer.
     pub initial_connection_window_size: u32,
@@ -100,7 +100,7 @@ pub struct ConnectionOptions {
     /// Reset a stream when its response can't go on for this long because the
     /// peer opens no flow-control window. `None` disables the timeout.
     pub stream_write_timeout: Option<Duration>,
-    /// How many RST_STREAM frames we send in a burst because of what the peer
+    /// How many `RST_STREAM` frames we send in a burst because of what the peer
     /// did. The budget refills by up to 33 a second. `None` disables the
     /// limit; when it is exceeded the connection closes with GOAWAY
     /// `ENHANCE_YOUR_CALM` (RFC 9113 Section 10.5).
@@ -169,7 +169,7 @@ impl Default for PeerSettings {
     }
 }
 
-/// A field block whose END_HEADERS has not arrived yet. Nothing else may come
+/// A field block whose `END_HEADERS` has not arrived yet. Nothing else may come
 /// before the rest of it (RFC 9113 Section 4.3), so a connection has at most
 /// one.
 struct OpenFieldBlock {
@@ -251,15 +251,15 @@ pub struct Connection<Io> {
     /// Behavior options for this connection (used by [`Connection::handle`]).
     opts: ConnectionOptions,
     /// Maximum time to wait for a stream's header block to complete
-    /// (END_HEADERS seen) before the connection closes.
+    /// (`END_HEADERS` seen) before the connection closes.
     /// `None` disables the timeout.
     header_read_timeout: Option<std::time::Duration>,
-    /// RST_STREAM frames that we send because of what the peer did.
+    /// `RST_STREAM` frames that we send because of what the peer did.
     local_resets: Option<RateBudget>,
     /// DATA frames without data that don't end their stream. No window limits
     /// them (RFC 9113 Section 10.5).
     empty_data: RateBudget,
-    /// WINDOW_UPDATE, PRIORITY and unknown frames, and RST_STREAM on closed
+    /// `WINDOW_UPDATE`, PRIORITY and unknown frames, and `RST_STREAM` on closed
     /// streams.
     ignored_frames: RateBudget,
     /// Streams that ended before their response started.

@@ -1,5 +1,5 @@
 //! A response body waiting on a zero window goes out once the client raises the window
-//! with SETTINGS_INITIAL_WINDOW_SIZE, not only after a WINDOW_UPDATE (RFC 9113
+//! with `SETTINGS_INITIAL_WINDOW_SIZE`, not only after a `WINDOW_UPDATE` (RFC 9113
 //! Section 6.9.2; h2spec 6.9.2/1 when the response is ready before the SETTINGS).
 
 #![cfg(feature = "h2")]

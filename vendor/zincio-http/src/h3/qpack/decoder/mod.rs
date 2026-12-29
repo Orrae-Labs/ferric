@@ -125,7 +125,7 @@ struct BlockedSection {
 pub struct Decoder {
     dynamic: DynamicTable,
     /// The maximum dynamic table capacity advertised by this decoder in
-    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (RFC 9204 Section 3.2.3).
+    /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (RFC 9204 Section 3.2.3).
     max_capacity: u64,
     /// Total insertions and duplications received on the encoder stream.
     /// Part of the field section prefix decoding context.
@@ -156,7 +156,7 @@ pub struct Decoder {
     /// another stream anyway.
     section_size_by_stream: FxHashMap<u64, usize>,
     /// The maximum number of streams that may be blocked at once,
-    /// SETTINGS_QPACK_BLOCKED_STREAMS (RFC 9204 Section 5).
+    /// `SETTINGS_QPACK_BLOCKED_STREAMS` (RFC 9204 Section 5).
     max_blocked_streams: usize,
     /// Cap on the total size of a decoded field section (the sum of the
     /// lengths of the names and values of its field lines, plus the
@@ -242,8 +242,8 @@ fn decoder_instruction_len(buf: &[u8]) -> Option<usize> {
 
 impl Decoder {
     /// Creates a decoder that advertised `max_capacity` in
-    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY and `max_blocked_streams` in
-    /// SETTINGS_QPACK_BLOCKED_STREAMS.
+    /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` and `max_blocked_streams` in
+    /// `SETTINGS_QPACK_BLOCKED_STREAMS`.
     #[inline]
     pub fn new(max_capacity: u64, max_blocked_streams: usize) -> Self {
         Self {

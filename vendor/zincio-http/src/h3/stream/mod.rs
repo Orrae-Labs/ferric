@@ -16,8 +16,8 @@
 //! - DATA frames follow; then at most one trailing HEADERS frame, after
 //!   which only unknown frames may still appear
 //!   (`H3_FRAME_UNEXPECTED` otherwise);
-//! - control-plane frames (SETTINGS, GOAWAY, MAX_PUSH_ID, PUSH_PROMISE,
-//!   CANCEL_PUSH) are `H3_FRAME_UNEXPECTED` on a request stream.
+//! - control-plane frames (SETTINGS, GOAWAY, `MAX_PUSH_ID`, `PUSH_PROMISE`,
+//!   `CANCEL_PUSH`) are `H3_FRAME_UNEXPECTED` on a request stream.
 //!
 //! The response side encodes the response field section with the shared
 //! encoder (queuing its encoder-stream instructions for the control

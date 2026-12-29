@@ -1,8 +1,8 @@
 //! HTTP/2 frame codec (RFC 9113 Section 6).
 //!
 //! Parses and writes the 9-octet frame header and every frame type:
-//! DATA, HEADERS, PRIORITY, RST_STREAM, SETTINGS, PUSH_PROMISE, PING,
-//! GOAWAY, WINDOW_UPDATE and CONTINUATION, including PADDED and
+//! DATA, HEADERS, PRIORITY, `RST_STREAM`, SETTINGS, `PUSH_PROMISE`, PING,
+//! GOAWAY, `WINDOW_UPDATE` and CONTINUATION, including PADDED and
 //! PRIORITY flags. Validation covers frame-size limits, stream-id rules,
 //! settings values and field-block continuation discipline. Unknown
 //! frame types are ignored (RFC 9113 Section 4.1).
@@ -12,7 +12,7 @@
 //! complete frame is buffered.
 //!
 //! This module is the frame layer of the native HTTP/2 implementation
-//! (see CUSTOM_HTTP2_IMPL.md); stream and connection semantics
+//! (see `CUSTOM_HTTP2_IMPL.md`); stream and connection semantics
 //! (flow control, settings tracking, lifecycle) live in later steps on
 //! top of it.
 
@@ -28,7 +28,7 @@ pub const MAX_FRAME_SIZE_LIMIT: usize = 16_777_215;
 /// The initial connection flow-control window (RFC 9113 Section 6.9.1).
 /// The connection window is always 65535 octets initially; unlike the
 /// per-stream window it cannot be raised via SETTINGS, only via
-/// WINDOW_UPDATE.
+/// `WINDOW_UPDATE`.
 pub const DEFAULT_CONNECTION_WINDOW_SIZE: u32 = 65_535;
 /// The initial per-stream flow-control window this server advertises via
 /// SETTINGS (RFC 9113 Section 6.5.2). The protocol default is 65535, but
@@ -47,7 +47,7 @@ pub const MIN_CONNECTION_RECEIVE_WINDOW: u32 = 16 * DEFAULT_INITIAL_WINDOW_SIZE;
 /// wait too.
 pub const STREAMS_PER_CONNECTION_WINDOW: u32 = 4;
 /// The largest header list a request may have by default, as counted by
-/// SETTINGS_MAX_HEADER_LIST_SIZE (RFC 9113 Section 6.5.2).
+/// `SETTINGS_MAX_HEADER_LIST_SIZE` (RFC 9113 Section 6.5.2).
 pub const DEFAULT_MAX_HEADER_LIST_SIZE: u32 = 16_384;
 /// The largest legal flow-control window (2^31-1).
 pub const MAX_WINDOW_SIZE: u32 = 2_147_483_647;
@@ -160,8 +160,8 @@ pub enum Frame {
 pub struct FrameDecoder {
     buf: BytesMut,
     max_frame_size: usize,
-    /// The stream whose field block is open (HEADERS/PUSH_PROMISE
-    /// without END_HEADERS was seen); only CONTINUATION frames for that
+    /// The stream whose field block is open (`HEADERS/PUSH_PROMISE`
+    /// without `END_HEADERS` was seen); only CONTINUATION frames for that
     /// stream may follow.
     block_stream: Option<u32>,
 }
@@ -191,7 +191,7 @@ impl FrameDecoder {
     }
 
     /// Sets the limit that this endpoint advertised. The peer's own
-    /// SETTINGS_MAX_FRAME_SIZE limits what is sent to it, not what it sends
+    /// `SETTINGS_MAX_FRAME_SIZE` limits what is sent to it, not what it sends
     /// (RFC 9113 Section 4.2).
     #[inline]
     pub const fn set_max_frame_size(&mut self, max_frame_size: usize) {
@@ -575,7 +575,7 @@ const fn read_u32(bytes: &[u8]) -> u32 {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameWriter {
     /// The maximum payload size the peer accepts (the peer's
-    /// SETTINGS_MAX_FRAME_SIZE; 16384 by default).
+    /// `SETTINGS_MAX_FRAME_SIZE`; 16384 by default).
     pub max_frame_size: usize,
 }
 
@@ -636,7 +636,7 @@ impl FrameWriter {
     }
 
     /// Writes a field block as a HEADERS frame (optionally with
-    /// END_STREAM) followed by as many CONTINUATION frames as needed to
+    /// `END_STREAM`) followed by as many CONTINUATION frames as needed to
     /// stay within the peer's frame-size limit.
     #[inline]
     pub fn write_field_block(

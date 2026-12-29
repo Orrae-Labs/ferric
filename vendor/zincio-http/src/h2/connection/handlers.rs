@@ -4,7 +4,7 @@ use super::*;
 use crate::h2::stream::{StreamKind, is_connection_specific};
 use smallvec::SmallVec;
 
-/// Why a connection ends with COMPRESSION_ERROR although the block may be
+/// Why a connection ends with `COMPRESSION_ERROR` although the block may be
 /// valid: it is not kept, so it cannot be decoded (RFC 9113 Section 4.3).
 const FIELD_BLOCK_TOO_LARGE: &[u8] = b"field block too large";
 
@@ -28,7 +28,7 @@ where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     /// A HEADERS frame: the start of a field block, and all of it when
-    /// END_HEADERS is set.
+    /// `END_HEADERS` is set.
     #[inline]
     pub(super) fn handle_headers_frame(
         &mut self,
@@ -568,7 +568,7 @@ where
         }
     }
 
-    /// A RST_STREAM frame from the peer.
+    /// A `RST_STREAM` frame from the peer.
     #[inline]
     pub(crate) fn handle_reset_frame(&mut self, stream_id: u32, error_code: u32) {
         // RFC 9113 Section 5.1: RST_STREAM on a stream that never
@@ -673,7 +673,7 @@ where
 
     /// Begins a graceful shutdown (RFC 9113 Section 6.8): advertises the
     /// last stream id we will process and stops accepting new streams.
-    /// The drain phase (finish_graceful_shutdown) closes the connection
+    /// The drain phase (`finish_graceful_shutdown`) closes the connection
     /// once in-flight streams finish or the drain window elapses.
     #[inline]
     pub(crate) fn begin_graceful_shutdown(&mut self) {
@@ -735,7 +735,7 @@ where
         within
     }
 
-    /// Counts a RST_STREAM that we send because of what the peer did. Returns
+    /// Counts a `RST_STREAM` that we send because of what the peer did. Returns
     /// `false` when there were too many, which ends the connection.
     fn count_local_reset(&mut self) -> bool {
         let within = self
@@ -751,7 +751,7 @@ where
         within
     }
 
-    /// Queues a RST_STREAM for a stream error and forgets the stream.
+    /// Queues a `RST_STREAM` for a stream error and forgets the stream.
     /// Dropping the entry ends its task.
     #[inline]
     pub(crate) fn stream_error(&mut self, stream_id: u32, reason: Reason) {
@@ -797,7 +797,7 @@ where
         }
     }
 
-    /// A WINDOW_UPDATE frame: grow the sender window, checking for the
+    /// A `WINDOW_UPDATE` frame: grow the sender window, checking for the
     /// 2^31-1 overflow (RFC 9113 Sections 6.9 and 6.9.1).
     #[inline]
     pub(crate) fn handle_window_update(&mut self, stream_id: u32, increment: u32) {
@@ -955,9 +955,9 @@ where
     /// task then waits, for room in its `SendQueue` or in the bounded
     /// channel, instead of the connection buffering an unbounded response or
     /// resetting a slow consumer (notably hyper clients fetching large
-    /// static files through a proxy, where WINDOW_UPDATEs arrive later
+    /// static files through a proxy, where `WINDOW_UPDATEs` arrive later
     /// than the file chunks). The queued DATA is flushed by a later
-    /// WINDOW_UPDATE via `drain_pending`; only then is the channel
+    /// `WINDOW_UPDATE` via `drain_pending`; only then is the channel
     /// drained again.
     #[inline]
     pub(crate) fn drain_outbound(&mut self) {

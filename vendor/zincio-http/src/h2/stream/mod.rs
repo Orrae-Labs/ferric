@@ -15,7 +15,7 @@
 //! - The request body handed to the user is [`H2Body`], fed by the
 //!   connection task, which never waits for it ([`recv`]).
 //! - The connection task ends a stream task by dropping its
-//!   [`StreamEntry`]: on RST_STREAM, and when the connection ends.
+//!   [`StreamEntry`]: on `RST_STREAM`, and when the connection ends.
 //!
 //! Flow control lives on the connection side (C2): this module queues
 //! DATA via `StreamEntry::pending` and the connection drains it
@@ -63,14 +63,14 @@ pub(crate) enum BodyMsg {
 /// header always precedes its body.
 #[derive(Debug)]
 pub(crate) enum StreamMsg {
-    /// Final response headers. `end_stream` sets END_STREAM on the
+    /// Final response headers. `end_stream` sets `END_STREAM` on the
     /// HEADERS frame (only used when the response has no body).
     Headers {
         parts: http::response::Parts,
         end_stream: bool,
     },
     /// Interim response (100 Continue, 103 Early Hints); never carries
-    /// END_STREAM.
+    /// `END_STREAM`.
     Informational {
         parts: http::response::Parts,
     },
@@ -130,9 +130,9 @@ pub(crate) struct StreamEntry {
     /// final response counts toward the reset budget even when the
     /// request was already dispatched.
     pub(crate) response_started: bool,
-    /// The peer sent END_STREAM on this stream (request side done).
+    /// The peer sent `END_STREAM` on this stream (request side done).
     pub(crate) remote_ended: bool,
-    /// We sent END_STREAM on this stream (response side done).
+    /// We sent `END_STREAM` on this stream (response side done).
     pub(crate) local_ended: bool,
     /// Parsed `content-length`, when present; enforced at end-of-body.
     pub(crate) content_length: Option<u64>,
@@ -141,7 +141,7 @@ pub(crate) struct StreamEntry {
     /// The stream task has finished and signalled `StreamMsg::Closed`
     /// (its message channel is now empty). The stream itself lives on
     /// until `local_ended` so any flow-controlled `pending` can
-    /// still be drained by WINDOW_UPDATE.
+    /// still be drained by `WINDOW_UPDATE`.
     pub(crate) task_done: bool,
     /// Server-side flow-control window for this stream (RFC 9113
     /// Section 6.9): DATA payloads we may still send.
@@ -151,7 +151,7 @@ pub(crate) struct StreamEntry {
     pub(crate) recv_window: i64,
     /// Content of the response that is not sent yet, mostly because the
     /// flow-control window of the peer ran out. Sent as the window opens up
-    /// (WINDOW_UPDATE or SETTINGS_INITIAL_WINDOW_SIZE).
+    /// (`WINDOW_UPDATE` or `SETTINGS_INITIAL_WINDOW_SIZE`).
     pub(crate) pending: VecDeque<Outgoing>,
     /// Counts the data in `msg_rx` and `pending`.
     pub(crate) queue: Arc<SendQueue>,
@@ -270,7 +270,7 @@ pub(crate) struct ParsedRequest {
 
 /// The HEADERS block was rejected as malformed (RFC 9113
 /// Section 8.1.2.6): the connection answers with a stream error
-/// PROTOCOL_ERROR.
+/// `PROTOCOL_ERROR`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MalformedRequest;
 
@@ -298,7 +298,7 @@ pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
 /// and unique request pseudo-headers (Section 8.1.2.3),
 /// connection-specific header fields (Section 8.1.2.2) and
 /// `content-length` syntax (Section 8.1.2.6). `connect_protocol`: the
-/// server sent SETTINGS_ENABLE_CONNECT_PROTOCOL, so an extended CONNECT
+/// server sent `SETTINGS_ENABLE_CONNECT_PROTOCOL`, so an extended CONNECT
 /// is allowed (RFC 8441).
 #[inline]
 pub(crate) fn parse_request(

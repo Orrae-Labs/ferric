@@ -1,7 +1,7 @@
 //! QPACK error codes (RFC 9114 Section 8.1, reused by RFC 9204 Section 6).
 //!
 //! The QPACK error family is `0x02xx`: these codes are carried in
-//! CONNECTION_CLOSE frames by the HTTP/3 layer, which maps them here.
+//! `CONNECTION_CLOSE` frames by the HTTP/3 layer, which maps them here.
 
 /// Errors raised while QPACK state is inconsistent or a representation is
 /// malformed.
@@ -31,7 +31,7 @@ pub enum QpackError {
 }
 
 impl QpackError {
-    /// The HTTP/3 CONNECTION_CLOSE error code (RFC 9204 Section 6).
+    /// The HTTP/3 `CONNECTION_CLOSE` error code (RFC 9204 Section 6).
     ///
     /// Consumed by the HTTP/3 layer and by the error-module tests that
     /// pin the `0x02xx` family against the `0x01xx` HTTP/3 family.

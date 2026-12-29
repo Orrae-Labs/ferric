@@ -15,7 +15,7 @@
 //! must contain exactly the fields identified for its type — extra bytes
 //! and truncated fields are `H3_FRAME_ERROR`. A variable-length integer may
 //! use more bytes than it needs (RFC 9000 Section 16). HTTP/2 frame types without an HTTP/3 equivalent
-//! (PRIORITY, PING, WINDOW_UPDATE, CONTINUATION) are `H3_FRAME_UNEXPECTED`
+//! (PRIORITY, PING, `WINDOW_UPDATE`, CONTINUATION) are `H3_FRAME_UNEXPECTED`
 //! (Section 7.2.8).
 //!
 //! What this module deliberately does *not* enforce — it is the driver's
@@ -23,7 +23,7 @@
 //!
 //! - stream-type rules (which frame types are legal on which stream, and
 //!   that SETTINGS is first on the control stream),
-//! - `SETTINGS_MAX_FIELD_SECTION_SIZE` limits on HEADERS/PUSH_PROMISE
+//! - `SETTINGS_MAX_FIELD_SECTION_SIZE` limits on `HEADERS/PUSH_PROMISE`
 //!   payloads,
 //! - push ID / stream ID semantics (`H3_ID_ERROR`).
 //!
@@ -294,7 +294,7 @@ pub enum FrameError {
     /// the fields identified for its type (RFC 9114 Sections 7.1 and 10.8).
     Frame,
     /// `H3_FRAME_UNEXPECTED` (0x0105): an HTTP/2 frame type with no
-    /// HTTP/3 equivalent (PRIORITY, PING, WINDOW_UPDATE, CONTINUATION;
+    /// HTTP/3 equivalent (PRIORITY, PING, `WINDOW_UPDATE`, CONTINUATION;
     /// RFC 9114 Section 7.2.8).
     Unexpected(u64),
     /// `H3_SETTINGS_ERROR` (0x0109): a reserved setting identifier
@@ -341,7 +341,7 @@ pub struct FrameDecoder {
     /// Empty DATA frames and unknown frames since the last
     /// [`FrameDecoder::take_ignored`].
     ignored: u64,
-    /// The largest HEADERS or PUSH_PROMISE payload buffered: this endpoint's
+    /// The largest HEADERS or `PUSH_PROMISE` payload buffered: this endpoint's
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (an encoded field section is not
     /// larger than the decoded one it counts). `None`: [`MAX_FRAME_PAYLOAD`].
     max_field_section: Option<u64>,
@@ -354,7 +354,7 @@ impl FrameDecoder {
         Self::default()
     }
 
-    /// A decoder that refuses HEADERS and PUSH_PROMISE frames longer than
+    /// A decoder that refuses HEADERS and `PUSH_PROMISE` frames longer than
     /// `max` before buffering them.
     #[inline]
     pub fn with_max_field_section(max: Option<u64>) -> Self {
@@ -688,7 +688,7 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
 }
 
 /// Parses the single variable-length integer that must fill `buf` exactly
-/// (used for CANCEL_PUSH, GOAWAY, MAX_PUSH_ID, and the PUSH_PROMISE push
+/// (used for `CANCEL_PUSH`, GOAWAY, `MAX_PUSH_ID`, and the `PUSH_PROMISE` push
 /// ID). A truncated integer, or trailing bytes, is
 /// `H3_FRAME_ERROR` (RFC 9114 Sections 7.1 and 10.8).
 #[inline]

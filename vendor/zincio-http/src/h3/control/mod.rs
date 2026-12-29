@@ -6,7 +6,7 @@
 //! - the three outbound unidirectional streams this endpoint must open
 //!   (control, QPACK encoder, QPACK decoder) via [`ControlStreams::poll_init`],
 //!   the SETTINGS frame that must be its control stream's first frame, and
-//!   the GOAWAY/CANCEL_PUSH/MAX_PUSH_ID frames the driver queues with the
+//!   the `GOAWAY/CANCEL_PUSH/MAX_PUSH_ID` frames the driver queues with the
 //!   `send_*` methods and writes with [`ControlStreams::poll_flush`];
 //! - the peer's inbound unidirectional streams, classified by stream
 //!   type, and the peer's control stream, validated frame by frame
@@ -23,9 +23,9 @@
 //! type is ignored, reading it is aborted (never a connection
 //! error); the first frame of the control stream must be SETTINGS
 //! (`H3_MISSING_SETTINGS` otherwise);
-//! a second SETTINGS or any DATA/HEADERS/PUSH_PROMISE on the control
-//! stream is `H3_FRAME_UNEXPECTED`; a CANCEL_PUSH for a push this endpoint
-//! never promised is `H3_ID_ERROR`; a reduced MAX_PUSH_ID is `H3_ID_ERROR`;
+//! a second SETTINGS or any `DATA/HEADERS/PUSH_PROMISE` on the control
+//! stream is `H3_FRAME_UNEXPECTED`; a `CANCEL_PUSH` for a push this endpoint
+//! never promised is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is `H3_ID_ERROR`;
 //! the peer closing any critical stream is `H3_CLOSED_CRITICAL_STREAM` (a
 //! control stream that ends before SETTINGS is `H3_MISSING_SETTINGS`).
 //!
@@ -84,7 +84,7 @@ pub(crate) enum ControlError {
     /// A frame longer than this endpoint buffers, or too many without an
     /// effect (`H3_EXCESSIVE_LOAD`; RFC 9114 Sections 7.1 and 10.5).
     ExcessiveLoad,
-    /// A CANCEL_PUSH for a never-promised push, or a reduced MAX_PUSH_ID
+    /// A `CANCEL_PUSH` for a never-promised push, or a reduced `MAX_PUSH_ID`
     /// (`H3_ID_ERROR`).
     Id,
     /// The peer's QPACK encoder stream was malformed (RFC 9204 Section 6
@@ -163,9 +163,9 @@ pub(crate) enum ControlEvent {
     /// The peer's GOAWAY. In the server-to-client direction `id` is a
     /// stream ID; in the client-to-server direction a push ID.
     Goaway { id: u64 },
-    /// The peer's MAX_PUSH_ID (client to server; a server never sends it).
+    /// The peer's `MAX_PUSH_ID` (client to server; a server never sends it).
     MaxPushId { id: u64 },
-    /// The peer's CANCEL_PUSH (client to server; it is `H3_ID_ERROR` for a
+    /// The peer's `CANCEL_PUSH` (client to server; it is `H3_ID_ERROR` for a
     /// server that never promised the push).
     CancelPush { push_id: u64 },
 }
@@ -283,7 +283,7 @@ impl ControlStreams {
         self.settings_received
     }
 
-    /// The peer's MAX_PUSH_ID, once received.
+    /// The peer's `MAX_PUSH_ID`, once received.
     #[inline]
     pub(crate) const fn max_push_id(&self) -> Option<u64> {
         self.max_push_id
@@ -401,7 +401,7 @@ impl ControlStreams {
         self.goaway_sent = Some(id);
     }
 
-    /// Queues a MAX_PUSH_ID frame (client side only).
+    /// Queues a `MAX_PUSH_ID` frame (client side only).
     #[inline]
     pub(crate) fn send_max_push_id(&mut self, id: u64) {
         let mut buf = BytesMut::new();
@@ -409,7 +409,7 @@ impl ControlStreams {
         self.control_buf.extend_from_slice(&buf);
     }
 
-    /// Queues a CANCEL_PUSH frame (client side only).
+    /// Queues a `CANCEL_PUSH` frame (client side only).
     #[inline]
     pub(crate) fn send_cancel_push(&mut self, push_id: u64) {
         let mut buf = BytesMut::new();
