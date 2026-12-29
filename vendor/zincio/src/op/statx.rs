@@ -54,6 +54,7 @@ impl Op for StatxOp {
             .take()
             .ok_or_else(|| io::Error::other("statx completion missing its buffer"))?;
         // SAFETY: the kernel has filled the whole structure, because the operation has succeeded.
+        #[expect(unsafe_code, reason = "the kernel fills the result")]
         let statx = unsafe { *statxbuf.assume_init() };
         Poll::Ready(Ok(statx))
     }

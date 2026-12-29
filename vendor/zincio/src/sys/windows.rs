@@ -43,6 +43,7 @@ pub(crate) const fn size_u32<T>() -> u32 {
 
 /// The error of the Winsock call that has just failed on this thread.
 #[inline]
+#[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
 pub(crate) fn last_socket_error() -> io::Error {
     // SAFETY: the call takes nothing and only reads a value of this thread.
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
@@ -98,6 +99,10 @@ pub(crate) fn read_submitted(result: BOOL) -> io::Result<()> {
 }
 
 /// Opens a TCP socket of the family.
+#[expect(
+    unsafe_code,
+    reason = "each call goes to the system, with raw descriptors and pointers"
+)]
 pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
     const VERSION_2_2: u16 = 0x0202;
     let mut data = WSADATA::default();
@@ -126,6 +131,10 @@ pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
 /// `overlapped` must be valid for writes, and must not be in use by an operation yet.
 #[cfg(feature = "fs")]
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn set_offset(overlapped: *mut OVERLAPPED, offset: u64) {
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
     (*overlapped).Anonymous.Anonymous.Offset = u32::from_le_bytes([b0, b1, b2, b3]);
@@ -160,6 +169,10 @@ fn buffer_count(buffers: &[WSABUF]) -> io::Result<u32> {
 ///
 /// Every buffer must be valid for writes of its length.
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn socket_recv(
     socket: SOCKET,
     buffers: &[WSABUF],
@@ -186,6 +199,10 @@ pub(crate) unsafe fn socket_recv(
 /// Every buffer must be valid for writes of its length. The buffers, `buffers` itself and
 /// `overlapped` must stay valid until the operation is complete.
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn start_socket_recv(
     socket: SOCKET,
     buffers: &[WSABUF],
@@ -210,6 +227,10 @@ pub(crate) unsafe fn start_socket_recv(
 ///
 /// Every buffer must be valid for reads of its length.
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn socket_send(socket: SOCKET, buffers: &[WSABUF]) -> io::Result<usize> {
     let mut sent: u32 = 0;
     socket_result(WSASend(
@@ -231,6 +252,10 @@ pub(crate) unsafe fn socket_send(socket: SOCKET, buffers: &[WSABUF]) -> io::Resu
 /// Every buffer must be valid for reads of its length. The buffers, `buffers` itself and
 /// `overlapped` must stay valid until the operation is complete.
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn start_socket_send(
     socket: SOCKET,
     buffers: &[WSABUF],
@@ -252,6 +277,10 @@ pub(crate) unsafe fn start_socket_send(
 /// # Safety
 ///
 /// `F` must be the type of the function that `guid` stands for.
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 pub(crate) unsafe fn extension_function<F>(
     socket: SOCKET,
     guid: GUID,

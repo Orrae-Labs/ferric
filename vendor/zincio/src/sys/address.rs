@@ -54,12 +54,20 @@ const fn family_field(family: Family) -> libc::sa_family_t {
 }
 
 /// Returns a storage that the system can write an address to.
+#[expect(
+    unsafe_code,
+    reason = "this C type has no safe way to make a zero value"
+)]
 pub(crate) const fn empty_address() -> AddressStorage {
     // SAFETY: the storage consists of integers, and zero is valid for them.
     unsafe { std::mem::zeroed() }
 }
 
 /// Returns the family, the address and the length of the address.
+#[expect(
+    unsafe_code,
+    reason = "the fields of a union can only be read this way"
+)]
 pub(crate) fn socket_addr_to_raw(address: SocketAddr) -> (Family, AddressStorage, AddressLen) {
     let mut raw = RawAddress {
         storage: empty_address(),
@@ -156,6 +164,10 @@ fn ipv6_to_raw(address: SocketAddrV6) -> Ipv6 {
 /// # Errors
 ///
 /// Returns an error if the address is of another family.
+#[expect(
+    unsafe_code,
+    reason = "the fields of a union can only be read this way"
+)]
 pub(crate) fn socket_addr_from_raw(storage: &AddressStorage) -> io::Result<SocketAddr> {
     let family = Family::from(storage.ss_family);
     let raw = RawAddress { storage: *storage };
@@ -178,6 +190,10 @@ fn ipv4_from_raw(raw: &Ipv4) -> SocketAddrV4 {
     let address = raw.sin_addr.s_addr;
     // SAFETY: all fields of the union are views of the same four bytes.
     #[cfg(windows)]
+    #[expect(
+        unsafe_code,
+        reason = "the fields of a union can only be read this way"
+    )]
     let address = unsafe { raw.sin_addr.S_un.S_addr };
     SocketAddrV4::new(
         Ipv4Addr::from(u32::from_be(address)),
@@ -190,6 +206,10 @@ fn ipv6_from_raw(raw: &Ipv6) -> SocketAddrV6 {
     let (octets, scope_id) = (raw.sin6_addr.s6_addr, raw.sin6_scope_id);
     // SAFETY: the fields of each union are views of the same bytes, and all of them are integers.
     #[cfg(windows)]
+    #[expect(
+        unsafe_code,
+        reason = "the fields of a union can only be read this way"
+    )]
     let (octets, scope_id) = unsafe { (raw.sin6_addr.u.Byte, raw.Anonymous.sin6_scope_id) };
     SocketAddrV6::new(
         Ipv6Addr::from(octets),

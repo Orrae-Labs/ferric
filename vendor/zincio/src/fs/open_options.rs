@@ -239,6 +239,13 @@ impl OpenOptions {
     ///     .await?;
     /// ```
     #[inline]
+    #[cfg_attr(
+        unix,
+        expect(
+            unsafe_code,
+            reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+        )
+    )]
     pub async fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         self.validate()?;
         let path = path.as_ref();

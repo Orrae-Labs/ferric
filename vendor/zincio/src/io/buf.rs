@@ -65,6 +65,10 @@ use std::io::IoSlice;
 ///     }
 /// }
 /// ```
+#[expect(
+    unsafe_code,
+    reason = "the system uses the memory after the call, so an implementation must keep a promise"
+)]
 pub unsafe trait IoBuf: Send + 'static {
     /// Returns a raw pointer to the inner buffer.
     fn as_buf_ptr(&self) -> *const u8;
@@ -98,6 +102,10 @@ pub unsafe trait IoBuf: Send + 'static {
 ///
 /// What [`IoBuf`] asks for `as_buf_ptr` holds for `as_buf_mut_ptr` too, which points to the same
 /// place and is valid for writes of `buf_capacity` bytes. Any bytes are allowed there.
+#[expect(
+    unsafe_code,
+    reason = "the system uses the memory after the call, so an implementation must keep a promise"
+)]
 pub unsafe trait IoBufMut: IoBuf {
     /// Returns a raw mutable pointer to the inner buffer.
     fn as_buf_mut_ptr(&mut self) -> *mut u8;
@@ -112,6 +120,10 @@ pub unsafe trait IoBufMut: IoBuf {
 }
 
 // SAFETY: a `Vec` has `len` initialized bytes in an allocation that does not move with it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for Vec<u8> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -135,6 +147,10 @@ unsafe impl IoBuf for Vec<u8> {
 }
 
 // SAFETY: as for `IoBuf`. The `Vec` owns the allocation, up to its capacity.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBufMut for Vec<u8> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
@@ -148,6 +164,10 @@ unsafe impl IoBufMut for Vec<u8> {
 }
 
 // SAFETY: a `String` has `len` initialized bytes in an allocation that does not move with it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for String {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -171,6 +191,10 @@ unsafe impl IoBuf for String {
 }
 
 // SAFETY: nothing changes or frees a `'static` slice.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for &'static [u8] {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -194,6 +218,10 @@ unsafe impl IoBuf for &'static [u8] {
 }
 
 // SAFETY: nothing changes or frees a `'static` string.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for &'static str {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -217,6 +245,10 @@ unsafe impl IoBuf for &'static str {
 }
 
 // SAFETY: an array has `N` initialized bytes, and `would_box` says that they move with it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<const N: usize> IoBuf for [u8; N] {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -240,6 +272,10 @@ unsafe impl<const N: usize> IoBuf for [u8; N] {
 }
 
 // SAFETY: as for `IoBuf`.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<const N: usize> IoBufMut for [u8; N] {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
@@ -250,6 +286,10 @@ unsafe impl<const N: usize> IoBufMut for [u8; N] {
 }
 
 // SAFETY: a box has `len` initialized bytes in an allocation that does not move with it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for Box<[u8]> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -273,6 +313,10 @@ unsafe impl IoBuf for Box<[u8]> {
 }
 
 // SAFETY: as for `IoBuf`. The box owns the allocation.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBufMut for Box<[u8]> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
@@ -314,6 +358,10 @@ impl<I: IoBuf> IoBufWithCursor<I> {
 
 // SAFETY: `advance` keeps the cursor within the initialized part of the buffer, and what is after
 // the cursor is as valid as the whole.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<I: IoBuf> IoBuf for IoBufWithCursor<I> {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -338,6 +386,10 @@ unsafe impl<I: IoBuf> IoBuf for IoBufWithCursor<I> {
 }
 
 // SAFETY: as for `IoBuf`.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<I: IoBufMut> IoBufMut for IoBufWithCursor<I> {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
@@ -364,12 +416,20 @@ impl IoBufTemporaryPoll {
     /// Until this value is dropped, nothing else changes the `len` bytes at `ptr`. They are
     /// initialized and valid for reads, or valid for writes if the value is only read into.
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the caller must keep the memory valid without a lifetime"
+    )]
     pub(crate) const unsafe fn new(ptr: *mut u8, len: usize) -> Self {
         Self { ptr, len }
     }
 }
 
 // SAFETY: the caller of `new` promises it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBuf for IoBufTemporaryPoll {
     #[inline]
     fn as_buf_ptr(&self) -> *const u8 {
@@ -393,6 +453,10 @@ unsafe impl IoBuf for IoBufTemporaryPoll {
 }
 
 // SAFETY: the caller of `new` promises it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoBufMut for IoBufTemporaryPoll {
     #[inline]
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
@@ -404,6 +468,10 @@ unsafe impl IoBufMut for IoBufTemporaryPoll {
 }
 
 // SAFETY: the pointer is only used by the operation, wherever that is.
+#[expect(
+    unsafe_code,
+    reason = "a raw pointer is not `Send`, but the caller vouches for its memory"
+)]
 unsafe impl Send for IoBufTemporaryPoll {}
 
 /// A single I/O vector entry.
@@ -421,6 +489,10 @@ pub struct IoVec {
 /// Every entry of `as_iovecs` is valid for reads of its `len` initialized bytes until the
 /// operation drops or returns the buffers, also after they have moved. Nothing but the operation
 /// changes these bytes until then.
+#[expect(
+    unsafe_code,
+    reason = "the system uses the memory after the call, so an implementation must keep a promise"
+)]
 pub unsafe trait IoVectoredBuf: 'static {
     /// Returns where the buffers are.
     fn as_iovecs(&self) -> Box<[IoVec]>;
@@ -438,6 +510,10 @@ pub unsafe trait IoVectoredBuf: 'static {
 ///
 /// What [`IoVectoredBuf`] asks holds for the entries of `as_iovecs_mut`, which are valid for
 /// writes too and do not overlap.
+#[expect(
+    unsafe_code,
+    reason = "the system uses the memory after the call, so an implementation must keep a promise"
+)]
 pub unsafe trait IoVectoredBufMut: IoVectoredBuf {
     /// Returns where the buffers are, to write to them.
     fn as_iovecs_mut(&mut self) -> Box<[IoVec]>;
@@ -445,6 +521,10 @@ pub unsafe trait IoVectoredBufMut: IoVectoredBuf {
 
 // SAFETY: the buffers are in the allocation of the `Vec`, so a pointer stays valid when the `Vec`
 // moves, even if it points into the buffer itself. For the rest, `IoBuf` promises the same.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<B: IoBuf> IoVectoredBuf for Vec<B> {
     #[inline]
     fn as_iovecs(&self) -> Box<[IoVec]> {
@@ -463,6 +543,10 @@ unsafe impl<B: IoBuf> IoVectoredBuf for Vec<B> {
 }
 
 // SAFETY: as for `IoVectoredBuf`. The pointers come from `as_buf_mut_ptr`.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<B: IoBufMut> IoVectoredBufMut for Vec<B> {
     #[inline]
     fn as_iovecs_mut(&mut self) -> Box<[IoVec]> {
@@ -487,6 +571,10 @@ impl IoVectoredBufTemporaryPoll {
     ///
     /// The slices outlive this value; it is only read.
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the caller must keep the memory valid without a lifetime"
+    )]
     pub(crate) unsafe fn new(iovecs: &[IoSlice<'_>]) -> Self {
         let iovecs = iovecs
             .iter()
@@ -497,6 +585,10 @@ impl IoVectoredBufTemporaryPoll {
 }
 
 // SAFETY: the caller of `new` promises it.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
     #[inline]
     fn as_iovecs(&self) -> Box<[IoVec]> {
@@ -514,6 +606,7 @@ unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
 
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
+#[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
 pub(crate) fn iobuf_to_slice(buf: &impl IoBuf) -> &[u8] {
     // SAFETY: `IoBuf` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), buf.buf_len()) }
@@ -521,6 +614,7 @@ pub(crate) fn iobuf_to_slice(buf: &impl IoBuf) -> &[u8] {
 
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
+#[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
 pub(crate) fn iobufmut_to_slice(buf: &mut impl IoBufMut) -> &mut [u8] {
     // SAFETY: `IoBufMut` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts_mut(buf.as_buf_mut_ptr(), buf.buf_len()) }

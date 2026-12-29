@@ -31,6 +31,10 @@ use crate::sys::{new_stream_socket, socket_result, to_socket};
 use crate::{fd_inner::InnerRawHandle, net::TcpStream};
 
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
 fn bind_one(address: SocketAddr) -> Result<StdTcpListener, io::Error> {
     let (domain, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
     let listener = StdTcpListener::from(crate::net::new_stream_socket(domain)?);
@@ -69,6 +73,10 @@ fn set_option(
     value: libc::c_int,
 ) -> io::Result<()> {
     // SAFETY: the system reads `value`, which has the length that is given.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let result = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),
@@ -85,6 +93,7 @@ fn set_option(
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
 fn bind_one(address: SocketAddr) -> Result<StdTcpListener, io::Error> {
     const BACKLOG: i32 = SOMAXCONN.cast_signed();
     let (domain, raw_addr, raw_addr_len) = socket_addr_to_raw(address);

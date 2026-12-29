@@ -60,6 +60,7 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let RawOsHandle::Handle(handle) = self.handle.handle else {
             return Err(io::Error::new(

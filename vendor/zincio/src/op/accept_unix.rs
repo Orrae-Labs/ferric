@@ -43,6 +43,10 @@ impl Op for AcceptUnixOp<'_> {
     ) -> Poll<io::Result<Self::Output>> {
         #[cfg(syscall_accept4)]
         // SAFETY: the call may leave out the address of the peer.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let accepted_fd = unsafe {
             libc::accept4(
                 self.handle.handle,
@@ -74,6 +78,10 @@ impl Op for AcceptUnixOp<'_> {
         }
 
         // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
+        #[expect(
+            unsafe_code,
+            reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+        )]
         let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
         // `accept4` has set close-on-exec already.
         #[cfg(not(syscall_accept4))]
@@ -100,6 +108,10 @@ impl Op for AcceptUnixOp<'_> {
 
         // SAFETY: the completion of the accept has just returned this descriptor,
         // and nothing else has it.
+        #[expect(
+            unsafe_code,
+            reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+        )]
         let socket = unsafe { OwnedFd::from_raw_fd(result) };
         set_cloexec(socket.as_fd())?;
 

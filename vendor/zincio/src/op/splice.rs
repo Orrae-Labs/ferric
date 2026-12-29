@@ -48,6 +48,10 @@ impl Op for SpliceOp<'_> {
     ) -> Poll<io::Result<Self::Output>> {
         let result = {
             // SAFETY: the system takes null pointers, and looks the descriptors up itself.
+            #[expect(
+                unsafe_code,
+                reason = "system call through libc, which has no safe wrapper"
+            )]
             let returned = unsafe {
                 libc::splice(
                     self.fd_in,

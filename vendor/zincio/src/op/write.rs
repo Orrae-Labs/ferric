@@ -56,6 +56,10 @@ impl<B: IoBuf> Op for WriteOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -113,6 +117,7 @@ impl<B: IoBuf> Op for WriteOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let buf = self.buf.get().as_ref();
         match self.handle.handle {

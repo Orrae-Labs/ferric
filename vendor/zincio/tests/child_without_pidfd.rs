@@ -15,6 +15,10 @@ fn a_child_is_reaped_without_free_descriptors() {
             rlim_max: 0,
         };
         // SAFETY: `limit` is valid for reads during the call.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let result = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
         assert_eq!(result, 0);
         child.wait().await.unwrap()

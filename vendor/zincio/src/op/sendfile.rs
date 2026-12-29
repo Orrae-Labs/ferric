@@ -37,6 +37,10 @@ impl Op for SendfileOp<'_> {
         let result = {
             #[cfg(target_os = "linux")]
             // SAFETY: the system takes a null pointer, and looks the descriptors up itself.
+            #[expect(
+                unsafe_code,
+                reason = "system call through libc, which has no safe wrapper"
+            )]
             let returned = unsafe {
                 libc::sendfile(
                     self.fd_out.handle,

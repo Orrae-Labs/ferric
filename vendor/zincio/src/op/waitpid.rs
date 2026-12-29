@@ -44,6 +44,10 @@ impl WaitPidOp {
 
     /// Opens a pidfd, which is close-on-exec, with the `pidfd_open` syscall (Linux 5.3+).
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     pub(crate) fn open_pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
         // SAFETY: `pidfd_open` takes a process ID and flags, and no pointer.
         let result = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
@@ -61,6 +65,10 @@ impl WaitPidOp {
     fn reap(pid: libc::pid_t) -> io::Result<Option<i32>> {
         let mut status: libc::c_int = 0;
         // SAFETY: `status` is valid for writes during the call.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let reaped = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
         match reaped {
             0 => Ok(None),

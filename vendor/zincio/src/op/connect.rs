@@ -55,6 +55,10 @@ fn take_socket_error(socket: RawFd) -> io::Result<i32> {
     let mut code: libc::c_int = 0;
     let mut code_len = address_len::<libc::c_int>();
     // SAFETY: `code` has room for `code_len` bytes, which the call writes at most.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let result = unsafe {
         libc::getsockopt(
             socket,
@@ -76,6 +80,7 @@ fn take_socket_error(socket: SOCKET) -> io::Result<i32> {
     let mut code: i32 = 0;
     let mut code_len = address_len::<i32>();
     // SAFETY: `code` has room for `code_len` bytes, which the call writes at most.
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     socket_result(unsafe {
         WinSock::getsockopt(
             socket,
@@ -102,6 +107,7 @@ fn ensure_connectex_bound(socket: SOCKET, family: ADDRESS_FAMILY) -> Result<(), 
     };
     let (_, local, local_len) = socket_addr_to_raw(SocketAddr::new(unspecified, 0));
     // SAFETY: the first `local_len` bytes of `local` are a socket address.
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let bound = socket_result(unsafe {
         WinSock::bind(socket, (&raw const local).cast::<SOCKADDR>(), local_len)
     });
@@ -130,6 +136,7 @@ fn is_writable(socket: SOCKET) -> io::Result<bool> {
         tv_usec: 0,
     };
     // SAFETY: the set names one socket, and both pointers are valid for the call.
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let writable = unsafe {
         WinSock::select(
             0,
@@ -144,6 +151,7 @@ fn is_writable(socket: SOCKET) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
 fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
     // SAFETY: the option takes no value.
     socket_result(unsafe {
@@ -203,6 +211,10 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
     #[cfg(unix)]
     fn start(&self) -> io::Result<()> {
         // SAFETY: the first `addr_len` bytes of the address are initialized, see `new`.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let result = unsafe { libc::connect(self.handle.handle, self.addr(), self.addr_len) };
         if result != -1 {
             return Ok(());
@@ -219,6 +231,7 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
     fn start(&self) -> io::Result<()> {
         let socket = self.socket("invalid raw handle")?;
         // SAFETY: the first `addr_len` bytes of the address are initialized, see `new`.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let started =
             socket_result(unsafe { WinSock::connect(socket, self.addr(), self.addr_len) });
         match started {
@@ -259,6 +272,10 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
         let mut peer = empty_address();
         let mut peer_len = ADDRESS_STORAGE_LEN;
         // SAFETY: `peer` has room for `peer_len` bytes.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let result = unsafe {
             libc::getpeername(
                 self.handle.handle,
@@ -350,6 +367,10 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
 
     #[cfg(windows)]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let socket = self.socket("ConnectEx can be used only with socket handles")?;
 

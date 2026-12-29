@@ -100,6 +100,7 @@ impl Interruptor for IocpInterruptor {
     fn interrupt(&self) {
         if let Some(port) = self.port.upgrade() {
             // SAFETY: `port` keeps the completion port open during the call.
+            #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
             let _a_full_queue_wakes_the_driver_too = unsafe {
                 PostQueuedCompletionStatus(
                     port.as_raw_handle() as HANDLE,
@@ -165,6 +166,10 @@ pub(crate) struct IocpDriver {
 
 impl IocpDriver {
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     pub(crate) fn new() -> Result<Self, io::Error> {
         // SAFETY: the call takes no pointers, and makes a new port because it gets no handle.
         let port = unsafe {
@@ -215,6 +220,7 @@ impl IocpDriver {
     #[inline]
     fn ntstatus_to_os_error(status: NTSTATUS) -> i32 {
         // SAFETY: the call only looks the number up.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let code = unsafe { RtlNtStatusToDosError(status) };
         if code == 0 {
             status
@@ -290,6 +296,7 @@ impl IocpDriver {
         let mut base_socket: SOCKET = INVALID_SOCKET;
         let mut bytes: u32 = 0;
         // SAFETY: `base_socket` has room for the length that is given.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         socket_result(unsafe {
             WinSock::WSAIoctl(
                 socket,
@@ -329,6 +336,10 @@ impl IocpDriver {
     }
 
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     fn open_afd_handle() -> Result<OwnedHandle, io::Error> {
         let device_name = format!("\\Device\\Afd\\zincio-{}", std::process::id());
         let mut device_name_utf16: Vec<u16> = device_name.encode_utf16().collect();
@@ -380,6 +391,7 @@ impl IocpDriver {
     }
 
     #[inline]
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     fn ensure_afd_handle(&self) -> Result<HANDLE, io::Error> {
         if let Some(afd) = self.afd.borrow().as_ref() {
             return Ok(afd.as_raw_handle() as HANDLE);
@@ -475,6 +487,7 @@ impl IocpDriver {
 
         // SAFETY: the AFD handle is open, and the pointers are to boxes that `poll_ops` keeps until
         // the completion arrives.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let status = unsafe {
             NtDeviceIoControlFile(
                 afd_handle,
@@ -527,6 +540,7 @@ impl IocpDriver {
 
         let mut cancel_status = IO_STATUS_BLOCK::default();
         // SAFETY: the AFD handle is open. The status only names the poll, and `poll_ops` has it.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let _a_poll_that_has_ended_cannot_be_canceled =
             unsafe { NtCancelIoFileEx(afd_handle, io_status_ptr, &raw mut cancel_status) };
     }
@@ -541,6 +555,7 @@ impl IocpDriver {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the registration ends before its handle is closed, and `info` has the length that
         // is given.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let _older_systems_cannot_do_this = unsafe {
             NtSetInformationFile(
                 windows_handle,
@@ -567,6 +582,10 @@ impl IocpDriver {
 
                 // SAFETY: every AFD poll submission passes a pointer to AfdIoStatusCtx::io_status,
                 // and AfdIoStatusCtx is repr(C) with io_status as its first field.
+                #[expect(
+                    unsafe_code,
+                    reason = "the system gives the context back as a raw pointer"
+                )]
                 let poll_token = unsafe { (*entry.lpOverlapped.cast::<AfdIoStatusCtx>()).token };
                 if let Some(poll) = state.poll_ops.try_remove(poll_token) {
                     if let Some(HandleRegistration::Poll(registration)) =
@@ -590,6 +609,10 @@ impl IocpDriver {
             // SAFETY: every OVERLAPPED pointer submitted by completion operations points to the
             // first field of OverlappedCtx (repr(C), first field), and lives in Completion::overlapped
             // until consumed here.
+            #[expect(
+                unsafe_code,
+                reason = "the system gives the context back as a raw pointer"
+            )]
             let completion_token = unsafe { (*entry.lpOverlapped.cast::<OverlappedCtx>()).token };
             if let Some(completion) = state.completions.get_mut(completion_token) {
                 completion.completed = Some(Self::completion_result_from_entry(entry));
@@ -610,6 +633,7 @@ impl IocpDriver {
         let mut entries_removed: u32 = 0;
 
         // SAFETY: the port is open, and `entries` has room for as many entries as the call is told.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let success = unsafe {
             GetQueuedCompletionStatusEx(
                 self.iocp_handle(),
@@ -700,6 +724,7 @@ impl Driver for IocpDriver {
 
                 let source_handle = Self::raw_os_handle_to_windows_handle(handle.handle);
                 // SAFETY: the handle and the port are open, and no pointer is passed.
+                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 let completion_port = unsafe {
                     CreateIoCompletionPort(source_handle, self.iocp_handle(), token.0, 0)
                 };

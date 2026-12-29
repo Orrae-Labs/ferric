@@ -86,6 +86,10 @@ pub(crate) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
 
 /// A message without address, buffers and control data.
 #[cfg(target_os = "linux")]
+#[expect(
+    unsafe_code,
+    reason = "this C type has no safe way to make a zero value"
+)]
 pub(crate) const fn empty_message() -> libc::msghdr {
     // SAFETY: `msghdr` consists of integers and raw pointers, and zero is valid for them.
     unsafe { std::mem::zeroed() }

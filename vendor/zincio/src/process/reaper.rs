@@ -88,12 +88,20 @@ struct WaitContext {
 // SAFETY: `wait_handle` is the only field that is not `Send`, and nothing reads it: Windows only
 // needs a place for it.
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "a raw handle is not `Send`, but any thread may use it"
+)]
 unsafe impl Send for WaitContext {}
 
 /// # Safety
 ///
 /// `ctx` must come from `Box::into_raw` of a box with a [`WaitContext`], which this call takes.
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "the system calls this function with a raw pointer"
+)]
 unsafe extern "system" fn wait_callback(ctx: *mut std::ffi::c_void, _timed_out: bool) {
     let WaitContext {
         mut child, sender, ..
@@ -125,6 +133,7 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
         // for even with `WT_EXECUTEONLYONCE`.
         // SAFETY: the context has the process handle, which stays open until the callback has
         // waited for the process, and it goes to the callback, which runs once.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let ok = unsafe {
             RegisterWaitForSingleObject(
                 &raw mut (*ctx_ptr).wait_handle,
@@ -138,6 +147,10 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
 
         if ok == 0 {
             // SAFETY: the callback is not registered, so the context is still that of this function.
+            #[expect(
+                unsafe_code,
+                reason = "the context was given away as a raw pointer, and has to be freed"
+            )]
             let mut ctx = unsafe { Box::from_raw(ctx_ptr) };
             std::thread::spawn(move || report(ctx.sender.take(), ctx.child.wait()));
         }

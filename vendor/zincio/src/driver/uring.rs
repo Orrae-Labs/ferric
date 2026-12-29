@@ -48,6 +48,10 @@ impl Interruptor for UringInterruptor {
     fn interrupt(&self) {
         let value: u64 = 1;
         // SAFETY: `value` is valid for reads of its size, and the descriptor is open.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let _woken_already = unsafe {
             libc::write(
                 self.eventfd.as_raw_fd(),
@@ -182,12 +186,20 @@ impl UringDriver {
     #[inline]
     pub(crate) fn new(entries: u32, builder: &io_uring::Builder) -> Result<Self, io::Error> {
         // SAFETY: `eventfd` takes no pointers and no descriptors.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let eventfd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if eventfd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the kernel has just opened this descriptor for the caller, and nothing else
         // knows it.
+        #[expect(
+            unsafe_code,
+            reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+        )]
         let eventfd = unsafe { OwnedFd::from_raw_fd(eventfd) };
 
         let ring = builder.build(entries)?;
@@ -293,6 +305,10 @@ impl UringDriver {
     }
 
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the kernel uses the pointers of an entry after this call"
+    )]
     fn push_entry(&self, entry: &squeue::Entry) -> Result<(), io::Error> {
         if self.ring.borrow_mut().submission().is_full() {
             self.submit_queued()?;

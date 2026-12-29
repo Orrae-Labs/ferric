@@ -69,6 +69,10 @@ fn new_stream_socket(domain: libc::c_int) -> Result<OwnedFd, std::io::Error> {
     // in `socket` either, so they set `FD_CLOEXEC` afterwards, as `accept` does there.
     // SAFETY: `socket` takes no pointer.
     #[cfg(syscall_accept4)]
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let socket_fd = unsafe { libc::socket(domain, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     // SAFETY: `socket` takes no pointer.
     #[cfg(not(syscall_accept4))]
@@ -77,6 +81,10 @@ fn new_stream_socket(domain: libc::c_int) -> Result<OwnedFd, std::io::Error> {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: `socket` has just returned this descriptor, and nothing else has it.
+    #[expect(
+        unsafe_code,
+        reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+    )]
     let socket = unsafe { OwnedFd::from_raw_fd(socket_fd) };
     // Without `SOCK_CLOEXEC`, a child started between `socket` and `fcntl` still inherits it.
     #[cfg(not(syscall_accept4))]
@@ -91,6 +99,10 @@ fn unsent_bytes(socket: std::os::fd::BorrowedFd<'_>) -> Result<usize, std::io::E
     let mut unsent: libc::c_int = 0;
     // SAFETY: the socket is open, and `SIOCOUTQ`, which has the same number as `TIOCOUTQ`, writes
     // one `int`.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut unsent) };
     if result == -1 {
         return Err(std::io::Error::last_os_error());

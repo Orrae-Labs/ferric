@@ -47,6 +47,7 @@ fn listener_socket_family(listener_socket: SOCKET) -> Result<i32, io::Error> {
     let mut addr = SOCKADDR_IN6::default();
     let mut addr_len = address_len::<SOCKADDR_IN6>();
     // SAFETY: `addr` has room for `addr_len` bytes.
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     socket_result(unsafe {
         WinSock::getsockname(
             listener_socket,
@@ -69,6 +70,7 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
     }
 
     // SAFETY: the call takes no protocol information, which is its only pointer.
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let accept_socket = unsafe {
         WinSock::WSASocketW(
             family,
@@ -87,6 +89,7 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
 fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Result<(), io::Error> {
     // SAFETY: the option is a socket, and the call reads it from `listener_socket`.
     socket_result(unsafe {
@@ -106,6 +109,7 @@ fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Resul
 ///
 /// `socket` must be open, and nothing may use it afterwards.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "the socket must not be used after this call")]
 unsafe fn close_socket(socket: SOCKET) {
     let _there_is_nobody_to_tell_about_a_failed_close = WinSock::closesocket(socket);
 }
@@ -166,6 +170,10 @@ fn accept_poll_unix(
 ) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     #[cfg(syscall_accept4)]
     // SAFETY: the call may leave out the address of the peer.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let accepted_fd = unsafe {
         libc::accept4(
             fd,
@@ -189,6 +197,10 @@ fn accept_poll_unix(
     }
 
     // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
+    #[expect(
+        unsafe_code,
+        reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+    )]
     let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
 
     // `accept4` has set close-on-exec and non-blocking already.
@@ -199,6 +211,10 @@ fn accept_poll_unix(
 }
 
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "each call goes to the system, with raw descriptors and pointers"
+)]
 fn accept_poll_windows(
     handle: &InnerRawHandle,
     driver: &AnyDriver,
@@ -286,7 +302,13 @@ impl Op for AcceptOp<'_> {
             #[cfg(windows)]
             if let Some(accept_socket) = self.accept_socket.take() {
                 // SAFETY: the operation has opened this socket, and has just given it up.
-                unsafe { close_socket(accept_socket) };
+                #[expect(
+                    unsafe_code,
+                    reason = "the socket is a bare handle, which only its owner may close"
+                )]
+                unsafe {
+                    close_socket(accept_socket);
+                }
             }
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -304,6 +326,10 @@ impl Op for AcceptOp<'_> {
 
     #[cfg(windows)]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let RawOsHandle::Socket(listener_socket) = self.handle.handle else {
             return Err(io::Error::new(
@@ -398,6 +424,10 @@ impl Op for AcceptOp<'_> {
 fn poll_completion_unix(result: i32) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     // SAFETY: the completion of the accept has just returned this descriptor, and
     // nothing else has it.
+    #[expect(
+        unsafe_code,
+        reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+    )]
     let socket = unsafe { OwnedFd::from_raw_fd(result) };
     set_cloexec(socket.as_fd())?;
 
@@ -413,6 +443,10 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(AcceptedSocket, SocketAddr)
     let mut peer = empty_address();
     let mut peer_len = ADDRESS_STORAGE_LEN;
     // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let result = unsafe {
         libc::getpeername(
             socket.as_raw_fd(),
@@ -430,6 +464,10 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(AcceptedSocket, SocketAddr)
 
 #[cfg(windows)]
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "each call goes to the system, with raw descriptors and pointers"
+)]
 fn poll_completion_windows(
     op: &mut AcceptOp<'_>,
     _result: i32,
@@ -536,7 +574,13 @@ impl Drop for AcceptOp<'_> {
         #[cfg(windows)]
         if let Some(socket) = self.accept_socket.take() {
             // SAFETY: the socket is open, and only this operation has it.
-            unsafe { close_socket(socket) };
+            #[expect(
+                unsafe_code,
+                reason = "the socket is a bare handle, which only its owner may close"
+            )]
+            unsafe {
+                close_socket(socket);
+            }
         }
     }
 }

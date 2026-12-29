@@ -68,6 +68,10 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -124,6 +128,10 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "each call goes to the system, with raw descriptors and pointers"
+    )]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let bufs = self.bufs.get();
         match self.handle.handle {

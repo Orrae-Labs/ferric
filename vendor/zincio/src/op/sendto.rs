@@ -37,6 +37,10 @@ use crate::sys::{AddressLen, AddressStorage};
 /// `buffer` must be valid for reads of its length.
 #[cfg(windows)]
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 unsafe fn socket_sendto(socket: SOCKET, buffer: &WSABUF, addr: SocketAddr) -> io::Result<usize> {
     let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(addr);
     let mut sent: u32 = 0;
@@ -108,6 +112,10 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -193,6 +201,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
 
         // SAFETY: an `IoBuf` is valid for reads of its length. This operation, or the driver
         // after `abandon`, keeps the buffer and `completion` until the system is done.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let result = socket_submitted(unsafe {
             WinSock::WSASendTo(
                 to_socket(socket),

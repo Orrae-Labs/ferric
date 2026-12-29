@@ -102,6 +102,10 @@ impl<T> Tracked<T> {
 }
 
 // SAFETY: each method passes on what the vector says, which fulfills the contract itself.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<T: Send + 'static> IoBuf for Tracked<T> {
     fn as_buf_ptr(&self) -> *const u8 {
         self.bytes.as_buf_ptr()
@@ -117,6 +121,10 @@ unsafe impl<T: Send + 'static> IoBuf for Tracked<T> {
 }
 
 // SAFETY: as for `IoBuf`.
+#[expect(
+    unsafe_code,
+    reason = "the operations need a promise about the memory of the buffer"
+)]
 unsafe impl<T: Send + 'static> IoBufMut for Tracked<T> {
     fn as_buf_mut_ptr(&mut self) -> *mut u8 {
         self.bytes.as_buf_mut_ptr()
@@ -149,12 +157,22 @@ fn a_dropped_write_reaches_no_other_connection() {
         // Other tests open descriptors too, so take the number by force.
         let (for_bob, _) = listener.accept().unwrap();
         // SAFETY: if somebody else has the number by now, `F_DUPFD` picks a higher one.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let copy = unsafe { libc::fcntl(for_bob.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number) };
         assert!(copy >= number);
 
         sleep(SOON).await;
         // SAFETY: `copy` was opened above and is not used after this.
-        unsafe { libc::close(copy) };
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
+        unsafe {
+            libc::close(copy)
+        };
         bob.set_nonblocking(true).unwrap();
         let received = bob.read(&mut [0; 16]);
         assert_eq!(received.unwrap_err().kind(), ErrorKind::WouldBlock);

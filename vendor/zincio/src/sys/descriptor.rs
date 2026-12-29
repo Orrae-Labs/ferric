@@ -10,6 +10,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// # Safety
 ///
 /// `get` and `set` must be `fcntl` commands for a set of flags, which take no pointer.
+#[expect(unsafe_code, reason = "the command must fit the flags")]
 unsafe fn update_flags(
     descriptor: BorrowedFd<'_>,
     get: libc::c_int,
@@ -28,6 +29,10 @@ unsafe fn update_flags(
 }
 
 /// Closes the descriptor when this process starts another program.
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
 pub(crate) fn set_cloexec(descriptor: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: these commands are for the flags of the descriptor.
     unsafe {
@@ -44,6 +49,10 @@ pub(crate) fn set_cloexec(descriptor: BorrowedFd<'_>) -> io::Result<()> {
     feature = "signal",
     all(target_os = "linux", any(feature = "splice", test))
 ))]
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
 pub(crate) fn set_nonblocking(descriptor: BorrowedFd<'_>, nonblocking: bool) -> io::Result<()> {
     // SAFETY: these commands are for the flags of the open file.
     unsafe {
@@ -59,6 +68,10 @@ pub(crate) fn set_nonblocking(descriptor: BorrowedFd<'_>, nonblocking: bool) -> 
 
 /// Makes a second descriptor of the same file, which is closed on `exec`.
 #[cfg(all(target_os = "linux", feature = "splice"))]
+#[expect(
+    unsafe_code,
+    reason = "each call goes to the system, with raw descriptors and pointers"
+)]
 pub(crate) fn duplicate(descriptor: RawFd) -> io::Result<OwnedFd> {
     /// Leaves the numbers of the standard streams alone.
     const LOWEST: libc::c_int = 3;

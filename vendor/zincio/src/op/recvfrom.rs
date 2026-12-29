@@ -37,6 +37,10 @@ use crate::sys::{socket_buffer, socket_result, socket_submitted, to_socket};
 /// `buffer` must be valid for writes of its length.
 #[cfg(windows)]
 #[inline]
+#[expect(
+    unsafe_code,
+    reason = "the caller must keep a promise about the pointers"
+)]
 unsafe fn socket_recvfrom(
     socket: SOCKET,
     buffer: &WSABUF,
@@ -128,6 +132,10 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -215,7 +223,13 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .and_then(|state| socket_addr_from_raw(&state.addr));
             let buf = self.buf.get_mut().as_mut();
             // SAFETY: the system has written `read` bytes, and it was told the capacity.
-            unsafe { buf.set_buf_init(read) };
+            #[expect(
+                unsafe_code,
+                reason = "only the caller knows how many bytes the system has written"
+            )]
+            unsafe {
+                buf.set_buf_init(read);
+            }
             Poll::Ready(address.map(|address| (read, address)))
         }
 
@@ -255,6 +269,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
         // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
         // driver after `abandon`, keeps the buffer and `completion` until the system is done.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let result = socket_submitted(unsafe {
             WinSock::WSARecvFrom(
                 to_socket(socket),

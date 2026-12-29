@@ -36,7 +36,10 @@ fn fill_buffers<B: IoVectoredBufMut>(bufs: &mut B, bytes: &[u8]) {
         let (chunk, tail) = rest.split_at(rest.len().min(buffer.len));
         // SAFETY: the buffer has room for `buffer.len` bytes, and `bytes` are in a buffer of the
         // operation, not in one of the caller.
-        unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), buffer.ptr, chunk.len()) };
+        #[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
+        unsafe {
+            std::ptr::copy_nonoverlapping(chunk.as_ptr(), buffer.ptr, chunk.len());
+        }
         rest = tail;
     }
 }
@@ -81,6 +84,10 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -149,6 +156,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
                 // SAFETY: the entries of `as_iovecs_mut` are valid for writes of their length.
                 // This operation, or the driver after `abandon`, keeps `bufs` and `buffers` until
                 // the system is done.
+                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 let result =
                     unsafe { start_socket_recv(to_socket(socket), &buffers, 0, overlapped) };
                 self.completion_wsabufs = result.is_ok().then_some(buffers);
@@ -163,6 +171,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
                 let mut staging = vec![0u8; total_len as usize];
                 // SAFETY: `staging` has `total_len` bytes. This operation, or the driver after
                 // `abandon`, keeps it until the system is done.
+                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 let result = read_submitted(unsafe {
                     ReadFile(
                         handle as HANDLE,

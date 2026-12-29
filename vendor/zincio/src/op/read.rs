@@ -56,6 +56,10 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
 
     #[cfg(any(unix, windows))]
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "the system works on a raw descriptor, and on memory that the buffer gives as a pointer"
+    )]
     fn poll_poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -114,12 +118,19 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
         let read = read_completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
         // SAFETY: the system has written `read` bytes, and it was told the capacity.
-        unsafe { buf.set_buf_init(read) };
+        #[expect(
+            unsafe_code,
+            reason = "only the caller knows how many bytes the system has written"
+        )]
+        unsafe {
+            buf.set_buf_init(read);
+        }
         Poll::Ready(Ok(read))
     }
 
     #[cfg(windows)]
     #[inline]
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let buf = self.buf.get_mut().as_mut();
         match self.handle.handle {

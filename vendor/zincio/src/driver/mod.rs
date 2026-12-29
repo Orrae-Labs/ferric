@@ -57,6 +57,10 @@ impl LateResult {
         }
         // SAFETY: the operating system has opened this descriptor for the operation, which is
         // gone. The driver settles each result once, so nobody else has it.
+        #[expect(
+            unsafe_code,
+            reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
+        )]
         let descriptor = unsafe { OwnedFd::from_raw_fd(result) };
         if let Some(listener) = listener {
             listener.push(descriptor);
