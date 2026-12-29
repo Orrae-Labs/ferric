@@ -57,7 +57,7 @@ pub fn install_zerocopy_fd(response: &mut http::Response<impl Body>, fd: impl In
 }
 
 /// How a connection handler sends a response body from a [`ZerocopyResponse`].
-pub(crate) trait ZerocopySend<Io> {
+pub(super) trait ZerocopySend<Io> {
     /// Whether such bodies are sent this way at all; otherwise the response's
     /// own body is sent.
     const IS_ENABLED: bool;
@@ -75,7 +75,7 @@ pub(crate) trait ZerocopySend<Io> {
 }
 
 /// Responses are sent from their bodies only ([`Http1`](super::Http1)).
-pub(crate) struct NoZerocopy;
+pub(super) struct NoZerocopy;
 
 impl<Io> ZerocopySend<Io> for NoZerocopy {
     const IS_ENABLED: bool = false;
@@ -116,7 +116,7 @@ pub trait ZerocopyWrite {
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
-pub(crate) struct ByIo;
+pub(super) struct ByIo;
 
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),

@@ -6,6 +6,10 @@ mod write;
 mod writebuf;
 mod zerocopy;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use body::Http1Body;
 pub use options::*;
 pub use zerocopy::*;
@@ -404,7 +408,7 @@ where
     }
 
     #[inline]
-    pub(crate) async fn handle_with_error_fn_and_zerocopy<
+    async fn handle_with_error_fn_and_zerocopy<
         F,
         Fut,
         ResB,

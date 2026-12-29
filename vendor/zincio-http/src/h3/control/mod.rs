@@ -51,18 +51,18 @@ use crate::h3::stream::SharedCodecs;
 use crate::h3::transport::{Connection, UniStream};
 
 /// Uni stream type: control stream (RFC 9114 Section 6.2.1).
-pub(crate) const STREAM_TYPE_CONTROL: u64 = 0x0;
+pub(super) const STREAM_TYPE_CONTROL: u64 = 0x0;
 /// Uni stream type: push stream (RFC 9114 Section 6.2.2).
-pub(crate) const STREAM_TYPE_PUSH: u64 = 0x1;
+pub(super) const STREAM_TYPE_PUSH: u64 = 0x1;
 /// Uni stream type: QPACK encoder stream (RFC 9204 Section 4.2).
-pub(crate) const STREAM_TYPE_QPACK_ENCODER: u64 = 0x2;
+pub(super) const STREAM_TYPE_QPACK_ENCODER: u64 = 0x2;
 /// Uni stream type: QPACK decoder stream (RFC 9204 Section 4.4).
-pub(crate) const STREAM_TYPE_QPACK_DECODER: u64 = 0x3;
+pub(super) const STREAM_TYPE_QPACK_DECODER: u64 = 0x3;
 
 /// A control-plane failure, each mapped to the connection error code the
 /// driver closes with (see [`ControlError::h3_code`]).
 #[derive(Debug)]
-pub(crate) enum ControlError {
+pub(super) enum ControlError {
     /// The transport failed.
     Transport(TransportError),
     /// A critical stream (control, QPACK encoder or decoder) was closed or
@@ -95,7 +95,7 @@ pub(crate) enum ControlError {
 impl ControlError {
     /// The connection error code to close with.
     #[inline]
-    pub(crate) fn h3_code(&self) -> u64 {
+    pub(super) fn h3_code(&self) -> u64 {
         match self {
             Self::Transport(_) => H3Error::GeneralProtocol.code(),
             Self::ClosedCriticalStream => H3Error::ClosedCriticalStream.code(),
@@ -113,14 +113,14 @@ impl ControlError {
 
 impl ControlError {
     /// Whether the peer closed the connection without an error.
-    pub(crate) fn is_orderly_close(&self) -> bool {
+    pub(super) fn is_orderly_close(&self) -> bool {
         matches!(self, Self::Transport(error) if error.is_orderly_close())
     }
 
     /// Whether the peer only took its critical streams down, which a client
     /// may do once the connection shuts down.
     #[inline]
-    pub(crate) const fn is_teardown(&self) -> bool {
+    pub(super) const fn is_teardown(&self) -> bool {
         matches!(self, Self::Transport(_) | Self::ClosedCriticalStream)
     }
 }
@@ -157,7 +157,7 @@ const MAX_QUEUED_INSTRUCTIONS: usize = 1024;
 
 /// A control-plane event for the connection driver.
 #[derive(Debug)]
-pub(crate) enum ControlEvent {
+pub(super) enum ControlEvent {
     /// The peer's SETTINGS, the first frame of its control stream.
     Settings(PeerSettings),
     /// The peer's GOAWAY. In the server-to-client direction `id` is a
@@ -188,7 +188,7 @@ struct PendingUni {
 /// and primes the outbound streams, `poll_read` accepts and services the
 /// peer's streams and yields [`ControlEvent`]s, `poll_flush` writes
 /// everything queued on the outbound streams.
-pub(crate) struct ControlStreams {
+pub(super) struct ControlStreams {
     local: LocalSettings,
     peer: PeerSettings,
 
@@ -224,7 +224,7 @@ impl ControlStreams {
     /// settings. The QPACK decoder is sized by them; nothing is sent until
     /// [`ControlStreams::poll_init`].
     #[inline]
-    pub(crate) fn new(local: LocalSettings) -> Self {
+    pub(super) fn new(local: LocalSettings) -> Self {
         let shared = Arc::new(SharedCodecs::new(&local));
         Self {
             local,
@@ -251,7 +251,7 @@ impl ControlStreams {
     /// The peer's settings once its SETTINGS frame arrived (defaults
     /// before that).
     #[inline]
-    pub(crate) const fn peer_settings(&self) -> &PeerSettings {
+    pub(super) const fn peer_settings(&self) -> &PeerSettings {
         &self.peer
     }
 
@@ -261,14 +261,14 @@ impl ControlStreams {
     /// replaced once the peer's SETTINGS bound its table (see
     /// [`ControlStreams::poll_read`]).
     #[inline]
-    pub(crate) const fn shared(&self) -> &Arc<SharedCodecs> {
+    pub(super) const fn shared(&self) -> &Arc<SharedCodecs> {
         &self.shared
     }
 
     /// Field sections the peer's encoder stream unblocked, drained for the
     /// request-stream handler.
     #[inline]
-    pub(crate) fn take_unblocked(&mut self) -> Vec<UnblockedSection> {
+    pub(super) fn take_unblocked(&mut self) -> Vec<UnblockedSection> {
         let mut map = self.shared.unblocked.lock();
         let mut out = Vec::new();
         for (_, mut deque) in map.drain() {
@@ -279,19 +279,19 @@ impl ControlStreams {
 
     /// Whether the peer's SETTINGS frame was received.
     #[inline]
-    pub(crate) const fn settings_received(&self) -> bool {
+    pub(super) const fn settings_received(&self) -> bool {
         self.settings_received
     }
 
     /// The peer's `MAX_PUSH_ID`, once received.
     #[inline]
-    pub(crate) const fn max_push_id(&self) -> Option<u64> {
+    pub(super) const fn max_push_id(&self) -> Option<u64> {
         self.max_push_id
     }
 
     /// The ID this endpoint announced in its GOAWAY, once sent.
     #[inline]
-    pub(crate) const fn goaway_sent(&self) -> Option<u64> {
+    pub(super) const fn goaway_sent(&self) -> Option<u64> {
         self.goaway_sent
     }
 
@@ -299,7 +299,7 @@ impl ControlStreams {
     /// streams from the announced ID on and closes with `H3_NO_ERROR` once
     /// they drain.
     #[inline]
-    pub(crate) const fn shutting_down(&self) -> bool {
+    pub(super) const fn shutting_down(&self) -> bool {
         self.goaway_sent.is_some()
     }
 
@@ -307,7 +307,7 @@ impl ControlStreams {
     /// queues the SETTINGS frame that must open the control stream.
     /// Idempotent; call until `Ready`.
     #[inline]
-    pub(crate) fn poll_init(
+    pub(super) fn poll_init(
         &mut self,
         conn: &mut dyn Connection,
         cx: &mut Context<'_>,
@@ -344,7 +344,7 @@ impl ControlStreams {
     /// Writes everything queued on the outbound control and QPACK streams.
     /// Call until `Ready`.
     #[inline]
-    pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
+    pub(super) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
         let flushed = self.poll_write_queued(cx);
         if self.encoder_pending.len().max(self.decoder_pending.len()) > MAX_QUEUED_INSTRUCTIONS {
             return Poll::Ready(Err(ControlError::ExcessiveLoad));
@@ -391,7 +391,7 @@ impl ControlStreams {
     /// the first request stream this endpoint will not process. Only the first
     /// GOAWAY is sent; later calls are no-ops.
     #[inline]
-    pub(crate) fn send_goaway(&mut self, id: u64) {
+    pub(super) fn send_goaway(&mut self, id: u64) {
         if self.goaway_sent.is_some() {
             return;
         }
@@ -403,7 +403,7 @@ impl ControlStreams {
 
     /// Queues a `MAX_PUSH_ID` frame (client side only).
     #[inline]
-    pub(crate) fn send_max_push_id(&mut self, id: u64) {
+    pub(super) fn send_max_push_id(&mut self, id: u64) {
         let mut buf = BytesMut::new();
         Frame::MaxPushId(id).encode(&mut buf);
         self.control_buf.extend_from_slice(&buf);
@@ -411,7 +411,7 @@ impl ControlStreams {
 
     /// Queues a `CANCEL_PUSH` frame (client side only).
     #[inline]
-    pub(crate) fn send_cancel_push(&mut self, push_id: u64) {
+    pub(super) fn send_cancel_push(&mut self, push_id: u64) {
         let mut buf = BytesMut::new();
         Frame::CancelPush(push_id).encode(&mut buf);
         self.control_buf.extend_from_slice(&buf);
@@ -421,7 +421,7 @@ impl ControlStreams {
     /// output of [`Encoder::encode_section`]) for the QPACK encoder
     /// stream; [`ControlStreams::poll_flush`] writes them.
     #[inline]
-    pub(crate) fn queue_encoder_stream(&mut self, bytes: Bytes) {
+    pub(super) fn queue_encoder_stream(&mut self, bytes: Bytes) {
         if !bytes.is_empty() {
             self.encoder_pending.push_back(bytes);
         }
@@ -431,13 +431,13 @@ impl ControlStreams {
     /// The connection driver uses this to transfer a whole burst without an
     /// intermediate allocation or per-instruction lock handoff.
     #[inline]
-    pub(crate) fn queue_encoder_streams(&mut self, bytes: &mut VecDeque<Bytes>) {
+    pub(super) fn queue_encoder_streams(&mut self, bytes: &mut VecDeque<Bytes>) {
         self.encoder_pending.append(bytes);
     }
 
     /// Drains the shared encoder stream queue (split-Mutex version).
     #[inline]
-    pub(crate) fn queue_encoder_streams_from_shared(&mut self, shared: &SharedCodecs) {
+    pub(super) fn queue_encoder_streams_from_shared(&mut self, shared: &SharedCodecs) {
         let mut pending = shared.encoder_stream.lock();
         if !pending.is_empty() {
             self.encoder_pending.append(&mut *pending);
@@ -447,7 +447,7 @@ impl ControlStreams {
     /// Queues the QPACK decoder instructions of the request streams, such as
     /// Section Acknowledgments and Stream Cancellations.
     #[inline]
-    pub(crate) fn queue_decoder_stream_from_shared(&mut self) {
+    pub(super) fn queue_decoder_stream_from_shared(&mut self) {
         let mut decoder = self.shared.decoder.lock();
         if decoder.has_decoder_stream() {
             self.decoder_pending
@@ -462,7 +462,7 @@ impl ControlStreams {
     /// means all inbound inputs are idle and the transport registered a
     /// wakeup for the next chunk.
     #[inline]
-    pub(crate) fn poll_read(
+    pub(super) fn poll_read(
         &mut self,
         conn: &mut dyn Connection,
         cx: &mut Context<'_>,

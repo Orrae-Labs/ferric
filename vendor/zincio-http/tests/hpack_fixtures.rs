@@ -12,6 +12,7 @@ use std::{
 };
 
 use serde_json::Value;
+use zincio_http::hpack;
 
 #[derive(Debug)]
 pub(crate) struct Story {
@@ -269,8 +270,4 @@ fn corpus_encode_round_trips() {
         failed.join("\n")
     );
     println!("round-tripped cases: {total}");
-}
-
-mod hpack {
-    pub(crate) use zincio_http::hpack::{Decoder, Encoder, Header};
 }

@@ -37,7 +37,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use rustc_hash::FxHashMap;
 
 /// The largest value a QUIC variable-length integer can carry.
-pub const MAX_VARINT: u64 = (1 << 62) - 1;
+pub(super) const MAX_VARINT: u64 = (1 << 62) - 1;
 
 /// Maximum number of setting identifiers accepted in one SETTINGS frame
 /// (RFC 9114 Section 7.2.4).
@@ -68,48 +68,48 @@ pub const MAX_SETTINGS_PAYLOAD: u64 = 4096;
 pub const MAX_FRAME_PAYLOAD: u64 = 16_777_215;
 
 /// `DATA` frame type (RFC 9114 Section 7.2.1).
-pub const FRAME_DATA: u64 = 0x0;
+pub(super) const FRAME_DATA: u64 = 0x0;
 /// `HEADERS` frame type (RFC 9114 Section 7.2.2).
-pub const FRAME_HEADERS: u64 = 0x1;
+pub(super) const FRAME_HEADERS: u64 = 0x1;
 /// `CANCEL_PUSH` frame type (RFC 9114 Section 7.2.3).
-pub const FRAME_CANCEL_PUSH: u64 = 0x3;
+pub(super) const FRAME_CANCEL_PUSH: u64 = 0x3;
 /// `SETTINGS` frame type (RFC 9114 Section 7.2.4).
-pub const FRAME_SETTINGS: u64 = 0x4;
+pub(super) const FRAME_SETTINGS: u64 = 0x4;
 /// `PUSH_PROMISE` frame type (RFC 9114 Section 7.2.5).
-pub const FRAME_PUSH_PROMISE: u64 = 0x5;
+pub(super) const FRAME_PUSH_PROMISE: u64 = 0x5;
 /// `GOAWAY` frame type (RFC 9114 Section 7.2.6).
-pub const FRAME_GOAWAY: u64 = 0x7;
+pub(super) const FRAME_GOAWAY: u64 = 0x7;
 /// `MAX_PUSH_ID` frame type (RFC 9114 Section 7.2.7).
-pub const FRAME_MAX_PUSH_ID: u64 = 0xd;
+pub(super) const FRAME_MAX_PUSH_ID: u64 = 0xd;
 
 /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (RFC 9204 Section 5).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 #[allow(dead_code)]
-pub const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x1;
+pub(super) const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x1;
 /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (RFC 9114 Section 7.2.4.1).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 #[allow(dead_code)]
-pub const SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x6;
+pub(super) const SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x6;
 /// `SETTINGS_QPACK_BLOCKED_STREAMS` (RFC 9204 Section 5).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 #[allow(dead_code)]
-pub const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x7;
+pub(super) const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x7;
 /// `SETTINGS_ENABLE_CONNECT_PROTOCOL` (RFC 9114 Section 7.2.4.1).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 #[allow(dead_code)]
-pub const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
+pub(super) const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
 /// `SETTINGS_H3_DATAGRAM` (RFC 9297 Section 3.1).
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 #[allow(dead_code)]
-pub const SETTINGS_H3_DATAGRAM: u64 = 0x33;
+pub(super) const SETTINGS_H3_DATAGRAM: u64 = 0x33;
 
 /// A single SETTINGS parameter: `(identifier, value)`.
-pub type Setting = (u64, u64);
+pub(super) type Setting = (u64, u64);
 
 /// A parsed `SETTINGS` frame payload (RFC 9114 Section 7.2.4).
 ///
@@ -391,7 +391,7 @@ impl FrameDecoder {
     /// How many frames have been read since the last call that have no effect:
     /// empty DATA frames and those of unknown types.
     #[inline]
-    pub(crate) const fn take_ignored(&mut self) -> u64 {
+    pub(super) const fn take_ignored(&mut self) -> u64 {
         std::mem::replace(&mut self.ignored, 0)
     }
 
@@ -720,7 +720,7 @@ fn take_varint(buf: &[u8]) -> Result<u64, FrameError> {
 /// The control plane uses this to read uni stream type varints before a
 /// stream is assigned its role.
 #[inline]
-pub(crate) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
+pub(super) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
     let &first = buf.first()?;
     let len = 1usize << (first >> 6);
     let mut value = u64::from(first & 0x3f);
@@ -732,7 +732,7 @@ pub(crate) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
 
 /// The encoded length of `value` as a QUIC variable-length integer.
 #[inline]
-pub const fn varint_size(value: u64) -> usize {
+pub(super) const fn varint_size(value: u64) -> usize {
     if value < (1 << 6) {
         1
     } else if value < (1 << 14) {
@@ -747,7 +747,7 @@ pub const fn varint_size(value: u64) -> usize {
 /// Encodes `value` as a QUIC variable-length integer (RFC 9000 Section
 /// 16). Panics in debug builds if `value` does not fit.
 #[inline]
-pub fn write_varint(value: u64, dst: &mut BytesMut) {
+pub(super) fn write_varint(value: u64, dst: &mut BytesMut) {
     debug_assert!(value <= MAX_VARINT, "varint out of range: {value:#x}");
     if value < (1 << 6) {
         dst.put_u8(value as u8);

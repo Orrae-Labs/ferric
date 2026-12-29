@@ -4,14 +4,14 @@
 //! [`crate::hpack`]. The shared primitives (Huffman coding, prefix integers)
 //! live in the crate-level [`crate::hpack`] module, which QPACK also consumes.
 
-pub(crate) use crate::hpack::{huffman, integer};
+pub(super) use crate::hpack::{huffman, integer};
 
-pub(crate) mod decode;
-pub(crate) mod encode;
-pub(crate) mod string;
-pub(crate) mod table;
+pub(super) mod decode;
+pub(super) mod encode;
+pub(super) mod string;
+pub(super) mod table;
 
-pub use crate::hpack::HpackError;
+pub(super) use crate::hpack::HpackError;
 pub use decode::Decoder;
 pub use encode::Encoder;
 pub use table::Header;

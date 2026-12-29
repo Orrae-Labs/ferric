@@ -47,7 +47,7 @@ impl TransportError {
     /// Whether the peer just closed the connection, and reported no error:
     /// with `H3_NO_ERROR`, or a code that stands for it because it is unknown
     /// (RFC 9114 Section 8.1).
-    pub(crate) fn is_orderly_close(&self) -> bool {
+    pub(super) fn is_orderly_close(&self) -> bool {
         match self {
             Self::Closed { code } => {
                 !matches!(code, 0x0200..=0x0202)

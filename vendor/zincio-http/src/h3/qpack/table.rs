@@ -35,7 +35,7 @@ struct NameValue(Bytes, Bytes);
 /// side; a well-behaved encoder never triggers it (it only inserts entries
 /// that fit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InsertError {
+pub(super) enum InsertError {
     /// The entry (name + value + 32) is larger than the table capacity.
     EntryTooLarge,
 }
@@ -47,7 +47,7 @@ pub(crate) enum InsertError {
 /// - the absolute index of `entries[i]` is `inserted - 1 - i`;
 /// - `inserted` counts entries inserted over the table's whole lifetime
 ///   (absolute indices are never reused).
-pub(crate) struct DynamicTable {
+pub(super) struct DynamicTable {
     entries: VecDeque<(Bytes, Bytes)>,
     capacity: u64,
     size: u64,
@@ -67,7 +67,7 @@ pub(crate) struct DynamicTable {
 /// Below this many dynamic entries, `find_full_or_name`/`find_name` use a
 /// linear scan (cheap early exits); at or above it they use the hash maps.
 /// Tiny tables favour the scan; large tables favour the hash map.
-pub(crate) const HYBRID_THRESHOLD: usize = 64;
+pub(super) const HYBRID_THRESHOLD: usize = 64;
 
 impl std::fmt::Debug for DynamicTable {
     #[inline]
@@ -84,14 +84,14 @@ impl std::fmt::Debug for DynamicTable {
 impl DynamicTable {
     /// Creates an empty table with the given initial `capacity`.
     #[inline]
-    pub(crate) fn new(capacity: u64) -> Self {
+    pub(in crate::h3) fn new(capacity: u64) -> Self {
         Self::with_maps(capacity, true)
     }
 
     /// Creates an empty table without lookup-map maintenance, for the decoder
     /// which resolves entries by absolute index and never queries the maps.
     #[inline]
-    pub(crate) fn without_maps(capacity: u64) -> Self {
+    pub(in crate::h3) fn without_maps(capacity: u64) -> Self {
         Self::with_maps(capacity, false)
     }
 
@@ -110,46 +110,46 @@ impl DynamicTable {
 
     /// The current dynamic table capacity.
     #[inline]
-    pub(crate) const fn capacity(&self) -> u64 {
+    pub(in crate::h3) const fn capacity(&self) -> u64 {
         self.capacity
     }
 
     /// The current sum of entry sizes.
     #[cfg(test)]
     #[inline]
-    pub(crate) const fn size(&self) -> u64 {
+    pub(in crate::h3) const fn size(&self) -> u64 {
         self.size
     }
 
     /// Number of entries currently in the table.
     #[inline]
-    pub(crate) fn len(&self) -> usize {
+    pub(in crate::h3) fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Absolute index of the most recently inserted entry, or `0` when the
     /// table is empty.
     #[inline]
-    pub(crate) const fn last_absolute(&self) -> u64 {
+    pub(in crate::h3) const fn last_absolute(&self) -> u64 {
         self.inserted.saturating_sub(1)
     }
 
     /// The number of entries inserted over the table's lifetime.
     #[inline]
-    pub(crate) const fn inserted(&self) -> u64 {
+    pub(in crate::h3) const fn inserted(&self) -> u64 {
         self.inserted
     }
 
     /// The absolute index a newly inserted entry will receive.
     #[inline]
-    pub(crate) const fn next_absolute(&self) -> u64 {
+    pub(in crate::h3) const fn next_absolute(&self) -> u64 {
         self.inserted
     }
 
     /// The size contribution of an entry: name + value + 32 (RFC 9204
     /// Section 3.2.1).
     #[inline]
-    pub(crate) const fn entry_size(name: &[u8], value: &[u8]) -> u64 {
+    pub(in crate::h3) const fn entry_size(name: &[u8], value: &[u8]) -> u64 {
         name.len() as u64 + value.len() as u64 + 32
     }
 
@@ -159,7 +159,7 @@ impl DynamicTable {
     /// Setting the capacity to 0 clears the table; a later increase restores
     /// normal operation with an empty table (RFC 9204 Section 3.2.2).
     #[inline]
-    pub(crate) fn set_capacity(&mut self, capacity: u64) {
+    pub(in crate::h3) fn set_capacity(&mut self, capacity: u64) {
         self.capacity = capacity;
         self.evict_to_fit(capacity);
     }
@@ -172,7 +172,7 @@ impl DynamicTable {
     /// eviction only removes the oldest entries, so an insert is safe while
     /// every evicted absolute index is below the smallest referenced index.
     #[inline]
-    pub(crate) fn would_evict(&self, size: u64) -> u64 {
+    pub(in crate::h3) fn would_evict(&self, size: u64) -> u64 {
         let need_freed = size.saturating_sub(self.capacity - self.size);
         if need_freed == 0 {
             return 0;
@@ -197,7 +197,7 @@ impl DynamicTable {
     /// evict entries with an absolute index at or above its Known Received
     /// Count (RFC 9204 Section 2.1.1).
     #[inline]
-    pub(crate) fn evict_for_capacity(&self, target: u64) -> u64 {
+    pub(in crate::h3) fn evict_for_capacity(&self, target: u64) -> u64 {
         let mut size = 0u64;
         let mut survivors = 0u64;
         for (name, value) in &self.entries {
@@ -215,7 +215,7 @@ impl DynamicTable {
     /// The encoder uses both results when choosing a field-line
     /// representation, so this avoids scanning a busy dynamic table twice.
     #[inline]
-    pub(crate) fn find_full_or_name(
+    pub(in crate::h3) fn find_full_or_name(
         &self,
         name: &Bytes,
         value: &Bytes,
@@ -250,7 +250,7 @@ impl DynamicTable {
     ///
     /// Returns the entry's absolute index.
     #[inline]
-    pub(crate) fn find_name(&self, name: &[u8]) -> Option<u64> {
+    pub(in crate::h3) fn find_name(&self, name: &[u8]) -> Option<u64> {
         if self.maintain_maps && self.entries.len() > HYBRID_THRESHOLD {
             return self.name.get(name).copied();
         }
@@ -269,7 +269,7 @@ impl DynamicTable {
     /// the table capacity at all; on success the entry receives absolute
     /// index `inserted()`.
     #[inline]
-    pub(crate) fn insert(&mut self, name: Bytes, value: Bytes) -> Result<(), InsertError> {
+    pub(in crate::h3) fn insert(&mut self, name: Bytes, value: Bytes) -> Result<(), InsertError> {
         let entry_size = Self::entry_size(&name, &value);
         if entry_size > self.capacity {
             return Err(InsertError::EntryTooLarge);
@@ -289,7 +289,7 @@ impl DynamicTable {
     /// Returns the (name, value) pair with the given absolute index.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn get_absolute(&self, abs: u64) -> Option<(&[u8], &[u8])> {
+    pub(in crate::h3) fn get_absolute(&self, abs: u64) -> Option<(&[u8], &[u8])> {
         let last = self.last_absolute();
         if abs > last {
             return None;
@@ -301,7 +301,7 @@ impl DynamicTable {
     /// relative index: 0 is the most recently inserted entry.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn get_relative(&self, index: u64) -> Option<(&[u8], &[u8])> {
+    pub(in crate::h3) fn get_relative(&self, index: u64) -> Option<(&[u8], &[u8])> {
         self.entry_at(index)
     }
 
@@ -310,7 +310,7 @@ impl DynamicTable {
     /// index `base - 1`.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn get_base_relative(&self, base: u64, index: u64) -> Option<(&[u8], &[u8])> {
+    pub(in crate::h3) fn get_base_relative(&self, base: u64, index: u64) -> Option<(&[u8], &[u8])> {
         if index >= base {
             return None;
         }
@@ -322,7 +322,7 @@ impl DynamicTable {
     /// index 0 is the entry with absolute index `base`.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn get_post_base(&self, base: u64, index: u64) -> Option<(&[u8], &[u8])> {
+    pub(in crate::h3) fn get_post_base(&self, base: u64, index: u64) -> Option<(&[u8], &[u8])> {
         base.checked_add(index)
             .and_then(|abs| self.get_absolute(abs))
     }
@@ -330,7 +330,7 @@ impl DynamicTable {
     /// Returns the (name, value) pair at deque position `i` (0 = most
     /// recently inserted).
     #[inline]
-    pub(crate) fn entry_at(&self, i: u64) -> Option<(&[u8], &[u8])> {
+    pub(in crate::h3) fn entry_at(&self, i: u64) -> Option<(&[u8], &[u8])> {
         let i = usize::try_from(i).ok()?;
         let (name, value) = self.entries.get(i)?;
         Some((name.as_ref(), value.as_ref()))
@@ -340,7 +340,7 @@ impl DynamicTable {
     /// by the decoder when materializing a field section: dynamic entries
     /// can be shared with the output instead of copied into new allocations.
     #[inline]
-    pub(crate) fn entry_bytes_at(&self, i: u64) -> Option<(Bytes, Bytes)> {
+    pub(in crate::h3) fn entry_bytes_at(&self, i: u64) -> Option<(Bytes, Bytes)> {
         let i = usize::try_from(i).ok()?;
         let (name, value) = self.entries.get(i)?;
         Some((name.clone(), value.clone()))
@@ -348,7 +348,7 @@ impl DynamicTable {
 
     /// Returns a dynamic entry by absolute index as cheap `Bytes` clones.
     #[inline]
-    pub(crate) fn get_absolute_bytes(&self, abs: u64) -> Option<(Bytes, Bytes)> {
+    pub(in crate::h3) fn get_absolute_bytes(&self, abs: u64) -> Option<(Bytes, Bytes)> {
         let last = self.last_absolute();
         if abs > last {
             return None;
@@ -358,13 +358,17 @@ impl DynamicTable {
 
     /// Returns an encoder-stream relative entry as cheap `Bytes` clones.
     #[inline]
-    pub(crate) fn get_relative_bytes(&self, index: u64) -> Option<(Bytes, Bytes)> {
+    pub(in crate::h3) fn get_relative_bytes(&self, index: u64) -> Option<(Bytes, Bytes)> {
         self.entry_bytes_at(index)
     }
 
     /// Returns a field-section base-relative entry as cheap `Bytes` clones.
     #[inline]
-    pub(crate) fn get_base_relative_bytes(&self, base: u64, index: u64) -> Option<(Bytes, Bytes)> {
+    pub(in crate::h3) fn get_base_relative_bytes(
+        &self,
+        base: u64,
+        index: u64,
+    ) -> Option<(Bytes, Bytes)> {
         if index >= base {
             return None;
         }
@@ -373,7 +377,11 @@ impl DynamicTable {
 
     /// Returns a field-section post-base entry as cheap `Bytes` clones.
     #[inline]
-    pub(crate) fn get_post_base_bytes(&self, base: u64, index: u64) -> Option<(Bytes, Bytes)> {
+    pub(in crate::h3) fn get_post_base_bytes(
+        &self,
+        base: u64,
+        index: u64,
+    ) -> Option<(Bytes, Bytes)> {
         base.checked_add(index)
             .and_then(|abs| self.get_absolute_bytes(abs))
     }

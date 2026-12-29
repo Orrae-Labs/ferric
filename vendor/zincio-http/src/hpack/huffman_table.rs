@@ -1,7 +1,7 @@
 // Auto-generated from ls-hpack (https://github.com/litespeedtech/ls-hpack).
 // 4-bit Huffman decode DFA. DecodeEl = (next_state, flags, sym).
 // flags: 0x04 FAIL, 0x02 SYM emitted, 0x01 ACCEPTED (valid padding/termination).
-pub(crate) const HUFF_DFA: [(u8, u8, u8); 256 * 16] = [
+const HUFF_DFA: [(u8, u8, u8); 256 * 16] = [
     (4u8, 0u8, 0u8),
     (5u8, 0u8, 0u8),
     (7u8, 0u8, 0u8),
@@ -4108,7 +4108,7 @@ pub(crate) const HUFF_DFA: [(u8, u8, u8); 256 * 16] = [
 /// 0x02 high symbol emitted, 0x01 low symbol emitted, 0x08 ACCEPTED (valid
 /// termination / padding point). The two decoded bytes are the symbols the
 /// high and low nibbles would have produced, in that order.
-pub(crate) static HUFF_DFA8: [(u8, u8, [u8; 2]); 256 * 256] = build_huff_dfa8();
+pub(super) static HUFF_DFA8: [(u8, u8, [u8; 2]); 256 * 256] = build_huff_dfa8();
 
 const fn build_huff_dfa8() -> [(u8, u8, [u8; 2]); 256 * 256] {
     let mut out = [(0u8, 0u8, [0u8; 2]); 256 * 256];

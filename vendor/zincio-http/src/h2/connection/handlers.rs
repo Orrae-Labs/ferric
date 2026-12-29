@@ -3,10 +3,10 @@ use std::time::Instant;
 use super::{
     Arc, AtomicBool, Body, Bytes, CancellationToken, ClosedStream, ConnBody, Connection,
     ConnectionOptions, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, EarlyHints,
-    FIELD_BLOCK_ROOM, FieldBlock, Future, FutureExt, H2Body, HpackError, HpackHeader,
-    IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest,
-    Pin, Poll, Reason, Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver,
-    StreamEntry, StreamMsg, ToConnection, body_channel, e2io, octets, sanitize_response,
+    FIELD_BLOCK_ROOM, FieldBlock, Future, H2Body, HpackError, HpackHeader, IGNORED_PER_REQUEST,
+    Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest, Pin, Poll, Reason,
+    Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg,
+    ToConnection, body_channel, e2io, octets, sanitize_response,
 };
 use crate::h2::stream::{StreamKind, is_connection_specific};
 use smallvec::SmallVec;
@@ -577,7 +577,7 @@ where
 
     /// A `RST_STREAM` frame from the peer.
     #[inline]
-    pub(crate) fn handle_reset_frame(&mut self, stream_id: u32, error_code: u32) {
+    pub(in crate::h2) fn handle_reset_frame(&mut self, stream_id: u32, error_code: u32) {
         // RFC 9113 Section 5.1: RST_STREAM on a stream that never
         // existed is a connection error.
         let Some(entry) = self.streams.remove(&stream_id) else {
@@ -606,7 +606,10 @@ where
 
     #[inline]
     /// Returns whether the streams' send windows grew.
-    pub(crate) fn apply_peer_settings(&mut self, settings: &[crate::h2::codec::Setting]) -> bool {
+    pub(in crate::h2) fn apply_peer_settings(
+        &mut self,
+        settings: &[crate::h2::codec::Setting],
+    ) -> bool {
         let mut raised = false;
         for setting in settings {
             match setting.id {
@@ -658,7 +661,7 @@ where
     /// wins) so [`Connection::handle`](super::Connection::handle) returns
     /// `Err` instead of silently closing.
     #[inline]
-    pub(crate) fn goaway(&mut self, reason: Reason, debug: &[u8]) {
+    pub(in crate::h2) fn goaway(&mut self, reason: Reason, debug: &[u8]) {
         if self.connection_error.is_none() {
             let detail = String::from_utf8_lossy(debug);
             self.connection_error = Some(std::io::Error::other(format!(
@@ -682,7 +685,7 @@ where
     /// The drain phase (`finish_graceful_shutdown`) closes the connection
     /// once in-flight streams finish or the drain window elapses.
     #[inline]
-    pub(crate) fn begin_graceful_shutdown(&mut self) {
+    pub(in crate::h2) fn begin_graceful_shutdown(&mut self) {
         if self.graceful || self.closing {
             return;
         }
@@ -701,7 +704,7 @@ where
     /// graceful drain completes (all streams finished) or its window
     /// elapses; the caller flushes.
     #[inline]
-    pub(crate) fn finish_graceful_shutdown(&mut self) {
+    pub(in crate::h2) fn finish_graceful_shutdown(&mut self) {
         // An error already queued a GOAWAY; don't overwrite it.
         if self.closing {
             return;
@@ -760,7 +763,7 @@ where
     /// Queues a `RST_STREAM` for a stream error and forgets the stream.
     /// Dropping the entry ends its task.
     #[inline]
-    pub(crate) fn stream_error(&mut self, stream_id: u32, reason: Reason) {
+    pub(in crate::h2) fn stream_error(&mut self, stream_id: u32, reason: Reason) {
         self.report_stream_error(stream_id, format!("{reason:?} ({:#x})", reason.code()));
         // InternalError is our own failure, not one of the peer.
         if reason != Reason::InternalError && !self.count_local_reset() {
@@ -782,7 +785,7 @@ where
     /// Resets the streams whose data has waited for the peer's flow-control
     /// window all the time since [`STALL_CHECKS`] checks. A tunnel may pause for
     /// as long as its ends like.
-    pub(crate) fn reset_stalled_streams(&mut self) {
+    pub(in crate::h2) fn reset_stalled_streams(&mut self) {
         let mut stalled = Vec::new();
         for (id, entry) in &mut self.streams {
             match entry.kind {
@@ -806,7 +809,7 @@ where
     /// A `WINDOW_UPDATE` frame: grow the sender window, checking for the
     /// 2^31-1 overflow (RFC 9113 Sections 6.9 and 6.9.1).
     #[inline]
-    pub(crate) fn handle_window_update(&mut self, stream_id: u32, increment: u32) {
+    pub(in crate::h2) fn handle_window_update(&mut self, stream_id: u32, increment: u32) {
         if increment == 0 {
             return;
         }
@@ -926,7 +929,7 @@ where
     /// Sends what is queued for one stream, until the window is used up or the
     /// queue is empty.
     #[inline]
-    pub(crate) fn pump_stream(&mut self, stream_id: u32) {
+    pub(in crate::h2) fn pump_stream(&mut self, stream_id: u32) {
         while self.send_queued_frame(stream_id) {}
     }
 
@@ -934,7 +937,7 @@ where
     /// or of all streams opened up. They take turns with one frame each, so a
     /// large response doesn't hold up the small ones.
     #[inline]
-    pub(crate) fn drain_pending(&mut self) {
+    pub(in crate::h2) fn drain_pending(&mut self) {
         let mut ids = std::mem::take(&mut self.drain_ids);
         ids.clear();
         ids.extend(
@@ -966,7 +969,7 @@ where
     /// `WINDOW_UPDATE` via `drain_pending`; only then is the channel
     /// drained again.
     #[inline]
-    pub(crate) fn drain_outbound(&mut self) {
+    pub(in crate::h2) fn drain_outbound(&mut self) {
         self.announce_credit();
         let mut ids = std::mem::take(&mut self.outbound_ids);
         ids.clear();
@@ -1026,7 +1029,7 @@ where
 
     /// One response-side message from a stream task.
     #[inline]
-    pub(crate) fn handle_stream_msg(&mut self, stream_id: u32, msg: StreamMsg) {
+    pub(in crate::h2) fn handle_stream_msg(&mut self, stream_id: u32, msg: StreamMsg) {
         match msg {
             StreamMsg::Informational { parts, .. } => {
                 self.encode_field_block(stream_id, false, parts.status, &parts.headers);
@@ -1119,7 +1122,7 @@ where
     /// header followed by the response headers, skipping the
     /// connection-specific fields the codec would reject anyway.
     #[inline]
-    pub(crate) fn encode_field_block(
+    pub(in crate::h2) fn encode_field_block(
         &mut self,
         stream_id: u32,
         end_stream: bool,
@@ -1178,7 +1181,7 @@ where
     /// Writes what is queued. Fails when the peer takes nothing of it for the
     /// write timeout: the connection does nothing else in the meantime.
     #[inline]
-    pub(crate) async fn flush(&mut self) -> std::io::Result<()> {
+    pub(in crate::h2) async fn flush(&mut self) -> std::io::Result<()> {
         if self.out.is_empty() {
             return Ok(());
         }

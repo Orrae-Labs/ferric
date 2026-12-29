@@ -78,7 +78,7 @@ impl Decoder {
 
     #[cfg(test)]
     #[inline]
-    pub(crate) const fn table(&self) -> &Table {
+    pub(in crate::h2) const fn table(&self) -> &Table {
         &self.table
     }
 

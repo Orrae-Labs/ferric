@@ -21,38 +21,38 @@ use crate::h2::connection::{
 #[derive(Debug, Clone)]
 pub struct Http2Options {
     /// Max time to wait for the client's preface before giving up.
-    pub(crate) handshake_timeout: Option<Duration>,
-    pub(crate) header_read_timeout: Option<std::time::Duration>,
+    pub(super) handshake_timeout: Option<Duration>,
+    pub(super) header_read_timeout: Option<std::time::Duration>,
     /// Send a `100 Continue` response as soon as a request's headers arrive,
     /// before its body has been fully read.
-    pub(crate) send_continue_response: bool,
+    pub(super) send_continue_response: bool,
     /// Insert a `Date` header into every response when absent.
-    pub(crate) send_date_header: bool,
+    pub(super) send_date_header: bool,
     /// Maximum number of concurrent streams the server allows.
-    pub(crate) max_concurrent_streams: u32,
+    pub(super) max_concurrent_streams: u32,
     /// Initial per-stream flow-control window the server advertises.
-    pub(crate) initial_stream_window_size: u32,
+    pub(super) initial_stream_window_size: u32,
     /// Connection-level flow-control window the server advertises. `None`
     /// derives it from the window of a stream.
-    pub(crate) initial_connection_window_size: Option<u32>,
+    pub(super) initial_connection_window_size: Option<u32>,
     /// Largest frame payload the server will send or receive.
-    pub(crate) max_frame_size: u32,
+    pub(super) max_frame_size: u32,
     /// Largest uncompressed header list the server will accept.
-    pub(crate) max_header_list_size: u32,
+    pub(super) max_header_list_size: u32,
     /// Whether to enable Extended CONNECT
-    pub(crate) enable_connect_protocol: bool,
+    pub(super) enable_connect_protocol: bool,
     /// Close a connection after this long without an open stream
     /// (RFC 9113 Section 9.1). `None` disables the idle timeout.
-    pub(crate) idle_timeout: Option<Duration>,
+    pub(super) idle_timeout: Option<Duration>,
     /// Close a connection when the peer takes none of our output for this long.
-    pub(crate) write_timeout: Option<Duration>,
-    pub(crate) stream_write_timeout: Option<Duration>,
+    pub(super) write_timeout: Option<Duration>,
+    pub(super) stream_write_timeout: Option<Duration>,
     /// How many `RST_STREAM` frames this endpoint sends in a burst because of what
     /// the peer did. `None` disables the limit.
-    pub(crate) max_local_error_reset_streams: Option<usize>,
+    pub(super) max_local_error_reset_streams: Option<usize>,
     /// How many streams may end in a burst before this endpoint produced a final
     /// response for them (CVE-2023-44487 rapid reset). `None` disables the limit.
-    pub(crate) max_pending_accept_reset_streams: Option<usize>,
+    pub(super) max_pending_accept_reset_streams: Option<usize>,
     /// Maximum number of frames that may make up a single, not-yet-finalized
     /// header field block (HEADERS or `PUSH_PROMISE` without `END_HEADERS`
     /// followed by CONTINUATION frames). A peer that keeps a field block
@@ -60,7 +60,7 @@ pub struct Http2Options {
     /// (CVE-2024-27919 et al.) and the offending stream is reset with
     /// `RST_STREAM` `PROTOCOL_ERROR`. `None` selects a safe default derived
     /// from `max_header_list_size` / `max_frame_size` plus a packing buffer.
-    pub(crate) max_continuation_frames: Option<usize>,
+    pub(super) max_continuation_frames: Option<usize>,
 }
 
 impl Default for Http2Options {

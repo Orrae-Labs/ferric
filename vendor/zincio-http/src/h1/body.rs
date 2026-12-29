@@ -49,7 +49,7 @@ pub(super) const MAX_CHUNK_EXTENSIONS: usize = 1 << 14;
 /// The `Notify` closes that race: setting interest always wakes the reader,
 /// and the reader always re-checks interest after waking.
 #[derive(Default)]
-pub(crate) struct ContinueSignal {
+pub(super) struct ContinueSignal {
     wanted: AtomicBool,
     notify: tokio::sync::Notify,
 }
@@ -509,6 +509,10 @@ where
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Http1Body {
     messages: PollReceiver<BodyMessage>,
     is_finished: bool,

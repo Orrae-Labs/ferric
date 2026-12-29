@@ -125,6 +125,10 @@ static HTTP3_INVALID_HEADERS: [http::header::HeaderName; 5] = [
 ];
 
 /// The read half of a shared request stream, as a [`Body`].
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct H3Body {
     stream: SharedRequest,
     data_done: bool,

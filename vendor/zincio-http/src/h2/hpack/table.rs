@@ -200,7 +200,7 @@ const STATIC_TABLE: [(&[u8], &[u8]); 61] = [
 ];
 
 /// Number of entries in the static table.
-pub(crate) const STATIC_LEN: usize = 61;
+pub(super) const STATIC_LEN: usize = 61;
 
 /// Below this many dynamic entries, `find`/`find_name` use a linear scan
 /// (cheap early exits for common headers); at or above it they use the
@@ -236,7 +236,7 @@ impl Header {
     /// Size in octets as defined in RFC 7541 Section 4.1: the sum of the
     /// name and value lengths (without Huffman encoding) plus 32.
     #[inline]
-    pub(crate) const fn size(&self) -> usize {
+    pub(in crate::h2) const fn size(&self) -> usize {
         self.size
     }
 
@@ -252,13 +252,13 @@ impl Header {
 
     /// Owned `Bytes` view of the name (a refcount bump, no copy).
     #[inline]
-    pub(crate) const fn name_bytes(&self) -> &Bytes {
+    pub(in crate::h2) const fn name_bytes(&self) -> &Bytes {
         &self.name
     }
 
     /// Owned `Bytes` view of the value (a refcount bump, no copy).
     #[inline]
-    pub(crate) const fn value_bytes(&self) -> &Bytes {
+    pub(in crate::h2) const fn value_bytes(&self) -> &Bytes {
         &self.value
     }
 }
@@ -266,7 +266,7 @@ impl Header {
 /// The HPACK header table: the immutable static table followed by a
 /// dynamically sized FIFO (RFC 7541 Section 4).
 #[derive(Debug)]
-pub(crate) struct Table {
+pub(in crate::h2) struct Table {
     /// Dynamic entries, newest at the front. The entry at index 62 in the
     /// combined addressing scheme is `entries[0]`.
     entries: VecDeque<Header>,
@@ -288,14 +288,14 @@ pub(crate) struct Table {
 
 impl Table {
     #[inline]
-    pub(crate) fn new() -> Self {
+    pub(in crate::h2) fn new() -> Self {
         Self::with_max_size(DEFAULT_MAX_SIZE)
     }
 
     /// The default dynamic-table size when no `SETTINGS_HEADER_TABLE_SIZE`
     /// has been exchanged (RFC 7541 Section 4.2).
     #[inline]
-    pub(crate) fn with_max_size(max_size: usize) -> Self {
+    pub(in crate::h2) fn with_max_size(max_size: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             size: 0,
@@ -310,7 +310,7 @@ impl Table {
     /// for the decoder which resolves entries by index and never queries
     /// the maps.
     #[inline]
-    pub(crate) fn with_max_size_no_maps(max_size: usize) -> Self {
+    pub(in crate::h2) fn with_max_size_no_maps(max_size: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             size: 0,
@@ -324,7 +324,7 @@ impl Table {
     /// Returns the entry at 1-based `index`: 1..=61 addresses the static
     /// table, 62.. the dynamic table (newest first).
     #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<Header> {
+    pub(in crate::h2) fn get(&self, index: usize) -> Option<Header> {
         if index == 0 {
             return None;
         }
@@ -342,7 +342,7 @@ impl Table {
     /// Number of dynamic entries.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn dynamic_len(&self) -> usize {
+    pub(in crate::h2) fn dynamic_len(&self) -> usize {
         self.entries.len()
     }
 
@@ -350,7 +350,7 @@ impl Table {
     /// the static table is searched first, then the dynamic table
     /// (newest first).
     #[inline]
-    pub(crate) fn find(&self, name: &Bytes, value: &Bytes) -> Option<usize> {
+    pub(in crate::h2) fn find(&self, name: &Bytes, value: &Bytes) -> Option<usize> {
         if self.maintain_maps && self.entries.len() > HYBRID_THRESHOLD {
             if let Some(&index) = STATIC_EXACT.get(&(name.as_ref(), value.as_ref())) {
                 return Some(index);
@@ -381,7 +381,7 @@ impl Table {
     /// static table is searched first, then the dynamic table (newest
     /// first).
     #[inline]
-    pub(crate) fn find_name(&self, name: &Bytes) -> Option<usize> {
+    pub(in crate::h2) fn find_name(&self, name: &Bytes) -> Option<usize> {
         if self.maintain_maps && self.entries.len() > HYBRID_THRESHOLD {
             if let Some(&index) = STATIC_NAME.get(name.as_ref()) {
                 return Some(index);
@@ -405,19 +405,19 @@ impl Table {
     /// Number of static and dynamic entries combined.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn len(&self) -> usize {
+    pub(in crate::h2) fn len(&self) -> usize {
         STATIC_LEN + self.entries.len()
     }
 
     /// Current combined size of the dynamic entries.
     #[cfg(test)]
     #[inline]
-    pub(crate) const fn size(&self) -> usize {
+    pub(in crate::h2) const fn size(&self) -> usize {
         self.size
     }
 
     #[inline]
-    pub(crate) const fn max_size(&self) -> usize {
+    pub(in crate::h2) const fn max_size(&self) -> usize {
         self.max_size
     }
 
@@ -425,7 +425,7 @@ impl Table {
     /// the dynamic table until its size is within the new limit
     /// (RFC 7541 Section 4.3).
     #[inline]
-    pub(crate) fn set_max_size(&mut self, max_size: usize) {
+    pub(in crate::h2) fn set_max_size(&mut self, max_size: usize) {
         self.max_size = max_size;
         while self.size > self.max_size {
             match self.entries.pop_back() {
@@ -461,7 +461,7 @@ impl Table {
     /// from the end as needed (RFC 7541 Section 4.4). An entry larger
     /// than the maximum size empties the table and is not added.
     #[inline]
-    pub(crate) fn add(&mut self, header: Header) {
+    pub(in crate::h2) fn add(&mut self, header: Header) {
         if header.size() > self.max_size {
             self.entries.clear();
             self.size = 0;

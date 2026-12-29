@@ -8,7 +8,7 @@ const HUFFMAN_FLAG: u8 = 0x80;
 /// The length in octets of the Huffman form of `value`.
 #[inline]
 #[cfg(test)]
-pub(crate) fn huffman_encoded_len(value: &[u8]) -> usize {
+pub(super) fn huffman_encoded_len(value: &[u8]) -> usize {
     huffman::encoded_len(value).div_ceil(8)
 }
 
@@ -16,7 +16,7 @@ pub(crate) fn huffman_encoded_len(value: &[u8]) -> usize {
 /// raw literal. HPACK's selection rule compares the unpadded bit lengths, so
 /// a same-size-on-the-wire literal can still use Huffman coding.
 #[inline]
-pub(crate) fn huffman_encoded_len_if_shorter(value: &[u8]) -> Option<usize> {
+pub(super) fn huffman_encoded_len_if_shorter(value: &[u8]) -> Option<usize> {
     let bit_len = huffman::encoded_len(value);
     (bit_len < value.len().saturating_mul(8)).then(|| bit_len.div_ceil(8))
 }
@@ -24,7 +24,7 @@ pub(crate) fn huffman_encoded_len_if_shorter(value: &[u8]) -> Option<usize> {
 /// Whether Huffman encoding shortens `value` enough to be worthwhile.
 #[cfg(test)]
 #[inline]
-pub(crate) fn should_huffman(value: &[u8]) -> bool {
+pub(super) fn should_huffman(value: &[u8]) -> bool {
     !value.is_empty() && huffman_encoded_len_if_shorter(value).is_some()
 }
 
@@ -35,7 +35,7 @@ pub(crate) fn should_huffman(value: &[u8]) -> bool {
 /// buffer is reserved up front so the whole literal is appended without
 /// intermediate reallocations.
 #[inline]
-pub(crate) fn encode(out: &mut Vec<u8>, value: &[u8], huffman_len: Option<usize>) {
+pub(super) fn encode(out: &mut Vec<u8>, value: &[u8], huffman_len: Option<usize>) {
     if let Some(huffman_len) = huffman_len {
         // Integer prefix (<=5 octets) plus the exact Huffman body length.
         out.reserve(5usize.saturating_add(huffman_len));
@@ -51,7 +51,7 @@ pub(crate) fn encode(out: &mut Vec<u8>, value: &[u8], huffman_len: Option<usize>
 /// Decodes a string literal from `buf` at `off`. Returns whether the literal
 /// was Huffman-coded.
 #[inline]
-pub(crate) fn decode(buf: &[u8], off: &mut usize) -> Result<(bool, Vec<u8>), HpackError> {
+pub(super) fn decode(buf: &[u8], off: &mut usize) -> Result<(bool, Vec<u8>), HpackError> {
     let first = *buf.get(*off).ok_or(HpackError::InvalidString)?;
     *off += 1;
     let len = integer::decode(buf, off, 7, first)? as usize;

@@ -144,13 +144,13 @@ impl Default for ConnectionOptions {
 /// arrive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerSettings {
-    pub(crate) header_table_size: u32,
-    pub(crate) enable_push: u32,
-    pub(crate) initial_window_size: u32,
-    pub(crate) max_frame_size: usize,
+    pub(super) header_table_size: u32,
+    pub(super) enable_push: u32,
+    pub(super) initial_window_size: u32,
+    pub(super) max_frame_size: usize,
     /// Kept for the field block decoder's bomb protection (C2).
     #[allow(dead_code)]
-    pub(crate) max_header_list_size: u32,
+    pub(super) max_header_list_size: u32,
 }
 
 impl Default for PeerSettings {
@@ -191,7 +191,7 @@ struct FieldBlock {
 /// By how many octets an encoded field block may exceed the header list limit
 /// and still be decoded, to refuse only its request. A longer one ends the
 /// connection.
-pub(crate) const FIELD_BLOCK_ROOM: usize = 256 * 1024;
+pub(super) const FIELD_BLOCK_ROOM: usize = 256 * 1024;
 
 /// What may still arrive on a stream that this endpoint is done with
 /// (RFC 9113 Section 5.1).
@@ -406,7 +406,7 @@ where
     /// Reports a stream failure to the configured callback, if any. A client
     /// can cause many, so most of a flood are only counted.
     #[inline]
-    pub(crate) fn report_stream_error(&mut self, stream_id: u32, message: impl Into<String>) {
+    pub(super) fn report_stream_error(&mut self, stream_id: u32, message: impl Into<String>) {
         let Some(callback) = self.stream_error_callback.as_ref() else {
             return;
         };

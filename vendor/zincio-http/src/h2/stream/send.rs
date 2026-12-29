@@ -29,10 +29,10 @@ const CONNECTION_LIMIT: usize = 4 * 1024 * 1024;
 
 /// What the streams of a connection have queued together.
 #[derive(Clone, Default)]
-pub(crate) struct ConnectionQueue(Arc<AtomicUsize>);
+pub(in crate::h2) struct ConnectionQueue(Arc<AtomicUsize>);
 
 /// What one stream has queued.
-pub(crate) struct SendQueue {
+pub(in crate::h2) struct SendQueue {
     connection: ConnectionQueue,
     state: Mutex<State>,
 }
@@ -53,7 +53,7 @@ impl State {
 }
 
 impl SendQueue {
-    pub(crate) fn new(connection: ConnectionQueue) -> Self {
+    pub(in crate::h2) fn new(connection: ConnectionQueue) -> Self {
         Self {
             connection,
             state: Mutex::default(),
@@ -62,7 +62,7 @@ impl SendQueue {
 
     /// Is ready when the stream task may queue more data.
     #[inline]
-    pub(crate) fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
+    pub(in crate::h2) fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut state = self.state.lock();
         if state.has_room(&self.connection, STREAM_LIMIT) {
             return Poll::Ready(());
@@ -74,7 +74,7 @@ impl SendQueue {
 
     /// The stream task queues data.
     #[inline]
-    pub(crate) fn add(&self, octets: usize) {
+    pub(in crate::h2) fn add(&self, octets: usize) {
         self.state.lock().queued += octets;
         self.connection.0.fetch_add(octets, Ordering::Relaxed);
     }
@@ -82,7 +82,7 @@ impl SendQueue {
     /// The connection task has sent data. The stream task goes on once half of
     /// its room is free, so that it doesn't wake up for each frame.
     #[inline]
-    pub(crate) fn remove(&self, octets: usize) {
+    pub(in crate::h2) fn remove(&self, octets: usize) {
         let mut state = self.state.lock();
         state.queued -= octets;
         self.connection.0.fetch_sub(octets, Ordering::Relaxed);
@@ -104,25 +104,25 @@ impl Drop for SendQueue {
 
 /// How the task of a stream reaches the connection task.
 #[derive(Clone)]
-pub(crate) struct ToConnection {
-    pub(crate) messages: kanal::AsyncSender<StreamMsg>,
+pub(in crate::h2) struct ToConnection {
+    pub(in crate::h2) messages: kanal::AsyncSender<StreamMsg>,
     /// Makes the connection task look for messages, so that responses are
     /// delivered even while the peer idles.
-    pub(crate) wake: kanal::AsyncSender<()>,
-    pub(crate) queue: Arc<SendQueue>,
+    pub(in crate::h2) wake: kanal::AsyncSender<()>,
+    pub(in crate::h2) queue: Arc<SendQueue>,
 }
 
 impl ToConnection {
     /// Wakes the connection task.
     #[inline]
-    pub(crate) fn wake(&self) {
+    pub(in crate::h2) fn wake(&self) {
         // It fails when a wake-up is already on its way.
         let _full = self.wake.try_send(());
     }
 
     /// The message that carries `data`, which counts as queued from now on.
     #[inline]
-    pub(crate) fn data(&self, data: bytes::Bytes, end_stream: bool) -> StreamMsg {
+    pub(in crate::h2) fn data(&self, data: bytes::Bytes, end_stream: bool) -> StreamMsg {
         self.queue.add(data.len());
         StreamMsg::Data { data, end_stream }
     }

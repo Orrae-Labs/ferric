@@ -49,7 +49,7 @@ use send::{SendQueue, ToConnection};
 /// What an upgraded stream reads: the request body, passed on by its
 /// [`StreamDriver`].
 #[derive(Debug)]
-pub(crate) enum BodyMsg {
+pub(super) enum BodyMsg {
     Data(Bytes),
     /// Not part of a tunnel, so what they say does not matter.
     Trailers,
@@ -62,7 +62,7 @@ pub(crate) enum BodyMsg {
 /// turns them into frames; order is preserved (FIFO), so the response
 /// header always precedes its body.
 #[derive(Debug)]
-pub(crate) enum StreamMsg {
+pub(super) enum StreamMsg {
     /// Final response headers. `end_stream` sets `END_STREAM` on the
     /// HEADERS frame (only used when the response has no body).
     Headers {
@@ -91,7 +91,7 @@ pub(crate) enum StreamMsg {
 
 /// Response content that waits for its turn, or for the windows of the peer.
 #[derive(Debug)]
-pub(crate) enum Outgoing {
+pub(super) enum Outgoing {
     Data {
         data: Bytes,
         end_stream: bool,
@@ -103,7 +103,7 @@ pub(crate) enum Outgoing {
 
 /// What a stream is used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StreamKind {
+pub(super) enum StreamKind {
     /// A request and its response.
     Request,
     /// A CONNECT request, plain or extended, that is not accepted (yet).
@@ -113,57 +113,57 @@ pub(crate) enum StreamKind {
 }
 
 /// Per-stream state kept by the connection task (RFC 9113 Section 5.1).
-pub(crate) struct StreamEntry {
+pub(super) struct StreamEntry {
     /// Request body delivery (receiver lives in the task's [`H2Body`]).
     /// `None` when the request ended with HEADERS (typical GET): no body
     /// frames can arrive, so no channel is allocated at all.
-    pub(crate) body: Option<BodySender>,
+    pub(super) body: Option<BodySender>,
     /// Ends the stream task when the entry is dropped, and with it the
     /// handler or the response body: the peer reset the stream, or the
     /// connection is gone, so nobody waits for the response.
-    pub(crate) task: Option<DropGuard>,
+    pub(super) task: Option<DropGuard>,
     /// Outbound response messages (sender lives in the task).
-    pub(crate) msg_rx: kanal::AsyncReceiver<StreamMsg>,
+    pub(super) msg_rx: kanal::AsyncReceiver<StreamMsg>,
     /// The stream task produced a final response (HEADERS, DATA, or
     /// trailers). Interim (1xx) messages do not set this. Used for
     /// rapid-reset accounting (CVE-2023-44487): a peer reset before any
     /// final response counts toward the reset budget even when the
     /// request was already dispatched.
-    pub(crate) response_started: bool,
+    pub(super) response_started: bool,
     /// The peer sent `END_STREAM` on this stream (request side done).
-    pub(crate) remote_ended: bool,
+    pub(super) remote_ended: bool,
     /// We sent `END_STREAM` on this stream (response side done).
-    pub(crate) local_ended: bool,
+    pub(super) local_ended: bool,
     /// Parsed `content-length`, when present; enforced at end-of-body.
-    pub(crate) content_length: Option<u64>,
+    pub(super) content_length: Option<u64>,
     /// Sum of DATA payload lengths received so far.
-    pub(crate) data_sum: u64,
+    pub(super) data_sum: u64,
     /// The stream task has finished and signalled `StreamMsg::Closed`
     /// (its message channel is now empty). The stream itself lives on
     /// until `local_ended` so any flow-controlled `pending` can
     /// still be drained by `WINDOW_UPDATE`.
-    pub(crate) task_done: bool,
+    pub(super) task_done: bool,
     /// Server-side flow-control window for this stream (RFC 9113
     /// Section 6.9): DATA payloads we may still send.
-    pub(crate) send_window: i64,
+    pub(super) send_window: i64,
     /// DATA octets that the peer may still send on this stream (RFC 9113
     /// Section 6.9). Negative after a SETTINGS that made it smaller.
-    pub(crate) recv_window: i64,
+    pub(super) recv_window: i64,
     /// Content of the response that is not sent yet, mostly because the
     /// flow-control window of the peer ran out. Sent as the window opens up
     /// (`WINDOW_UPDATE` or `SETTINGS_INITIAL_WINDOW_SIZE`).
-    pub(crate) pending: VecDeque<Outgoing>,
+    pub(super) pending: VecDeque<Outgoing>,
     /// Counts the data in `msg_rx` and `pending`.
-    pub(crate) queue: Arc<SendQueue>,
-    pub(crate) kind: StreamKind,
+    pub(super) queue: Arc<SendQueue>,
+    pub(super) kind: StreamKind,
     /// At how many checks in a row `pending` waited, with nothing sent in
     /// the meantime.
-    pub(crate) stalled_checks: u32,
+    pub(super) stalled_checks: u32,
 }
 
 impl StreamEntry {
     #[inline]
-    pub(crate) const fn new(
+    pub(super) const fn new(
         msg_rx: kanal::AsyncReceiver<StreamMsg>,
         queue: Arc<SendQueue>,
     ) -> Self {
@@ -193,6 +193,10 @@ impl StreamEntry {
 /// stream that ends before its body does is an error here. Polling marks the `send_continue_body` flag so
 /// the driver can emit `100 Continue` on first demand (RFC 9113
 /// Section 8.1.1).
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct H2Body {
     reader: BodyReader,
     send_continue_body: Option<Arc<AtomicBool>>,
@@ -201,7 +205,7 @@ pub(crate) struct H2Body {
 
 impl H2Body {
     #[inline]
-    pub(crate) const fn new(
+    pub(super) const fn new(
         reader: BodyReader,
         send_continue_body: Option<Arc<AtomicBool>>,
     ) -> Self {
@@ -253,26 +257,26 @@ impl Body for H2Body {
 }
 
 /// A decoded and validated request, ready for the stream task.
-pub(crate) struct ParsedRequest {
-    pub(crate) method: Method,
-    pub(crate) uri: Uri,
-    pub(crate) headers: HeaderMap,
+pub(super) struct ParsedRequest {
+    pub(super) method: Method,
+    pub(super) uri: Uri,
+    pub(super) headers: HeaderMap,
     /// Parsed `content-length`, or `None` when absent.
-    pub(crate) content_length: Option<u64>,
+    pub(super) content_length: Option<u64>,
     /// The request carries `expect: 100-continue`.
-    pub(crate) expect_continue: bool,
+    pub(super) expect_continue: bool,
     /// A tunnel: CONNECT, plain or extended. The stream after the response
     /// head carries its bytes both ways (Section 8.5).
-    pub(crate) is_connect: bool,
+    pub(super) is_connect: bool,
     /// An extended CONNECT's `:protocol` (RFC 8441).
-    pub(crate) protocol: Option<Protocol>,
+    pub(super) protocol: Option<Protocol>,
 }
 
 /// The HEADERS block was rejected as malformed (RFC 9113
 /// Section 8.1.2.6): the connection answers with a stream error
 /// `PROTOCOL_ERROR`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct MalformedRequest;
+pub(super) struct MalformedRequest;
 
 /// Names of fields that no message may carry (RFC 9113 Section 8.2.2).
 const CONNECTION_SPECIFIC: &[&[u8]] = &[
@@ -286,7 +290,7 @@ const CONNECTION_SPECIFIC: &[&[u8]] = &[
 /// Whether a field makes a message malformed, in its headers or its trailers.
 /// `TE` may only say that trailers are welcome.
 #[inline]
-pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
+pub(super) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
     CONNECTION_SPECIFIC.contains(&name) || (name == b"te" && !te_is_trailers(value))
 }
 
@@ -301,7 +305,7 @@ pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
 /// server sent `SETTINGS_ENABLE_CONNECT_PROTOCOL`, so an extended CONNECT
 /// is allowed (RFC 8441).
 #[inline]
-pub(crate) fn parse_request(
+pub(super) fn parse_request(
     headers: &[Header],
     connect_protocol: bool,
 ) -> Result<ParsedRequest, MalformedRequest> {
@@ -506,7 +510,7 @@ fn te_is_trailers(value: &[u8]) -> bool {
 /// Parses a content-length header value into a `u64`; anything but
 /// bare digits (optionally framed by OWS) is malformed.
 #[inline]
-pub(crate) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest> {
+pub(super) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest> {
     let start = match value
         .iter()
         .position(|byte| *byte != b' ' && *byte != b'\t')
@@ -536,7 +540,7 @@ pub(crate) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest
 /// Validates a trailer field block, which must not have pseudo-header fields
 /// (RFC 9113 Section 8.1) or connection-specific ones (Section 8.2.2).
 #[inline]
-pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedRequest> {
+pub(super) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedRequest> {
     let mut trailers = HeaderMap::new();
     for header in headers {
         let name = header.name();
@@ -556,10 +560,10 @@ pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
     Ok(trailers)
 }
 
-pub(crate) use service::StreamDriver;
+pub(super) use service::StreamDriver;
 
-pub(crate) mod recv;
-pub(crate) mod send;
+pub(super) mod recv;
+pub(super) mod send;
 mod service;
 
 #[cfg(test)]

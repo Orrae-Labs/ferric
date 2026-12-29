@@ -23,7 +23,7 @@ use crate::h3::frame::{
 /// The default for `max_field_section_size` is unlimited (RFC 9114
 /// Section 7.2.4.1); the QPACK settings default to 0 (RFC 9204 Section 5).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PeerSettings {
+pub(super) struct PeerSettings {
     qpack_max_table_capacity: u64,
     max_field_section_size: Option<u64>,
     qpack_blocked_streams: u64,
@@ -35,27 +35,27 @@ impl PeerSettings {
     /// capacity our encoder may use on its encoder stream (RFC 9204
     /// Section 5).
     #[inline]
-    pub const fn qpack_max_table_capacity(&self) -> u64 {
+    pub(super) const fn qpack_max_table_capacity(&self) -> u64 {
         self.qpack_max_table_capacity
     }
 
     /// The peer's `SETTINGS_MAX_FIELD_SECTION_SIZE`: the largest field
     /// section it will accept, or `None` when unlimited.
     #[inline]
-    pub const fn max_field_section_size(&self) -> Option<u64> {
+    pub(super) const fn max_field_section_size(&self) -> Option<u64> {
         self.max_field_section_size
     }
 
     /// The peer's `SETTINGS_QPACK_BLOCKED_STREAMS`: how many of its field
     /// sections may block waiting for dynamic table entries.
     #[inline]
-    pub const fn qpack_blocked_streams(&self) -> u64 {
+    pub(super) const fn qpack_blocked_streams(&self) -> u64 {
         self.qpack_blocked_streams
     }
 
     /// The peer's `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
     #[inline]
-    pub const fn enable_connect_protocol(&self) -> bool {
+    pub(super) const fn enable_connect_protocol(&self) -> bool {
         self.enable_connect_protocol
     }
 
@@ -63,7 +63,7 @@ impl PeerSettings {
     /// settings. Unknown identifiers are ignored (their grease handling is
     /// the frame codec's); known ones replace the previous values.
     #[inline]
-    pub fn apply(&mut self, settings: &FrameSettings) {
+    pub(super) fn apply(&mut self, settings: &FrameSettings) {
         for (id, value) in settings.iter() {
             match id {
                 SETTINGS_QPACK_MAX_TABLE_CAPACITY => self.qpack_max_table_capacity = value,
@@ -84,7 +84,7 @@ impl PeerSettings {
 /// turn. `max_field_section_size` bounds how large a field section this
 /// endpoint will accept.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalSettings {
+pub(super) struct LocalSettings {
     /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY`; must not exceed 2^30 - 1
     /// (RFC 9204 Section 5).
     pub qpack_max_table_capacity: u64,
@@ -116,7 +116,7 @@ impl LocalSettings {
     /// Includes a reserved (grease) identifier, as RFC 9114 Section
     /// 7.2.4.1 recommends; receivers must ignore it.
     #[inline]
-    pub fn to_frame(&self) -> FrameSettings {
+    pub(super) fn to_frame(&self) -> FrameSettings {
         debug_assert!(
             self.qpack_max_table_capacity < (1 << 30),
             "SETTINGS_QPACK_MAX_TABLE_CAPACITY above 2^30-1 (RFC 9204 Section 5)"

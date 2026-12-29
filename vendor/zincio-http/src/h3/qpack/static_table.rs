@@ -14,7 +14,7 @@
 //! `find_name`) and decoder (`get`).
 
 /// Number of entries in the static table (indices `0..99`).
-pub(crate) const STATIC_TABLE_SIZE: usize = 99;
+pub(super) const STATIC_TABLE_SIZE: usize = 99;
 
 /// `(name, value)` pairs of the static table, by index.
 const STATIC_TABLE: [(&[u8], &[u8]); STATIC_TABLE_SIZE] = [
@@ -132,7 +132,7 @@ const STATIC_TABLE: [(&[u8], &[u8]); STATIC_TABLE_SIZE] = [
 ///
 /// Returns `None` when `index` is out of range (>= 99).
 #[inline]
-pub(crate) fn get(index: usize) -> Option<(&'static [u8], &'static [u8])> {
+pub(super) fn get(index: usize) -> Option<(&'static [u8], &'static [u8])> {
     STATIC_TABLE.get(index).copied()
 }
 
@@ -144,7 +144,7 @@ pub(crate) fn get(index: usize) -> Option<(&'static [u8], &'static [u8])> {
 /// must be lowercase, matching the table.
 #[cfg(test)]
 #[inline]
-pub(crate) fn find(name: &[u8], value: &[u8]) -> Option<usize> {
+pub(super) fn find(name: &[u8], value: &[u8]) -> Option<usize> {
     STATIC_TABLE
         .iter()
         .position(|&(table_name, table_value)| table_name == name && table_value == value)
@@ -154,7 +154,7 @@ pub(crate) fn find(name: &[u8], value: &[u8]) -> Option<usize> {
 /// name match in one pass. QPACK encoders need both answers for most literal
 /// fields, so combining them avoids a second 99-entry linear scan.
 #[inline]
-pub(crate) fn find_full_or_name(name: &[u8], value: &[u8]) -> (Option<usize>, Option<usize>) {
+pub(super) fn find_full_or_name(name: &[u8], value: &[u8]) -> (Option<usize>, Option<usize>) {
     let mut name_match = None;
     for (index, &(table_name, table_value)) in STATIC_TABLE.iter().enumerate() {
         if table_name != name {
@@ -174,7 +174,7 @@ pub(crate) fn find_full_or_name(name: &[u8], value: &[u8]) -> (Option<usize>, Op
 /// when no entry matches the full value. The lowest index is returned, which
 /// the encoder is free to choose (RFC 9204 Section 4.5.1).
 #[inline]
-pub(crate) fn find_name(name: &[u8]) -> Option<usize> {
+pub(super) fn find_name(name: &[u8]) -> Option<usize> {
     STATIC_TABLE
         .iter()
         .position(|&(table_name, _)| table_name == name)

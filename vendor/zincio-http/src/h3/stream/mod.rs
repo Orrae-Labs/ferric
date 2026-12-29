@@ -59,7 +59,7 @@ use crate::h3::transport::BidiStream;
 /// other variants are connection-scoped protocol errors: the driver
 /// closes the connection with [`StreamError::h3_code`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StreamError {
+pub(super) enum StreamError {
     /// The transport failed: the stream was reset by the peer
     /// (`TransportError::Reset`), it stopped our sending side (`Stopped`),
     /// or the connection closed underneath the stream.
@@ -93,7 +93,7 @@ impl StreamError {
     /// The connection error code to close with, when the error is
     /// connection-scoped.
     #[inline]
-    pub(crate) fn h3_code(&self) -> u64 {
+    pub(super) fn h3_code(&self) -> u64 {
         match self {
             Self::Transport(TransportError::Closed { code }) => *code,
             Self::Transport(_) => H3Error::Internal.code(),
@@ -108,19 +108,19 @@ impl StreamError {
 
     /// Whether the request itself is at fault, and the connection is not.
     #[inline]
-    pub(crate) const fn is_malformed_request(&self) -> bool {
+    pub(super) const fn is_malformed_request(&self) -> bool {
         matches!(self, Self::Message | Self::FieldsTooLarge)
     }
 
     /// Whether the peer closed the connection without an error.
-    pub(crate) fn is_orderly_close(&self) -> bool {
+    pub(super) fn is_orderly_close(&self) -> bool {
         matches!(self, Self::Transport(error) if error.is_orderly_close())
     }
 
     /// Whether the failure is stream-scoped (a reset or stop-sending from
     /// the peer), rather than a connection error.
     #[inline]
-    pub(crate) const fn is_stream_scoped(&self) -> bool {
+    pub(super) const fn is_stream_scoped(&self) -> bool {
         matches!(
             self,
             Self::Transport(TransportError::Reset { .. } | TransportError::Stopped { .. })
@@ -182,41 +182,41 @@ const fn map_frame_error(err: FrameError) -> StreamError {
 /// `poll_send_response` (encoder) and `decode_block` (decoder) do not
 /// convoy on a single lock at high throughput.
 #[derive(Debug)]
-pub(crate) struct SharedCodecs {
+pub(super) struct SharedCodecs {
     /// Decoder for the peer's field sections, sized by our own SETTINGS.
-    pub(crate) decoder: Mutex<Decoder>,
+    pub(super) decoder: Mutex<Decoder>,
     /// Encoder for our field sections. It starts without a dynamic table,
     /// the initial value of the setting (RFC 9204 Section 5), and is replaced
     /// when the peer's SETTINGS arrive.
-    pub(crate) encoder: Mutex<Encoder>,
+    pub(super) encoder: Mutex<Encoder>,
     /// Encoder stream instructions (RFC 9204 Section 4.2) queued by the
     /// send path; the control plane writes them on the QPACK encoder
     /// stream.
-    pub(crate) encoder_stream: Mutex<VecDeque<Bytes>>,
+    pub(super) encoder_stream: Mutex<VecDeque<Bytes>>,
     /// Field sections the peer's encoder stream unblocked, per stream.
     /// Each stream's sections are queued in arrival order; `take_unblocked_for`
     /// pops the oldest for that stream in O(1).
-    pub(crate) unblocked: Mutex<FxHashMap<u64, VecDeque<UnblockedSection>>>,
+    pub(super) unblocked: Mutex<FxHashMap<u64, VecDeque<UnblockedSection>>>,
     /// The peer's `SETTINGS_MAX_FIELD_SECTION_SIZE` once its SETTINGS
     /// frame arrived; `None` means unlimited.
-    pub(crate) peer_max_field_section_size: Mutex<Option<u64>>,
+    pub(super) peer_max_field_section_size: Mutex<Option<u64>>,
     /// This endpoint's advertised limit, which request streams' frame
     /// decoders enforce before buffering.
-    pub(crate) local_max_field_section_size: Option<u64>,
+    pub(super) local_max_field_section_size: Option<u64>,
     /// Wakers of request-stream tasks parked on blocked QPACK sections.
     /// Keyed by stream ID; the control plane wakes only the streams whose
     /// sections were unblocked.
-    pub(crate) waiters: Mutex<FxHashMap<u64, Waker>>,
+    pub(super) waiters: Mutex<FxHashMap<u64, Waker>>,
     /// Frames without an effect, on all streams that the peer sends.
     ignored_frames: Mutex<RateBudget>,
     /// Waker for connection driver (used for encoder stream pushes)
-    pub(crate) driver_waiter: Mutex<Option<Waker>>,
+    pub(super) driver_waiter: Mutex<Option<Waker>>,
 }
 
 impl SharedCodecs {
     /// Creates the codecs for a connection with the given local settings.
     #[inline]
-    pub(crate) fn new(local: &LocalSettings) -> Self {
+    pub(super) fn new(local: &LocalSettings) -> Self {
         let mut decoder = Decoder::new(
             local.qpack_max_table_capacity,
             local.qpack_blocked_streams as usize,
@@ -245,7 +245,7 @@ impl SharedCodecs {
     /// Counts the frames that `decoder` has skipped. Returns whether the peer
     /// stays within its limit for them (RFC 9114 Section 10.5).
     #[inline]
-    pub(crate) fn count_ignored(&self, decoder: &mut FrameDecoder) -> bool {
+    pub(super) fn count_ignored(&self, decoder: &mut FrameDecoder) -> bool {
         match decoder.take_ignored() {
             0 => true,
             frames => self.ignored_frames.lock().take_many(frames, Instant::now()),
@@ -258,7 +258,7 @@ impl SharedCodecs {
     /// Waking a waiter whose section is still blocked is harmless: it
     /// re-polls, finds nothing, and re-registers.
     #[inline]
-    pub(crate) fn take_waiters(&self) -> Vec<Waker> {
+    pub(super) fn take_waiters(&self) -> Vec<Waker> {
         self.waiters
             .lock()
             .drain()
@@ -269,7 +269,7 @@ impl SharedCodecs {
     /// Wakes the connection driver, which writes the queued QPACK
     /// instructions and closes the connection for a recorded error.
     #[inline]
-    pub(crate) fn wake_driver(&self) {
+    pub(super) fn wake_driver(&self) {
         let driver = self.driver_waiter.lock().take();
         if let Some(driver) = driver {
             driver.wake();
@@ -278,7 +278,7 @@ impl SharedCodecs {
 
     /// Drains and returns waiters only for the given stream IDs.
     #[inline]
-    pub(crate) fn take_waiters_for(&self, ids: &[u64]) -> Vec<Waker> {
+    pub(super) fn take_waiters_for(&self, ids: &[u64]) -> Vec<Waker> {
         let mut waiters = self.waiters.lock();
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -325,7 +325,7 @@ const WRITE_INLINE_LIMIT: usize = 16384;
 /// and writes the response ([`RequestStream::poll_send_response`],
 /// [`RequestStream::poll_send_data`], [`RequestStream::poll_send_trailers`],
 /// [`RequestStream::poll_finish`]).
-pub(crate) struct RequestStream {
+pub(super) struct RequestStream {
     stream: Box<dyn BidiStream>,
     stream_id: u64,
     frame_decoder: FrameDecoder,
@@ -362,7 +362,7 @@ impl RequestStream {
     /// ID, used to correlate QPACK state (blocked field sections, section
     /// acknowledgements).
     #[inline]
-    pub(crate) fn new(
+    pub(super) fn new(
         stream: Box<dyn BidiStream>,
         shared: Arc<SharedCodecs>,
         enable_connect: bool,
@@ -396,7 +396,7 @@ impl RequestStream {
 
     /// The QUIC stream ID of this request stream.
     #[inline]
-    pub(crate) const fn id(&self) -> u64 {
+    pub(super) const fn id(&self) -> u64 {
         self.stream_id
     }
 
@@ -430,7 +430,7 @@ impl RequestStream {
     /// connection error, the connection is ended here.
     ///
     /// Returns the code to close the connection with, if any.
-    pub(crate) fn fail_recv(&mut self, cx: &mut Context<'_>, error: &StreamError) -> Option<u64> {
+    pub(super) fn fail_recv(&mut self, cx: &mut Context<'_>, error: &StreamError) -> Option<u64> {
         match error {
             StreamError::Message | StreamError::FieldsTooLarge => {
                 let code = error.h3_code();
@@ -454,7 +454,7 @@ impl RequestStream {
     /// polls `Pending`; it returns once the control plane's processing of
     /// the peer's encoder stream unblocks it.
     #[inline]
-    pub(crate) fn poll_headers(
+    pub(super) fn poll_headers(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Request<()>>, StreamError>> {
@@ -503,7 +503,7 @@ impl RequestStream {
     /// available via [`RequestStream::poll_recv_trailers`]. A frame after
     /// the trailers is `H3_FRAME_UNEXPECTED`.
     #[inline]
-    pub(crate) fn poll_recv_data(
+    pub(super) fn poll_recv_data(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Bytes>, StreamError>> {
@@ -573,7 +573,7 @@ impl RequestStream {
     /// `Ok(None)` when there were none. Any known frame after the trailers
     /// is `H3_FRAME_UNEXPECTED` (RFC 9114 Section 4.1).
     #[inline]
-    pub(crate) fn poll_recv_trailers(
+    pub(super) fn poll_recv_trailers(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<HeaderMap>, StreamError>> {
@@ -638,7 +638,7 @@ impl RequestStream {
     /// 100 Continue, 103 Early Hints) may precede the final one; only one
     /// final response may be sent.
     #[inline]
-    pub(crate) fn poll_send_response(
+    pub(super) fn poll_send_response(
         &mut self,
         cx: &mut Context<'_>,
         status: StatusCode,
@@ -693,7 +693,7 @@ impl RequestStream {
 
     /// Writes one DATA frame with `data`.
     #[inline]
-    pub(crate) fn poll_send_data(
+    pub(super) fn poll_send_data(
         &mut self,
         cx: &mut Context<'_>,
         data: Bytes,
@@ -721,7 +721,7 @@ impl RequestStream {
 
     /// Writes the trailers HEADERS frame. No DATA may follow.
     #[inline]
-    pub(crate) fn poll_send_trailers(
+    pub(super) fn poll_send_trailers(
         &mut self,
         cx: &mut Context<'_>,
         trailers: &HeaderMap,
@@ -763,7 +763,7 @@ impl RequestStream {
 
     /// Answers a request that has not been read with `status` alone. Without
     /// room for that, the stream is reset.
-    pub(crate) fn refuse(&mut self, cx: &mut Context<'_>, status: StatusCode) {
+    pub(super) fn refuse(&mut self, cx: &mut Context<'_>, status: StatusCode) {
         let mut answered = self.poll_send_response(cx, status, &HeaderMap::new());
         if matches!(answered, Poll::Ready(Ok(()))) {
             answered = self.poll_finish(cx);
@@ -776,30 +776,30 @@ impl RequestStream {
 
     /// Finishes the response (`FIN`), after all queued data was written.
     #[inline]
-    pub(crate) fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
+    pub(super) fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
         ready!(self.poll_write(cx, Bytes::new())?);
         self.stream.poll_finish(cx).map_err(StreamError::Transport)
     }
 
     /// Waits until the peer stops the stream or reads the stream to completion.
     #[inline]
-    pub(crate) fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
+    pub(super) fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
         self.stream.poll_stopped(cx).map_err(StreamError::Transport)
     }
 
     /// Whether the request has no final response head yet. True only once, so
     /// that a request which ends without one counts once.
-    pub(crate) const fn take_unanswered(&mut self) -> bool {
+    pub(super) const fn take_unanswered(&mut self) -> bool {
         !std::mem::replace(&mut self.counted, true) && !self.sent_headers
     }
 
     /// Wakes the driver of the connection, which closes it for a recorded error.
-    pub(crate) fn wake_driver(&self) {
+    pub(super) fn wake_driver(&self) {
         self.shared.wake_driver();
     }
 
     /// While a write waits for the peer: how much the transport has taken so far.
-    pub(crate) fn waiting_write(&self) -> Option<u64> {
+    pub(super) fn waiting_write(&self) -> Option<u64> {
         match self.pending_send {
             PendingSend::None => None,
             PendingSend::ResponseHeaders(_) | PendingSend::Data | PendingSend::Trailers => {
@@ -811,7 +811,7 @@ impl RequestStream {
     /// Resets the sending side of the stream with `code` (RFC 9114
     /// Section 4.1), discarding buffered data.
     #[inline]
-    pub(crate) fn poll_reset(
+    pub(super) fn poll_reset(
         &mut self,
         cx: &mut Context<'_>,
         code: u64,
@@ -823,7 +823,7 @@ impl RequestStream {
 
     /// Stops the peer from sending on the stream with `code`.
     #[inline]
-    pub(crate) fn poll_stop_sending(
+    pub(super) fn poll_stop_sending(
         &mut self,
         cx: &mut Context<'_>,
         code: u64,

@@ -177,7 +177,7 @@ impl transport::Connection for Connection {
 }
 
 /// The send half of a QUIC stream, adapted to [`SendStreamTrait`].
-pub(crate) struct Send {
+pub(super) struct Send {
     stream: quinn::SendStream,
     /// Bytes queued for transmission but not yet consumed by `poll_write`.
     ///
@@ -283,7 +283,7 @@ impl Send {
 }
 
 /// The receive half of a QUIC stream, adapted to [`RecvStreamTrait`].
-pub(crate) struct Recv(quinn::RecvStream);
+pub(super) struct Recv(quinn::RecvStream);
 
 impl Recv {
     #[inline]
@@ -315,7 +315,7 @@ impl Recv {
 }
 
 /// A bidirectional QUIC stream (an HTTP/3 request stream).
-pub(crate) struct BidiStream {
+pub(super) struct BidiStream {
     send: Send,
     recv: Recv,
 }
@@ -381,7 +381,7 @@ impl BidiStreamTrait for BidiStream {}
 /// ([`UniStream::Send`]) and streams we accepted are read-only
 /// ([`UniStream::Recv`]). Operations in the wrong direction surface a
 /// [`TransportError::Transport`].
-pub(crate) enum UniStream {
+pub(super) enum UniStream {
     /// A stream this endpoint opened: write-only.
     Send(Send),
     /// A stream the peer opened: read-only.

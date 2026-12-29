@@ -11,17 +11,25 @@ pub mod codec;
 pub mod connection;
 mod date;
 pub mod error;
-pub mod hpack;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod hpack;
 pub mod options;
 mod stream;
 mod upgrade;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use stream::H2Body;
 
 /// Header fields a server must strip from a response before sending it
 /// on an HTTP/2 connection (RFC 9113 Section 8.1.2.2): these are
 /// connection-level concerns, not per-message headers.
-pub(crate) const HTTP2_INVALID_HEADERS: [http::header::HeaderName; 5] = [
+const HTTP2_INVALID_HEADERS: [http::header::HeaderName; 5] = [
     http::header::HeaderName::from_static("keep-alive"),
     http::header::HeaderName::from_static("proxy-connection"),
     http::header::CONNECTION,
@@ -32,7 +40,7 @@ pub(crate) const HTTP2_INVALID_HEADERS: [http::header::HeaderName; 5] = [
 /// Mangles a response into HTTP/2-legal shape: injects a `Date` header
 /// when configured and removes connection-specific response headers.
 #[inline]
-pub(super) fn sanitize_response<ResB>(
+fn sanitize_response<ResB>(
     response: &mut Response<ResB>,
     send_date_header: bool,
     date_cache: &DateCache,

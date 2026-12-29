@@ -59,9 +59,21 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[cfg(any(feature = "h2", feature = "h3"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 mod budget;
 #[cfg(any(feature = "h1", feature = "h2", feature = "h3"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 mod channel;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 mod early_hints;
 mod ext;
 #[cfg(feature = "h1")]
@@ -72,8 +84,16 @@ mod h2;
 mod h3;
 mod incoming;
 mod rejection;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 mod upgrade;
 #[cfg(any(feature = "h2", feature = "h3"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 mod upgrade_channel;
 
 #[cfg(any(feature = "h2", feature = "h3"))]

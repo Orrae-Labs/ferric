@@ -10,12 +10,12 @@ pub(super) struct DateCache {
 impl DateCache {
     #[allow(dead_code)]
     #[inline]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
     #[inline]
-    pub fn get_date_header_value(&self) -> Option<HeaderValue> {
+    pub(super) fn get_date_header_value(&self) -> Option<HeaderValue> {
         let now = std::time::SystemTime::now();
         let mut inner = self.inner.try_borrow_mut().ok()?;
         if inner.as_ref().is_none_or(|v| {

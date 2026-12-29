@@ -4,19 +4,19 @@ use http::HeaderValue;
 use parking_lot::RwLock;
 
 #[derive(Default)]
-pub(crate) struct DateCache {
+pub(super) struct DateCache {
     inner: RwLock<Option<(String, std::time::SystemTime)>>,
 }
 
 impl DateCache {
     #[allow(dead_code)]
     #[inline]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
     #[inline]
-    pub fn get_date_header_value(&self) -> Option<HeaderValue> {
+    pub(super) fn get_date_header_value(&self) -> Option<HeaderValue> {
         let now = std::time::SystemTime::now();
         let mut inner = self.inner.read();
         if inner.as_ref().is_none_or(|v| {

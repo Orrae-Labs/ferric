@@ -27,7 +27,7 @@ const COPIED_CHUNK: usize = 16 * 1024;
 /// The length of (part of) a frame, which always fits: a frame has at most
 /// 2^24-1 octets.
 #[inline]
-pub(crate) fn octets(length: usize) -> u32 {
+pub(in crate::h2) fn octets(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
 }
 
@@ -42,7 +42,7 @@ struct Credit {
 }
 
 /// Collects the credit of every stream of a connection.
-pub(crate) struct Credits {
+pub(in crate::h2) struct Credits {
     owed: Mutex<Credit>,
     /// Credit for the connection is announced from this amount, or from what
     /// the peer has left if that is less. Bodies that nobody reads can hold so
@@ -54,7 +54,7 @@ pub(crate) struct Credits {
 
 impl Credits {
     #[inline]
-    pub(crate) const fn new(window: u32, wake_tx: kanal::AsyncSender<()>) -> Self {
+    pub(in crate::h2) const fn new(window: u32, wake_tx: kanal::AsyncSender<()>) -> Self {
         Self {
             owed: Mutex::new(Credit {
                 window,
@@ -69,7 +69,7 @@ impl Credits {
     /// Takes received octets from the window of the connection. Returns whether
     /// the peer was allowed to send as many.
     #[inline]
-    pub(crate) fn receive(&self, octets: u32) -> bool {
+    pub(in crate::h2) fn receive(&self, octets: u32) -> bool {
         let mut owed = self.owed.lock();
         let left = owed.window.checked_sub(octets);
         owed.window = left.unwrap_or_default();
@@ -83,7 +83,7 @@ impl Credits {
 
     /// Credit for octets that nobody will read.
     #[inline]
-    pub(crate) fn discard(&self, octets: u32) {
+    pub(in crate::h2) fn discard(&self, octets: u32) {
         self.add(octets, None);
     }
 
@@ -107,7 +107,7 @@ impl Credits {
 
     /// Hands out the credit that is large enough to announce.
     #[inline]
-    pub(crate) fn announce(&self, mut announce: impl FnMut(u32, u32)) {
+    pub(in crate::h2) fn announce(&self, mut announce: impl FnMut(u32, u32)) {
         let mut owed = self.owed.lock();
         if self.is_due(&owed) {
             let octets = std::mem::take(&mut owed.connection);
@@ -215,7 +215,7 @@ impl Shared {
 }
 
 /// The two halves of a request body. The peer may send `window` octets of it.
-pub(crate) fn body_channel(
+pub(in crate::h2) fn body_channel(
     stream_id: u32,
     window: u32,
     credits: Arc<Credits>,
@@ -237,12 +237,12 @@ pub(crate) fn body_channel(
 
 /// The connection's half. Dropping it before [`Self::end`] tells the reader
 /// that the rest of the body is missing.
-pub(crate) struct BodySender(Arc<Shared>);
+pub(in crate::h2) struct BodySender(Arc<Shared>);
 
 impl BodySender {
     /// Queues the payload of a DATA frame, which also had `padding` octets.
     #[inline]
-    pub(crate) fn push(&self, data: Bytes, padding: u32) {
+    pub(in crate::h2) fn push(&self, data: Bytes, padding: u32) {
         let mut state = self.0.state.lock();
         if matches!(state.reader, Reader::Gone) {
             drop(state);
@@ -268,7 +268,7 @@ impl BodySender {
 
     /// The peer sent all of the body.
     #[inline]
-    pub(crate) fn end(&self, trailers: Option<HeaderMap>) {
+    pub(in crate::h2) fn end(&self, trailers: Option<HeaderMap>) {
         self.finish(Phase::Ended(trailers));
     }
 
@@ -296,7 +296,7 @@ impl Drop for BodySender {
 }
 
 /// One step of a request body.
-pub(crate) enum BodyEvent {
+pub(in crate::h2) enum BodyEvent {
     Data(Bytes),
     Trailers(HeaderMap),
     End,
@@ -305,10 +305,10 @@ pub(crate) enum BodyEvent {
 }
 
 /// The reader's half. Dropping it early gives the peer credit for the rest.
-pub(crate) struct BodyReader(Arc<Shared>);
+pub(in crate::h2) struct BodyReader(Arc<Shared>);
 
 impl BodyReader {
-    pub(crate) fn poll_next(&self, cx: &mut Context<'_>) -> Poll<BodyEvent> {
+    pub(in crate::h2) fn poll_next(&self, cx: &mut Context<'_>) -> Poll<BodyEvent> {
         let mut state = self.0.state.lock();
         if let Some(data) = state.pop() {
             let length = octets(data.len());

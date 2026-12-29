@@ -28,7 +28,7 @@ pin_project! {
     /// [`StreamMsg::Closed`] first, so that the connection can drop its
     /// per-stream state. When the peer resets the stream, or when the
     /// connection goes away, the connection drops the task.
-    pub(crate) struct StreamDriver<Fut, ResB> {
+    pub(in crate::h2) struct StreamDriver<Fut, ResB> {
         #[pin]
         outbound: SendSlot<StreamMsg>,
         connection: ToConnection,
@@ -185,7 +185,7 @@ impl Future for Tunnel {
 impl<Fut, ResB> StreamDriver<Fut, ResB> {
     #[allow(clippy::too_many_arguments)]
     #[inline]
-    pub(crate) fn new(
+    pub(in crate::h2) fn new(
         response_fut: Fut,
         connection: ToConnection,
         early_hints_rx: EarlyHintsReceiver,

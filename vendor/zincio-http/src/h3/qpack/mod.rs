@@ -15,5 +15,5 @@ pub use decoder::{Decoder, UnblockedSection};
 pub use encoder::{EncodedSection, Encoder};
 pub use error::QpackError;
 
-pub(crate) mod static_table;
-pub(crate) mod table;
+pub(super) mod static_table;
+pub(super) mod table;
