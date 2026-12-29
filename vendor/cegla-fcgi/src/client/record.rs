@@ -57,26 +57,55 @@ impl Sent {
     }
 }
 
+/// A part of the content of a stream that fits in one record.
+struct RecordContent<'a> {
+    length: u16,
+    bytes: &'a [u8],
+}
+
+impl<'a> RecordContent<'a> {
+    const EMPTY: Self = Self {
+        length: 0,
+        bytes: &[],
+    };
+
+    /// Takes the longest part that fits, and returns it with the rest. `None` without content.
+    fn split_first(content: &'a [u8]) -> Option<(Self, &'a [u8])> {
+        if content.is_empty() {
+            return None;
+        }
+        let length = u16::try_from(content.len())
+            .map_or(MAX_CONTENT_LENGTH, |length| length.min(MAX_CONTENT_LENGTH));
+        let (bytes, rest) = content.split_at_checked(usize::from(length))?;
+        Some((Self { length, bytes }, rest))
+    }
+}
+
 /// Appends as many records as `content` needs, which is none for empty content.
 pub(super) fn append_records(
     buffer: &mut BytesMut,
     request_id: RequestId,
     kind: Sent,
-    content: &[u8],
+    mut content: &[u8],
 ) {
-    for part in content.chunks(usize::from(MAX_CONTENT_LENGTH)) {
-        append_record(buffer, request_id, kind, part);
+    while let Some((part, rest)) = RecordContent::split_first(content) {
+        append_record(buffer, request_id, kind, &part);
+        content = rest;
     }
 }
 
 /// Appends a record without content, which ends a stream or aborts the request.
 pub(super) fn append_empty_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent) {
-    append_record(buffer, request_id, kind, &[]);
+    append_record(buffer, request_id, kind, &RecordContent::EMPTY);
 }
 
-/// Appends one record. `content` has at most [`MAX_CONTENT_LENGTH`] bytes.
-fn append_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent, content: &[u8]) {
-    let length = u16::try_from(content.len()).unwrap_or(MAX_CONTENT_LENGTH);
+fn append_record(
+    buffer: &mut BytesMut,
+    request_id: RequestId,
+    kind: Sent,
+    content: &RecordContent<'_>,
+) {
+    let &RecordContent { length, bytes } = content;
     let [padding, _] = (length.wrapping_neg() & 7).to_le_bytes();
     buffer.put_u8(VERSION);
     buffer.put_u8(kind.code());
@@ -84,7 +113,7 @@ fn append_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent, conte
     buffer.put_u16(length);
     buffer.put_u8(padding);
     buffer.put_u8(0);
-    buffer.put_slice(content);
+    buffer.put_slice(bytes);
     buffer.put_bytes(0, usize::from(padding));
 }
 
@@ -239,6 +268,34 @@ mod tests {
             sent.extend_from_slice(&record[8..8 + length]);
         }
         assert_eq!(sent, content);
+    }
+
+    // Requirement: the length of a header is the length of the content that follows it, on both
+    // sides of the longest content.
+    #[test]
+    fn a_record_has_at_most_the_longest_content() {
+        for (content_length, record_lengths) in [
+            (65_527, &[65_527][..]),
+            (65_528, &[65_528]),
+            (65_529, &[65_528, 1]),
+            (65_536, &[65_528, 8]),
+        ] {
+            let mut buffer = BytesMut::new();
+            append_records(
+                &mut buffer,
+                RequestId::Odd,
+                Sent::Stdin,
+                &vec![b'x'; content_length],
+            );
+            let mut lengths = Vec::new();
+            while let Some(&header) = buffer.first_chunk::<8>() {
+                let length = usize::from(u16::from_be_bytes([header[4], header[5]]));
+                let record = buffer.split_to(8 + length + usize::from(header[6]));
+                assert!(record[8..8 + length].iter().all(|&byte| byte == b'x'));
+                lengths.push(length);
+            }
+            assert_eq!(lengths, record_lengths, "{content_length}");
+        }
     }
 
     #[test]
