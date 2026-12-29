@@ -265,13 +265,25 @@ Ferric sets these FastCGI environment variables automatically.
 | `REQUEST_METHOD`  | HTTP method.                                                    |
 | `REQUEST_URI`     | Original request URI.                                           |
 | `QUERY_STRING`    | Query string, empty when there is none.                         |
-| `PATH_INFO`       | Path info extracted from the request.                           |
-| `PATH_TRANSLATED` | Path info as a path in the document root. |
-| `SCRIPT_NAME`     | Script path relative to the document root.                      |
+| `PATH_INFO`       | With `pass false`, the part of the path after the script. With `pass true`, the whole decoded path, without the prefix of a matched `location` and after rewrites. |
+| `PATH_TRANSLATED` | Path info as a path in the document root. Only with `pass false`. |
+| `SCRIPT_NAME`     | Script path relative to the document root. Empty with `pass true`. |
 | `AUTH_TYPE`       | Authentication type from the `Authorization` header.            |
 | `REMOTE_USER`     | Authenticated username, when available.                         |
 | `SERVER_ADMIN`    | Administrator email from `admin_email`.                         |
 | `HTTPS`           | `on` for encrypted connections.                                 |
+
+With `pass true`, the application handles every path, and Ferric doesn't know its script. PHP-FPM needs the script, so set it for a front controller:
+
+```ferric
+example.com {
+    fcgi {
+        backend tcp://127.0.0.1:9000
+        environment SCRIPT_FILENAME "/var/www/html/index.php"
+        environment SCRIPT_NAME "/index.php"
+    }
+}
+```
 
 An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 

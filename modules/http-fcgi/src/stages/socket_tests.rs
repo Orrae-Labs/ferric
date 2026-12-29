@@ -927,3 +927,35 @@ fn connection_headers_do_not_reach_the_application() {
         assert_eq!(names, ["HTTP_UPGRADE_INSECURE_REQUESTS"], "{sent:?}");
     }
 }
+
+// Requirement: RFC 3875 sections 4.1.5 and 4.1.13. An application that gets every path has an empty
+// `SCRIPT_NAME` and the whole decoded path in `PATH_INFO`. A script has its own name, and only what
+// follows it in `PATH_INFO`. The configuration can set another `SCRIPT_NAME`, as front controllers
+// need it.
+#[test]
+fn the_application_gets_the_path() {
+    let front_controller = ["SCRIPT_NAME", "/index.php"]
+        .map(|arg| ServerConfigurationValue::String(arg.to_owned(), None))
+        .to_vec();
+    let keepalive = || ("keepalive", Vec::new());
+    for (sent, nested, script_name, path_info) in [
+        (Sent::Pass("/a%20b/c?d=e"), keepalive(), "", "/a b/c"),
+        (
+            Sent::Pass("/users"),
+            ("environment", front_controller),
+            "/index.php",
+            "/users",
+        ),
+        (Sent::Script(None), keepalive(), "/index.php", ""),
+        (
+            Sent::Script(Some("/b/c")),
+            keepalive(),
+            "/index.php",
+            "/b/c",
+        ),
+    ] {
+        let variables = variables_sent(sent, nested, |_ctx| {});
+        assert_eq!(variables["SCRIPT_NAME"], script_name, "{sent:?}");
+        assert_eq!(variables["PATH_INFO"], path_info, "{sent:?}");
+    }
+}

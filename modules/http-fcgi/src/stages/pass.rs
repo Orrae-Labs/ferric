@@ -88,6 +88,7 @@ impl FcgiPassStage {
         let original_request_uri = ctx.original_uri.as_ref().unwrap_or_else(|| request.uri());
         let env_builder = base_environment(ctx, &request)
             .server("Ferric".to_string())
+            .whole_path_info(ferric_http::cgi::whole_path_info(request.uri()))
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, ctx, &config.environment);
         ferric_http::cgi::remove_overridden_headers(

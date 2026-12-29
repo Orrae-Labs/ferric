@@ -13,6 +13,7 @@ use http::uri::Authority;
 use http_body_util::{BodyExt, Full};
 
 use crate::credentials::AcceptedCredentials;
+use crate::variables::decode_path;
 use crate::{HttpContext, HttpRequest, HttpResponse};
 
 /// The directive for the largest request body whose length Ferric finds out itself.
@@ -230,6 +231,20 @@ pub fn reads_as(name: &HeaderName, other: &str) -> bool {
     name.eq(other.bytes().map(normalize))
 }
 
+/// `PATH_INFO` for an application that answers every path itself: the whole path, decoded (RFC 3875
+/// section 4.1.5).
+///
+/// Bytes that are not UTF-8 become U+FFFD. Empty for a request target without a path.
+#[must_use]
+pub fn whole_path_info(uri: &http::Uri) -> String {
+    let path = uri.path();
+    if path.starts_with('/') {
+        decode_path(path)
+    } else {
+        String::new()
+    }
+}
+
 /// `SERVER_NAME` (RFC 3875 section 4.1.14): the host that the client asked for, without the
 /// port, or the address it connected to when the request has no usable `Host` header.
 ///
@@ -414,6 +429,24 @@ mod tests {
         ] {
             let name = HeaderName::from_static(name);
             assert_eq!(reads_as(&name, "X-Auth-User"), is_same, "{name}");
+        }
+    }
+
+    // Requirement: RFC 3875 section 4.1.5, `PATH_INFO` is not URL-encoded and starts with a slash
+    // unless it is empty.
+    #[test]
+    fn the_whole_path_is_decoded() {
+        for (uri, path_info) in [
+            ("/", "/"),
+            ("/app/users?a=%20", "/app/users"),
+            ("/caf%C3%A9/a%20b%2Fc%3F", "/caf\u{e9}/a b/c?"),
+            ("/%2Fadmin", "/admin"),
+            ("/%FF", "/\u{fffd}"),
+            ("http://a.example/b", "/b"),
+            ("*", ""),
+            ("a.example:443", ""),
+        ] {
+            assert_eq!(whole_path_info(&uri.parse().unwrap()), path_info, "{uri}");
         }
     }
 

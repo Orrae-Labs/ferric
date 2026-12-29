@@ -64,16 +64,13 @@ pub fn canonicalize_ip(ip: std::net::IpAddr) -> String {
     ip.to_canonical().to_string()
 }
 
-/// The decoded path that conditions compare with.
-///
-/// It comes from the routing path, so that a condition covers the same requests
-/// as a `location`, whatever the client wrote and `url_sanitize` leaves as is.
+/// Decodes a path for conditions and applications.
 ///
 /// Decoding `%2F` can put two slashes next to each other, as in `/%2Fadmin`.
 /// Routing and files treat them as one, so a condition has to see one as well.
 /// Bytes that are not UTF-8 become U+FFFD instead of leaving the whole path
 /// encoded.
-fn decode_path(path: &str) -> String {
+pub(crate) fn decode_path(path: &str) -> String {
     let bytes = urlencoding::decode_binary(path.as_bytes());
     let mut decoded = String::with_capacity(bytes.len());
     for character in String::from_utf8_lossy(&bytes).chars() {

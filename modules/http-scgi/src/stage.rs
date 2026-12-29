@@ -198,6 +198,7 @@ fn build_environment<B>(
 
     env_builder = env_builder
         .server("Ferric".to_string())
+        .whole_path_info(ferric_http::cgi::whole_path_info(request.uri()))
         .request_uri(original_request_uri);
 
     if let Some(addr) = ctx.local_address {
@@ -562,6 +563,19 @@ mod tests {
         let variables = variables_sent(&[("host", "a.example.com:8080")]);
         assert_eq!(variables["SERVER_NAME"], "a.example.com");
         assert_eq!(variables["SERVER_SOFTWARE"], "Ferric");
+    }
+
+    // Requirement: RFC 3875 sections 4.1.5 and 4.1.13. The application gets every path, so
+    // `SCRIPT_NAME` is set but empty, and `PATH_INFO` is the whole decoded path.
+    #[test]
+    fn the_backend_gets_the_path() {
+        let variables = variables_sent_after(&[], |ctx| {
+            *ctx.req.as_mut().unwrap().uri_mut() = "/a%20b/users?q=%20".parse().unwrap();
+        });
+        assert_eq!(variables["SCRIPT_NAME"], "");
+        assert_eq!(variables["PATH_INFO"], "/a b/users");
+        assert_eq!(variables["REQUEST_URI"], "/a%20b/users?q=%20");
+        assert_eq!(variables["QUERY_STRING"], "q=%20");
     }
 
     #[test]

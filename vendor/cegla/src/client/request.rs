@@ -133,6 +133,17 @@ impl CgiBuilder {
         self
     }
 
+    /// Inserts the path information for an application that answers every path itself.
+    ///
+    /// No part of the path names such an application, so `SCRIPT_NAME` is empty, but has to be
+    /// set (RFC 3875 section 4.1.13). `path_info` is the whole path, decoded.
+    #[must_use]
+    pub fn whole_path_info(mut self, path_info: String) -> Self {
+        self.inner.insert("SCRIPT_NAME".to_string(), String::new());
+        self.inner.insert("PATH_INFO".to_string(), path_info);
+        self
+    }
+
     /// Sets the HTTPS environment variable to "on"
     #[must_use]
     pub fn https(mut self) -> Self {

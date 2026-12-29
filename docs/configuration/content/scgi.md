@@ -121,12 +121,14 @@ Ferric sets these SCGI environment variables automatically.
 | `REQUEST_METHOD`  | HTTP method.                                                       |
 | `REQUEST_URI`     | Original request URI.                                              |
 | `QUERY_STRING`    | Query string, empty when there is none.                            |
-| `PATH_INFO`       | Path info extracted from the request.                              |
-| `SCRIPT_NAME`     | Script path relative to the document root.                         |
+| `PATH_INFO`       | Decoded path of the request, without the prefix of a matched `location` and after rewrites. |
+| `SCRIPT_NAME`     | Empty, because the application handles every path.                 |
 | `AUTH_TYPE`       | Authentication type from the `Authorization` header, such as `Basic` or `Bearer`. |
 | `REMOTE_USER`     | Authenticated username, when available.                            |
 | `SERVER_ADMIN`    | Administrator email from `admin_email`.                            |
 | `HTTPS`           | `on` when the connection is encrypted.                             |
+
+If the application runs below a prefix and builds links from `SCRIPT_NAME`, set the prefix, for example with `environment SCRIPT_NAME "/app"` in `location /app`. `REQUEST_URI` always has the path that the client asked for.
 
 An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
