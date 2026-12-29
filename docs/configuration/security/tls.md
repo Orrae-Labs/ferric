@@ -85,14 +85,9 @@ example.com {
 
 TLS 1.2 suites such as `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` are a configuration error.
 
-## TLS protocol versions
+## TLS protocol version
 
-| Directive     | Values    | Default   |
-| ------------- | --------- | --------- |
-| `min_version` | `TLSv1.3` | `TLSv1.3` |
-| `max_version` | `TLSv1.3` | `TLSv1.3` |
-
-Ferric negotiates TLS 1.3 only, because the post-quantum key exchange groups exist only in TLS 1.3. Both directives still accept `TLSv1.3`, so existing configurations that set it keep working. `TLSv1.2` is a configuration error.
+Ferric negotiates TLS 1.3 only, because the post-quantum key exchange groups exist only in TLS 1.3. No directive changes this.
 
 ## Client certificate authentication (mTLS)
 
@@ -118,9 +113,6 @@ api.example.com {
         provider manual
         cert /etc/ssl/api.example.com/cert.pem
         key /etc/ssl/api.example.com/key.pem
-
-        min_version TLSv1.3
-        max_version TLSv1.3
 
         cipher_suite TLS_AES_256_GCM_SHA384
         cipher_suite TLS_CHACHA20_POLY1305_SHA256

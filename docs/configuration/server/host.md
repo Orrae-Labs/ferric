@@ -387,7 +387,7 @@ static.example.com {
 Default: none.
 
 > [!info]
-> For crypto settings (`cipher_suite`, `ecdh_curve`, `min_version`, `max_version`, `client_auth`, `client_auth_ca`), see [Security and TLS](/docs/configuration/security/tls).
+> For crypto settings (`cipher_suite`, `ecdh_curve`, `client_auth`, `client_auth_ca`), see [Security and TLS](/docs/configuration/security/tls).
 >
 > For OCSP stapling, see [OCSP stapling](/docs/configuration/security/ocsp). For session ticket keys, see [TLS session ticket keys](/docs/configuration/security/session-tickets).
 

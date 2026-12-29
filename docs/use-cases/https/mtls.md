@@ -53,26 +53,6 @@ admin.example.com:443 {
 > [!important]
 > TLS must end at Ferric, or start again: a load balancer can [connect with a certificate of its own](#behind-a-load-balancer). Behind a proxy that ends TLS and connects to Ferric over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even when a trusted proxy sends `X-Forwarded-Proto: https`.
 
-## TLS 1.3 only
-
-```ferric
-internal-api.example.com:443 {
-    tls {
-        provider manual
-        cert /etc/ssl/certs/internal-api.example.com.crt
-        key /etc/ssl/private/internal-api.example.com.key
-
-        min_version TLSv1.3
-        max_version TLSv1.3
-
-        client_auth
-        client_auth_ca /etc/ssl/internal-ca-bundle.pem
-    }
-
-    proxy http://127.0.0.1:9000
-}
-```
-
 ## Mix public and internal hosts
 
 `client_auth` belongs to the `tls` block, so it applies to one host. You can protect some hosts and leave others public:

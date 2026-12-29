@@ -1,8 +1,8 @@
 //! TLS directive registration for the configuration system.
 //!
 //! This module registers common TLS directives (`cert`, `key`,
-//! `client_auth`, `cipher_suite`, `ecdh_curve`, `min_version`,
-//! `max_version`, `ocsp`, `ticket_keys`) with the directive registry.
+//! `client_auth`, `cipher_suite`, `ecdh_curve`, `ocsp`,
+//! `ticket_keys`) with the directive registry.
 //! TLS provider modules call [`register_tls_common_directives`](crate::directives::register_tls_common_directives) during
 //! initialization so the configuration parser recognizes these directives.
 
@@ -11,7 +11,7 @@ use ferric_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
 /// Register the common TLS configuration directives with the directive registry.
 ///
 /// This registers directives for `cert`, `key`, `client_auth`, `client_auth_ca`,
-/// `cipher_suite`, `ecdh_curve`, `min_version`, `max_version`, `ocsp`, and
+/// `cipher_suite`, `ecdh_curve`, `ocsp`, and
 /// `ticket_keys` (with sub-directives `file`, `auto_rotate`, `rotation_interval`,
 /// `max_keys`).
 ///
@@ -125,30 +125,6 @@ fn register_crypto_directives(
             add to the allowed list, in priority order. Repeatable: each occurrence adds one \
             group. Supported values: x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, \
             mlkem768, mlkem1024",
-                applicable_protocols,
-                global_only: false,
-                subblock_link: None,
-            },
-            subblock,
-        )
-        .register(
-            Directive {
-                name: "min_version",
-                usage: "min_version <version>",
-                description: "This directive specifies the minimum allowed TLS version. \
-            Supported value: TLSv1.3. Default: TLSv1.3",
-                applicable_protocols,
-                global_only: false,
-                subblock_link: None,
-            },
-            subblock,
-        )
-        .register(
-            Directive {
-                name: "max_version",
-                usage: "max_version <version>",
-                description: "This directive specifies the maximum allowed TLS version. \
-            Supported value: TLSv1.3. Default: TLSv1.3",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,

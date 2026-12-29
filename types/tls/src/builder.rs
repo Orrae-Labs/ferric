@@ -12,7 +12,7 @@ use ferric_core::config::validator::ConfigurationValidationError;
 use ferric_core::registry::Registry;
 
 use crate::config::{
-    ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
+    ClientCaError, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup,
     build_root_cert_store,
 };
 
@@ -212,17 +212,6 @@ const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::Supp
     }
 }
 
-/// Always [`PROTOCOL_VERSIONS`] (TLS 1.3): `min_version` and `max_version`
-/// accept only `TLSv1.3`.
-#[must_use]
-pub const fn resolve_protocol_versions(
-    crypto: &TlsCryptoConfig,
-) -> &'static [&'static rustls::SupportedProtocolVersion] {
-    let (None | Some(TlsVersion::Tls13), None | Some(TlsVersion::Tls13)) =
-        (crypto.min_version, crypto.max_version);
-    PROTOCOL_VERSIONS
-}
-
 /// How a server resumes the sessions of returning clients.
 #[derive(Debug, Clone)]
 pub enum SessionResumption {
@@ -398,11 +387,10 @@ pub fn build_server_config_builder(
     TlsBuildError,
 > {
     let provider = Arc::new(build_crypto_provider(crypto)?);
-    let protocol_versions = resolve_protocol_versions(crypto);
     let client_verifier = build_client_cert_verifier(client_auth, &provider)?;
 
     Ok(rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(protocol_versions)
+        .with_protocol_versions(PROTOCOL_VERSIONS)
         .map_err(TlsBuildError::CryptoProvider)?
         .with_client_cert_verifier(client_verifier))
 }
@@ -585,18 +573,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn protocol_versions_are_tls13_only() {
-        let crypto = TlsCryptoConfig {
-            min_version: Some(TlsVersion::Tls13),
-            max_version: Some(TlsVersion::Tls13),
-            ..Default::default()
-        };
-        assert_eq!(resolve_protocol_versions(&crypto), PROTOCOL_VERSIONS);
-        let defaults = resolve_protocol_versions(&TlsCryptoConfig::default());
-        assert_eq!(defaults, PROTOCOL_VERSIONS);
-    }
-
     // Requirement: each failure keeps its own class, and a message that already
     // contains the wrapped error is not repeated by the error chain.
     #[test]
@@ -665,7 +641,6 @@ mod tests {
         let crypto = TlsCryptoConfig {
             cipher_suites: vec![TlsCipherSuite::Tls13Aes128GcmSha256],
             kx_groups: vec![TlsKxGroup::Mlkem1024],
-            ..Default::default()
         };
         let provider = build_crypto_provider(&crypto).unwrap();
         assert_eq!(provider.cipher_suites.len(), 1);

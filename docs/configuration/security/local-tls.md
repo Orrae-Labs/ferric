@@ -77,7 +77,7 @@ If Ferric cannot use the cache directory, it uses a temporary fallback location.
 
 ## Crypto options
 
-The local provider accepts the same TLS crypto directives as other providers: `min_version`, `max_version`, `cipher_suite`, and `ecdh_curve`. See [Security and TLS](/docs/configuration/security/tls).
+The local provider accepts the same TLS crypto directives as other providers: `cipher_suite` and `ecdh_curve`. See [Security and TLS](/docs/configuration/security/tls).
 
 ## Trust the local CA
 

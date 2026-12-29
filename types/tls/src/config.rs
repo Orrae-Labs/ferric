@@ -71,23 +71,6 @@ impl TlsKxGroup {
     }
 }
 
-/// Supported TLS protocol versions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TlsVersion {
-    /// TLS 1.3, the only version Ferric negotiates.
-    Tls13,
-}
-
-impl TlsVersion {
-    #[must_use]
-    pub fn try_parse(s: &str) -> Option<Self> {
-        match s {
-            "TLSv1.3" => Some(Self::Tls13),
-            _ => None,
-        }
-    }
-}
-
 /// Crypto provider settings parsed from configuration.
 #[derive(Debug, Clone, Default)]
 pub struct TlsCryptoConfig {
@@ -95,10 +78,6 @@ pub struct TlsCryptoConfig {
     pub cipher_suites: Vec<TlsCipherSuite>,
     /// Key exchange groups to use (empty = all post-quantum groups).
     pub kx_groups: Vec<TlsKxGroup>,
-    /// Minimum TLS version (None = TLS 1.3).
-    pub min_version: Option<TlsVersion>,
-    /// Maximum TLS version (None = TLS 1.3).
-    pub max_version: Option<TlsVersion>,
 }
 
 /// A TLS setting outside the post-quantum, TLS 1.3 only set of Ferric.
@@ -106,10 +85,6 @@ pub struct TlsCryptoConfig {
 pub enum UnsupportedTlsCrypto {
     KxGroup(String),
     CipherSuite(String),
-    Version {
-        directive: &'static str,
-        version: String,
-    },
     /// The directive has no value, several ones, or one that is not text.
     NotOneValue {
         directive: &'static str,
@@ -129,11 +104,6 @@ impl std::fmt::Display for UnsupportedTlsCrypto {
                 "`cipher_suite {suite}` is not allowed: Ferric negotiates TLS 1.3 only. \
                  Use TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 or TLS_CHACHA20_POLY1305_SHA256"
             ),
-            Self::Version { directive, version } => write!(
-                f,
-                "`{directive} {version}` is not allowed: Ferric negotiates TLS 1.3 only, \
-                 because post-quantum key exchange needs TLS 1.3"
-            ),
             Self::NotOneValue { directive } => write!(
                 f,
                 "`{directive}` takes exactly one value. To allow several cipher suites or key \
@@ -149,8 +119,7 @@ impl TlsCryptoConfig {
     /// # Errors
     ///
     /// Returns an [`UnsupportedTlsCrypto`] with its location for the first
-    /// `ecdh_curve`, `cipher_suite`, `min_version` or `max_version` value that
-    /// is not allowed.
+    /// `ecdh_curve` or `cipher_suite` value that is not allowed.
     pub fn from_config(
         config: &ServerConfigurationBlock,
     ) -> Result<Self, ConfigurationValidationError> {
@@ -166,18 +135,10 @@ impl TlsCryptoConfig {
             TlsCipherSuite::try_parse,
             UnsupportedTlsCrypto::CipherSuite,
         )?;
-        let version = |directive| {
-            parse_crypto_values(config, directive, TlsVersion::try_parse, |version| {
-                UnsupportedTlsCrypto::Version { directive, version }
-            })
-            .map(|versions| versions.first().copied())
-        };
 
         Ok(Self {
             cipher_suites,
             kx_groups,
-            min_version: version("min_version")?,
-            max_version: version("max_version")?,
         })
     }
 }
@@ -800,7 +761,7 @@ pub fn add_tls_common_best_practice_diagnostics(
 /// Validate common TLS configuration directives and emit best-practice diagnostics.
 ///
 /// This macro validates the standard TLS directives (`cert`, `key`, `client_auth`,
-/// `cipher_suite`, `ecdh_curve`, `min_version`, `max_version`, `ocsp`, `ticket_keys`)
+/// `cipher_suite`, `ecdh_curve`, `ocsp`, `ticket_keys`)
 /// and calls [`add_tls_common_best_practice_diagnostics`] for advisory checks.
 ///
 /// # Usage
@@ -827,11 +788,9 @@ macro_rules! validate_tls_common {
            validate_directive!($config, used, client_auth_required, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
            validate_directive!($config, used, client_auth_ca, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
-           // TLS protocol configuration
+           // TLS crypto configuration
            validate_directive!($config, used, cipher_suite, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
            validate_directive!($config, used, ecdh_curve, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-           validate_directive!($config, used, min_version, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-           validate_directive!($config, used, max_version, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
            // OCSP stapling configuration
            validate_directive!($config, used, ocsp, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {
@@ -923,7 +882,7 @@ mod crypto_validation_tests {
     }
 
     #[test]
-    fn accepts_post_quantum_groups_tls13_suites_and_versions() {
+    fn accepts_post_quantum_groups_and_tls13_suites() {
         let config = block(&[
             ("ecdh_curve", "x25519mlkem768"),
             ("ecdh_curve", "secp256r1mlkem768"),
@@ -931,8 +890,6 @@ mod crypto_validation_tests {
             ("ecdh_curve", "mlkem768"),
             ("ecdh_curve", "mlkem1024"),
             ("cipher_suite", "TLS_AES_256_GCM_SHA384"),
-            ("min_version", "TLSv1.3"),
-            ("max_version", "TLSv1.3"),
         ]);
         let crypto = TlsCryptoConfig::from_config(&config).unwrap();
         assert_eq!(
@@ -946,8 +903,6 @@ mod crypto_validation_tests {
             ]
         );
         assert_eq!(crypto.cipher_suites, [TlsCipherSuite::Tls13Aes256GcmSha384]);
-        assert_eq!(crypto.min_version, Some(TlsVersion::Tls13));
-        assert_eq!(crypto.max_version, Some(TlsVersion::Tls13));
 
         let defaults = TlsCryptoConfig::from_config(&block(&[])).unwrap();
         assert_eq!(defaults.kx_groups, [] as [TlsKxGroup; 0]);
@@ -965,8 +920,6 @@ mod crypto_validation_tests {
                 "TLS_AES_256_GCM_SHA384",
                 "TLS_AES_128_GCM_SHA256",
             ),
-            ("min_version", "TLSv1.3", "TLSv1.3"),
-            ("max_version", "TLSv1.3", "TLSv1.3"),
         ] {
             for args in [
                 vec![],
@@ -1000,21 +953,12 @@ mod crypto_validation_tests {
     }
 
     #[test]
-    fn rejects_tls12_cipher_suites_and_versions() {
+    fn rejects_tls12_cipher_suites() {
         let suite = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
         assert_eq!(
             refusal(&[("cipher_suite", suite)]),
             UnsupportedTlsCrypto::CipherSuite(suite.to_owned())
         );
-        for directive in ["min_version", "max_version"] {
-            assert_eq!(
-                refusal(&[(directive, "TLSv1.2")]),
-                UnsupportedTlsCrypto::Version {
-                    directive,
-                    version: "TLSv1.2".to_owned(),
-                }
-            );
-        }
     }
 }
 
