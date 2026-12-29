@@ -466,9 +466,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-server/src/server/client_auth_suppliers.rs:246`: Requiring a value from check_merged_client_auth would make build_listeners run that check, which could refuse a configuration it accepts. Left in place with a FIXME at the `.last()` call. The NormalizedPorts half is done.
 - `modules/http-server/src/client_auth.rs:341`: Reading HostMap and HostnameRadixTree shows the default is unreachable: an inserted block is always found under its own filters. Returning None would not fail closed either, because check_policy accepts a missing policy on cleartext connections and on TLS without client auth. A real refusal needs an added refusal state. No FIXME added, since there is no reachable problem.
 
-### ferron-compression-dictionary
-
-- `types/compression-dictionary/src/pattern.rs:180` (medium confidence): The type claims the server matches 'exactly as a browser does'. `<`, `>`, `^` and backtick are accepted as literals, but the WHATWG URL path percent-encode set covers them, so a browser encodes them in both the pattern and the request path (from the URL Standard, not verified against source here). A configured `/a^b/*` would then never match the browser's `/a%5Eb/x`. Dot segments such as `/a/./*` are likewise accepted by parse, but a browser resolves them.
 
 ### ferron-http
 
@@ -516,8 +513,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
-
-### ferron-precompress
 
 
 

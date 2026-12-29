@@ -34,6 +34,12 @@ pub enum PatternError {
     /// The byte at `offset` is outside printable ASCII, or is special in a
     /// URL pattern (`: ( ) ? + { } \ #`) or a quote.
     UnsupportedByte { offset: usize },
+    /// The byte at `offset` is one that browsers percent-encode in a path: the
+    /// path percent-encode set of the WHATWG URL Standard, without the bytes
+    /// of [`UnsupportedByte`](Self::UnsupportedByte).
+    UnencodedByte { offset: usize },
+    /// A segment is `.` or `..`, which browsers remove from a path.
+    DotSegment,
 }
 
 impl fmt::Display for PatternError {
@@ -47,6 +53,13 @@ impl fmt::Display for PatternError {
                 formatter,
                 "the character at byte {offset} is not allowed; use literal path characters and `*`"
             ),
+            Self::UnencodedByte { offset } => write!(
+                formatter,
+                "browsers percent-encode the character at byte {offset}, so the pattern would match no request; write it percent-encoded"
+            ),
+            Self::DotSegment => formatter.write_str(
+                "browsers remove `.` and `..` segments from a path, so the pattern would match no request",
+            ),
         }
     }
 }
@@ -54,16 +67,22 @@ impl fmt::Display for PatternError {
 impl std::error::Error for PatternError {}
 
 /// Pattern text in which every byte is `*` or passes
-/// [`is_plain_pattern_byte`].
+/// [`is_plain_pattern_byte`], and which can match the path of a browser.
 struct PatternText(String);
 
 impl PatternText {
     fn new(text: String) -> Result<Self, PatternError> {
-        text.bytes()
-            .position(|byte| byte != b'*' && !is_plain_pattern_byte(byte))
-            .map_or(Ok(Self(text)), |offset| {
-                Err(PatternError::UnsupportedByte { offset })
-            })
+        let offset_of = |is_refused: fn(u8) -> bool| text.bytes().position(is_refused);
+        if let Some(offset) = offset_of(|byte| byte != b'*' && !is_plain_pattern_byte(byte)) {
+            return Err(PatternError::UnsupportedByte { offset });
+        }
+        if let Some(offset) = offset_of(is_percent_encoded_by_browsers) {
+            return Err(PatternError::UnencodedByte { offset });
+        }
+        if text.split('/').any(is_dot_segment) {
+            return Err(PatternError::DotSegment);
+        }
+        Ok(Self(text))
     }
 
     #[expect(
@@ -85,7 +104,9 @@ impl MatchPattern {
     /// Returns `None` when the last path segment has no version token, when
     /// the path starts with `//` (see [`PatternError::NetworkPath`]), or
     /// when the path has a character that is special in a URL pattern
-    /// (`* : ( ) ? + { } \ #`), a quote, or a byte outside printable ASCII.
+    /// (`* : ( ) ? + { } \ #`), a quote, or a byte outside printable ASCII, and
+    /// when no browser sends such a path (see [`PatternError::UnencodedByte`]
+    /// and [`PatternError::DotSegment`]).
     /// Escaping those would be possible; refusing them keeps the pattern a
     /// plain literal plus one wildcard, at the cost of never offering such
     /// a path as a dictionary.
@@ -183,6 +204,19 @@ impl MatchPattern {
     pub const fn use_as_dictionary_value(&self) -> &HeaderValue {
         &self.use_as_dictionary
     }
+}
+
+const fn is_percent_encoded_by_browsers(byte: u8) -> bool {
+    matches!(byte, b'<' | b'>' | b'^' | b'`')
+}
+
+/// Whether `segment` is a single-dot or double-dot segment of the WHATWG URL
+/// Standard, where a dot can also be written as `%2e`.
+fn is_dot_segment(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+        "." | ".."
+    )
 }
 
 const fn is_plain_pattern_byte(byte: u8) -> bool {
@@ -396,6 +430,33 @@ mod tests {
                 Ok(pattern.to_owned()),
                 "{pattern:?}"
             );
+        }
+    }
+
+    // Requirement: a pattern is matched against the path that a browser sends. The
+    // WHATWG URL Standard has these bytes in the path percent-encode set, and removes
+    // the single-dot and double-dot segments.
+    #[test]
+    fn parse_refuses_what_no_browser_sends() {
+        for (pattern, offset) in [("/a<b", 2), ("/a>*", 2), ("/^*", 1), ("/*`", 2)] {
+            assert_eq!(
+                MatchPattern::parse(pattern),
+                Err(PatternError::UnencodedByte { offset }),
+                "{pattern:?}"
+            );
+        }
+        for pattern in ["/./*", "/a/../*", "/a/..", "/%2e/*", "/a/.%2E/b*"] {
+            assert_eq!(
+                MatchPattern::parse(pattern),
+                Err(PatternError::DotSegment),
+                "{pattern:?}"
+            );
+        }
+        for pattern in ["/a%3Cb", "/.well-known/*", "/a/..b/*", "/...", "/a/.*"] {
+            assert!(MatchPattern::parse(pattern).is_ok(), "{pattern:?}");
+        }
+        for path in ["/a^b/app.3f9a1c2b.js", "/a/../app.3f9a1c2b.js"] {
+            assert_eq!(MatchPattern::for_request_path(path), None, "{path:?}");
         }
     }
 

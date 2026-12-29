@@ -109,7 +109,7 @@ example.com {
 ```
 
 - `<file>` is read and hashed with SHA-256 when the configuration loads. It must be a non-empty regular file of at most 16,777,200 bytes, the largest Brotli window minus 16 bytes. Ferric checks the size before reading, so an oversized file is refused without being loaded into memory. A file that changes on disk is picked up on the next configuration load.
-- `<match>` is the URL pattern the dictionary applies to (RFC 9842 section 2.1.1). Ferric accepts an absolute path of literal characters and `*`. Each `*` matches any run of characters, `/` included, and matching is case-sensitive on the percent-encoded path. Characters that are special in a URL pattern, such as `:`, `(`, `?`, `+`, `{`, `\`, and `#`, are refused. A pattern that starts with `//` is refused too, because the dictionary URL built from it would point browsers at another host.
+- `<match>` is the URL pattern the dictionary applies to (RFC 9842 section 2.1.1). Ferric accepts an absolute path of literal characters and `*`. Each `*` matches any run of characters, `/` included, and matching is case-sensitive on the percent-encoded path. Characters that are special in a URL pattern, such as `:`, `(`, `?`, `+`, `{`, `\`, and `#`, are refused. So are patterns that match no path that a browser sends: write `<`, `>`, `^` and the backtick percent-encoded, as in `%5E`, and leave out `.` and `..` segments. A pattern that starts with `//` is refused too, because the dictionary URL built from it would point browsers at another host.
 
 Over HTTPS, Ferric does three things:
 
