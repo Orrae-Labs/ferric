@@ -109,6 +109,6 @@ FIPS builds still contain non-approved hashes and random generators for non-cryp
 
 ## Known limitations
 
-- DNS TSIG key algorithms are not restricted in FIPS builds. `HMAC-MD5` and `HMAC-SHA1` remain selectable for DNS updates. Do not use them in a FIPS deployment. Use `HMAC-SHA256` or stronger.
+- DNS TSIG key algorithms are not restricted in FIPS builds. `HMAC-SHA1` remains selectable for DNS updates. Do not use it in a FIPS deployment. Use `HMAC-SHA256` or stronger.
 - The QUIC stateless-reset key comes from the QUIC library default. It uses HMAC-SHA256, but the key bytes come from a non-validated random generator instead of the certified module. This affects only connection-reset authentication, not traffic encryption.
 - Certificate issuance helpers assemble X.509 certificates outside the validated module boundary. Key generation and signing still run through AWS-LC.
