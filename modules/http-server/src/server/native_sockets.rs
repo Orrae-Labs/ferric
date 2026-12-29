@@ -682,8 +682,8 @@ where
 }
 
 /// Serves an HTTP/1.x connection. This is [`handle_http1_connection`], as only
-/// Linux gets zero-copy sending: on FreeBSD, each `sendfile` of `zincio` 0.2.30
-/// starts at the beginning of the file, whatever was sent before.
+/// Linux gets zero-copy sending: `sendfile` of `zincio` has not been run on
+/// FreeBSD.
 #[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::future_not_send,

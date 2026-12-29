@@ -38,8 +38,8 @@ impl Op for SendfileOp<'_> {
         cx: &mut Context<'_>,
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
+        #[cfg(target_os = "linux")]
         let result = {
-            #[cfg(target_os = "linux")]
             // SAFETY: the system takes a null pointer, and looks the descriptors up itself.
             #[expect(
                 unsafe_code,
@@ -53,37 +53,50 @@ impl Op for SendfileOp<'_> {
                     self.len,
                 )
             };
-            #[cfg(target_os = "freebsd")]
-            let returned = {
-                let mut sbytes = 0;
-                // On FreeBSD, sendfile returns 0 on success, and bytes sent inside `sbytes`,
-                // unlike on Linux, where it returns the number of bytes sent directly.
-                // SAFETY: `sbytes` is valid for writes, and the system takes a null header.
-                #[expect(
-                    unsafe_code,
-                    reason = "system call through libc, which has no safe wrapper"
-                )]
-                let result = unsafe {
-                    libc::sendfile(
-                        self.fd_in,
-                        self.fd_out.handle,
-                        0,
-                        self.len,
-                        std::ptr::null_mut(),
-                        &raw mut sbytes,
-                        0,
-                    )
-                };
-                if result < 0 {
-                    i64::from(result)
-                } else {
-                    sbytes
-                }
-            };
-
             syscall_result(returned)
         };
+        #[cfg(target_os = "freebsd")]
+        let result = send_from_position(self.fd_in, self.fd_out.handle, self.len);
 
         poll_result_or_wait(result, self.fd_out, cx, driver, Interest::WRITABLE)
     }
+}
+
+/// Sends from the position of the file and moves it, as `sendfile` does by itself on Linux.
+///
+/// On `FreeBSD`, the call takes an offset instead of the position, and tells the number of bytes
+/// that it has sent apart from its result.
+#[cfg(target_os = "freebsd")]
+#[expect(
+    unsafe_code,
+    reason = "system calls through libc, which have no safe wrapper"
+)]
+fn send_from_position(file: RawFd, socket: RawFd, len: usize) -> io::Result<usize> {
+    // SAFETY: the call takes no pointer, and looks the descriptor up itself.
+    let position = unsafe { libc::lseek(file, 0, libc::SEEK_CUR) };
+    if position == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut sent: libc::off_t = 0;
+    // SAFETY: `sent` is valid for writes, and the system takes a null header.
+    let result = unsafe {
+        libc::sendfile(
+            file,
+            socket,
+            position,
+            len,
+            std::ptr::null_mut(),
+            &raw mut sent,
+            0,
+        )
+    };
+    // A socket that is full, or a signal, fails the call also after a part has been sent.
+    if result == -1 && sent == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call takes no pointer, and looks the descriptor up itself.
+    if unsafe { libc::lseek(file, sent, libc::SEEK_CUR) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    syscall_result(sent)
 }
