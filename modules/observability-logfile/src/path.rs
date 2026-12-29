@@ -22,7 +22,6 @@ const MAX_COMPONENT_LEN: usize = 240;
 pub(crate) struct PathVariables(pub(crate) HashMap<String, String>);
 
 impl PathVariables {
-    /// Resolves a configured log file path.
     pub(crate) fn resolve_path(&self, path: &ServerConfigurationValue) -> Option<String> {
         path.as_string_with_interpolations(self)
             .map(|path| limit_components(&path))
