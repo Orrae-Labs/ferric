@@ -316,8 +316,26 @@ impl TestServer {
         B: http_body::Body<Data = Bytes, Error = std::io::Error> + Send + Unpin + 'static,
     {
         self.seen_paths.lock().clear();
+        let response = self.respond(request, security, https_port).await;
+        let seen_paths = std::mem::take(&mut *self.seen_paths.lock());
+        (response.status().as_u16(), seen_paths)
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
+    )]
+    async fn respond<B>(
+        &self,
+        request: http::Request<B>,
+        security: &ConnectionSecurity,
+        https_port: Option<u16>,
+    ) -> Response<super::ResponseBody>
+    where
+        B: http_body::Body<Data = Bytes, Error = std::io::Error> + Send + Unpin + 'static,
+    {
         let (request, upload) = Upload::watch(request);
-        let response = request_handler(
+        request_handler(
             request,
             RequestHandlerInput {
                 pipeline: &self.pipeline,
@@ -342,9 +360,7 @@ impl TestServer {
             },
         )
         .await
-        .unwrap();
-        let seen_paths = std::mem::take(&mut *self.seen_paths.lock());
-        (response.status().as_u16(), seen_paths)
+        .unwrap()
     }
 }
 
@@ -414,6 +430,27 @@ async fn error_blocks_apply_after_the_request_is_used_up() {
         let paths = vec!["/a".to_string(), "/a".to_string()];
         assert_eq!(server.get("/a").await, (503, paths), "{block}");
     }
+}
+
+// Requirement: `admin_email` supports interpolation, also of request variables.
+#[tokio::test(flavor = "current_thread")]
+async fn the_admin_email_can_have_request_variables() {
+    let server = TestServer::new(
+        "*:80 {
+            admin_email \"admin@{{request.header.host}}\"
+            test_status 500
+        }",
+    );
+    let request = http::Request::get("/")
+        .header(http::header::HOST, "a.example")
+        .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+        .unwrap();
+    let response = server
+        .respond(request, &ConnectionSecurity::Cleartext, None)
+        .await;
+    let page = response.into_body().collect().await.unwrap().to_bytes();
+    let page = String::from_utf8_lossy(&page);
+    assert!(page.contains("admin@a.example"), "{page}");
 }
 
 // Requirement: a rewrite that both runs apply starts from the request path in

@@ -1402,14 +1402,10 @@ async fn request_handler_inner(
         return InnerOutcome::early(response, ctx.hide_server, route);
     }
 
-    // `admin_email` is interpolated while the request is out of the context,
-    // so request variables do not resolve in it.
-    let request = ctx.req.take();
     let admin_email = resolution
         .configuration
         .get_value("admin_email", false)
         .and_then(|v| v.as_string_with_interpolations(&ctx));
-    ctx.req = request;
 
     serve_from_pipelines(
         ctx,
