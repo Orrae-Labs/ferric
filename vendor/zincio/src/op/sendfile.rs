@@ -1,5 +1,7 @@
 use std::io;
+#[cfg(target_os = "freebsd")]
 use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::task::{Context, Poll};
 
 use mio::Interest;
@@ -15,16 +17,14 @@ use crate::sys::syscall_result;
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct SendfileOp<'a> {
-    /// What the caller of the public function has given. It does not promise that this is open, so
-    /// only the system looks at it.
-    fd_in: RawFd,
+    fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
 }
 
 impl<'a> SendfileOp<'a> {
     #[inline]
-    pub(crate) const fn new(fd_in: RawFd, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub(crate) const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self { fd_in, fd_out, len }
     }
 }
@@ -48,7 +48,7 @@ impl Op for SendfileOp<'_> {
             let returned = unsafe {
                 libc::sendfile(
                     self.fd_out.handle,
-                    self.fd_in,
+                    self.fd_in.as_raw_fd(),
                     std::ptr::null_mut(),
                     self.len,
                 )
@@ -71,9 +71,9 @@ impl Op for SendfileOp<'_> {
     unsafe_code,
     reason = "system calls through libc, which have no safe wrapper"
 )]
-fn send_from_position(file: RawFd, socket: RawFd, len: usize) -> io::Result<usize> {
+fn send_from_position(file: BorrowedFd<'_>, socket: RawFd, len: usize) -> io::Result<usize> {
     // SAFETY: the call takes no pointer, and looks the descriptor up itself.
-    let position = unsafe { libc::lseek(file, 0, libc::SEEK_CUR) };
+    let position = unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_CUR) };
     if position == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -81,7 +81,7 @@ fn send_from_position(file: RawFd, socket: RawFd, len: usize) -> io::Result<usiz
     // SAFETY: `sent` is valid for writes, and the system takes a null header.
     let result = unsafe {
         libc::sendfile(
-            file,
+            file.as_raw_fd(),
             socket,
             position,
             len,
@@ -95,7 +95,7 @@ fn send_from_position(file: RawFd, socket: RawFd, len: usize) -> io::Result<usiz
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call takes no pointer, and looks the descriptor up itself.
-    if unsafe { libc::lseek(file, sent, libc::SEEK_CUR) } == -1 {
+    if unsafe { libc::lseek(file.as_raw_fd(), sent, libc::SEEK_CUR) } == -1 {
         return Err(io::Error::last_os_error());
     }
     syscall_result(sent)

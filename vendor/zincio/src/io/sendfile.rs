@@ -1,8 +1,8 @@
 //! Sendfile operations for Linux and FreeBSD.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 
 #[cfg(target_os = "linux")]
 use mio::Interest;
@@ -22,7 +22,7 @@ use super::splice::splice;
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
 async fn sendfile_exact_completion<'a, 'b>(
-    from: &'a impl AsRawFd,
+    from: &'a impl AsFd,
     to: &'b impl AsInnerRawHandle<'b>,
     len: u64,
 ) -> Result<u64, std::io::Error> {
@@ -82,7 +82,7 @@ async fn sendfile_exact_completion<'a, 'b>(
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
 async fn sendfile_exact_poll<'a, 'b>(
-    from: &'a impl AsRawFd,
+    from: &'a impl AsFd,
     to: &'b impl AsInnerRawHandle<'b>,
     len: u64,
 ) -> Result<u64, std::io::Error> {
@@ -97,7 +97,7 @@ async fn sendfile_exact_poll<'a, 'b>(
         let n = {
             let to_handle = to.as_inner_raw_handle();
 
-            let mut op = crate::op::SendfileOp::new(from.as_raw_fd(), to_handle, len_to_copy);
+            let mut op = crate::op::SendfileOp::new(from.as_fd(), to_handle, len_to_copy);
             std::future::poll_fn(move |cx| to_handle.poll_op(cx, &mut op)).await?
         };
         if n == 0 {
@@ -124,7 +124,7 @@ async fn sendfile_exact_poll<'a, 'b>(
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
 pub async fn sendfile_exact<'a, 'b>(
-    from: &'a impl AsRawFd,
+    from: &'a impl AsFd,
     to: &'b impl AsInnerRawHandle<'b>,
     len: u64,
 ) -> std::io::Result<u64> {

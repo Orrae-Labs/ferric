@@ -1,5 +1,5 @@
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
@@ -10,16 +10,14 @@ use crate::fd_inner::InnerRawHandle;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
-use crate::sys::{completion_result, duplicate, syscall_result};
+use crate::sys::{completion_result, syscall_result};
 
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct SpliceOp<'a> {
-    /// What the caller of the public function has given. It does not promise that this is open, so
-    /// only the system looks at it.
-    fd_in: RawFd,
+    fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
     /// Copies of both descriptors. The system looks them up in a thread of its own, and by then the
@@ -30,7 +28,7 @@ pub(crate) struct SpliceOp<'a> {
 
 impl<'a> SpliceOp<'a> {
     #[inline]
-    pub(crate) const fn new(fd_in: RawFd, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub(crate) const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self {
             fd_in,
             fd_out,
@@ -58,7 +56,7 @@ impl Op for SpliceOp<'_> {
             )]
             let returned = unsafe {
                 libc::splice(
-                    self.fd_in,
+                    self.fd_in.as_raw_fd(),
                     std::ptr::null_mut(),
                     self.fd_out.handle,
                     std::ptr::null_mut(),
@@ -89,9 +87,14 @@ impl Op for SpliceOp<'_> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let (fd_in, fd_out) = self
-            .submitted
-            .insert((duplicate(self.fd_in)?, duplicate(self.fd_out.handle)?));
+        // SAFETY: the owner of a registered handle keeps its descriptor open, and the operation
+        // borrows the handle.
+        #[expect(unsafe_code, reason = "the handle holds a bare descriptor")]
+        let fd_out = unsafe { BorrowedFd::borrow_raw(self.fd_out.handle) };
+        let (fd_in, fd_out) = self.submitted.insert((
+            self.fd_in.try_clone_to_owned()?,
+            fd_out.try_clone_to_owned()?,
+        ));
 
         let entry = opcode::Splice::new(
             types::Fd(fd_in.as_raw_fd()),

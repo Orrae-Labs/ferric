@@ -386,3 +386,36 @@ fn a_small_ring_loses_no_completion() {
     };
     runtime.block_on(async { timeout(TOO_LONG, read_all).await.unwrap() });
 }
+
+// Requirement: a file that is larger than the buffers of the connection arrives whole and in
+// order, and the transfer starts at the position of the file.
+#[cfg(feature = "splice")]
+#[test]
+fn a_large_file_is_sent_whole() {
+    const SKIPPED: usize = 5;
+    let directory = Directory::new("sendfile");
+    let path = directory.0.join("file");
+    let content: Vec<u8> = (0..=250).cycle().take(8 << 20).collect();
+    std::fs::write(&path, &content).unwrap();
+    for driver in [DriverKind::IoUring, DriverKind::Mio] {
+        let Some(runtime) = runtime_with(driver) else {
+            continue;
+        };
+        let mut file = std::fs::File::open(&path).unwrap();
+        file.read_exact(&mut [0; SKIPPED]).unwrap();
+        let rest = content.len() - SKIPPED;
+        let received = runtime.block_on(async move {
+            let (server, mut client) = connection();
+            let received = std::thread::spawn(move || {
+                let mut received = Vec::new();
+                client.read_to_end(&mut received).unwrap();
+                received
+            });
+            let sent = zincio::io::sendfile_exact(&file, &server, rest as u64);
+            let sent = timeout(TOO_LONG, sent).await.unwrap().unwrap();
+            assert_eq!(sent, rest as u64);
+            received
+        });
+        assert!(received.join().unwrap() == content[SKIPPED..]);
+    }
+}

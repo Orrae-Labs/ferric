@@ -21,7 +21,7 @@
 //! }
 //! ```
 
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 
 use crate::{io::AsInnerRawHandle, op::SpliceOp};
 
@@ -30,6 +30,15 @@ use crate::{io::AsInnerRawHandle, op::SpliceOp};
 /// This function uses the kernel's `splice` system call to transfer data
 /// between file descriptors without copying to userspace.
 ///
+/// The number of a descriptor is not enough, because nothing keeps that open:
+///
+/// ```compile_fail,E0277
+/// # async fn copy(to: &zincio::io::Pipe) {
+/// let standard_input: std::os::fd::RawFd = 0;
+/// let _copied = zincio::io::splice(&standard_input, to, 1).await;
+/// # }
+/// ```
+///
 /// # Errors
 /// Returns an error if the underlying `splice` operation fails.
 #[expect(
@@ -37,13 +46,13 @@ use crate::{io::AsInnerRawHandle, op::SpliceOp};
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
 pub async fn splice<'a, 'b>(
-    from: &'a impl AsRawFd,
+    from: &'a impl AsFd,
     to: &'b impl AsInnerRawHandle<'b>,
     len: usize,
 ) -> Result<usize, std::io::Error> {
     let to_handle = to.as_inner_raw_handle();
 
-    let mut op = SpliceOp::new(from.as_raw_fd(), to_handle, len);
+    let mut op = SpliceOp::new(from.as_fd(), to_handle, len);
     let result = std::future::poll_fn(move |cx| to_handle.poll_op(cx, &mut op)).await;
     result
 }
@@ -65,7 +74,7 @@ pub async fn splice<'a, 'b>(
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
 pub async fn splice_exact<'a, 'b>(
-    from: &'a impl AsRawFd,
+    from: &'a impl AsFd,
     to: &'b impl AsInnerRawHandle<'b>,
     len: u64,
 ) -> Result<u64, std::io::Error> {
