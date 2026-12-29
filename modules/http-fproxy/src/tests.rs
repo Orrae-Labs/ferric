@@ -97,6 +97,33 @@ async fn respond(
     }
 }
 
+/// Opens a tunnel to `address` on an HTTP/2 connection to a proxy.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread, and `block_on` stays on it"
+)]
+async fn open_h2_tunnel(
+    configuration: Arc<ServerConfigurationBlock>,
+    address: SocketAddr,
+) -> (h2::SendStream<Bytes>, h2::RecvStream) {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    zincio::spawn_detached(async move {
+        let _ended = zincio_http::Http2::new(server, zincio_http::Http2Options::default())
+            .handle(move |request| respond(Arc::clone(&configuration), request))
+            .await;
+    });
+    let (client, connection) = h2::client::handshake(client).await.unwrap();
+    zincio::spawn_detached(async move {
+        let _ended = connection.await;
+    });
+    let request = Request::connect(address.to_string()).body(()).unwrap();
+    let mut client = client.ready().await.unwrap();
+    let (response, up) = client.send_request(request, false).unwrap();
+    let response = within("a response", response).await.unwrap();
+    assert_eq!(response.status(), http::StatusCode::OK);
+    (up, response.into_body())
+}
+
 /// Opens an HTTP/1 connection to a proxy, and returns the side of the client.
 fn connection(configuration: Arc<ServerConfigurationBlock>) -> DuplexStream {
     let (client, server) = tokio::io::duplex(1 << 16);
@@ -277,5 +304,62 @@ fn a_tunnel_ends_with_its_sides_or_when_it_is_silent() {
             assert_eq!(rest, b"");
             drop(ends.recv_timeout(Duration::from_secs(10)).unwrap());
         }
+    });
+}
+
+// Requirement: a proxy treats a failed connection to the target as a stream error of type
+// CONNECT_ERROR, while the end of the data of the target is END_STREAM (RFC 9113 section 8.5).
+#[test]
+fn an_http2_client_learns_that_the_target_broke_off() {
+    let address = target(|mut stream| {
+        let mut word = [0; 5];
+        stream.read_exact(&mut word).unwrap();
+        stream.write_all(b"part").unwrap();
+        if &word == b"reset" {
+            // A byte that is never read makes the close a reset.
+            assert_eq!(stream.peek(&mut [0]).unwrap(), 1);
+        }
+    });
+    run(async move {
+        for (word, reason) in [("close", None), ("reset!", Some(h2::Reason::CONNECT_ERROR))] {
+            let configuration = configuration(&[address.port()]);
+            let (mut up, mut down) = open_h2_tunnel(configuration, address).await;
+            up.send_data(word.into(), false).unwrap();
+            let end = async {
+                loop {
+                    match down.data().await {
+                        Some(Ok(data)) => assert_eq!(data, "part"),
+                        Some(Err(error)) => return error.reason(),
+                        None => return None,
+                    }
+                }
+            };
+            assert_eq!(within("the end", end).await, reason, "{word}");
+        }
+    });
+}
+
+// Requirement: a proxy that finds the connection of the client broken sends the target a TCP segment
+// with the RST bit set (RFC 9113 section 8.5).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_target_learns_that_the_client_broke_off() {
+    let (seen, mut resets) = tokio::sync::mpsc::unbounded_channel();
+    let address = target(move |mut stream| {
+        assert_eq!(stream.read_to_end(&mut Vec::new()).unwrap(), 0);
+        stream.write_all(b"nobody reads this").unwrap();
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if let Some(error) = stream.take_error().unwrap() {
+                seen.send(error).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    run(async move {
+        drop(open_tunnel(configuration(&[address.port()]), address).await);
+        let reset = within("a reset", resets.recv()).await;
+        assert!(reset.is_some(), "the connection to the target is reset");
     });
 }

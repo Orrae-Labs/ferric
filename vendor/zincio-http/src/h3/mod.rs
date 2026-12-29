@@ -880,7 +880,7 @@ where
         {
             let (upgraded, tunnel) =
                 self::upgrade::pair(self.stream.clone(), self.context.conn_state.clone());
-            let _application_gone = offer.sender.send(Upgraded::new(upgraded, None));
+            let _application_gone = offer.sender.send(upgraded);
             return Ok(Some(tunnel));
         }
         if has_content {

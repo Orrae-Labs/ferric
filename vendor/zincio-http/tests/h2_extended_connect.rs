@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zincio_http::{Http2, Http2Options, HttpProtocol, Incoming, Protocol};
 
 #[test]
@@ -377,6 +377,47 @@ fn dropping_a_tunnel_cancels_the_stream() {
             let reason = zincio::time::timeout(Duration::from_secs(5), reset).await;
             assert_eq!(reason.expect("a reset comes").unwrap(), h2::Reason::CANCEL);
         });
+}
+
+// Requirement: a proxy tells the client with a reset of type CONNECT_ERROR that the connection to
+// the target broke off, whichever sides had ended before (RFC 9113 section 8.5). The data before it
+// arrives.
+#[test]
+fn an_aborted_tunnel_resets_the_stream() {
+    for (client_ended, target_ended) in [(false, false), (true, false), (false, true)] {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (client_io, server_io) = tokio::io::duplex(1 << 14);
+                let (mut up, mut down, mut tunnel) = open_tunnel(client_io, server_io).await;
+                if client_ended {
+                    up.send_data(Bytes::new(), true).unwrap();
+                    assert_eq!(tunnel.read(&mut [0]).await.unwrap(), 0);
+                }
+                tunnel.write_all(b"part").await.unwrap();
+                if target_ended {
+                    tunnel.shutdown().await.unwrap();
+                }
+                tunnel.abort();
+                let data = zincio::time::timeout(Duration::from_secs(5), down.data()).await;
+                assert_eq!(data.expect("the data comes").unwrap().unwrap(), "part");
+                let reset = async {
+                    if client_ended {
+                        down.data().await.unwrap().unwrap_err().reason()
+                    } else {
+                        std::future::poll_fn(|cx| up.poll_reset(cx)).await.ok()
+                    }
+                };
+                let reason = zincio::time::timeout(Duration::from_secs(5), reset).await;
+                assert_eq!(
+                    reason.expect("a reset comes"),
+                    Some(h2::Reason::CONNECT_ERROR),
+                    "{client_ended} {target_ended}"
+                );
+            });
+    }
 }
 
 // Requirement: a tunnel delivers all that was written to it before its end, also if a write has

@@ -869,6 +869,25 @@ async fn dropping_a_tunnel_cancels_the_stream() {
     .await;
 }
 
+// Requirement: a proxy tells the client with a reset of type H3_CONNECT_ERROR
+// that the connection to the target broke off (RFC 9114 Section 4.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_aborted_tunnel_resets_the_stream() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            tunnel(request, |upgraded| async move { upgraded.abort() })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (send, reply) = pair.open(&CONNECT).await;
+        assert_eq!(reply.read().await, Err(0x010f));
+        let stopped = send.stopped().await.unwrap();
+        assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x010f));
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a client that resets a tunnel, stops reading it, breaks its
 // framing or closes the connection ends it for the application, on the side
 // that is concerned.

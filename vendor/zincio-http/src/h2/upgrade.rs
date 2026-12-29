@@ -1,6 +1,10 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -26,6 +30,7 @@ pub(super) fn pair(
     inner_rx: kanal::AsyncReceiver<super::stream::BodyMsg>,
     connection: ToConnection,
     reset_rx: kanal::AsyncReceiver<u32>,
+    is_aborted: Arc<AtomicBool>,
 ) -> (
     H2Upgraded,
     UpgradedSendStreamTask,
@@ -44,6 +49,7 @@ pub(super) fn pair(
         UpgradedSendStreamTask {
             outbound: Box::pin(SendSlot::new(connection.messages.clone())),
             output: Some(output),
+            is_aborted,
             reset: PollReceiver::Idle(reset_rx),
             connection,
             end: false,
@@ -138,6 +144,8 @@ pub(super) struct UpgradedSendStreamTask {
     outbound: Pin<Box<SendSlot<super::stream::StreamMsg>>>,
     /// `None` once the task has ended.
     output: Option<UpgradeOutput>,
+    /// The owner wants the stream to be reset instead of ended.
+    is_aborted: Arc<AtomicBool>,
     reset: PollReceiver<u32>,
     connection: ToConnection,
     end: bool,
@@ -199,6 +207,12 @@ impl UpgradedSendStreamTask {
                 Poll::Ready(Some(data)) => {
                     let message = this.connection.data(data, false);
                     this.outbound.as_mut().start_send(message);
+                }
+                Poll::Ready(None) if this.is_aborted.load(Ordering::Acquire) => {
+                    if flush {
+                        this.connection.wake();
+                    }
+                    return Poll::Ready(Ok(()));
                 }
                 Poll::Ready(None) => {
                     this.outbound

@@ -40,6 +40,19 @@ where
         .unwrap_or_default();
 }
 
+/// Makes the close of a connection a reset, so that the peer does not take what it got for all there
+/// is. What is not sent yet is lost.
+///
+/// A socket that refuses this is only closed.
+pub fn reset_on_close<'s, S>(socket: &'s S)
+where
+    SockRef<'s>: From<&'s S>,
+{
+    SockRef::from(socket)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap_or_default();
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -1,4 +1,11 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use bytes::BufMut;
 use futures_util::FutureExt;
@@ -24,6 +31,8 @@ pub struct Upgraded {
     io: SendWrapper<Box<dyn UpgradedIo>>,
     leftover: Option<bytes::Bytes>,
     has_ended: bool,
+    /// Tells the task of an HTTP/2 or HTTP/3 stream to reset it once this is dropped.
+    is_aborted: Option<Arc<AtomicBool>>,
 }
 
 /// The connection's own I/O, kept as its type so [`Upgraded::downcast`] can
@@ -55,6 +64,30 @@ impl Upgraded {
             io: SendWrapper::new(Box::new(io)),
             leftover,
             has_ended: false,
+            is_aborted: None,
+        }
+    }
+
+    /// An upgraded stream, whose task looks at `is_aborted` when `io` is dropped.
+    #[cfg(any(feature = "h2", feature = "h3"))]
+    pub(super) fn of_stream(
+        io: impl AsyncRead + AsyncWrite + Unpin + 'static,
+        is_aborted: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            is_aborted: Some(is_aborted),
+            ..Self::new(io, None)
+        }
+    }
+
+    /// Ends the tunnel of a `CONNECT` whose connection to the target broke off, after what was
+    /// written. A drop looks like a regular end of the data to the client.
+    ///
+    /// An HTTP/2 or HTTP/3 stream is reset with `CONNECT_ERROR` (RFC 9113 section 8.5, RFC 9114
+    /// section 4.4). HTTP/1 has no such signal, so that its connection is only dropped.
+    pub fn abort(self) {
+        if let Some(is_aborted) = &self.is_aborted {
+            is_aborted.store(true, Ordering::Release);
         }
     }
 

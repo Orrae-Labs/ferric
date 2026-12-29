@@ -25,6 +25,10 @@ tokio = { version = "1", features = [
 ] }
 ipnet = "2"
 
+[dev-dependencies]
+h2 = "0.4"
+zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = ["h1", "h2"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
 

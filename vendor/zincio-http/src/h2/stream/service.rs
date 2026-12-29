@@ -124,6 +124,8 @@ pin_project! {
         // Resolves by the drop of its sender, when the owner drops the stream.
         #[pin]
         closed: oneshot::AsyncReceiver<()>,
+        // Final once the owner has dropped the stream.
+        is_aborted: Arc<AtomicBool>,
         // Resets arrive by dropping this, so nothing is sent here. A closed
         // channel would mean a reset.
         _reset_tx: kanal::AsyncSender<u32>,
@@ -131,22 +133,22 @@ pin_project! {
 }
 
 impl Tunnel {
-    fn new(
-        body: BodyReader,
-        connection: ToConnection,
-    ) -> (super::super::upgrade::H2Upgraded, Self) {
+    fn new(body: BodyReader, connection: ToConnection) -> (crate::Upgraded, Self) {
+        let is_aborted = Arc::new(AtomicBool::new(false));
         let (incoming_tx, incoming_rx) = kanal::bounded_async(1);
         let (reset_tx, reset_rx) = kanal::bounded_async(1);
-        let (io, outgoing, closed) = super::super::upgrade::pair(incoming_rx, connection, reset_rx);
+        let (io, outgoing, closed) =
+            super::super::upgrade::pair(incoming_rx, connection, reset_rx, Arc::clone(&is_aborted));
         let tunnel = Self {
             outgoing,
             outgoing_done: false,
             incoming: SendSlot::new(incoming_tx),
             body: TunnelBody::Open(body),
             closed,
+            is_aborted: Arc::clone(&is_aborted),
             _reset_tx: reset_tx,
         };
-        (io, tunnel)
+        (crate::Upgraded::of_stream(io, is_aborted), tunnel)
     }
 
     /// Passes on what has arrived. `Pending` while the owner has a message to
@@ -179,27 +181,38 @@ impl Tunnel {
     }
 }
 
+/// How the owner of a tunnel ended it.
+enum TunnelEnd {
+    Closed,
+    Aborted,
+}
+
 impl Future for Tunnel {
-    type Output = ();
+    type Output = TunnelEnd;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let incoming = self.as_mut().poll_incoming(cx);
         let this = self.project();
         if matches!(this.body, TunnelBody::Broken) {
-            return Poll::Ready(());
+            return Poll::Ready(TunnelEnd::Closed);
         }
         if !*this.outgoing_done {
             ready!(this.outgoing.poll(cx));
             *this.outgoing_done = true;
         }
         if this.closed.poll(cx).is_ready() {
-            return Poll::Ready(());
+            let is_aborted = this.is_aborted.load(Ordering::Acquire);
+            return Poll::Ready(if is_aborted {
+                TunnelEnd::Aborted
+            } else {
+                TunnelEnd::Closed
+            });
         }
         ready!(incoming);
         // The owner can go on reading after its own end.
         match this.body {
             TunnelBody::Open(_) => Poll::Pending,
-            TunnelBody::Ended | TunnelBody::Broken => Poll::Ready(()),
+            TunnelBody::Ended | TunnelBody::Broken => Poll::Ready(TunnelEnd::Closed),
         }
     }
 }
@@ -317,7 +330,11 @@ where
                     }
                 }
                 StreamDriverProj::Upgrade { tunnel } => match tunnel.poll(cx) {
-                    Poll::Ready(()) => {}
+                    Poll::Ready(TunnelEnd::Closed) => {}
+                    // Queued like that of a failed handler.
+                    Poll::Ready(TunnelEnd::Aborted) => this.queue.push_back(StreamMsg::Reset {
+                        error_code: crate::h2::error::Reason::ConnectError.code(),
+                    }),
                     Poll::Pending => return Poll::Pending,
                 },
             }
@@ -419,7 +436,7 @@ where
 
         if let Some(offer) = offer {
             let (io, tunnel) = Tunnel::new(offer.body, connection.clone());
-            let _application_gone = offer.sender.send(crate::Upgraded::new(io, None));
+            let _application_gone = offer.sender.send(io);
             return ServicePoll::Upgrade(Box::new(tunnel));
         }
         if head_only {

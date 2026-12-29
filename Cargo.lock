@@ -1526,6 +1526,7 @@ dependencies = [
  "ferric-core",
  "ferric-http",
  "ferric-observability",
+ "h2",
  "http",
  "http-body-util",
  "hyper",

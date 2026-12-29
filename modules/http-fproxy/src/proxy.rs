@@ -360,10 +360,9 @@ fn report_tunnel_error(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
 )]
-async fn run_tunnel<U, I>(tunnel: Tunnel<U>)
+async fn run_tunnel<U>(tunnel: Tunnel<U>)
 where
-    U: std::future::Future<Output = Option<I>>,
-    I: AsyncRead + AsyncWrite + Unpin,
+    U: std::future::Future<Output = Option<zincio_http::Upgraded>>,
 {
     let Tunnel {
         request,
@@ -401,6 +400,9 @@ where
             );
         }
         Err(err) => {
+            // Neither side may take this for the end of the data (RFC 9113 section 8.5).
+            upgraded.abort();
+            ferric_core::tcp::reset_on_close(&target);
             report_tunnel_error(
                 &events,
                 trace_context,
