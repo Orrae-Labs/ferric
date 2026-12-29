@@ -247,7 +247,7 @@ Ferron closes an HTTP/2 or HTTP/3 connection on which a client sends many frames
 
 Enabling HTTP/3 also starts a QUIC listener on the same port. Ferron adds an `Alt-Svc` header to responses so that clients discover HTTP/3.
 
-Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferron reads them, so one connection can take about 50 MiB if nobody reads its uploads. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
+Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferron reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. Ferron doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
 
 ### `url_sanitize`
 
