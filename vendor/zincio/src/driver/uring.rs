@@ -131,6 +131,9 @@ impl Finished {
 pub struct UringDriver {
     ring: RefCell<IoUring>,
     state: RefCell<DriverState>,
+    /// Completions, as key and result, that had to make room in the completion queue before
+    /// their turn.
+    early: RefCell<Vec<(u64, i32)>>,
     interrupt_eventfd: Arc<OwnedFd>,
     interrupt_buffer: RefCell<Box<[u8; 8]>>,
     /// Whether the kernel can write to `interrupt_buffer`.
@@ -182,6 +185,12 @@ impl UringDriver {
         let eventfd = unsafe { OwnedFd::from_raw_fd(eventfd) };
 
         let ring = builder.build(entries)?;
+        if !ring.params().is_feature_nodrop() {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "io_uring loses completions on this kernel (older than Linux 5.5)",
+            ));
+        }
         let ext_arg = ring.params().is_feature_ext_arg();
         // Linux 6.15+; under SQPOLL the kernel thread submits, and waits are not entered.
         #[cfg(io_uring_no_iowait)]
@@ -192,6 +201,7 @@ impl UringDriver {
                 registrations: Slab::with_capacity(entries as usize),
                 completions: Slab::with_capacity(entries as usize),
             }),
+            early: RefCell::default(),
             interrupt_eventfd: Arc::new(eventfd),
             interrupt_buffer: RefCell::new(Box::new([0; 8])),
             is_interrupt_armed: Cell::new(false),
@@ -252,14 +262,20 @@ impl UringDriver {
         loop {
             let mut ring = self.ring.borrow_mut();
             if let Err(error) = ring.submit() {
-                if error.kind() != ErrorKind::Interrupted {
-                    return Err(error);
+                match error.raw_os_error() {
+                    // The kernel lacks memory or room for completions.
+                    Some(libc::EBUSY | libc::EAGAIN) => {
+                        let mut early = self.early.borrow_mut();
+                        early.extend(ring.completion().map(|cqe| (cqe.user_data(), cqe.result())));
+                    }
+                    Some(libc::EINTR) => {}
+                    _ => return Err(error),
                 }
             }
             if ring.submission().is_empty() {
                 return Ok(());
             }
-            // The polling thread of the kernel submits by itself.
+            // Something is left: the kernel is busy, or its polling thread submits by itself.
             std::thread::yield_now();
         }
     }
@@ -339,12 +355,14 @@ impl UringDriver {
         wait_for_one: bool,
         timeout: Option<Duration>,
     ) -> Result<(), io::Error> {
-        if wait_for_one {
+        if wait_for_one && self.early.borrow().is_empty() {
             self.submit_and_wait(timeout)?;
         } else {
             let mut ring = self.ring.borrow_mut();
             let submission = ring.submission();
-            let must_enter = !submission.is_empty() || submission.taskrun();
+            // The kernel only adds completions that it holds back during a call.
+            let must_enter =
+                !submission.is_empty() || submission.taskrun() || submission.cq_overflow();
             drop(submission);
             if must_enter {
                 match ring.submit() {
@@ -359,6 +377,9 @@ impl UringDriver {
         let mut finished = Finished::default();
         {
             let mut state = self.state.borrow_mut();
+            for (key, result) in self.early.borrow_mut().drain(..) {
+                state.finish(key, result, &mut finished);
+            }
             for cqe in self.ring.borrow_mut().completion() {
                 state.finish(cqe.user_data(), cqe.result(), &mut finished);
             }

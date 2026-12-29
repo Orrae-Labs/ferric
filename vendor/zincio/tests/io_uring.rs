@@ -328,3 +328,31 @@ fn a_busy_task_leaves_the_others_their_input() {
         assert!(read.await - begun < Duration::from_secs(1));
     });
 }
+
+// Requirement: more operations than the queues have room for all come to their end.
+#[test]
+fn a_small_ring_loses_no_completion() {
+    let Some(runtime) = runtime_with(DriverKind::IoUringEntries(2)) else {
+        return;
+    };
+    let read_all = async {
+        let mut clients = Vec::new();
+        let mut reads = Vec::new();
+        for _ in 0..200 {
+            let (mut server, client) = connection();
+            clients.push(client);
+            reads.push(zincio::spawn(async move {
+                let (result, _) = server.read(vec![0; 16]).await;
+                result.unwrap()
+            }));
+        }
+        sleep(SOON).await;
+        for client in &mut clients {
+            client.write_all(b"text").unwrap();
+        }
+        for read in reads {
+            assert_eq!(read.await, 4);
+        }
+    };
+    runtime.block_on(async { timeout(TOO_LONG, read_all).await.unwrap() });
+}
