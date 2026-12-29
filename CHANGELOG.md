@@ -105,6 +105,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ETag` on `206` and `304` responses**: a `206 Partial Content` and a `304 Not Modified` for `If-Modified-Since` had no `ETag`, although the `200 OK` has one. Both have it now (RFC 9110 sections 15.3.7 and 15.4.5).
 - **`Range` with one part outside the file**: a request such as `bytes=0-9,5000-` for a shorter file got `416 Range Not Satisfiable`. The part outside the file is now left out, and `416` is sent only when no part is inside (RFC 9110 section 14.1.2).
 - **Order of several ranges**: the parts of a `multipart/byteranges` response were sorted by position in the file. They are now in the order in which the client asked for them (RFC 9110 section 15.3.7.2).
+- **Unknown request methods**: static files and directory listings answered every method that they do not support with `405 Method Not Allowed`. A method that Ferric does not know, such as `FOO`, now gets `501 Not Implemented` (RFC 9110 section 9.1). The metric `ferric.static.responses` has the outcome `not_implemented` for it.
 
 #### Dynamic compression
 

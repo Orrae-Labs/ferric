@@ -145,6 +145,10 @@ Ferric detects symlinks at each path component during traversal, not only at the
 
 Static file compression uses `compressed`, which is enabled by default for files larger than 256 bytes with a compressible extension. `precompressed` serves `.zst`, `.br`, `.gz`, and `.deflate` sidecar files. `precompressed_dictionaries` serves RFC 9842 `dcz` and `dcb` deltas over HTTPS. See [HTTP compression](/docs/configuration/content/compression) for the algorithm order, ETag suffixes, and `Vary` behavior.
 
+## Request methods
+
+Static files and directory listings answer `GET`, `HEAD`, `POST` and `OPTIONS`. Other methods from the IANA method registry, and `PURGE`, get `405 Method Not Allowed` with an `Allow` header. A method that Ferric does not know gets `501 Not Implemented`.
+
 ## File handle reuse
 
 Ferric reuses file handles and I/O errors for static responses for at most 200 milliseconds after the first request. This reduces file I/O overhead.

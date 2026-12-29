@@ -26,6 +26,7 @@ const ALLOWED_METHODS: &str = "GET, HEAD, POST, OPTIONS";
 pub(super) enum Outcome {
     Options,
     MethodNotAllowed,
+    NotImplemented,
     Head,
     Full,
     NotModified,
@@ -43,6 +44,7 @@ impl Outcome {
         match self {
             Self::Options => "options",
             Self::MethodNotAllowed => "method_not_allowed",
+            Self::NotImplemented => "not_implemented",
             Self::Head => "head",
             Self::Full => "full",
             Self::NotModified => "not_modified",
@@ -97,14 +99,69 @@ impl Reply {
     }
 }
 
+/// Whether `method` is in the IANA HTTP Method Registry, or is `PURGE`, which
+/// `http-cache` handles. Method names are case-sensitive (RFC 9110 section
+/// 9.1).
+fn is_known(method: &Method) -> bool {
+    matches!(
+        method.as_str(),
+        "ACL"
+            | "BASELINE-CONTROL"
+            | "BIND"
+            | "CHECKIN"
+            | "CHECKOUT"
+            | "CONNECT"
+            | "COPY"
+            | "DELETE"
+            | "GET"
+            | "HEAD"
+            | "LABEL"
+            | "LINK"
+            | "LOCK"
+            | "MERGE"
+            | "MKACTIVITY"
+            | "MKCALENDAR"
+            | "MKCOL"
+            | "MKREDIRECTREF"
+            | "MKWORKSPACE"
+            | "MOVE"
+            | "OPTIONS"
+            | "ORDERPATCH"
+            | "PATCH"
+            | "POST"
+            | "PRI"
+            | "PROPFIND"
+            | "PROPPATCH"
+            | "PURGE"
+            | "PUT"
+            | "QUERY"
+            | "REBIND"
+            | "REPORT"
+            | "SEARCH"
+            | "TRACE"
+            | "UNBIND"
+            | "UNCHECKOUT"
+            | "UNLINK"
+            | "UNLOCK"
+            | "UPDATE"
+            | "UPDATEREDIRECTREF"
+            | "VERSION-CONTROL"
+    )
+}
+
 /// The reply to a method other than GET, HEAD and POST: 204 with `Allow`
-/// for OPTIONS, 405 for the rest. `None` for GET, HEAD and POST.
+/// for OPTIONS, 501 for a method that Ferric does not know, and 405 for the
+/// rest. `None` for GET, HEAD and POST.
 pub(super) fn method_reply(method: &Method) -> Option<Reply> {
     if method == Method::OPTIONS {
         let builder = Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header(header::ALLOW, ALLOWED_METHODS);
         return Some(Reply::custom(builder, empty_body(), Outcome::Options));
+    }
+
+    if !is_known(method) {
+        return Some(Reply::builtin(501, None, Outcome::NotImplemented));
     }
 
     if method != Method::GET && method != Method::HEAD && method != Method::POST {
@@ -196,8 +253,24 @@ mod tests {
         assert_eq!(head_body().size_hint().exact(), None);
     }
 
-    // Requirement: OPTIONS gets 204 and any method other than GET, HEAD,
-    // POST and OPTIONS gets 405, both with `Allow: GET, HEAD, POST,
+    // Requirement: a method that the server does not recognize gets 501 (RFC
+    // 9110 sections 9.1 and 15.6.2). Names are case-sensitive.
+    #[test]
+    fn unknown_methods_are_not_implemented() {
+        for name in ["FOO", "get", "PURGEALL"] {
+            let reply = method_reply(&Method::from_bytes(name.as_bytes()).unwrap()).unwrap();
+            assert_eq!(
+                (reply.status, reply.outcome),
+                (501, Outcome::NotImplemented),
+                "{name}"
+            );
+            assert_eq!(sent_status(&reply), Some((501, true)), "{name}");
+            assert_eq!(allow_header(&reply), None, "{name}");
+        }
+    }
+
+    // Requirement: OPTIONS gets 204 and any other known method than GET,
+    // HEAD and POST gets 405 (RFC 9110 section 15.5.6), both with `Allow: GET, HEAD, POST,
     // OPTIONS`; GET, HEAD and POST go on to be served.
     #[test]
     fn methods_other_than_get_head_post_are_answered() {
@@ -208,7 +281,8 @@ mod tests {
         assert_eq!(sent_status(&options), Some((204, false)));
         assert_eq!(allow_header(&options), allow);
 
-        for method in [Method::PUT, Method::DELETE, Method::PATCH] {
+        let known = ["PUT", "DELETE", "PATCH", "PROPFIND", "PURGE"];
+        for method in known.map(|name| Method::from_bytes(name.as_bytes()).unwrap()) {
             let reply = method_reply(&method).unwrap();
             assert_eq!(
                 (reply.status, reply.outcome),
@@ -229,6 +303,7 @@ mod tests {
         for (outcome, value) in [
             (Outcome::Options, "options"),
             (Outcome::MethodNotAllowed, "method_not_allowed"),
+            (Outcome::NotImplemented, "not_implemented"),
             (Outcome::Head, "head"),
             (Outcome::Full, "full"),
             (Outcome::NotModified, "not_modified"),
