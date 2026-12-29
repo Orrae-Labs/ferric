@@ -274,7 +274,7 @@ pub(super) fn resolve_host_control_plane_metadata(
     hostname: Option<&str>,
 ) -> Option<Arc<std::collections::BTreeMap<String, String>>> {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    let entries = observability_resolver.lookup(Some(ip?), normalized_hostname.as_deref())?;
+    let entries = observability_resolver.lookup(ip, normalized_hostname.as_deref())?;
     if let Some(metadata) = entries
         .first()
         .and_then(|(_, _, metadata, _)| metadata.clone())
@@ -299,7 +299,7 @@ pub(super) fn resolve_host_control_plane_span_links(
     hostname: Option<&str>,
 ) -> Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>> {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    let entries = observability_resolver.lookup(Some(ip?), normalized_hostname.as_deref())?;
+    let entries = observability_resolver.lookup(ip, normalized_hostname.as_deref())?;
     if let Some(span_links) = entries
         .first()
         .and_then(|(_, _, _, span_links)| span_links.clone())
@@ -659,6 +659,49 @@ impl rustls::server::ResolvesServerCert for NoCertResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct UnusedProvider;
+
+    impl Provider<ObservabilityContext> for UnusedProvider {
+        fn name(&self) -> &'static str {
+            "unused"
+        }
+
+        fn execute(
+            &self,
+            _ctx: &mut ObservabilityContext,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+    }
+
+    // Requirement: the metadata and span links of `control_plane` apply to
+    // connections over a Unix socket too, which have no IP address.
+    #[test]
+    fn control_plane_applies_without_an_ip_address() {
+        let entry = |name: &str| -> ObservabilityProviderEntry {
+            let metadata = [("name".to_owned(), name.to_owned())];
+            (
+                Arc::new(UnusedProvider),
+                Arc::default(),
+                Some(Arc::new(metadata.into())),
+                Some(Arc::default()),
+            )
+        };
+        let mut resolver = HostMap::default();
+        resolver.insert(None, None, vec![entry("global")]);
+        resolver.insert(None, Some("a.test"), vec![entry("a.test")]);
+
+        for (hostname, expected) in [
+            (Some("a.test"), "a.test"),
+            (Some("b.test"), "global"),
+            (None, "global"),
+        ] {
+            let metadata = resolve_host_control_plane_metadata(&resolver, None, hostname);
+            assert_eq!(metadata.unwrap()["name"], expected);
+            assert!(resolve_host_control_plane_span_links(&resolver, None, hostname).is_some());
+        }
+    }
 
     // Requirement: a request is routed by the name that the backend gets as
     // `Host`, so that a client cannot send a name past its host block.

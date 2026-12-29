@@ -724,6 +724,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Sampled flag of dropped traces**: with a ratio in `trace_sampling`, `traceparent` said that every trace was sampled, also the ones that Ferric dropped, so backends exported parts of traces without their start. The flag now follows the decision.
 - **Traces of cancelled requests**: when a client left before the response, the spans `ferric.pipeline.execute`, `ferric.pipeline.execute_error` and `ferric.pipeline.file_resolve` never ended and were missing from the trace. They now end with an error.
 - **Active TLS connections**: the gauge stayed one too high for each connection that ended with an internal error.
+- **`control_plane` over Unix sockets**: its `metadata` and `span_links` were missing for requests over a Unix socket.
 
 #### CGI, FastCGI and SCGI
 
