@@ -164,8 +164,8 @@
 
 #### Reverse proxy
 
-- **Expired backend certificates are noticed**: new TLS connections to a backend continued an earlier session, which does not check the certificate again, and each of them made the next one possible. A busy proxy could therefore use an expired certificate until the next reload. For new connections, Ferron now checks the certificate of each backend at least once an hour.
 - **The body of a `GET` reaches HTTP/1.1 backends**: a `GET` or `HEAD` request over HTTP/2 or HTTP/3 that had a body without a `Content-Length` arrived without it, and with no error.
+- **Expired backend certificates are noticed**: new TLS connections to a backend continued an earlier session, which does not check the certificate again, and each of them made the next one possible. A busy proxy could therefore use an expired certificate until the next reload. For new connections, Ferron now checks the certificate of each backend at least once an hour.
 - **Cookie affinity fix**: the reverse proxy no longer sets an affinity cookie when using cookie-based affinity and it is already set.
 - **Reverse proxy stall fix**: after some closed idle connections get evicted from the connection pool, the idle connection count did not decrease. This would cause the reverse proxy pool selection to hang, because the pool was wrongfully marked as at capacity. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1028))
 - **EWMA correctness fix**: previously, the reverse proxy incorrectly calculated decayed EWMA based on time elapsed since last measurement alone, by calculating an exponent of Euler's number (_e_) instead of 2. This lead to possibly incorrect conclusions for `p2c_ewma` load balancing algorithm.

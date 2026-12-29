@@ -23,8 +23,9 @@ use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
-    BodyTrackingState, ContentLengthTrackingBody, OpenStream, PoolReturnInfo, SendRequestWrapper,
-    TrackedBody, TruncatedTracker, empty_body, http1_handshake, http2_handshake,
+    BodyTrackingState, ContentLengthTrackingBody, OpenStream, PoolReturnInfo, ProxyBody,
+    SendRequestWrapper, TrackedBody, TruncatedTracker, announce_unusual_body, empty_body,
+    http1_handshake, http2_handshake,
 };
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
@@ -740,6 +741,23 @@ fn build_tracked_response(
     ferron_http::HttpResponse::Custom(response)
 }
 
+/// Puts the request back after `error`, if it can be sent again.
+fn keep_for_retry(
+    ctx: &mut HttpContext,
+    parts: Option<http::request::Parts>,
+    body: ProxyBody,
+    error: &ProxyError,
+) {
+    // Sending a request with another method twice could have another effect than
+    // sending it once.
+    if let Some(parts) = parts
+        && (error.is_unsent() || parts.method.is_idempotent())
+        && let Some(body) = body.recycle()
+    {
+        ctx.req = Some(http::Request::from_parts(parts, body));
+    }
+}
+
 /// Send request via a `SendRequestWrapper` and handle the response.
 #[expect(
     clippy::future_not_send,
@@ -771,7 +789,7 @@ async fn send_via_wrapper(
         target.proxy_url,
         extended_connect,
     );
-    let (request, handshake) = match constructed {
+    let (mut request, handshake) = match constructed {
         Ok(constructed) => constructed,
         Err(error) => {
             // Nothing was sent.
@@ -783,6 +801,9 @@ async fn send_via_wrapper(
     let extensions = request.extensions().clone();
     let is_head = request.method() == http::Method::HEAD;
 
+    if !extended_connect {
+        announce_unusual_body(&mut request).await;
+    }
     let start = Instant::now();
     let (response, stream) = match wrapper.send_request(request).await {
         Ok(sent) => {
@@ -798,16 +819,7 @@ async fn send_via_wrapper(
             return Err(ProxyError::RequestBodyBrokenOff(error));
         }
         Err(e) => {
-            // Sending a request with another method twice could have another
-            // effect than sending it once.
-            if let Some(parts) = parts
-                && (e.is_unsent() || parts.method.is_idempotent())
-                && let Some(inner_body) = body_cloned.recycle()
-            {
-                // Recycle request body so to allow retries later on
-                ctx.req
-                    .replace(http::Request::from_parts(parts, inner_body));
-            }
+            keep_for_retry(ctx, parts, body_cloned, &e);
             return Err(e);
         }
     };

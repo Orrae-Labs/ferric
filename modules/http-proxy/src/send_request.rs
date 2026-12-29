@@ -9,7 +9,7 @@ use bytes::Bytes;
 use ferron_http::backend::{BoundedReads, MAX_STREAMS, http2_builder};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Incoming};
 use hyper::client::conn::TrySendError;
 use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -38,6 +38,71 @@ enum UploadProgress {
 )]
 pub(crate) fn empty_body() -> UnsyncBoxBody<Bytes, std::io::Error> {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
+}
+
+/// How long the first part of a body may take before the request is sent without it.
+/// The same as in the reverse proxy of Go.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(200);
+
+type BodyFrame = Result<hyper::body::Frame<Bytes>, std::io::Error>;
+
+/// A body whose first frame has been read already.
+struct PeekedBody {
+    first: Option<BodyFrame>,
+    rest: UnsyncBoxBody<Bytes, std::io::Error>,
+}
+
+impl hyper::body::Body for PeekedBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<BodyFrame>> {
+        if let Some(first) = self.first.take() {
+            return Poll::Ready(Some(first));
+        }
+        std::pin::Pin::new(&mut self.rest).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none() && self.rest.is_end_stream()
+    }
+}
+
+/// Makes `hyper` send the body of a `GET` or `HEAD` request without a declared
+/// length to an HTTP/1 backend, which it would leave out.
+///
+/// Over HTTP/2 and HTTP/3, the end of a request can come after its header fields.
+/// Backends that expect no body there should not get an empty one, so this waits
+/// a moment for the end. The time that takes is the client's, so do it before the
+/// time of the backend starts.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn announce_unusual_body(request: &mut Request<ProxyBody>) {
+    let headers = request.headers();
+    let is_announced = [
+        http::header::CONTENT_LENGTH,
+        http::header::TRANSFER_ENCODING,
+        // What follows is a tunnel.
+        http::header::UPGRADE,
+    ]
+    .iter()
+    .any(|name| headers.contains_key(name));
+    let may_have_none = matches!(*request.method(), http::Method::GET | http::Method::HEAD);
+    if !is_announced && may_have_none && request.body().has_content().await {
+        request.headers_mut().insert(
+            http::header::TRANSFER_ENCODING,
+            http::HeaderValue::from_static("chunked"),
+        );
+    }
 }
 
 struct ProxyBodyInner {
@@ -125,6 +190,34 @@ impl ProxyBody {
             inner,
             _stream: None,
         }
+    }
+
+    /// Whether the client sends a body. Without an answer in time, it may.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn has_content(&self) -> bool {
+        if self.is_end_stream() {
+            return false;
+        }
+        let first = std::future::poll_fn(|cx| {
+            let mut guard = self.inner.lock();
+            guard.as_mut().map_or(Poll::Ready(None), |body| {
+                std::pin::Pin::new(&mut body.inner).poll_frame(cx)
+            })
+        });
+        let Ok(first) = zincio::time::timeout(FIRST_FRAME_TIMEOUT, first).await else {
+            return true;
+        };
+        let has_content = first.is_some();
+        if let Some(body) = self.inner.lock().as_mut() {
+            let rest = std::mem::replace(&mut body.inner, empty_body());
+            if has_content {
+                body.inner = PeekedBody { first, rest }.boxed_unsync();
+            }
+        }
+        has_content
     }
 
     /// The body for `hyper`, which drops it once the upload has ended.

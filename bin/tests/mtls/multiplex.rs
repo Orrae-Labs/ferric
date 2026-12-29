@@ -21,8 +21,9 @@ fn pattern() -> Bytes {
     (0_u8..251).cycle().take(LARGE).collect()
 }
 
-/// An HTTP/1.1 backend. It takes nothing of a `POST /stall`, sends other
-/// requests back while it reads them, and does the same for a tunnel.
+/// An HTTP/1.1 backend. It takes nothing of a `POST /stall`, answers `/raw`
+/// with all that it got, sends other requests back while it reads them, and does
+/// the same for a tunnel.
 fn start_backend() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -52,6 +53,19 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
             field.eq_ignore_ascii_case(name).then_some(value)
         })
     };
+    if head.starts_with("GET /raw") {
+        let mut request = head.clone().into_bytes();
+        while field("transfer-encoding").is_some() && !request.ends_with(b"\r\n0\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            request.extend(byte);
+        }
+        let length = request.len();
+        let response =
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n");
+        stream.write_all(&[response.into_bytes(), request].concat())?;
+        return Ok(());
+    }
     if let Some(key) = field("sec-websocket-key") {
         let accept = websocket_accept(key);
         write!(
@@ -229,6 +243,77 @@ fn large_echoes_on_one_connection_complete() {
         let client = http3_client(lab.ca.roots(), http3).await;
         let uri = format!("https://localhost:{http3}/");
         all_echo((0..3).map(|_| http3_echo(client.clone(), post(&uri), pattern()))).await;
+    });
+}
+
+// Requirement: the time until the client ends its `GET` does not count as latency
+// of the backend, so clients cannot open its circuit breaker.
+#[test]
+fn a_late_end_of_a_get_does_not_count_as_latency() {
+    let lab = Lab::new();
+    let (backend, port) = (start_backend(), free_port());
+    let config = format!(
+        "{GLOBAL}\n*:{port} {{\nhttp {{\nprotocols h2c\n}}\nproxy {{\nupstream \"http://{backend}\"\n\
+         circuit_breaker {{\nmax_fails 2\nopen_duration \"1h\"\nlatency_threshold \"0.1s\"\n}}\n}}\n}}\n"
+    );
+    let _edge = Ferron::start(lab.path(), "edge", port, &config);
+    block_on(async {
+        for _ in 0..4 {
+            let mut client = http2_client(port).await;
+            let request = Request::get("http://app.example/raw").body(()).unwrap();
+            let (response, mut late_end) = client.send_request(request, false).unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Without the wait for the end, the response is already here.
+            let _is_reset = late_end.send_data(Bytes::new(), true);
+            assert_eq!(response.await.unwrap().status(), 200);
+        }
+    });
+}
+
+/// Checks what the backend got for a `GET` without a body, and with "hello".
+fn check_raw(without_body: Vec<u8>, with_body: Vec<u8>) {
+    let without_body = String::from_utf8(without_body).unwrap();
+    assert!(!without_body.contains("chunked"), "{without_body}");
+    let with_body = String::from_utf8(with_body).unwrap();
+    assert!(
+        with_body.contains("transfer-encoding: chunked\r\n"),
+        "{with_body}"
+    );
+    assert!(
+        with_body.ends_with("5\r\nhello\r\n0\r\n\r\n"),
+        "{with_body}"
+    );
+}
+
+// Requirement: the body of a `GET` without a length reaches an HTTP/1.1 backend
+// (RFC 9110, section 9.3.1, allows one). A `GET` that only ends after its header
+// fields is an ordinary one, without `Transfer-Encoding`.
+#[test]
+fn the_body_of_a_get_reaches_an_http1_backend() {
+    let lab = Lab::new();
+    let (http2, http3, _edge) = edge(&lab);
+    block_on(async {
+        let client = http2_client(http2).await;
+        let uri = "http://app.example/raw";
+        let (response, mut late_end) = client
+            .clone()
+            .send_request(Request::get(uri).body(()).unwrap(), false)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        late_end.send_data(Bytes::new(), true).unwrap();
+        let without_body = http2_receive(response.await.unwrap().into_body()).await;
+        let request = Request::get(uri).body(()).unwrap();
+        let with_body = http2_echo(client, request, Bytes::from_static(b"hello")).await;
+        check_raw(without_body, with_body);
+
+        let client = http3_client(lab.ca.roots(), http3).await;
+        let request = || {
+            let uri = format!("https://localhost:{http3}/raw");
+            Request::get(uri).body(()).unwrap()
+        };
+        let without_body = http3_echo(client.clone(), request(), Bytes::new()).await;
+        let with_body = http3_echo(client, request(), Bytes::from_static(b"hello")).await;
+        check_raw(without_body, with_body);
     });
 }
 
