@@ -65,6 +65,20 @@ impl DnsProviderKind {
     }
 }
 
+/// RFC 8945 section 6 forbids the use of HMAC-MD5.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const HMAC_MD5_REFUSED: &str = "The TSIG algorithm HMAC-MD5 is insecure and no longer supported. Create a new key for HMAC-SHA256 on the DNS server, and set `key_algorithm \"HMAC-SHA256\"`";
+
+/// RFC 8945 section 6 does not recommend the use of HMAC-SHA1.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const HMAC_SHA1_DISCOURAGED: &str = "The TSIG algorithm HMAC-SHA1 is not recommended. Create a new key for HMAC-SHA256 on the DNS server, and set `key_algorithm \"HMAC-SHA256\"`";
+
 impl ConfigurationValidator for DnsStalwartConfigurationValidator {
     fn validate_block(
         &self,
@@ -162,13 +176,26 @@ fn validate_provider_directives(
             req_str(config, ctx, provider, "server")?;
             req_str(config, ctx, provider, "key_name")?;
             req_str(config, ctx, provider, "key_secret")?;
+            let key_algorithm = config
+                .get_value("key_algorithm")
+                .and_then(ServerConfigurationValue::as_str);
+            let span = first_entry_span(config, "key_algorithm");
+            match key_algorithm {
+                Some("HMAC-MD5") => {
+                    return Err(
+                        ConfigurationValidationError::from(HMAC_MD5_REFUSED.to_string())
+                            .with_span(span),
+                    );
+                }
+                Some("HMAC-SHA1") => ctx.add_best_practice_violation(HMAC_SHA1_DISCOURAGED, span),
+                Some(_) | None => {}
+            }
             req_enum(
                 config,
                 ctx,
                 provider,
                 "key_algorithm",
                 &[
-                    "HMAC-MD5",
                     "GSS",
                     "HMAC-SHA1",
                     "HMAC-SHA224",
@@ -311,7 +338,69 @@ fn is_sensitive_dns_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::DnsProviderKind;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use ferric_core::config::ServerConfigurationDirectiveEntry;
+
+    use super::*;
+
+    /// Validates an `rfc2136` block with `key_algorithm`, and returns the
+    /// messages about it.
+    fn validate_key_algorithm(
+        key_algorithm: &str,
+    ) -> Result<Vec<String>, ConfigurationValidationError> {
+        let directives: HashMap<_, _> = [
+            ("provider", "rfc2136"),
+            ("server", "udp://192.0.2.1:53"),
+            ("key_name", "acme."),
+            ("key_secret", "c2VjcmV0"),
+            ("key_algorithm", key_algorithm),
+        ]
+        .into_iter()
+        .map(|(name, value)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(value.to_string(), None)],
+                children: None,
+                span: None,
+            };
+            (name.to_string(), vec![entry])
+        })
+        .collect();
+        let config = ServerConfigurationBlock {
+            directives: Arc::new(directives.into_iter().collect()),
+            ..Default::default()
+        };
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        DnsStalwartConfigurationValidator.validate_block(&config, &mut ctx)?;
+        Ok(ctx
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect())
+    }
+
+    // Requirement (RFC 8945 section 6): HMAC-MD5 must not be used and HMAC-SHA1
+    // is not recommended. Both messages name the replacement.
+    #[test]
+    fn weak_tsig_algorithms_are_refused_or_reported() {
+        let error = validate_key_algorithm("HMAC-MD5").unwrap_err().to_string();
+        assert!(error.contains("HMAC-SHA256"), "{error}");
+        assert_eq!(
+            validate_key_algorithm("HMAC-SHA1").unwrap(),
+            [HMAC_SHA1_DISCOURAGED]
+        );
+        assert_eq!(
+            validate_key_algorithm("HMAC-SHA256").unwrap(),
+            [] as [&str; 0]
+        );
+    }
 
     // Requirement: the validator covers the providers bunny, cloudflare, desec, digitalocean,
     // dnsimple, googlecloud, ovh, porkbun, rfc2136, route53 and spaceship, by exact name.

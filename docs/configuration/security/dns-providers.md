@@ -115,9 +115,11 @@ Updates records on any authoritative server that supports RFC 2136 dynamic updat
 | `server`        | `<uri>`                                                                                                                                             | DNS server address as a URI with scheme `tcp` or `udp` (for example `udp://ns1.example.com:53`). | none (required) |
 | `key_name`      | `<string>`                                                                                                                                          | TSIG key name.                                                                                   | none (required) |
 | `key_secret`    | `<string>`                                                                                                                                          | TSIG key secret, Base64-encoded.                                                                 | none (required) |
-| `key_algorithm` | `HMAC-MD5`, `GSS`, `HMAC-SHA1`, `HMAC-SHA224`, `HMAC-SHA256`, `HMAC-SHA256-128`, `HMAC-SHA384`, `HMAC-SHA384-192`, `HMAC-SHA512`, `HMAC-SHA512-256` | TSIG algorithm.                                                                                  | none (required) |
+| `key_algorithm` | `GSS`, `HMAC-SHA1`, `HMAC-SHA224`, `HMAC-SHA256`, `HMAC-SHA256-128`, `HMAC-SHA384`, `HMAC-SHA384-192`, `HMAC-SHA512`, `HMAC-SHA512-256`             | TSIG algorithm.                                                                                  | none (required) |
 
 `key_secret` must be the raw TSIG key bytes encoded as standard Base64 with padding. BIND `tsig-keygen` and `dnssec-keygen` already output this format.
+
+Use `HMAC-SHA256` or stronger. Ferric warns about `HMAC-SHA1`, and refuses a configuration with `HMAC-MD5`, which RFC 8945 forbids. To replace such a key, run `tsig-keygen -a hmac-sha256 <name>`.
 
 ```ferric
 *.example.com {
