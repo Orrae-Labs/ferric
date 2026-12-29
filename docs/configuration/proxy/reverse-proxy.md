@@ -670,6 +670,8 @@ Every request to a backend has a `Host`. It is the one of the client, unless `re
 
 An HTTP/2 backend gets this value as `:authority` and no separate `Host` field, because some servers, such as nginx 1.26, refuse a request with both. HTTP/2 servers normally give it to applications as `Host`. Its `:scheme` is that of the URL of the upstream, `https` with TLS and `http` without, because servers can refuse a scheme that does not match the connection. The scheme that the client used is in `X-Forwarded-Proto`.
 
+Two kinds of requests go to an HTTP/2 backend with `Host` and without `:authority`, and their `:scheme` is always `http`, also with TLS: `OPTIONS *`, which must not have an authority (RFC 9113 section 8.3.1), and requests whose `Host` is no valid authority, such as `a%20b`.
+
 ## Health checking
 
 ### Circuit breaking

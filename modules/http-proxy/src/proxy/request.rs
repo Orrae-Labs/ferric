@@ -336,7 +336,9 @@ fn upstream_host(upstream: &Uri) -> Result<&str, ProxyError> {
 /// The authority replaces the `Host`, which can come from the client or from
 /// `request_header`. nginx before 1.28 refuses requests with both, also if they
 /// are the same. `Host` stays, without an authority, where a request must not
-/// have one (`OPTIONS *`) and where [`Uri`] cannot hold it (`a%20b`).
+/// have one (`OPTIONS *`) and where [`Uri`] cannot hold it (`a%20b`). A [`Uri`]
+/// has no scheme without an authority, so `h2` then sends the `:scheme` `http`,
+/// also over TLS.
 ///
 /// The scheme is that of the connection to the backend, not that of the client.
 /// To the backend, Ferric is the client, and the request is for the resource

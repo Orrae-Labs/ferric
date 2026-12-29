@@ -218,9 +218,26 @@ fn a_connection_only_carries_requests_of_the_client_in_its_proxy_header() {
     }
 }
 
+/// The TLS of a backend that only speaks HTTP/2.
+fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certified.cert.der().clone()],
+        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap(),
+    )
+    .unwrap();
+    tls.alpn_protocols = vec![b"h2".to_vec()];
+    tokio_rustls::TlsAcceptor::from(Arc::new(tls))
+}
+
 // Requirement: a backend over HTTP/2 gets `:authority` and `:scheme` (RFC 9113 section 8.3.1), and
-// no `Host` beside it, which nginx before 1.28 refuses. `OPTIONS *` must not have an authority, and
-// a name that is no valid authority for the `http` crate goes on as `Host`.
+// no `Host` beside it, which nginx before 1.28 refuses.
 #[test]
 fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
     let answer = |request: Request<()>| {
@@ -236,21 +253,7 @@ fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
                 .map_or("-", |host| host.to_str().unwrap())
         )
     };
-    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
-    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![certified.cert.der().clone()],
-        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap(),
-    )
-    .unwrap();
-    tls.alpn_protocols = vec![b"h2".to_vec()];
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
-
+    let acceptor = tls_acceptor();
     let plain = backend(move |stream| serve_http2(stream, answer));
     let secured = backend(move |stream| {
         let acceptor = acceptor.clone();
@@ -272,14 +275,89 @@ fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
                 proxy.send(ctx).await.2,
                 format!("{scheme} [2001:db8::1]:8443 /a -")
             );
-            for (method, target, host) in [("OPTIONS", "*", "app.example"), ("GET", "/a", "a%20b")]
-            {
-                let request = Request::builder().method(method).uri(target);
-                let ctx = proxy.context(request.header("host", host).body("").unwrap());
-                let seen = proxy.send(ctx).await.2;
-                assert!(seen.ends_with(&format!(" - {target} {host}")), "{seen}");
+        });
+    }
+}
+
+/// Reads the first request on an HTTP/2 connection as it was sent.
+async fn first_http2_request<S>(mut stream: S) -> Vec<(String, String)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    const HEADERS: u8 = 1;
+    const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+
+    stream.write_all(&EMPTY_SETTINGS).await.unwrap();
+    let mut preface = [0; 24];
+    stream.read_exact(&mut preface).await.unwrap();
+    loop {
+        let mut head = [0; 9];
+        stream.read_exact(&mut head).await.unwrap();
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; usize::try_from(length).unwrap()];
+        stream.read_exact(&mut payload).await.unwrap();
+        if head[3] == HEADERS {
+            let mut decoder = zincio_http::hpack::Decoder::new(4096);
+            let text = |octets: &[u8]| String::from_utf8(octets.to_vec()).unwrap();
+            let fields = decoder.decode(&payload, &mut 0).unwrap();
+            return fields
+                .iter()
+                .map(|field| (text(field.name()), text(field.value())))
+                .collect();
+        }
+    }
+}
+
+// Requirement: `OPTIONS *` has no authority to convey (RFC 9113 section 8.3.1), and a name that is no
+// valid authority for the `http` crate goes on as `Host`. `h2` then sends the scheme `http` over any
+// connection.
+#[test]
+fn an_http2_request_without_an_authority_has_the_scheme_http() {
+    let (seen, requests) = std::sync::mpsc::channel();
+    let serve = move |stream: TcpStream, acceptor: Option<tokio_rustls::TlsAcceptor>| {
+        stream.set_nonblocking(true).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let request = runtime.block_on(async move {
+            let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+            match acceptor {
+                Some(acceptor) => first_http2_request(acceptor.accept(stream).await.unwrap()).await,
+                None => first_http2_request(stream).await,
             }
         });
+        seen.send(request).unwrap();
+    };
+    let serve_secured = serve.clone();
+    let acceptor = tls_acceptor();
+    let plain = backend(move |stream| serve(stream, None));
+    let secured = backend(move |stream| serve_secured(stream, Some(acceptor.clone())));
+
+    for (scheme, address) in [("http", plain), ("https", secured)] {
+        for (method, target, host) in [("OPTIONS", "*", "app.example"), ("GET", "/a", "a%20b")] {
+            let proxy = Proxy::new(
+                &format!("{scheme}://localhost:{}", address.port()),
+                &[&["http2_only"], &["no_verification"]],
+            );
+            run(async move {
+                let request = Request::builder().method(method).uri(target);
+                let ctx = proxy.context(request.header("host", host).body("").unwrap());
+                assert_eq!(proxy.send(ctx).await.0, 502);
+            });
+            // Ferric can have tried the request before this one again.
+            let request =
+                std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(10)).ok())
+                    .find(|fields| fields.contains(&(":path".to_owned(), target.to_owned())))
+                    .unwrap();
+            let sent = |name: &str| {
+                let mut fields = request.iter().filter(|(field, _)| field == name);
+                fields.next().map(|(_, value)| value.as_str())
+            };
+            assert_eq!(sent(":scheme"), Some("http"), "{scheme}");
+            assert_eq!(sent(":authority"), None);
+            assert_eq!(sent("host"), Some(host));
+        }
     }
 }
 
