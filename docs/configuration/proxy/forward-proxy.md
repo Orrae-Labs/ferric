@@ -96,7 +96,7 @@ If the connection fails, the client gets `502`. If the target does not answer wi
 
 When the client or the target ends its side of the tunnel, Ferric passes that on, and the other side can still send. Ferric closes both connections once both sides have ended, or after `tunnel_timeout` without a byte in either direction. Once one side has ended, 60 seconds without a byte are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`.
 
-If one of the two connections breaks off, Ferric resets the other one, so that a transfer that was cut short does not look complete. The target is not reset if the client had ended its side before, because it then has a complete upload. An HTTP/2 client gets a stream reset with `CONNECT_ERROR`. For an HTTP/1.x client, Ferric closes the connection.
+If one of the two connections breaks off, Ferric resets the other one, and if it closes a silent tunnel, it resets both, so that a transfer that was cut short does not look complete. The target is not reset if the client had ended its side before, because it then has a complete upload. An HTTP/2 client gets a stream reset with `CONNECT_ERROR`. For an HTTP/1.x client, Ferric closes the connection.
 
 Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 

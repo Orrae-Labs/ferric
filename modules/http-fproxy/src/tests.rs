@@ -294,13 +294,12 @@ fn a_tunnel_ends_with_its_sides_or_when_it_is_silent() {
     let (seen, ends) = std::sync::mpsc::channel();
     let address = target(move |mut stream| {
         let mut received = Vec::new();
-        stream.read_to_end(&mut received).unwrap();
+        // A reset ends the silent tunnel whose client has not ended its side.
+        let _end = stream.read_to_end(&mut received);
         // This side stays open, unless there is something to say.
         if received == b"question" {
             stream.write_all(b"answer").unwrap();
         } else {
-            let closed = stream.read_to_end(&mut Vec::new());
-            assert_eq!(closed.unwrap(), 0);
             seen.send(stream).unwrap();
         }
     });
@@ -416,6 +415,44 @@ fn a_complete_upload_arrives_although_the_client_is_gone() {
         zincio::time::sleep(Duration::from_millis(300)).await;
         gone.send(()).unwrap();
         assert_eq!(within("the upload", uploads.recv()).await, Some(Ok(SIZE)));
+    });
+}
+
+// Requirement: a proxy that closes a tunnel although a side is still open does not let that look like
+// the end of the data (RFC 9113 section 8.5). The target still gets a regular end of an upload that
+// was complete.
+#[test]
+fn a_silent_tunnel_is_reset() {
+    let (seen, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    let address = target(move |mut stream| {
+        stream.write_all(b"part").unwrap();
+        let mut upload = Vec::new();
+        let end = stream
+            .read_to_end(&mut upload)
+            .map_err(|error| error.kind());
+        // This side stays open.
+        seen.send((end, upload, stream)).unwrap();
+    });
+    run(async move {
+        for is_client_ended in [false, true] {
+            let configuration = configuration_with_tunnel_timeout(&[address.port()], "1s");
+            let (mut up, mut down) = open_h2_tunnel(configuration, address).await;
+            up.send_data("upload".into(), is_client_ended).unwrap();
+            let data = within("the data", down.data()).await;
+            assert_eq!(data.unwrap().unwrap(), "part");
+            let end = within("the end", down.data()).await;
+            let reason = end.and_then(|end| end.unwrap_err().reason());
+            assert_eq!(reason, Some(h2::Reason::CONNECT_ERROR), "{is_client_ended}");
+
+            let (end, upload, _open) = within("the end", ends.recv()).await.unwrap();
+            assert_eq!(upload, b"upload");
+            let expected = if is_client_ended {
+                Ok(upload.len())
+            } else {
+                Err(std::io::ErrorKind::ConnectionReset)
+            };
+            assert_eq!(end, expected);
+        }
     });
 }
 

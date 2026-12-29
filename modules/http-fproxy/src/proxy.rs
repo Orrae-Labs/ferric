@@ -399,6 +399,14 @@ where
     };
 
     let end = copy_tunnel(&mut upgraded, &mut target, limits).await;
+    if !matches!(end.cause, EndCause::Closed) {
+        // The client may not take this for the end of the data (RFC 9113 section 8.5).
+        upgraded.abort();
+        // Nor may the target. A complete upload has to arrive (RFC 9110 section 9.3.6).
+        if !end.is_upload_complete {
+            ferric_core::tcp::reset_on_close(&target);
+        }
+    }
     let failure = match end.cause {
         EndCause::Closed => None,
         EndCause::Silent => {
@@ -407,14 +415,6 @@ where
         }
         EndCause::Failed(failure) => Some(failure),
     };
-    if failure.is_some() {
-        // The client may not take this for the end of the data (RFC 9113 section 8.5).
-        upgraded.abort();
-        // Nor may the target. A complete upload has to arrive (RFC 9110 section 9.3.6).
-        if !end.is_upload_complete {
-            ferric_core::tcp::reset_on_close(&target);
-        }
-    }
     match failure {
         None => {
             emit_forward_proxy_metric_to_events(
