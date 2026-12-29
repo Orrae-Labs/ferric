@@ -48,6 +48,31 @@ mod tests {
         }
     }
 
+    // Requirement: a path is any sequence of bytes other than NUL, for both kinds of stream.
+    #[cfg_attr(miri, ignore)]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_ascii_connects() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut path = unique_socket_path("byte").into_os_string().into_vec();
+        path.extend(b"\xc3\xbc\xff");
+        let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("a listener");
+        for driver in [AnyDriver::new_mio(), AnyDriver::new_uring()] {
+            let path = path.clone();
+            let runtime = crate::executor::Runtime::new(driver.expect("a driver"));
+            runtime.block_on(async move {
+                let stream = UnixStream::connect(&path).await.expect("a connection");
+                let peer = stream.peer_addr().expect("the address of the listener");
+                assert_eq!(peer.as_pathname(), Some(path.as_path()));
+                PollUnixStream::connect(&path).await.expect("a connection");
+            });
+        }
+        drop(listener);
+        cleanup_socket(&path);
+    }
+
     #[cfg_attr(miri, ignore)]
     #[test]
     fn unix_listener_and_stream_exchange_data() {

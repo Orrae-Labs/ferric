@@ -64,12 +64,7 @@ fn socket_addr_to_raw(path: &Path) -> Result<(libc::sockaddr_un, libc::socklen_t
     }
 
     for (place, byte) in sockaddr.sun_path.iter_mut().zip(bytes.iter().copied()) {
-        *place = libc::c_char::try_from(byte).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "integer conversion out of range",
-            )
-        })?;
+        *place = libc::c_char::from_ne_bytes([byte]);
     }
 
     let addr_len =
