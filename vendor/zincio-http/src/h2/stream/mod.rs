@@ -311,7 +311,7 @@ struct PseudoHeaders<'a> {
 impl<'a> PseudoHeaders<'a> {
     /// Fails for a name that a request does not have, and for the second value
     /// of a name.
-    fn set(&mut self, name: &[u8], value: &'a [u8]) -> Result<(), MalformedRequest> {
+    const fn set(&mut self, name: &[u8], value: &'a [u8]) -> Result<(), MalformedRequest> {
         let field = match name {
             b":method" => &mut self.method,
             b":scheme" => &mut self.scheme,

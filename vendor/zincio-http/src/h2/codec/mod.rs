@@ -261,196 +261,22 @@ fn parse_frame(
     payload: Bytes,
     decoder: &mut FrameDecoder,
 ) -> Result<Frame, H2Error> {
-    let mut body = &payload[..];
-
-    // Field-block continuation discipline (RFC 9113 Section 6.10).
-    if let Some(open_stream) = decoder.block_stream {
-        if typ != CONTINUATION_TYPE {
-            return Err(H2Error::protocol(
-                "frame received while field block was open",
-            ));
-        }
-        if stream_id != open_stream {
-            return Err(H2Error::protocol(
-                "CONTINUATION frame on a different stream than the open field block",
-            ));
-        }
-    } else if typ == CONTINUATION_TYPE {
-        return Err(H2Error::protocol(
-            "CONTINUATION frame without a preceding HEADERS or PUSH_PROMISE",
-        ));
-    }
-
+    check_open_block(typ, stream_id, decoder.block_stream)?;
     let frame = match typ {
-        DATA_TYPE => {
-            require_stream(stream_id)?;
-            let end_stream = flags & FLAG_END_STREAM != 0;
-            let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
-            let data = payload_slice(&payload, body, pad_len);
-            Frame::Data {
-                stream_id,
-                end_stream,
-                padding: payload.len() - data.len(),
-                data,
-            }
-        }
-        HEADERS_TYPE => {
-            require_stream(stream_id)?;
-            let end_stream = flags & FLAG_END_STREAM != 0;
-            let end_headers = flags & FLAG_END_HEADERS != 0;
-            let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
-            let priority = if flags & FLAG_PRIORITY != 0 {
-                Some(read_priority(&mut body, stream_id)?)
-            } else {
-                None
-            };
-            if !end_headers {
-                decoder.block_stream = Some(stream_id);
-            }
-            Frame::Headers {
-                stream_id,
-                end_stream,
-                end_headers,
-                priority,
-                block: payload_slice(&payload, body, pad_len),
-            }
-        }
-        PRIORITY_TYPE => {
-            require_stream(stream_id)?;
-            if body.len() != 5 {
-                return Err(H2Error::frame_size(
-                    "PRIORITY frame payload must be exactly 5 octets",
-                ));
-            }
-            let priority = read_priority(&mut body, stream_id)?;
-            Frame::Priority {
-                stream_id,
-                priority,
-            }
-        }
-        RST_STREAM_TYPE => {
-            require_stream(stream_id)?;
-            let Ok(error_code) = <[u8; 4]>::try_from(body) else {
-                return Err(H2Error::frame_size(
-                    "RST_STREAM frame payload must be exactly 4 octets",
-                ));
-            };
-            Frame::Reset {
-                stream_id,
-                error_code: u32::from_be_bytes(error_code),
-            }
-        }
-        SETTINGS_TYPE => {
-            if stream_id != 0 {
-                return Err(H2Error::protocol(
-                    "SETTINGS frame must use stream identifier 0",
-                ));
-            }
-            let ack = flags & FLAG_ACK != 0;
-            if ack && !body.is_empty() {
-                return Err(H2Error::frame_size(
-                    "SETTINGS frame with ACK flag must have an empty payload",
-                ));
-            }
-            let (entries, []) = body.as_chunks::<6>() else {
-                return Err(H2Error::frame_size(
-                    "SETTINGS frame payload must be a multiple of 6 octets",
-                ));
-            };
-            let mut settings = Vec::with_capacity(entries.len());
-            for &[id0, id1, value0, value1, value2, value3] in entries {
-                let id = u16::from_be_bytes([id0, id1]);
-                let value = u32::from_be_bytes([value0, value1, value2, value3]);
-                validate_setting(id, value)?;
-                settings.push(Setting { id, value });
-            }
-            Frame::Settings { ack, settings }
-        }
-        PUSH_PROMISE_TYPE => {
-            require_stream(stream_id)?;
-            let end_headers = flags & FLAG_END_HEADERS != 0;
-            let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
-            let Some((&promised_stream_id, block)) = body.split_first_chunk() else {
-                return Err(H2Error::frame_size(
-                    "PUSH_PROMISE frame payload must be at least 4 octets",
-                ));
-            };
-            let promised_stream_id = u32::from_be_bytes(promised_stream_id) & 0x7fff_ffff;
-            if promised_stream_id == 0 {
-                return Err(H2Error::protocol(
-                    "PUSH_PROMISE promised stream identifier is 0",
-                ));
-            }
-            if !end_headers {
-                decoder.block_stream = Some(stream_id);
-            }
-            Frame::PushPromise {
-                stream_id,
-                end_headers,
-                promised_stream_id,
-                block: payload_slice(&payload, block, pad_len),
-            }
-        }
-        PING_TYPE => {
-            if stream_id != 0 {
-                return Err(H2Error::protocol("PING frame must use stream identifier 0"));
-            }
-            let Ok(payload) = body.try_into() else {
-                return Err(H2Error::frame_size(
-                    "PING frame payload must be exactly 8 octets",
-                ));
-            };
-            Frame::Ping {
-                ack: flags & FLAG_ACK != 0,
-                payload,
-            }
-        }
-        GOAWAY_TYPE => {
-            if stream_id != 0 {
-                return Err(H2Error::protocol(
-                    "GOAWAY frame must use stream identifier 0",
-                ));
-            }
-            let Some(&[id0, id1, id2, id3, code0, code1, code2, code3]) = body.first_chunk::<8>()
-            else {
-                return Err(H2Error::frame_size(
-                    "GOAWAY frame payload must be at least 8 octets",
-                ));
-            };
-            let last_stream_id = u32::from_be_bytes([id0, id1, id2, id3]) & 0x7fff_ffff;
-            let error_code = u32::from_be_bytes([code0, code1, code2, code3]);
-            Frame::GoAway {
-                last_stream_id,
-                error_code,
-                debug: payload.slice(8..),
-            }
-        }
-        WINDOW_UPDATE_TYPE => {
-            let Ok(increment) = <[u8; 4]>::try_from(body) else {
-                return Err(H2Error::frame_size(
-                    "WINDOW_UPDATE frame payload must be exactly 4 octets",
-                ));
-            };
-            let increment = u32::from_be_bytes(increment) & 0x7fff_ffff;
-            if increment == 0 {
-                return Err(H2Error::protocol("WINDOW_UPDATE frame with zero increment"));
-            }
-            Frame::WindowUpdate {
-                stream_id,
-                increment,
-            }
-        }
-        CONTINUATION_TYPE => {
-            let end_headers = flags & FLAG_END_HEADERS != 0;
-            if end_headers {
-                decoder.block_stream = None;
-            }
-            Frame::Continuation {
-                stream_id,
-                end_headers,
-                block: payload,
-            }
-        }
+        DATA_TYPE => parse_data(flags, stream_id, &payload)?,
+        HEADERS_TYPE => parse_headers(flags, stream_id, &payload)?,
+        PRIORITY_TYPE => parse_priority(stream_id, &payload)?,
+        RST_STREAM_TYPE => parse_reset(stream_id, &payload)?,
+        SETTINGS_TYPE => parse_settings(flags, stream_id, &payload)?,
+        PUSH_PROMISE_TYPE => parse_push_promise(flags, stream_id, &payload)?,
+        PING_TYPE => parse_ping(flags, stream_id, &payload)?,
+        GOAWAY_TYPE => parse_goaway(stream_id, &payload)?,
+        WINDOW_UPDATE_TYPE => parse_window_update(stream_id, &payload)?,
+        CONTINUATION_TYPE => Frame::Continuation {
+            stream_id,
+            end_headers: flags & FLAG_END_HEADERS != 0,
+            block: payload,
+        },
         _ => Frame::Unknown {
             typ,
             flags,
@@ -458,8 +284,213 @@ fn parse_frame(
             payload,
         },
     };
-
+    if matches!(typ, HEADERS_TYPE | PUSH_PROMISE_TYPE | CONTINUATION_TYPE) {
+        decoder.block_stream = (flags & FLAG_END_HEADERS == 0).then_some(stream_id);
+    }
     Ok(frame)
+}
+
+/// Checks that nothing comes between the frames of a field block (RFC 9113
+/// Section 6.10). `open_stream` is the stream whose block has not ended.
+#[inline]
+const fn check_open_block(
+    typ: u8,
+    stream_id: u32,
+    open_stream: Option<u32>,
+) -> Result<(), H2Error> {
+    match open_stream {
+        Some(_) if typ != CONTINUATION_TYPE => Err(H2Error::protocol(
+            "frame received while field block was open",
+        )),
+        Some(open_stream) if stream_id != open_stream => Err(H2Error::protocol(
+            "CONTINUATION frame on a different stream than the open field block",
+        )),
+        None if typ == CONTINUATION_TYPE => Err(H2Error::protocol(
+            "CONTINUATION frame without a preceding HEADERS or PUSH_PROMISE",
+        )),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// DATA (RFC 9113 Section 6.1).
+#[inline]
+fn parse_data(flags: u8, stream_id: u32, payload: &Bytes) -> Result<Frame, H2Error> {
+    let mut body = &payload[..];
+    require_stream(stream_id)?;
+    let end_stream = flags & FLAG_END_STREAM != 0;
+    let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
+    let data = payload_slice(payload, body, pad_len);
+    Ok(Frame::Data {
+        stream_id,
+        end_stream,
+        padding: payload.len() - data.len(),
+        data,
+    })
+}
+
+/// HEADERS (RFC 9113 Section 6.2).
+#[inline]
+fn parse_headers(flags: u8, stream_id: u32, payload: &Bytes) -> Result<Frame, H2Error> {
+    let mut body = &payload[..];
+    require_stream(stream_id)?;
+    let end_stream = flags & FLAG_END_STREAM != 0;
+    let end_headers = flags & FLAG_END_HEADERS != 0;
+    let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
+    let priority = if flags & FLAG_PRIORITY != 0 {
+        Some(read_priority(&mut body, stream_id)?)
+    } else {
+        None
+    };
+    Ok(Frame::Headers {
+        stream_id,
+        end_stream,
+        end_headers,
+        priority,
+        block: payload_slice(payload, body, pad_len),
+    })
+}
+
+/// PRIORITY (RFC 9113 Section 6.3).
+#[inline]
+fn parse_priority(stream_id: u32, mut body: &[u8]) -> Result<Frame, H2Error> {
+    require_stream(stream_id)?;
+    if body.len() != 5 {
+        return Err(H2Error::frame_size(
+            "PRIORITY frame payload must be exactly 5 octets",
+        ));
+    }
+    let priority = read_priority(&mut body, stream_id)?;
+    Ok(Frame::Priority {
+        stream_id,
+        priority,
+    })
+}
+
+/// `RST_STREAM` (RFC 9113 Section 6.4).
+#[inline]
+fn parse_reset(stream_id: u32, body: &[u8]) -> Result<Frame, H2Error> {
+    require_stream(stream_id)?;
+    let Ok(error_code) = <[u8; 4]>::try_from(body) else {
+        return Err(H2Error::frame_size(
+            "RST_STREAM frame payload must be exactly 4 octets",
+        ));
+    };
+    Ok(Frame::Reset {
+        stream_id,
+        error_code: u32::from_be_bytes(error_code),
+    })
+}
+
+/// SETTINGS (RFC 9113 Section 6.5).
+#[inline]
+fn parse_settings(flags: u8, stream_id: u32, body: &[u8]) -> Result<Frame, H2Error> {
+    if stream_id != 0 {
+        return Err(H2Error::protocol(
+            "SETTINGS frame must use stream identifier 0",
+        ));
+    }
+    let ack = flags & FLAG_ACK != 0;
+    if ack && !body.is_empty() {
+        return Err(H2Error::frame_size(
+            "SETTINGS frame with ACK flag must have an empty payload",
+        ));
+    }
+    let (entries, []) = body.as_chunks::<6>() else {
+        return Err(H2Error::frame_size(
+            "SETTINGS frame payload must be a multiple of 6 octets",
+        ));
+    };
+    let mut settings = Vec::with_capacity(entries.len());
+    for &[id0, id1, value0, value1, value2, value3] in entries {
+        let id = u16::from_be_bytes([id0, id1]);
+        let value = u32::from_be_bytes([value0, value1, value2, value3]);
+        validate_setting(id, value)?;
+        settings.push(Setting { id, value });
+    }
+    Ok(Frame::Settings { ack, settings })
+}
+
+/// `PUSH_PROMISE` (RFC 9113 Section 6.6).
+#[inline]
+fn parse_push_promise(flags: u8, stream_id: u32, payload: &Bytes) -> Result<Frame, H2Error> {
+    let mut body = &payload[..];
+    require_stream(stream_id)?;
+    let end_headers = flags & FLAG_END_HEADERS != 0;
+    let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
+    let Some((&promised_stream_id, block)) = body.split_first_chunk() else {
+        return Err(H2Error::frame_size(
+            "PUSH_PROMISE frame payload must be at least 4 octets",
+        ));
+    };
+    let promised_stream_id = u32::from_be_bytes(promised_stream_id) & 0x7fff_ffff;
+    if promised_stream_id == 0 {
+        return Err(H2Error::protocol(
+            "PUSH_PROMISE promised stream identifier is 0",
+        ));
+    }
+    Ok(Frame::PushPromise {
+        stream_id,
+        end_headers,
+        promised_stream_id,
+        block: payload_slice(payload, block, pad_len),
+    })
+}
+
+/// PING (RFC 9113 Section 6.7).
+#[inline]
+fn parse_ping(flags: u8, stream_id: u32, body: &[u8]) -> Result<Frame, H2Error> {
+    if stream_id != 0 {
+        return Err(H2Error::protocol("PING frame must use stream identifier 0"));
+    }
+    let Ok(payload) = body.try_into() else {
+        return Err(H2Error::frame_size(
+            "PING frame payload must be exactly 8 octets",
+        ));
+    };
+    Ok(Frame::Ping {
+        ack: flags & FLAG_ACK != 0,
+        payload,
+    })
+}
+
+/// GOAWAY (RFC 9113 Section 6.8).
+#[inline]
+fn parse_goaway(stream_id: u32, payload: &Bytes) -> Result<Frame, H2Error> {
+    if stream_id != 0 {
+        return Err(H2Error::protocol(
+            "GOAWAY frame must use stream identifier 0",
+        ));
+    }
+    let Some(&[id0, id1, id2, id3, code0, code1, code2, code3]) = payload.first_chunk::<8>() else {
+        return Err(H2Error::frame_size(
+            "GOAWAY frame payload must be at least 8 octets",
+        ));
+    };
+    let last_stream_id = u32::from_be_bytes([id0, id1, id2, id3]) & 0x7fff_ffff;
+    let error_code = u32::from_be_bytes([code0, code1, code2, code3]);
+    Ok(Frame::GoAway {
+        last_stream_id,
+        error_code,
+        debug: payload.slice(8..),
+    })
+}
+
+/// `WINDOW_UPDATE` (RFC 9113 Section 6.9).
+#[inline]
+fn parse_window_update(stream_id: u32, body: &[u8]) -> Result<Frame, H2Error> {
+    let Ok(increment) = <[u8; 4]>::try_from(body) else {
+        return Err(H2Error::frame_size(
+            "WINDOW_UPDATE frame payload must be exactly 4 octets",
+        ));
+    };
+    let increment = u32::from_be_bytes(increment) & 0x7fff_ffff;
+    if increment == 0 {
+        return Err(H2Error::protocol("WINDOW_UPDATE frame with zero increment"));
+    }
+    Ok(Frame::WindowUpdate {
+        stream_id,
+        increment,
+    })
 }
 
 /// A zero-copy view of `payload` covering exactly the range `body`

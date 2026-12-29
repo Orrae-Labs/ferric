@@ -478,10 +478,10 @@ where
                 return Poll::Pending;
             }
 
-            let polled = match first_frame.take() {
-                Some(frame) => Poll::Ready(Some(Ok(frame))),
-                None => body.as_mut().poll_frame(cx),
-            };
+            let polled = first_frame.take().map_or_else(
+                || body.as_mut().poll_frame(cx),
+                |frame| Poll::Ready(Some(Ok(frame))),
+            );
             match Self::body_step(connection, headers, first_frame, &body, end, polled) {
                 BodyStep::Send(message) => outbound.as_mut().start_send(message),
                 BodyStep::Skip => {}
@@ -542,18 +542,15 @@ where
             }
             Poll::Ready(None) => {
                 *end = true;
-                BodyStep::Send(match headers.take() {
-                    Some(parts) => StreamMsg::Headers {
-                        parts,
-                        end_stream: true,
-                    },
-                    // The body has no more frames: close with an empty
-                    // END_STREAM DATA frame.
-                    None => StreamMsg::Data {
-                        data: Bytes::new(),
-                        end_stream: true,
-                    },
-                })
+                // Without headers to carry it, an empty DATA frame ends the stream.
+                let last = StreamMsg::Data {
+                    data: Bytes::new(),
+                    end_stream: true,
+                };
+                BodyStep::Send(headers.take().map_or(last, |parts| StreamMsg::Headers {
+                    parts,
+                    end_stream: true,
+                }))
             }
             // The body has nothing yet, but the client can use the head: an event
             // stream is open then, and a gRPC client may send its first message.

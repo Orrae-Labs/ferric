@@ -18,14 +18,14 @@
 use std::{
     collections::VecDeque,
     future::Future,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, atomic::AtomicBool},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
-use futures_util::{FutureExt, pin_mut};
+use futures_util::FutureExt;
 use http::{Request, Response, StatusCode};
 use http_body::Body;
 use rustc_hash::FxHashMap;
@@ -527,9 +527,148 @@ where
             Some(true) => {}
         }
 
-        // Our connection preface: SETTINGS announcing our flow-control
-        // windows, frame/header limits and concurrency (RFC 9113
-        // Sections 3.5 and 6.5.2).
+        self.write_server_preface();
+        self.flush().await?;
+        self.exchange_frames(&request_fn).await
+    }
+
+    /// Reads and writes frames until the connection has to end, and ends it.
+    async fn exchange_frames<F, Fut, ResB, ResBE, ResE>(
+        &mut self,
+        request_fn: &Arc<F>,
+    ) -> std::io::Result<()>
+    where
+        F: Fn(Request<Incoming>) -> Fut + 'static,
+        Fut: Future<Output = Result<Response<ResB>, ResE>> + 'static,
+        ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
+        ResBE: std::error::Error + 'static,
+        ResE: std::error::Error + 'static,
+    {
+        let wake_rx = self.wake_rx.clone();
+        // Seed the output buffers modestly instead of pre-reserving tens
+        // of kilobytes: typical responses are far smaller than
+        // `max_frame_size`, and both buffers grow geometrically on demand.
+        // Pre-reserving 64 KiB + `max_frame_size` per connection showed up
+        // as ~65 MiB at 1000 connections in heap profiles.
+        self.out.reserve(8 * 1024);
+        self.frame_buffer.reserve(1024);
+
+        let mut buf = [0u8; 8192];
+        let mut wake_rx_drain = Vec::new();
+        let mut close = false;
+        let mut idle_timer = None;
+        let mut stall_timer = None;
+        while !close && !((self.graceful || self.peer_goaway) && self.streams.is_empty()) {
+            let mut wake_recv = pin!(wake_rx.recv().fuse());
+            let mut read = pin!(tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).fuse());
+            // Stack-pinned on purpose: boxing this future heap-allocated
+            // once per loop iteration in heap profiles.
+            let mut shutdown_fut = pin!(cancelled(self.shutdown.clone()).fuse());
+            // Runs while no stream is open. PING and other frames don't stop
+            // it, so a client can't hold a connection that it doesn't use.
+            if !self.streams.is_empty() {
+                idle_timer = None;
+            } else if idle_timer.is_none() {
+                idle_timer = self.opts.idle_timeout.map(zincio::time::sleep);
+            }
+            let mut idle = Elapsed(idle_timer.as_mut()).fuse();
+            // Stays armed between requests, which is cheaper than a new one for
+            // each of them.
+            if stall_timer.is_none() && !self.streams.is_empty() {
+                stall_timer = self
+                    .opts
+                    .stream_write_timeout
+                    .map(|timeout| zincio::time::sleep(timeout / STALL_CHECKS));
+            }
+            let mut stall_check_due = Elapsed(stall_timer.as_mut()).fuse();
+            let block_timeout = self
+                .open_block
+                .as_mut()
+                .and_then(|open| open.timeout.as_mut());
+            let mut block_timed_out = Elapsed(block_timeout).fuse();
+
+            futures_util::select! {
+                () = block_timed_out => {
+                    self.goaway(Reason::CompressionError, b"field block timeout");
+                    close = true;
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                n = read => {
+                    let n = match n {
+                        Ok(n) => n,
+                        Err(e) if self.streams.is_empty() && is_disconnect(e.kind()) => {
+                            // Connection abruptly closed while idle (no streams)...
+                            return Ok(())
+                        }
+                        Err(e) => Err(e)?
+                    };
+                    if n == 0 {
+                        break; // peer closed; nothing more to say
+                    }
+                    #[expect(
+                        clippy::indexing_slicing,
+                        reason = "`read` returns how much of `buf` it filled"
+                    )]
+                    self.decoder.extend(&buf[..n]);
+                    close = self.process_frames(request_fn).await?;
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                _ = wake_recv => {
+                    // A stream task parked on a full channel; drain it.
+
+                    // But first, drain the wake notifications to prevent busy looping
+                    let _drained = wake_rx.drain_into(&mut wake_rx_drain);
+                    wake_rx_drain.clear();
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                () = shutdown_fut => {
+                    self.begin_graceful_shutdown();
+                    // A wake may have arrived together with the signal. Its
+                    // receiver is dropped with this iteration.
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                () = stall_check_due => {
+                    stall_timer = None;
+                    self.reset_stalled_streams();
+                    // As for the shutdown below: a wake may be lost with this
+                    // iteration.
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                () = idle => {
+                    self.begin_graceful_shutdown();
+                    self.flush().await?;
+                    break;
+                }
+            }
+        }
+        self.finish().await
+    }
+
+    /// Writes what is left to say. Fails with the first protocol error of the
+    /// connection, if there was one.
+    async fn finish(&mut self) -> std::io::Result<()> {
+        if self.graceful {
+            self.finish_graceful_shutdown();
+        }
+        self.flush().await?;
+        if let Some(error) = self.first_error.take() {
+            return Err(error);
+        }
+        if self.peer_goaway || self.graceful {
+            self.linger().await;
+        }
+        Ok(())
+    }
+
+    /// Writes our connection preface: SETTINGS announcing our flow-control
+    /// windows, frame/header limits and concurrency (RFC 9113 Sections 3.5 and
+    /// 6.5.2), and the credit of the connection.
+    fn write_server_preface(&mut self) {
         self.writer.write_settings(
             &mut self.out,
             &[
@@ -567,160 +706,6 @@ where
             );
         }
         self.credits = Arc::new(Credits::new(window, self.wake_tx.clone()));
-        self.flush().await?;
-
-        let wake_rx = self.wake_rx.clone();
-        // Seed the output buffers modestly instead of pre-reserving tens
-        // of kilobytes: typical responses are far smaller than
-        // `max_frame_size`, and both buffers grow geometrically on demand.
-        // Pre-reserving 64 KiB + `max_frame_size` per connection showed up
-        // as ~65 MiB at 1000 connections in heap profiles.
-        self.out.reserve(8 * 1024);
-        self.frame_buffer.reserve(1024);
-
-        let mut buf = [0u8; 8192];
-        let mut wake_rx_drain = Vec::new();
-        let mut close = false;
-        let mut idle_timer = None;
-        let mut stall_timer = None;
-        while !close && !((self.graceful || self.peer_goaway) && self.streams.is_empty()) {
-            let wake_recv = wake_rx.recv().fuse();
-            let read = tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).fuse();
-            // Graceful-shutdown signal: never fires without a token. The
-            // clone lives for the loop iteration so the future can borrow
-            // it. Stack-pinned on purpose: boxing this future heap-allocated
-            // once per loop iteration in heap profiles.
-            let shutdown_token = self.shutdown.clone();
-            let shutdown_fut = async move {
-                match shutdown_token {
-                    Some(token) => token.cancelled().await,
-                    None => futures_util::future::pending().await,
-                }
-            }
-            .fuse();
-            pin_mut!(wake_recv);
-            pin_mut!(read);
-            pin_mut!(shutdown_fut);
-            // Runs while no stream is open. PING and other frames don't stop
-            // it, so a client can't hold a connection that it doesn't use.
-            if !self.streams.is_empty() {
-                idle_timer = None;
-            } else if idle_timer.is_none() {
-                idle_timer = self.opts.idle_timeout.map(zincio::time::sleep);
-            }
-            let idle_timeout = idle_timer.as_mut();
-            let idle_unfuse = std::pin::pin!(async move {
-                match idle_timeout {
-                    Some(timeout) => timeout.await,
-                    None => futures_util::future::pending().await,
-                }
-            });
-            let mut idle = idle_unfuse.fuse();
-            // Stays armed between requests, which is cheaper than a new one for
-            // each of them.
-            if stall_timer.is_none() && !self.streams.is_empty() {
-                stall_timer = self
-                    .opts
-                    .stream_write_timeout
-                    .map(|timeout| zincio::time::sleep(timeout / STALL_CHECKS));
-            }
-            let stall_check = stall_timer.as_mut();
-            let stall_unfuse = std::pin::pin!(async move {
-                match stall_check {
-                    Some(check) => check.await,
-                    None => futures_util::future::pending().await,
-                }
-            });
-            let mut stall_check_due = stall_unfuse.fuse();
-            let block_timeout = self
-                .open_block
-                .as_mut()
-                .and_then(|open| open.timeout.as_mut());
-            let block_unfuse = std::pin::pin!(async move {
-                match block_timeout {
-                    Some(timeout) => timeout.await,
-                    None => futures_util::future::pending().await,
-                }
-            });
-            let mut block_timed_out = block_unfuse.fuse();
-
-            futures_util::select! {
-                () = block_timed_out => {
-                    self.goaway(Reason::CompressionError, b"field block timeout");
-                    close = true;
-                    self.drain_outbound();
-                    self.flush().await?;
-                }
-                n = read => {
-                    let n = match n {
-                        Ok(n) => n,
-                        Err(e) if self.streams.is_empty()
-                            && matches!(
-                                e.kind(),
-                                std::io::ErrorKind::BrokenPipe
-                                    | std::io::ErrorKind::ConnectionReset
-                                    | std::io::ErrorKind::ConnectionAborted
-                                    | std::io::ErrorKind::UnexpectedEof
-                            ) => {
-                            // Connection abruptly closed while idle (no streams)...
-                            return Ok(())
-                        }
-                        Err(e) => Err(e)?
-                    };
-                    if n == 0 {
-                        break; // peer closed; nothing more to say
-                    }
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "`read` returns how much of `buf` it filled"
-                    )]
-                    self.decoder.extend(&buf[..n]);
-                    close = self.process_frames(&request_fn).await?;
-                    self.drain_outbound();
-                    self.flush().await?;
-                }
-                _ = wake_recv => {
-                    // A stream task parked on a full channel; drain it.
-
-                    // But first, drain the wake notifications to prevent busy looping
-                    let _drained = wake_rx.drain_into(&mut wake_rx_drain);
-                    wake_rx_drain.clear();
-                    self.drain_outbound();
-                    self.flush().await?;
-                }
-                () = shutdown_fut => {
-                    self.begin_graceful_shutdown();
-                    // A wake may have arrived together with the signal. Its
-                    // receiver is dropped with this iteration.
-                    self.drain_outbound();
-                    self.flush().await?;
-                }
-                () = stall_check_due => {
-                    stall_timer = None;
-                    self.reset_stalled_streams();
-                    // As for the shutdown below: a wake may be lost with this
-                    // iteration.
-                    self.drain_outbound();
-                    self.flush().await?;
-                }
-                () = idle => {
-                    self.begin_graceful_shutdown();
-                    self.flush().await?;
-                    break;
-                }
-            }
-        }
-        if self.graceful {
-            self.finish_graceful_shutdown();
-        }
-        self.flush().await?;
-        if let Some(error) = self.first_error.take() {
-            return Err(error);
-        }
-        if self.peer_goaway || self.graceful {
-            self.linger().await;
-        }
-        Ok(())
     }
 
     /// Ends a connection the peer may still be writing to (after a GOAWAY
@@ -875,6 +860,39 @@ where
         }
     }
 }
+
+/// Whether reading failed because the peer went away.
+const fn is_disconnect(error: std::io::ErrorKind) -> bool {
+    matches!(
+        error,
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// Waits for a timer. Without one, this never ends.
+struct Elapsed<'a>(Option<&'a mut zincio::time::Sleep>);
+
+impl Future for Elapsed<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0
+            .as_mut()
+            .map_or(Poll::Pending, |timer| Pin::new(&mut **timer).poll(cx))
+    }
+}
+
+/// Waits for the cancellation of a token. Without one, this never ends.
+async fn cancelled(token: Option<CancellationToken>) {
+    match token {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// A boxed response body: the handler's body type is erased at the
 /// stream boundary so `Connection` stays monomorphic.
 struct ConnBody {
