@@ -71,6 +71,8 @@ The module supports Linux and Windows. On other platforms it does nothing.
 | `process.memory.virtual`            | UpDownCounter | None                                | Change in committed virtual memory (VMS) since the last measurement |
 | `process.unix.file_descriptor.count` | UpDownCounter | None                               | Change in open Unix file descriptors since the last measurement (Linux only) |
 
+`process.cpu.utilization` is a share of the CPUs that Ferric can use. On Linux, the CPU affinity and a cgroup quota count, such as `--cpus` of Docker. A quota is rounded down to whole CPUs, but not below one, so with a quota of 1.5 CPUs the user and system values together can reach 1.5.
+
 ## Admin API metrics
 
 The `metrics-admin` module collects these metrics when you configure an observability backend.

@@ -1,3 +1,4 @@
+use std::num::NonZero;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,7 +48,9 @@ pub(super) async fn collect_process_metrics(
     event_sink: Arc<CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
-    let parallelism = num_cpus::get();
+    let parallelism = std::thread::available_parallelism()
+        .inspect_err(|e| ferric_core::log_debug!("Failed to count the available CPUs: {}", e))
+        .ok();
 
     let mut previous = None;
 
@@ -90,7 +93,8 @@ impl Reading {
 struct MetricDeltas {
     cpu_user_time_increase: f64,
     cpu_system_time_increase: f64,
-    /// `None` for the first reading, which has no interval.
+    /// `None` for the first reading, which has no interval, and if the number of CPUs is
+    /// unknown.
     cpu_utilization: Option<CpuUtilization>,
     rss_diff: i64,
     vms_diff: i64,
@@ -105,7 +109,11 @@ struct CpuUtilization {
 
 impl MetricDeltas {
     /// The counters start at 0, so the first reading counts in full for them.
-    fn between(previous: Option<&Reading>, current: &Reading, parallelism: usize) -> Self {
+    fn between(
+        previous: Option<&Reading>,
+        current: &Reading,
+        parallelism: Option<NonZero<usize>>,
+    ) -> Self {
         let before = previous.map(|previous| &previous.snapshot);
         let now = &current.snapshot;
         let cpu_user_time_increase =
@@ -115,8 +123,9 @@ impl MetricDeltas {
         let cpu_utilization = previous
             .map(|previous| current.instant.duration_since(previous.instant))
             .filter(|elapsed| !elapsed.is_zero())
-            .map(|elapsed| {
-                let available_time = elapsed.as_secs_f64() * usize_to_f64(parallelism);
+            .zip(parallelism)
+            .map(|(elapsed, parallelism)| {
+                let available_time = elapsed.as_secs_f64() * usize_to_f64(parallelism.get());
                 CpuUtilization {
                     user: cpu_user_time_increase / available_time,
                     system: cpu_system_time_increase / available_time,
@@ -243,15 +252,16 @@ mod tests {
     #[test]
     fn utilization_starts_with_the_second_reading() {
         let start = Instant::now();
+        let cpus = NonZero::new(4);
         let first = reading(start, 40.0, 20.0, None);
-        let deltas = MetricDeltas::between(None, &first, 4);
+        let deltas = MetricDeltas::between(None, &first, cpus);
         assert_eq!(deltas.cpu_utilization, None);
         assert!((deltas.cpu_user_time_increase - 40.0).abs() < f64::EPSILON);
         assert!((deltas.cpu_system_time_increase - 20.0).abs() < f64::EPSILON);
         assert_eq!((deltas.rss_diff, deltas.vms_diff), (100, 200));
 
         let second = reading(start + Duration::from_secs(2), 44.0, 21.0, None);
-        let deltas = MetricDeltas::between(Some(&first), &second, 4);
+        let deltas = MetricDeltas::between(Some(&first), &second, cpus);
         let expected = CpuUtilization {
             user: 0.5,
             system: 0.125,
@@ -259,6 +269,9 @@ mod tests {
         assert_eq!(deltas.cpu_utilization, Some(expected));
         assert!((deltas.cpu_user_time_increase - 4.0).abs() < f64::EPSILON);
         assert_eq!((deltas.rss_diff, deltas.vms_diff), (0, 0));
+
+        let deltas = MetricDeltas::between(Some(&first), &second, None);
+        assert_eq!(deltas.cpu_utilization, None);
     }
 
     // Requirement: the counter of file descriptors is right again after an unknown count.
@@ -269,7 +282,7 @@ mod tests {
         let mut increases = Vec::new();
         for fds_open in [Some(10), None, Some(12)] {
             let current = reading(now, 0.0, 0.0, fds_open);
-            increases.push(MetricDeltas::between(previous.as_ref(), &current, 1).fd_increase);
+            increases.push(MetricDeltas::between(previous.as_ref(), &current, None).fd_increase);
             previous = Some(current.or_known_from(previous));
         }
         assert_eq!(increases, [Some(10), None, Some(2)]);
