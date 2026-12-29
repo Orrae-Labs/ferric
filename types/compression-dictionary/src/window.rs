@@ -40,7 +40,8 @@ pub fn brotli_window_log(dictionary_len: u64, content_len: u64) -> u8 {
     let largest = *BROTLI_WINDOW_LOG.end();
     BROTLI_WINDOW_LOG
         .into_iter()
-        .find(|&window_log| total <= 1_u64 << window_log)
+        // RFC 7932 section 9.1: the window is 16 bytes smaller than the power of two.
+        .find(|&window_log| total <= (1_u64 << window_log) - 16)
         .unwrap_or(largest)
 }
 
@@ -72,9 +73,10 @@ mod tests {
         assert_eq!(brotli_window_log(300 * 1024, 300 * 1024), 20);
         // Exactly a power of two fits without rounding up.
         assert_eq!(zstd_window_log(MIB / 2, MIB / 2), 20);
-        assert_eq!(brotli_window_log(MIB / 2, MIB / 2), 20);
-        // One byte more needs the next power of two.
-        assert_eq!(brotli_window_log(MIB / 2, MIB / 2 + 1), 21);
+        assert_eq!(zstd_window_log(MIB / 2, MIB / 2 + 1), 21);
+        // RFC 7932 section 9.1: "window size = (1 << WBITS) - 16".
+        assert_eq!(brotli_window_log(MIB / 2, MIB / 2 - 16), 20);
+        assert_eq!(brotli_window_log(MIB / 2, MIB / 2 - 15), 21);
     }
 
     #[test]

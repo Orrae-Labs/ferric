@@ -469,7 +469,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-compression-dictionary
 
 - `types/compression-dictionary/src/pattern.rs:180` (medium confidence): The type claims the server matches 'exactly as a browser does'. `<`, `>`, `^` and backtick are accepted as literals, but the WHATWG URL path percent-encode set covers them, so a browser encodes them in both the pattern and the request path (from the URL Standard, not verified against source here). A configured `/a^b/*` would then never match the browser's `/a%5Eb/x`. Dot segments such as `/a/./*` are likewise accepted by parse, but a browser resolves them.
-- `types/compression-dictionary/src/window.rs:34` (low confidence): A Brotli window of log n is (1 << n) - 16 bytes (RFC 7932 section 9.1, from memory), not 1 << n. For a total in the last 16 bytes below or at a power of two, the returned window does not cover dictionary plus content, and the test 'Exactly a power of two fits without rounding up' pins that. The effect is at most a few unreachable bytes, so compression ratio only.
 
 ### ferron-http
 
