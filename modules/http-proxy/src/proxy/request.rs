@@ -333,9 +333,10 @@ fn upstream_host(upstream: &Uri) -> Result<&str, ProxyError> {
 /// Gives a request for an HTTP/2 backend the scheme and the authority that its
 /// `:scheme` and `:authority` are made of (RFC 9113 section 8.3.1).
 ///
-/// The authority is that of the `Host`, which can come from the client or from
-/// `request_header`. The backend also gets the `Host`, because some applications
-/// read only that. It is one field with the same value, as it must not differ.
+/// The authority replaces the `Host`, which can come from the client or from
+/// `request_header`. nginx before 1.28 refuses requests with both, also if they
+/// are the same. `Host` stays, without an authority, where a request must not
+/// have one (`OPTIONS *`) and where [`Uri`] cannot hold it (`a%20b`).
 ///
 /// The scheme is that of the connection to the backend, not that of the client.
 /// To the backend, Ferric is the client, and the request is for the resource
@@ -354,11 +355,17 @@ fn name_target(upstream: &Uri, request: &mut http::request::Parts) -> Result<(),
         Some(host) => host,
         None => HeaderValue::from_str(upstream_host(upstream)?)?,
     };
+    let authority = http::uri::Authority::try_from(host.as_bytes());
+    let is_tunnel = request.method == http::Method::CONNECT;
+    if !is_tunnel && (request.uri.path() == "*" || authority.is_err()) {
+        request.headers.insert(http::header::HOST, host);
+        return Ok(());
+    }
     let mut target = std::mem::take(&mut request.uri).into_parts();
     target.scheme = upstream.scheme().cloned();
-    target.authority = Some(http::uri::Authority::try_from(host.as_bytes())?);
+    target.authority = Some(authority?);
     request.uri = Uri::from_parts(target).map_err(ProxyError::InvalidTarget)?;
-    request.headers.insert(http::header::HOST, host);
+    request.headers.remove(http::header::HOST);
     Ok(())
 }
 
@@ -763,13 +770,13 @@ mod tests {
             };
             let request = forwarded(request, upstream, &config, true);
             assert_eq!(request.uri, *format!("{scheme}://{authority}/base/a?b"));
-            assert_eq!(lines(&request.headers, "host"), [authority]);
+            assert!(!request.headers.contains_key("host"));
         }
     }
 
-    // Requirement: two `Host` lines cannot both be equal to `:authority`, so only one is left.
+    // Requirement: nothing is left of two `Host` lines beside `:authority`.
     #[test]
-    fn an_http2_request_has_one_host() {
+    fn an_http2_request_has_one_authority() {
         let config = ProxyConfig {
             headers_to_add: vec![(http::header::HOST, "other".to_owned())],
             ..ProxyConfig::default()
@@ -777,7 +784,7 @@ mod tests {
         let request = Request::get("/").header("host", "app.example");
         let request = forwarded(request, "http://backend", &config, true);
         assert_eq!(request.uri, "http://app.example/");
-        assert_eq!(lines(&request.headers, "host"), ["app.example"]);
+        assert!(!request.headers.contains_key("host"));
     }
 
     // Requirement: HTTP/1.1 has the authority in `Host` only, and the target in origin-form (RFC

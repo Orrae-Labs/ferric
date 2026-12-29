@@ -219,7 +219,8 @@ fn a_connection_only_carries_requests_of_the_client_in_its_proxy_header() {
 }
 
 // Requirement: a backend over HTTP/2 gets `:authority` and `:scheme` (RFC 9113 section 8.3.1), and
-// a `Host` that says the same, with and without TLS.
+// no `Host` beside it, which nginx before 1.28 refuses. `OPTIONS *` must not have an authority, and
+// a name that is no valid authority for the `http` crate goes on as `Host`.
 #[test]
 fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
     let answer = |request: Request<()>| {
@@ -229,7 +230,10 @@ fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
             uri.scheme_str().unwrap_or("-"),
             uri.authority().map_or("-", |authority| authority.as_str()),
             uri.path(),
-            request.headers()["host"].to_str().unwrap()
+            request
+                .headers()
+                .get("host")
+                .map_or("-", |host| host.to_str().unwrap())
         )
     };
     let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
@@ -266,14 +270,15 @@ fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
             let ctx = proxy.context(request.body("").unwrap());
             assert_eq!(
                 proxy.send(ctx).await.2,
-                format!("{scheme} [2001:db8::1]:8443 /a [2001:db8::1]:8443")
+                format!("{scheme} [2001:db8::1]:8443 /a -")
             );
-            let request = Request::options("*").header("host", "app.example");
-            let ctx = proxy.context(request.body("").unwrap());
-            assert_eq!(
-                proxy.send(ctx).await.2,
-                format!("{scheme} app.example * app.example")
-            );
+            for (method, target, host) in [("OPTIONS", "*", "app.example"), ("GET", "/a", "a%20b")]
+            {
+                let request = Request::builder().method(method).uri(target);
+                let ctx = proxy.context(request.header("host", host).body("").unwrap());
+                let seen = proxy.send(ctx).await.2;
+                assert!(seen.ends_with(&format!(" - {target} {host}")), "{seen}");
+            }
         });
     }
 }
