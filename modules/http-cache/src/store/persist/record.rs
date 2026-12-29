@@ -327,7 +327,7 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         || (Instant::now(), Duration::ZERO, None, None),
         |created_at| (created_at, ttl, stale_while_revalidate, stale_if_error),
     );
-    let must_revalidate = dec.u8()? != 0;
+    let must_revalidate = dec.flag()?;
     let private_key = take_opt_str(dec)?;
 
     let tag_count = dec.u16()?;
@@ -341,8 +341,8 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
 
     let purge_url = dec.str()?;
     let purge_host = dec.str()?;
-    let etag = take_opt_bytes(dec)?.and_then(|b| HeaderValue::from_bytes(b).ok());
-    let last_modified = take_opt_bytes(dec)?.and_then(|b| HeaderValue::from_bytes(b).ok());
+    let etag = take_opt_value(dec)?;
+    let last_modified = take_opt_value(dec)?;
     let vary = decode_vary(dec)?;
     let answers_authorized = dec.flag()?;
 
@@ -446,10 +446,11 @@ fn put_opt_duration(out: &mut Vec<u8>, duration: Option<Duration>) {
 }
 
 fn take_opt_duration(dec: &mut Decoder<'_>) -> Result<Option<Duration>, DecodeError> {
-    match dec.u8()? {
-        0 => Ok(None),
-        _ => Ok(Some(Duration::from_millis(dec.u64()?))),
-    }
+    Ok(if dec.flag()? {
+        Some(Duration::from_millis(dec.u64()?))
+    } else {
+        None
+    })
 }
 
 fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) -> Result<(), FieldTooLong> {
@@ -458,10 +459,7 @@ fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) -> Result<(), FieldTooLon
 }
 
 fn take_opt_str(dec: &mut Decoder<'_>) -> Result<Option<String>, DecodeError> {
-    match dec.u8()? {
-        0 => Ok(None),
-        _ => Ok(Some(dec.str()?)),
-    }
+    Ok(if dec.flag()? { Some(dec.str()?) } else { None })
 }
 
 fn put_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) -> Result<(), FieldTooLong> {
@@ -469,11 +467,13 @@ fn put_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) -> Result<(), FieldToo
     value.map_or(Ok(()), |value| put_bytes(out, value))
 }
 
-fn take_opt_bytes<'a>(dec: &mut Decoder<'a>) -> Result<Option<&'a [u8]>, DecodeError> {
-    match dec.u8()? {
-        0 => Ok(None),
-        _ => Ok(Some(dec.bytes16()?)),
+fn take_opt_value(dec: &mut Decoder<'_>) -> Result<Option<HeaderValue>, DecodeError> {
+    if !dec.flag()? {
+        return Ok(None);
     }
+    HeaderValue::from_bytes(dec.bytes16()?)
+        .map(Some)
+        .map_err(|_| DecodeError::Payload)
 }
 
 fn put_scope(out: &mut Vec<u8>, scope: CacheScope) {
@@ -939,6 +939,41 @@ mod tests {
                 panic!("expected Put record");
             };
             assert_eq!(decoded.answers_authorized, answers_authorized);
+        }
+    }
+
+    // Requirement: a byte that no writer produces makes the record invalid, rather
+    // than an entry that differs from the stored one.
+    #[test]
+    fn an_invalid_flag_or_validator_is_corruption() {
+        let bytes = encode_put("k", &test_entry()).unwrap();
+        // `kind`, and after it the payload.
+        let framed = &bytes[8..];
+        let etag = framed
+            .windows(5)
+            .position(|window| window == b"\"abc\"")
+            .unwrap();
+        let private_key = framed
+            .windows(10)
+            .position(|window| window == b"user=alice")
+            .unwrap();
+        for (position, value) in [
+            // The flags in front of the length prefixes, and `must_revalidate`
+            // in front of the one of the private key.
+            (etag - 3, 2),
+            (private_key - 3, 2),
+            (private_key - 4, 2),
+            // No byte of a header field value.
+            (etag + 1, 0),
+        ] {
+            let mut changed = framed.to_vec();
+            changed[position] = value;
+            let record = super::frame(changed[0], &changed[1..]).unwrap();
+            assert_eq!(
+                decode_next(&record, 0),
+                Err(DecodeError::Payload),
+                "{position}"
+            );
         }
     }
 
