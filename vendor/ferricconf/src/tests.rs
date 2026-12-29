@@ -2457,6 +2457,7 @@ fn two_dots_in_a_row_are_refused() {
         for text in [
             format!("match a {{ {name} == b }}"),
             format!("a {{{{{name}}}}}"),
+            format!("a \"b {{{{ {name} }}}} c\""),
         ] {
             let name = name.to_string();
             assert_eq!(
@@ -2770,7 +2771,9 @@ fn the_name_of_a_variable_has_no_whitespace() {
     let kind = ParseErrorKind::ExpectedVariableName {
         found: TokenKind::InterpEnd,
     };
-    assert_eq!(error_kind("a {{ }}"), kind);
+    for text in ["a {{ }}", "a \"{{}}\"", "a \"b {{ }} c\""] {
+        assert_eq!(error_kind(text), kind, "{text}");
+    }
 }
 
 #[test]

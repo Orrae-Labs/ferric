@@ -808,6 +808,10 @@ const fn can_start_host(kind: TokenKind) -> bool {
 
 /// Splits the name of a variable at its dots.
 fn variable_path(name: &str, span: Span) -> Result<Vec<String>, ParseError> {
+    if name.is_empty() {
+        let found = TokenKind::InterpEnd;
+        return Err(ParseErrorKind::ExpectedVariableName { found }.at(span));
+    }
     if name.split('.').any(str::is_empty) {
         let name = name.to_string();
         return Err(ParseErrorKind::EmptyVariablePart { name }.at(span));
@@ -862,8 +866,7 @@ fn split_interpolated_string(text: &str, span: Span) -> Result<Vec<StringPart>, 
         if !literal.is_empty() {
             parts.push(StringPart::Literal(literal.to_string()));
         }
-        let path = path.trim().split('.').map(ToString::to_string).collect();
-        parts.push(StringPart::Expression(path));
+        parts.push(StringPart::Expression(variable_path(path.trim(), span)?));
         rest = after;
     }
     if !parts.is_empty() && !rest.is_empty() {
