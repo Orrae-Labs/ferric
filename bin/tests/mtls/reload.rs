@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use crate::support::{
     Ferric, connect, exchange, free_port, get, get_path, get_tls, get_unix, get_with_token,
-    tls_client, validate, wait_until,
+    tls_client, validate, wait_until, whole_value,
 };
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
@@ -83,7 +83,7 @@ fn requests_in_metrics(port: u16) -> Option<u32> {
         .text
         .lines()
         .filter(|line| line.starts_with("ferric_http_server_request_count_total"))
-        .map(|line| line.rsplit(' ').next()?.parse::<u32>().ok())
+        .map(whole_value::<u32>)
         .sum()
 }
 

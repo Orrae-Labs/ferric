@@ -221,7 +221,7 @@ fn slow_clients_do_not_count_as_latency_of_the_backend() {
         let text = get_path(metrics, "/metrics").unwrap().text;
         let latency: f64 = text
             .lines()
-            .find(|line| line.starts_with("ferric_proxy_lb_ewma_latency{"))
+            .find(|line| line.starts_with("ferric_proxy_lb_ewma_latency_seconds{"))
             .and_then(|line| line.rsplit(' ').next()?.parse().ok())
             .unwrap();
         assert!(latency < 0.1, "{latency}");

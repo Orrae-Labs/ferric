@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
-use super::support::{Ferric, free_port, get, get_path, wait_until};
+use super::support::{Ferric, free_port, get, get_path, wait_until, whole_value};
 use super::{GLOBAL, Lab};
 
 /// Answers every request to `listener` on a connection of its own.
@@ -63,7 +63,7 @@ impl Edge {
             {
                 continue;
             }
-            let value: i64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+            let value: i64 = whole_value(line).unwrap();
             assert!(value >= 0, "{line}");
             if line.contains(&format!("=\"{state}\"")) {
                 count += value;

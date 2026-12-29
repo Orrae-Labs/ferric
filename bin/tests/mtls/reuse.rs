@@ -94,8 +94,8 @@ fn the_pool_metrics_count_one_idle_connection_after_the_requests() {
         };
         wait_until(&format!("the gauges for {setting}"), || {
             let text = get_path(metrics, "/metrics").map_or_else(|e| e.to_string(), |r| r.text);
-            has(&text, "ferric_proxy_pool_idle", " 1")
-                && has(&text, "ferric_proxy_pool_outstanding", " 0")
+            has(&text, "ferric_proxy_pool_idle", " 1.0")
+                && has(&text, "ferric_proxy_pool_outstanding", " 0.0")
         });
     }
 }

@@ -319,6 +319,12 @@ impl Drop for Ferric {
     }
 }
 
+/// The value at the end of a `line` of Prometheus metrics, if it is a whole number.
+pub fn whole_value<T: std::str::FromStr>(line: &str) -> Option<T> {
+    let (_, value) = line.rsplit_once(' ')?;
+    value.strip_suffix(".0")?.parse().ok()
+}
+
 /// Polls `condition` until it holds, and panics after [`DEADLINE`].
 pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
