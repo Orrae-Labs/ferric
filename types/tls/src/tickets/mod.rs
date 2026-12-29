@@ -247,7 +247,7 @@ pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 pub const MAX_TICKET_KEYS: usize = 5;
 
 /// 7 days in seconds, the longest ticket lifetime that a server may send
-/// (RFC 8446 section 4.6.1). rustls sends the value of the ticketer unchanged.
+/// (RFC 9846 section 4.7.1). rustls sends the value of the ticketer unchanged.
 const MAX_TICKET_LIFETIME: u32 = 604_800;
 
 /// A random record from the system's cryptographically secure generator.
