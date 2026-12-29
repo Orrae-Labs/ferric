@@ -643,6 +643,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Local names get local certificates**: hosts such as `app.localhost`, `127.0.0.2` and `::ffff:127.0.0.1` without a port asked an ACME server for a public certificate, which it cannot issue. They now use the local TLS provider, like `localhost`.
 - **Reminder about hosts without TLS**: `ferric doctor` never gave the documented reminder for a hostname that is only served over HTTP. It now does, once per host.
 - **HTTPS redirects for IPv6 addresses**: a request without a `Host` header on an IPv6 address was redirected to a broken URL such as `https://:/`. The address now has brackets, and `OPTIONS *` is redirected to `https://example.com` instead of `https://example.com*`.
+- **`handle_error` without a status code**: such a block had no effect when a stage that uses the request up had failed, for example the reverse proxy with an unreachable backend. It now applies, as a block with a status code does.
 
 #### HTTP basic authentication
 

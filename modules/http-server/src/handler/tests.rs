@@ -56,7 +56,8 @@ impl Stage<HttpContext> for RecordTrace {
 }
 
 /// Answers with the status of the `test_status` directive, standing in for a
-/// stage that protects a location.
+/// stage that protects a location. With `test_take`, it uses the request up, as
+/// a proxy does.
 struct Guard;
 
 #[async_trait(?Send)]
@@ -73,6 +74,9 @@ impl Stage<HttpContext> for Guard {
         let Some(status) = status else {
             return Ok(StageOutcome::Continue);
         };
+        if ctx.configuration.get_flag("test_take", true) {
+            ctx.req = None;
+        }
         ctx.res = Some(HttpResponse::BuiltinError(
             u16::try_from(status).unwrap(),
             None,
@@ -391,6 +395,25 @@ async fn error_rerun_strips_the_location_prefix_once() {
             ]
         )
     );
+}
+
+// Requirement: a `handle_error` block applies with and without a status code,
+// also when the stage that failed has used the request up.
+#[tokio::test(flavor = "current_thread")]
+async fn error_blocks_apply_after_the_request_is_used_up() {
+    for block in ["handle_error 502", "handle_error"] {
+        let server = TestServer::new(&format!(
+            "*:80 {{
+                test_status 502
+                test_take
+                {block} {{
+                    test_status 503
+                }}
+            }}"
+        ));
+        let paths = vec!["/a".to_string(), "/a".to_string()];
+        assert_eq!(server.get("/a").await, (503, paths), "{block}");
+    }
 }
 
 // Requirement: a rewrite that both runs apply starts from the request path in

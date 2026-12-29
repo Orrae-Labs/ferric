@@ -67,6 +67,10 @@ impl<T> ErrorHandlerStatusLookup<T> {
         values
     }
 
+    fn is_empty(&self) -> bool {
+        self.catchall_values.is_empty() && self.status_code_values.is_empty()
+    }
+
     #[inline]
     fn insert(&mut self, status_code: Option<u16>, value: T) {
         if let Some(code) = status_code {
@@ -284,11 +288,9 @@ impl ThreeStageResolver {
             base.configuration,
             identity_of(block_ids.iter().map(|id| id.as_bytes().as_slice())),
             base.location_path,
-            // FIXME: scopes whose only `handle_error` blocks have no status code are not counted, so
-            // the request handler keeps no copy of the request for them.
             base.matched_scopes
                 .iter()
-                .any(|s| !s.block.error_handlers.status_code_values.is_empty()),
+                .any(|s| !s.block.error_handlers.is_empty()),
         ))
     }
 
