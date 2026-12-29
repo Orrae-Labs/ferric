@@ -489,6 +489,8 @@ impl AnyDriver {
 mod tests {
     use super::{AnyDriver, RegistrationMode};
     use crate::fd_inner::InnerRawHandle;
+    #[cfg(any(windows, target_os = "linux"))]
+    use crate::io::{IoBuf, IoBufMut};
     use crate::op::{Op, RecvOp};
     use mio::Interest;
     use std::{
@@ -750,5 +752,88 @@ mod tests {
     #[test]
     fn wakers_can_use_the_iocp_driver() {
         enter_from_wakers(AnyDriver::new_iocp().expect("a driver"));
+    }
+
+    /// A buffer that tells whether it is still there.
+    #[cfg(any(windows, target_os = "linux"))]
+    struct CountedBuffer(Vec<u8>, #[expect(unused, reason = "it is counted")] Arc<()>);
+
+    // SAFETY: the memory is that of the `Vec`.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[expect(unsafe_code, reason = "the test has to see when a buffer is freed")]
+    unsafe impl IoBuf for CountedBuffer {
+        fn as_buf_ptr(&self) -> *const u8 {
+            self.0.as_buf_ptr()
+        }
+
+        fn buf_len(&self) -> usize {
+            self.0.buf_len()
+        }
+
+        fn buf_capacity(&self) -> usize {
+            self.0.buf_capacity()
+        }
+    }
+
+    // SAFETY: as for `IoBuf`.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[expect(unsafe_code, reason = "the test has to see when a buffer is freed")]
+    unsafe impl IoBufMut for CountedBuffer {
+        fn as_buf_mut_ptr(&mut self) -> *mut u8 {
+            self.0.as_buf_mut_ptr()
+        }
+
+        unsafe fn set_buf_init(&mut self, len: usize) {
+            self.0.set_buf_init(len);
+        }
+    }
+
+    /// Requirement: an operation that is dropped ends. It takes nothing that arrives later, and
+    /// what it held is freed when the driver goes, also if its socket stays open.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn drop_a_running_operation(driver: AnyDriver) {
+        let driver = Rc::new(driver);
+        let receiver = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let polled = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let sender = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let held = Arc::new(());
+
+        let handle = register(&driver, &receiver, RegistrationMode::Completion);
+        let polled_handle = register(&driver, &polled, RegistrationMode::Poll);
+        driver
+            .submit_poll(&polled_handle, Waker::noop().clone(), Interest::READABLE)
+            .expect("a poll");
+        for _ in 0..3 {
+            let buffer = CountedBuffer(vec![0; 4], Arc::clone(&held));
+            let mut operation = RecvOp::new(&handle, buffer);
+            let started =
+                operation.poll_completion(&mut Context::from_waker(Waker::noop()), &driver);
+            assert!(started.is_pending());
+        }
+        drop((handle, polled_handle));
+        let start = std::time::Instant::now();
+        drop(driver);
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(Arc::strong_count(&held), 1);
+
+        let address = receiver.local_addr().expect("an address");
+        sender.send_to(b"ping", address).expect("a datagram");
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a timeout");
+        assert_eq!(receiver.recv(&mut [0; 8]).expect("the datagram"), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_dropped_operation_ends_on_uring() {
+        drop_a_running_operation(AnyDriver::new_uring().expect("a driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_operation_ends_on_iocp() {
+        drop_a_running_operation(AnyDriver::new_iocp().expect("a driver"));
     }
 }

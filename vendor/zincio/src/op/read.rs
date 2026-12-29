@@ -134,6 +134,12 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
+    fn raw_handle(&self) -> RawOsHandle {
+        self.handle.handle
+    }
+
+    #[cfg(windows)]
+    #[inline]
     #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let buf = self.buf.get_mut().as_mut();

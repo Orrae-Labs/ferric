@@ -315,6 +315,12 @@ impl Op for AcceptOp<'_> {
 
     #[cfg(windows)]
     #[inline]
+    fn raw_handle(&self) -> RawOsHandle {
+        self.handle.handle
+    }
+
+    #[cfg(windows)]
+    #[inline]
     #[expect(
         unsafe_code,
         reason = "each call goes to the system, with raw descriptors and pointers"

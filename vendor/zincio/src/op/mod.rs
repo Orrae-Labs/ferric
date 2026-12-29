@@ -184,6 +184,10 @@ pub(crate) trait Op {
         ))
     }
 
+    /// The handle that the operation works on, to cancel it.
+    #[cfg(windows)]
+    fn raw_handle(&self) -> crate::fd_inner::RawOsHandle;
+
     /// Submits a Windows overlapped I/O operation for this operation.
     #[cfg(windows)]
     #[inline]

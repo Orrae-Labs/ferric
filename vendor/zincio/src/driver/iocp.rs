@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mio::{Interest, Token};
 use slab::Slab;
@@ -28,7 +28,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetFileCompletionNotificationModes, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 use windows_sys::Win32::System::IO::{
-    CreateIoCompletionPort, GetQueuedCompletionStatusEx, PostQueuedCompletionStatus,
+    CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatusEx, PostQueuedCompletionStatus,
     IO_STATUS_BLOCK, OVERLAPPED, OVERLAPPED_ENTRY,
 };
 
@@ -58,6 +58,11 @@ const AFD_POLL_LOCAL_CLOSE: u32 = 0x0020;
 const AFD_POLL_CONNECT: u32 = 0x0040;
 const AFD_POLL_ACCEPT: u32 = 0x0080;
 const AFD_POLL_CONNECT_FAIL: u32 = 0x0100;
+
+/// How long a driver that goes waits for the operations that it has canceled.
+const TEARDOWN_LIMIT: Duration = Duration::from_secs(1);
+/// How often it looks for operations that end without a completion.
+const TEARDOWN_INTERVAL: Duration = Duration::from_millis(1);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -119,11 +124,27 @@ impl Interruptor for IocpInterruptor {
 }
 
 struct Completion {
+    /// Open until the operation is done or abandoned.
+    handle: HANDLE,
     waiter: Option<Waker>,
     completed: Option<CompletionCode>,
     overlapped: Option<Box<OverlappedCtx>>,
     /// What an operation that was dropped has left for the system to use.
     abandoned: Option<Box<dyn Any>>,
+}
+
+impl Completion {
+    /// Whether the system can still write to the memory of the operation.
+    fn is_running(&self) -> bool {
+        self.overlapped.as_ref().is_some_and(|context| {
+            // SAFETY: the pointer is to a field of the context. The system can change it at any
+            // time, so the read is volatile.
+            #[expect(unsafe_code, reason = "the system writes to this memory meanwhile")]
+            let status = unsafe { (&raw const context.overlapped.Internal).read_volatile() };
+            // The system sets this status when the operation starts, and another one at its end.
+            status == STATUS_PENDING.cast_unsigned() as usize
+        })
+    }
 }
 
 #[repr(C)]
@@ -191,7 +212,46 @@ pub(crate) struct IocpDriver {
     state: RefCell<DriverState>,
 }
 
+impl Drop for IocpDriver {
+    /// Waits until the system uses none of the memory that the driver owns.
+    ///
+    /// Each operation and each handle holds the driver, so only abandoned operations and canceled
+    /// polls are left.
+    fn drop(&mut self) {
+        let deadline = Instant::now() + TEARDOWN_LIMIT;
+        let timeout_ms = Self::duration_to_timeout_ms(Some(TEARDOWN_INTERVAL));
+        while !self.is_unused() && Instant::now() < deadline {
+            if self.process_batch(timeout_ms).is_err() {
+                break;
+            }
+        }
+        if !self.is_unused() {
+            let state = self.state.get_mut();
+            let completions = std::mem::take(&mut state.completions);
+            let poll_ops = std::mem::take(&mut state.poll_ops);
+            #[expect(
+                clippy::mem_forget,
+                reason = "the system can still write to this memory"
+            )]
+            std::mem::forget((completions, poll_ops));
+        }
+    }
+}
+
 impl IocpDriver {
+    /// Whether the system uses no memory of the driver.
+    ///
+    /// A handle leaves the port when its registration ends. An operation of it that ends after
+    /// that gives no completion, so this looks at the operation itself.
+    fn is_unused(&self) -> bool {
+        let state = self.state.borrow();
+        state.poll_ops.is_empty()
+            && !state
+                .completions
+                .iter()
+                .any(|(_, completion)| completion.is_running())
+    }
+
     #[inline]
     #[expect(
         unsafe_code,
@@ -840,6 +900,7 @@ impl Driver for IocpDriver {
             let overlapped_ptr: *mut OVERLAPPED = &raw mut overlapped.overlapped;
 
             vacant_completion.insert(Completion {
+                handle: Self::raw_os_handle_to_windows_handle(op.raw_handle()),
                 waiter: Some(waker),
                 completed: None,
                 overlapped: Some(overlapped),
@@ -949,8 +1010,20 @@ impl Driver for IocpDriver {
             Some(completion) if completion.completed.is_none() => {
                 let waiter = completion.waiter.take();
                 completion.abandoned = Some(data);
+                let handle = completion.handle;
+                let overlapped = completion
+                    .overlapped
+                    .as_ref()
+                    .map(|context| &raw const context.overlapped);
                 drop(state);
                 drop(waiter);
+                if let Some(overlapped) = overlapped {
+                    // SAFETY: the operation still borrows its handle, so this is open. The
+                    // completion keeps `overlapped` until the system is done.
+                    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+                    let _an_operation_that_has_ended_cannot_be_canceled =
+                        unsafe { CancelIoEx(handle, overlapped) };
+                }
             }
             Some(_) | None => {
                 let finished = state.completions.try_remove(token);

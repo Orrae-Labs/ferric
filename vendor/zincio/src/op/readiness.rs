@@ -35,6 +35,12 @@ impl<'a> ReadinessOp<'a> {
 impl Op for ReadinessOp<'_> {
     type Output = ();
 
+    #[cfg(windows)]
+    #[inline]
+    fn raw_handle(&self) -> crate::fd_inner::RawOsHandle {
+        self.handle.handle
+    }
+
     #[inline]
     fn poll_poll(
         &mut self,

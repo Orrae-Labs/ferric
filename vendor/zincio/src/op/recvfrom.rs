@@ -249,6 +249,12 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
+    fn raw_handle(&self) -> RawOsHandle {
+        self.handle.handle
+    }
+
+    #[cfg(windows)]
+    #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
         let buf = self.buf.get_mut().as_mut();
         let RawOsHandle::Socket(socket) = self.handle.handle else {

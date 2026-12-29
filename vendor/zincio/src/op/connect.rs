@@ -371,6 +371,12 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
 
     #[cfg(windows)]
     #[inline]
+    fn raw_handle(&self) -> RawOsHandle {
+        self.handle.handle
+    }
+
+    #[cfg(windows)]
+    #[inline]
     #[expect(
         unsafe_code,
         reason = "each call goes to the system, with raw descriptors and pointers"
