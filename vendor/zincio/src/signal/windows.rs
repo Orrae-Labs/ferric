@@ -37,13 +37,17 @@ pub struct CtrlC {
 
 impl CtrlC {
     /// Create a new Ctrl-C listener.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the console handler cannot be installed.
     pub fn new() -> io::Result<Self> {
         let state = ctrl_c_state()?.clone();
         let last_seen = state.counter.load(Ordering::Acquire);
         Ok(Self { state, last_seen })
     }
 
-    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_recv(&mut self, cx: &Context<'_>) -> Poll<io::Result<()>> {
         if self.take_received() {
             return Poll::Ready(Ok(()));
         }
@@ -75,6 +79,10 @@ impl Future for CtrlC {
 /// Cross-platform Ctrl-C support.
 ///
 /// Returns a future that resolves when Ctrl-C is received.
+///
+/// # Errors
+///
+/// Returns an error if the console handler cannot be installed.
 #[inline]
 pub fn ctrl_c() -> io::Result<CtrlC> {
     CtrlC::new()
@@ -83,7 +91,7 @@ pub fn ctrl_c() -> io::Result<CtrlC> {
 fn register_waker(state: &CtrlCState, waker: &Waker) {
     let mut wakers = state.wakers.lock();
     if let Some(existing) = wakers.iter_mut().find(|existing| existing.will_wake(waker)) {
-        *existing = waker.clone();
+        existing.clone_from(waker);
     } else {
         wakers.push(waker.clone());
     }
@@ -96,6 +104,7 @@ fn ctrl_c_state() -> io::Result<&'static Arc<CtrlCState>> {
             wakers: Mutex::new(Vec::new()),
         });
 
+        // SAFETY: the handler is a function, so it stays valid for the whole process.
         let ok = unsafe { SetConsoleCtrlHandler(Some(ctrl_c_handler), 1) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
@@ -105,7 +114,7 @@ fn ctrl_c_state() -> io::Result<&'static Arc<CtrlCState>> {
     })
 }
 
-unsafe extern "system" fn ctrl_c_handler(ctrl_type: u32) -> i32 {
+extern "system" fn ctrl_c_handler(ctrl_type: u32) -> i32 {
     if ctrl_type == CTRL_C_EVENT {
         if let Some(state) = CTRL_C_STATE.get() {
             state.counter.fetch_add(1, Ordering::Release);
@@ -152,9 +161,7 @@ mod tests {
             let ctrlc = ctrl_c()?;
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(10));
-                unsafe {
-                    let _ = ctrl_c_handler(CTRL_C_EVENT);
-                }
+                assert_eq!(ctrl_c_handler(CTRL_C_EVENT), 1);
             });
             await_ctrl_c_with_timeout(ctrlc).await
         });

@@ -9,8 +9,9 @@
 //! - The dispatch thread wakes registered wakers for received signals.
 //! - Multiple listeners for the same signal share the same handler.
 
+use std::collections::hash_map::Entry;
 use std::future::Future;
-use std::io;
+use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsFd, IntoRawFd, RawFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -22,7 +23,7 @@ use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
-use crate::sys::set_nonblocking;
+use crate::sys::{set_nonblocking, syscall_result};
 
 /// Unix signal kind wrapper.
 ///
@@ -200,7 +201,7 @@ impl Signal {
         poll_fn(|cx| self.poll_recv(cx)).await
     }
 
-    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_recv(&mut self, cx: &Context<'_>) -> Poll<io::Result<()>> {
         if self.take_received() {
             return Poll::Ready(Ok(()));
         }
@@ -292,6 +293,10 @@ fn register_waker(state: &SignalState, waker: &Waker) {
     }
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "a second listener has to wait until the handler is installed and in the map"
+)]
 fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
     let registry = registry()?;
     let mut signals = registry.signals.lock();
@@ -300,7 +305,7 @@ fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
         return Ok(entry.state.clone());
     }
 
-    let prev_action = unsafe { install_handler(kind.0)? };
+    let prev_action = install_handler(kind.0)?;
     let state = Arc::new(SignalState {
         counter: AtomicUsize::new(0),
         wakers: Mutex::new(Vec::new()),
@@ -318,6 +323,10 @@ fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
     Ok(state)
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the entry borrows the map until it is removed"
+)]
 fn unregister_signal(kind: SignalKind) {
     let Ok(registry) = registry() else {
         return;
@@ -325,23 +334,19 @@ fn unregister_signal(kind: SignalKind) {
 
     let prev_action = {
         let mut signals = registry.signals.lock();
-        let Some(entry) = signals.get_mut(&kind.0) else {
+        let Entry::Occupied(mut entry) = signals.entry(kind.0) else {
             return;
         };
 
-        if entry.refs > 1 {
-            entry.refs -= 1;
+        if entry.get().refs > 1 {
+            entry.get_mut().refs -= 1;
             return;
         }
-
-        let prev = std::mem::replace(&mut entry.prev_action, unsafe { std::mem::zeroed() });
-        signals.remove(&kind.0);
-        prev
+        entry.remove().prev_action
     };
 
-    unsafe {
-        let _ = restore_handler(kind.0, &prev_action);
-    }
+    // SAFETY: `install_handler` got the action from the system for this signal.
+    let _a_listener_cannot_fail_to_drop = unsafe { restore_handler(kind.0, &prev_action) };
 }
 
 fn registry() -> io::Result<&'static Arc<Registry>> {
@@ -349,43 +354,37 @@ fn registry() -> io::Result<&'static Arc<Registry>> {
 }
 
 fn init_registry() -> io::Result<Arc<Registry>> {
-    let (read_fd, write_fd) = create_pipe()?;
+    let (reader, write_fd) = create_pipe()?;
     SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);
 
     let registry = Arc::new(Registry {
         signals: Mutex::new(FxHashMap::default()),
     });
 
-    start_dispatch_thread(read_fd, Arc::clone(&registry))?;
+    start_dispatch_thread(reader, Arc::clone(&registry))?;
     Ok(registry)
 }
 
-fn start_dispatch_thread(read_fd: RawFd, registry: Arc<Registry>) -> io::Result<()> {
+fn start_dispatch_thread(reader: PipeReader, registry: Arc<Registry>) -> io::Result<()> {
     std::thread::Builder::new()
         .name("zincio-signal-dispatch".to_string())
-        .spawn(move || dispatch_loop(read_fd, &registry))
+        .spawn(move || dispatch_loop(reader, &registry))
         .map_err(io::Error::other)?;
     Ok(())
 }
 
-fn dispatch_loop(read_fd: RawFd, registry: &Arc<Registry>) {
+fn dispatch_loop(mut reader: PipeReader, registry: &Registry) {
     let mut buf = [0u8; 128];
     let mut pending = Vec::with_capacity(4);
     loop {
-        let n = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
-        if n <= 0 {
+        let Ok(count) = reader.read(&mut buf) else {
             continue;
-        }
-
-        let n = usize::try_from(n).expect("signal count fits in usize");
-        for byte in &buf[..n] {
+        };
+        for byte in buf.iter().take(count) {
             pending.push(*byte);
-            if pending.len() == 4 {
-                let mut raw = [0u8; 4];
-                raw.copy_from_slice(&pending);
+            if let Ok(signum) = pending.as_slice().try_into() {
                 pending.clear();
-                let signum = i32::from_ne_bytes(raw) as libc::c_int;
-                dispatch_signal(registry, signum);
+                dispatch_signal(registry, libc::c_int::from_ne_bytes(signum));
             }
         }
     }
@@ -416,39 +415,39 @@ extern "C" fn signal_handler(signum: libc::c_int) {
     }
 
     let bytes = signum.to_ne_bytes();
-    unsafe {
-        let _ = libc::write(fd, bytes.as_ptr().cast::<libc::c_void>(), bytes.len());
-    }
+    // SAFETY: `write` may be called in a signal handler, and `bytes` outlives the call.
+    let _a_full_pipe_already_wakes_the_thread =
+        unsafe { libc::write(fd, bytes.as_ptr().cast::<libc::c_void>(), bytes.len()) };
 }
 
-unsafe fn install_handler(signum: libc::c_int) -> io::Result<libc::sigaction> {
-    let mut action: libc::sigaction = std::mem::zeroed();
+fn install_handler(signum: libc::c_int) -> io::Result<libc::sigaction> {
+    // SAFETY: `sigaction` has only numbers, a signal set and an optional function, which can all
+    // be zero.
+    let (mut action, mut prev): (libc::sigaction, libc::sigaction) = unsafe { std::mem::zeroed() };
     action.sa_sigaction = signal_handler as extern "C" fn(libc::c_int) as usize;
     action.sa_flags = libc::SA_RESTART;
-    libc::sigemptyset(&raw mut action.sa_mask);
+    // SAFETY: `sa_mask` is a signal set of this function.
+    unsafe { libc::sigemptyset(&raw mut action.sa_mask) };
 
-    let mut prev: libc::sigaction = std::mem::zeroed();
-    let rc = libc::sigaction(signum, &raw const action, &raw mut prev);
-    if rc == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    // SAFETY: both actions outlive the call, and the handler only does what is allowed in a
+    // signal handler.
+    syscall_result(unsafe { libc::sigaction(signum, &raw const action, &raw mut prev) })?;
     Ok(prev)
 }
 
+/// # Safety
+///
+/// `prev` must be an action that the system returned for this signal.
 unsafe fn restore_handler(signum: libc::c_int, prev: &libc::sigaction) -> io::Result<()> {
-    let rc = libc::sigaction(signum, prev, std::ptr::null_mut());
-    if rc == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    syscall_result(libc::sigaction(signum, prev, std::ptr::null_mut())).map(drop)
 }
 
 /// Opens the pipe between the signal handler and the dispatch thread. The handler interrupts any
 /// code of the process, so its end must not block.
-fn create_pipe() -> io::Result<(RawFd, RawFd)> {
+fn create_pipe() -> io::Result<(PipeReader, RawFd)> {
     let (read, write) = io::pipe()?;
     set_nonblocking(write.as_fd(), true)?;
-    Ok((read.into_raw_fd(), write.into_raw_fd()))
+    Ok((read, write.into_raw_fd()))
 }
 
 #[cfg(test)]
@@ -474,12 +473,10 @@ mod tests {
     }
 
     fn spawn_signal_after_delay(signum: libc::c_int) {
-        let pid = unsafe { libc::getpid() };
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(10));
-            unsafe {
-                libc::kill(pid, signum);
-            }
+            // SAFETY: the test has a handler for the signal, which goes to this process alone.
+            assert_eq!(unsafe { libc::kill(libc::getpid(), signum) }, 0);
         });
     }
 
@@ -512,7 +509,7 @@ mod tests {
         // data is a shared reference to an atomic.
         let waker =
             unsafe { Waker::new(std::ptr::from_ref(&state.counter).cast(), &ARRIVES_ON_CLONE) };
-        let polled = signal.poll_recv(&mut Context::from_waker(&waker));
+        let polled = signal.poll_recv(&Context::from_waker(&waker));
         assert!(matches!(polled, Poll::Ready(Ok(()))));
         state.wakers.lock().clear();
     }
