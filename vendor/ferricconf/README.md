@@ -160,7 +160,7 @@ server_name example.com  # inline comment
 
 ## Library API
 
-`Config::from_str` reads a file, and `Config::to_string` writes it. Reading the written text gives an equal `Config`. An error is a `ParseError` with the line and column.
+`Config::from_str` reads a file, and `Config::to_string` writes it. Reading the written text gives an equal `Config`, except for positions and blank lines (see `Config::is_equal_except_layout`). An error is a `ParseError` with the line and column.
 
 ```rust
 use std::str::FromStr;

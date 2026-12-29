@@ -1,6 +1,7 @@
 //! What a `ferric.conf` file contains.
 
 mod display;
+mod layout;
 
 use std::net::IpAddr;
 

@@ -62,21 +62,12 @@ impl TokenKind {
 }
 
 /// A position in a file. Both numbers start at 1.
-#[derive(Copy, Debug, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
     /// Counts characters, not bytes.
     pub column: usize,
 }
-
-/// Positions don't count when configurations are compared.
-impl PartialEq for Span {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Span {}
 
 #[derive(Debug, Clone)]
 pub struct Token {

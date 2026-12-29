@@ -1991,16 +1991,14 @@ fn hosts_in_a_list_are_read_like_single_hosts() {
         let config = Config::from_str(&format!("{text} {{\n}}\n"));
         let config = config.unwrap_or_else(|error| panic!("{text}: {error}"));
         assert_eq!(config.statements.len(), 1, "{text}");
-        config.find_host_blocks()[0].hosts.clone()
+        let hosts = config.find_host_blocks()[0].hosts.iter();
+        let hosts = hosts.map(|host| (host.labels.clone(), host.port, host.as_full_str()));
+        hosts.collect::<Vec<_>>()
     };
     for host in &hosts {
         let alone = read(host);
         assert_eq!(alone.len(), 1, "{host}");
-        assert_eq!(
-            alone[0].as_full_str(),
-            host.replace(['[', ']'], ""),
-            "{host}"
-        );
+        assert_eq!(alone[0].2, host.replace(['[', ']'], ""), "{host}");
     }
     for first in &hosts {
         for second in &hosts {
@@ -2058,11 +2056,10 @@ fn comments_between_the_hosts_of_a_list() {
         let [comments @ .., host_block] = config.statements.as_slice() else {
             panic!("no statement in {text}");
         };
-        assert_eq!(
-            std::slice::from_ref(host_block),
-            expected.statements,
-            "{text}"
-        );
+        let without_comments = Config {
+            statements: vec![host_block.clone()],
+        };
+        assert_equal_except_layout(&without_comments, &expected, text);
         let comments: Vec<_> = comments
             .iter()
             .map(|comment| {
@@ -2105,7 +2102,7 @@ fn a_backslash_joins_lines_with_windows_line_ends() {
     assert_eq!(config.find_directives("a")[0].args.len(), 3);
     for line_end in ["\r\n", "\r"] {
         let text = text.replace('\n', line_end);
-        assert_eq!(Config::from_str(&text).unwrap(), config, "{text:?}");
+        assert_equal_except_layout(&Config::from_str(&text).unwrap(), &config, &text);
     }
 }
 
@@ -2248,35 +2245,55 @@ fn written_text_reads_back_equal() {
         let again = Config::from_str(&written).unwrap_or_else(|error| panic!("{error}: {written}"));
         assert_eq!(again.statements.len(), config.statements.len(), "{written}");
         assert_eq!(again.to_string(), written);
-        assert_eq!(values_of(&again), values_of(&config), "{written}");
+        assert_equal_except_layout(&again, &config, &written);
     }
 }
 
-/// Everything in a configuration except for its blank lines and positions.
-fn values_of(config: &Config) -> String {
-    fn clear_blank_lines(statements: &mut [ListedStatement]) {
-        for listed in statements {
-            listed.blank_lines_before = 0;
-            let block = match &mut listed.statement {
-                Statement::Directive(directive) => directive.block.as_mut(),
-                Statement::HostBlock(host_block) => Some(&mut host_block.block),
-                Statement::GlobalBlock(block) => Some(block),
-                Statement::SnippetBlock(snippet) => Some(&mut snippet.block),
-                Statement::MatchBlock(_) | Statement::Comment(..) => None,
-            };
-            if let Some(block) = block {
-                clear_blank_lines(&mut block.statements);
-            }
-        }
+fn assert_equal_except_layout(one: &Config, other: &Config, text: &str) {
+    assert!(
+        one.clone().is_equal_except_layout(other.clone()),
+        "{text}\n{one:?}\n{other:?}"
+    );
+}
+
+// Requirement: configurations are compared without their layout only where this is asked for.
+#[test]
+fn only_the_layout_is_left_out_of_a_comparison() {
+    let text = "a.test, http b {\n x 1 1.5 true \"t\" \"{{v}}\" { y } # c\n}\n# d\n{ z }\n\
+                match m {\n v == \"t\"\n 1 != 1.5\n}\nsnippet s { w }";
+    let config = Config::from_str(text).unwrap();
+    let other_layout = Config::from_str(&text.replace('\n', "\n\n\n ")).unwrap();
+    assert_ne!(config, other_layout);
+    assert_equal_except_layout(&config, &other_layout, text);
+    for (part, other) in [
+        ("a.test", "c.test"),
+        ("http b", "tcp b"),
+        ("x 1 ", "x 2 "),
+        ("1.5 true", "2.5 true"),
+        ("true", "false"),
+        ("\"t\" \"", "\"u\" \""),
+        ("{{v}}", "{{w}}"),
+        ("{ y }", "{ x }"),
+        ("# c", "# e"),
+        ("# d", "# e"),
+        ("{ z }", "{ x }"),
+        ("match m", "match n"),
+        ("==", "!="),
+        ("1 != 1.5", "1 != 2.5"),
+        ("snippet s", "snippet t"),
+        ("{ w }", "{ x }"),
+    ] {
+        let changed = Config::from_str(&text.replacen(part, other, 1)).unwrap();
+        assert!(!changed.is_equal_except_layout(config.clone()), "{part}");
     }
-    let mut config = config.clone();
-    clear_blank_lines(&mut config.statements);
-    let debug = format!("{:?}", config.statements);
-    let mut parts = debug.split("Span { ");
-    let first = parts.next().unwrap_or_default().to_owned();
-    parts.fold(first, |text, part| {
-        text + part.split_once('}').map_or(part, |(_, rest)| rest)
-    })
+}
+
+#[test]
+fn errors_at_different_positions_are_not_equal() {
+    let first = Config::from_str("_a").unwrap_err();
+    let second = Config::from_str("\n_a").unwrap_err();
+    assert_eq!(first.kind, second.kind);
+    assert_ne!(first, second);
 }
 
 // Requirement: blank lines are counted for the statement after them, with each kind of line end.
@@ -2588,7 +2605,7 @@ fn a_name_alone_before_a_host_block_is_refused() {
         assert_eq!(config.find_host_blocks()[0].hosts.len(), hosts, "{text}");
         let written = config.to_string();
         let read_back = Config::from_str(&written).unwrap_or_else(|e| panic!("{written}: {e}"));
-        assert_eq!(values_of(&read_back), values_of(&config), "{written}");
+        assert_equal_except_layout(&read_back, &config, &written);
     }
 }
 
@@ -2631,7 +2648,7 @@ fn a_block_on_the_line_after_a_directive_is_refused() {
         assert_eq!(block.statements.len(), statements, "{text}");
         let written = config.to_string();
         let read_back = Config::from_str(&written).unwrap_or_else(|e| panic!("{written}: {e}"));
-        assert_eq!(values_of(&read_back), values_of(&config), "{written}");
+        assert_equal_except_layout(&read_back, &config, &written);
     }
 }
 
@@ -2652,7 +2669,7 @@ fn the_name_of_a_variable_has_no_whitespace() {
         assert_eq!(part.as_str(), name);
         assert_eq!(path.len(), name.split('.').count(), "{path:?}");
         let read_back = Config::from_str(&config.to_string()).unwrap();
-        assert_eq!(config, read_back);
+        assert_equal_except_layout(&config, &read_back, text);
     }
     for text in ["a {{ b c }}", "a {{ }}", "a {{b, c}}"] {
         assert!(Config::from_str(text).is_err(), "{text}");

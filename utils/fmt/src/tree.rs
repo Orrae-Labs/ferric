@@ -4,28 +4,13 @@ use std::str::FromStr as _;
 
 use ferricconf::{Block, Config, ListedStatement, Statement};
 
-/// Whether `text` is a configuration that equals `config`, except for blank lines.
+/// Whether `text` is a configuration that equals `config`, except for its layout.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn reads_back_as(text: &str, mut config: Config) -> bool {
-    let Ok(mut read_back) = Config::from_str(text) else {
-        return false;
-    };
-    for config in [&mut config, &mut read_back] {
-        clear_blank_lines(&mut config.statements);
-    }
-    read_back == config
-}
-
-fn clear_blank_lines(statements: &mut [ListedStatement]) {
-    for listed in statements {
-        listed.blank_lines_before = 0;
-        if let Some(block) = child_block(listed) {
-            clear_blank_lines(&mut block.statements);
-        }
-    }
+pub(crate) fn reads_back_as(text: &str, config: Config) -> bool {
+    Config::from_str(text).is_ok_and(|read_back| read_back.is_equal_except_layout(config))
 }
 
 /// Sorts the directives in blocks by name. Statements stay on their side of a `use` or

@@ -2,7 +2,8 @@
 //!
 //! This module provides [`fmt::Display`](std::fmt::Display) implementations for all
 //! AST types, allowing configuration to be serialized back to text format. Parsing
-//! that text gives an equal configuration.
+//! that text gives a configuration that is equal except for its layout, as
+//! [`Config::is_equal_except_layout`] compares it.
 //!
 //! # Example
 //!
