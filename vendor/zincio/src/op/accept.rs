@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::io::{FromRawSocket, OwnedSocket, RawSocket};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket, RawSocket};
 #[cfg(windows)]
 use std::ptr;
 use std::rc::Rc;
@@ -60,7 +60,7 @@ fn listener_socket_family(listener_socket: SOCKET) -> Result<i32, io::Error> {
 }
 
 #[cfg(windows)]
-fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
+fn create_accept_socket(listener_socket: SOCKET) -> Result<OwnedSocket, io::Error> {
     let family = listener_socket_family(listener_socket)?;
     if family != i32::from(AF_INET) && family != i32::from(AF_INET6) {
         return Err(io::Error::new(
@@ -85,6 +85,12 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
         return Err(last_socket_error());
     }
 
+    // SAFETY: the system has just opened this socket, and nothing else has it.
+    #[expect(
+        unsafe_code,
+        reason = "the system returns a bare handle, and only the caller knows that it owns it"
+    )]
+    let accept_socket = unsafe { OwnedSocket::from_raw_socket(accept_socket as RawSocket) };
     Ok(accept_socket)
 }
 
@@ -101,17 +107,6 @@ fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Resul
             address_len::<SOCKET>(),
         )
     })
-}
-
-/// Closes a socket that is not going to be used.
-///
-/// # Safety
-///
-/// `socket` must be open, and nothing may use it afterwards.
-#[cfg(windows)]
-#[expect(unsafe_code, reason = "the socket must not be used after this call")]
-unsafe fn close_socket(socket: SOCKET) {
-    let _there_is_nobody_to_tell_about_a_failed_close = WinSock::closesocket(socket);
 }
 
 #[cfg(windows)]
@@ -133,7 +128,7 @@ pub(crate) struct AcceptOp<'a> {
     #[cfg(windows)]
     get_accept_ex_sockaddrs: WinSock::LPFN_GETACCEPTEXSOCKADDRS,
     #[cfg(windows)]
-    accept_socket: Option<SOCKET>,
+    accept_socket: Option<OwnedSocket>,
     #[cfg(windows)]
     bytes_received: u32,
     #[cfg(windows)]
@@ -248,6 +243,8 @@ fn accept_poll_windows(
         }
         return Poll::Ready(Err(error));
     }
+    // SAFETY: `accept` has returned this socket, and nothing else has it.
+    let socket = unsafe { OwnedSocket::from_raw_socket(accepted_socket as RawSocket) };
 
     let mut peer = empty_address();
     let mut peer_len = ADDRESS_STORAGE_LEN;
@@ -259,17 +256,8 @@ fn accept_poll_windows(
             &raw mut peer_len,
         )
     });
-    let address = match named.and_then(|()| socket_addr_from_raw(&peer)) {
-        Ok(address) => address,
-        Err(err) => {
-            // SAFETY: `accept` has returned this socket, and nothing else has it.
-            unsafe { close_socket(accepted_socket) };
-            return Poll::Ready(Err(err));
-        }
-    };
-
-    // SAFETY: `accept` has returned this socket, and nothing else has it.
-    let socket = unsafe { OwnedSocket::from_raw_socket(accepted_socket as RawSocket) };
+    named?;
+    let address = socket_addr_from_raw(&peer)?;
     Poll::Ready(Ok((socket, address)))
 }
 
@@ -308,15 +296,8 @@ impl Op for AcceptOp<'_> {
         let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             #[cfg(windows)]
-            if let Some(accept_socket) = self.accept_socket.take() {
-                // SAFETY: the operation has opened this socket, and has just given it up.
-                #[expect(
-                    unsafe_code,
-                    reason = "the socket is a bare handle, which only its owner may close"
-                )]
-                unsafe {
-                    close_socket(accept_socket);
-                }
+            {
+                self.accept_socket = None;
             }
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -366,9 +347,9 @@ impl Op for AcceptOp<'_> {
             });
         }
 
-        let accept_socket = match self.accept_socket {
+        let accept_socket = match &self.accept_socket {
             Some(accept_socket) => accept_socket,
-            None => *self
+            None => self
                 .accept_socket
                 .insert(create_accept_socket(listener_socket)?),
         };
@@ -382,7 +363,7 @@ impl Op for AcceptOp<'_> {
         let accepted = unsafe {
             accept_ex(
                 listener_socket,
-                accept_socket,
+                to_socket(accept_socket.as_raw_socket()),
                 accept_output_buffer.as_mut_ptr().cast::<c_void>(),
                 0,
                 0,
@@ -399,10 +380,7 @@ impl Op for AcceptOp<'_> {
         if error.raw_os_error() == Some(WSA_IO_PENDING) {
             return Ok(());
         }
-        if let Some(socket) = self.accept_socket.take() {
-            // SAFETY: the operation has opened this socket, and has just given it up.
-            unsafe { close_socket(socket) };
-        }
+        self.accept_socket = None;
         Err(error)
     }
 
@@ -493,11 +471,10 @@ fn poll_completion_windows(
         )));
     };
 
-    if let Err(err) = set_accept_context(to_socket(listener_socket), accept_socket) {
-        // SAFETY: the operation has opened this socket, and has just given it up.
-        unsafe { close_socket(accept_socket) };
-        return Poll::Ready(Err(err));
-    }
+    set_accept_context(
+        to_socket(listener_socket),
+        to_socket(accept_socket.as_raw_socket()),
+    )?;
 
     let Some(peer) = op.accept_output_buffer.take() else {
         return Poll::Ready(Err(io::Error::other(
@@ -547,18 +524,8 @@ fn poll_completion_windows(
             remote_len,
         );
     };
-    let address = match socket_addr_from_raw(&remote) {
-        Ok(address) => address,
-        Err(err) => {
-            // SAFETY: the operation has opened this socket, and has just given it up.
-            unsafe { close_socket(accept_socket) };
-            return Poll::Ready(Err(err));
-        }
-    };
-
-    // SAFETY: the operation has opened this socket, and has just given it up.
-    let socket = unsafe { OwnedSocket::from_raw_socket(accept_socket as RawSocket) };
-    Poll::Ready(Ok((socket, address)))
+    let address = socket_addr_from_raw(&remote)?;
+    Poll::Ready(Ok((accept_socket, address)))
 }
 
 impl SubmitOp for AcceptOp<'_> {
@@ -578,17 +545,6 @@ impl Drop for AcceptOp<'_> {
         #[cfg(windows)]
         if let Some(in_flight) = self.in_flight.take() {
             in_flight.abandon(LateResult::Nothing, self.accept_output_buffer.take());
-        }
-        #[cfg(windows)]
-        if let Some(socket) = self.accept_socket.take() {
-            // SAFETY: the socket is open, and only this operation has it.
-            #[expect(
-                unsafe_code,
-                reason = "the socket is a bare handle, which only its owner may close"
-            )]
-            unsafe {
-                close_socket(socket);
-            }
         }
     }
 }

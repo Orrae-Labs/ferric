@@ -434,6 +434,8 @@
 - **Chunk extensions are ignored**: Ferron accepts HTTP/1 requests with chunk extensions, up to 1024 bytes for the line of a chunk and 16 KiB for a request. Until now, the connection ended without a response (RFC 9112 section 7.1.1).
 - **The runtime compiles for musl**: the `zincio` crate did not compile for Linux with musl.
 - **Connections to backends on Windows**: a connection counts as open only once the TCP handshake is done. Until now, the first read could fail.
+- **Failed accepts on Windows leave no socket open**: when Ferron could not finish accepting a connection, for example because its details were not available, the socket could stay open until Ferron stopped. Ferron now closes it.
+- **Unfinished I/O on Windows is canceled**: when Ferron gives up an operation, such as a connection attempt that takes too long, Windows now stops it too, and Ferron frees its memory only after that. Until now, the operation went on in the background.
 - **Unix sockets with any path**: on x86, Ferron could not connect to a backend whose Unix socket path has characters outside of ASCII, such as `/run/büro.sock`.
 - **Extended CONNECT over HTTP/3 needs a complete target**: with `h3_enable_connect_protocol`, an extended CONNECT request without `:scheme`, `:authority` or `:path` is malformed and now always resets its stream with `H3_MESSAGE_ERROR`.
 - **HTTP/3 request bodies are not collected in memory**: Ferron stored each `DATA` frame as a whole before it passed the body on, and refused frames above 16 MiB. A body is now passed on while it arrives, whatever its frame size. Unknown frames are skipped without storing them, a connection can have a limited amount of unread data, and frames that are not allowed on the control stream close the connection at once.
