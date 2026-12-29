@@ -8,6 +8,7 @@ mod purge;
 mod tests;
 mod types;
 mod validators;
+mod writes;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -58,6 +59,7 @@ pub(crate) use self::types::{
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::validators::{HeadMatch, NotModifiedMatch, Validators};
+use self::writes::RecentWrites;
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
 /// arbitrary `Vary` combinations cannot grow it without limit.
@@ -153,6 +155,7 @@ pub(crate) struct CacheStore {
     /// The keys of `variants_by_base` by requested path and query, whatever
     /// their host. Changed only while the entry of `variants_by_base` is locked.
     base_keys_by_url: dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>,
+    writes: RecentWrites,
     max_entries: AtomicUsize,
     inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
     persist: OnceLock<Arc<ZonePersistState>>,
@@ -275,6 +278,7 @@ impl CacheStore {
             base_key_entries,
             variants_by_base: dashmap::DashMap::with_hasher(RandomState::new()),
             base_keys_by_url: dashmap::DashMap::with_hasher(FxBuildHasher),
+            writes: RecentWrites::default(),
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
             persist: OnceLock::new(),
@@ -672,9 +676,23 @@ impl CacheStore {
         (stats, self.cached_len.load(Ordering::Relaxed))
     }
 
+    /// Records a write to the URL of `base_key` on `host`, and removes its entries
+    /// like [`Self::remove_url`].
+    pub(crate) fn invalidate_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
+        // Recorded first: a response that is stored in between is then removed
+        // here or by the one who stored it.
+        self.writes.record(host, requested_url(base_key));
+        self.remove_url(host, base_key)
+    }
+
+    /// Whether [`Self::invalidate_url`] may have run for the URL since `time`.
+    pub(crate) fn was_written_since(&self, host: &str, base_key: &str, time: Instant) -> bool {
+        self.writes.any_since(host, requested_url(base_key), time)
+    }
+
     /// Removes every entry of `host` for the path and query of `base_key`: all
     /// variants, scopes and clients, whatever listener stored them.
-    pub(crate) fn invalidate_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
+    pub(crate) fn remove_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
         let base_keys: Vec<String> = self
             .base_keys_by_url
             .get(requested_url(base_key))

@@ -63,7 +63,7 @@ impl RequestHost {
         Self::Named(name)
     }
 
-    pub(super) fn into_name(self) -> Option<String> {
+    pub(super) fn name(&self) -> Option<&str> {
         match self {
             Self::Named(name) => Some(name),
             Self::Missing | Self::Conflicting => None,

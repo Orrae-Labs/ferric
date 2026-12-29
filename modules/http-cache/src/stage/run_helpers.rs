@@ -856,7 +856,7 @@ pub(super) async fn run_inverse_handler(
         (ResponseCacheDecision::Store(terms), Some(vary_rule)) => {
             store_response(
                 ctx,
-                state,
+                &state,
                 response,
                 StorePlan {
                     terms,
@@ -1298,7 +1298,7 @@ struct StorePlan {
 /// Returns an error when reading the upstream body fails.
 async fn store_response(
     ctx: &mut HttpContext,
-    state: RequestState,
+    state: &RequestState,
     response: UpstreamResponse,
     plan: StorePlan,
 ) -> Result<(), PipelineError> {
@@ -1313,7 +1313,7 @@ async fn store_response(
             store_complete(ctx, state, plan, parts, body_bytes, tags);
         }
         CollectBodyOutcome::Overflow { prefix, remainder } => {
-            serve_overflow(ctx, &state, plan.forward, parts, prefix, remainder);
+            serve_overflow(ctx, state, plan.forward, parts, prefix, remainder);
         }
     }
     Ok(())
@@ -1322,7 +1322,7 @@ async fn store_response(
 /// Stores a fully buffered response and answers the request with it.
 fn store_complete(
     ctx: &mut HttpContext,
-    state: RequestState,
+    state: &RequestState,
     plan: StorePlan,
     parts: http::response::Parts,
     body_bytes: Option<Bytes>,
@@ -1335,6 +1335,10 @@ fn store_complete(
         answers_authorized,
         forward,
     } = plan;
+    if state.written_host().is_some() {
+        answer_unstored(ctx, state, forward, parts, body_bytes);
+        return;
+    }
     let scope = terms.scope;
     let age = upstream_age(&parts.headers).unwrap_or_default();
     let (created_at, freshness) = terms
@@ -1355,7 +1359,7 @@ fn store_complete(
     };
     let status = parts.status;
     let mut stored_headers = parts.headers.clone();
-    let outgoing_response = buffered_response(&state, parts, body_bytes.clone(), header_state);
+    let outgoing_response = buffered_response(state, parts, body_bytes.clone(), header_state);
 
     for header_name in &state.config.ignored_store_headers {
         stored_headers.remove(header_name);
@@ -1378,9 +1382,9 @@ fn store_complete(
         ttl: freshness.ttl,
         private_key: None,
         tags,
-        purge_url: state.purge_url,
+        purge_url: state.purge_url.clone(),
         // Without a name the response is not stored, see `RequestReason::AmbiguousHost`.
-        purge_host: state.host.into_name().unwrap_or_default(),
+        purge_host: state.host.name().unwrap_or_default().to_owned(),
         etag,
         last_modified,
         stale_while_revalidate: freshness.stale_while_revalidate,
@@ -1395,6 +1399,10 @@ fn store_complete(
         &state.request_cookies,
         &state.request_variables,
     );
+    if let Some(host) = state.written_host() {
+        // The write came in after the check above.
+        state.store.remove_url(host, &state.base_key);
+    }
 
     if let LookupResult::StaleWhileRevalidate {
         scope: stale_scope,
@@ -1428,6 +1436,33 @@ fn store_complete(
         },
     );
     ctx.res = Some(outgoing_response);
+}
+
+/// Answers the request with a response that a write to its URL overtook, without
+/// storing it.
+fn answer_unstored(
+    ctx: &mut HttpContext,
+    state: &RequestState,
+    forward: ForwardReason,
+    parts: http::response::Parts,
+    body: Option<Bytes>,
+) {
+    const DETAIL: &str = "written-meanwhile";
+
+    report(
+        ctx,
+        &CacheOutcome {
+            items: Some(state.store.len()),
+            detail: Some(DETAIL),
+            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
+        },
+    );
+    let header_state = CacheHeaderState::Forwarded {
+        forward,
+        stored: false,
+        detail: DETAIL,
+    };
+    ctx.res = Some(buffered_response(state, parts, body, header_state));
 }
 
 /// The answer to the request from the buffered upstream response.

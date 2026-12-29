@@ -3276,3 +3276,45 @@ fn followers_use_a_response_that_expired_while_it_was_fetched() {
         });
     }
 }
+
+// Requirement: RFC 9111 section 4.4: caches invalidate stored responses after a
+// write "to keep their contents up to date". A response to a request that began
+// before the write must not bring the old page back.
+#[test]
+fn a_page_that_a_write_overtook_is_not_stored() {
+    use http::StatusCode;
+
+    for (written_path, status, is_stored_after) in [
+        ("/page", StatusCode::OK, false),
+        ("/page", StatusCode::BAD_REQUEST, true),
+        ("/other", StatusCode::OK, true),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let mut slow = cached_context("/page", &[]);
+            assert_eq!(stage.run(&mut slow).await.unwrap(), StageOutcome::Continue);
+
+            let mut write = method_context(http::Method::POST, written_path, &[]);
+            let done = upstream_response(status, &[], "done");
+            exchange(&stage, &mut write, done).await;
+
+            slow.res = Some(public_page("old"));
+            stage.run_inverse(&mut slow).await.unwrap();
+            let Some(ferric_http::HttpResponse::Custom(response)) = slow.res.take() else {
+                panic!("no response");
+            };
+            let cache_status = response.headers()["cache-status"].to_str().unwrap();
+            assert_eq!(cache_status.contains("; stored;"), is_stored_after);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "old");
+
+            let is_kept = is_stored(&stage, cached_context("/page", &[])).await;
+            assert_eq!(is_kept, is_stored_after, "{written_path} {status}");
+
+            // Control: a request after the write is stored again.
+            let mut next = cached_context("/page", &[]);
+            exchange(&stage, &mut next, public_page("new")).await;
+            assert!(is_stored(&stage, cached_context("/page", &[])).await);
+        });
+    }
+}
