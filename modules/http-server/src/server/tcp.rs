@@ -233,14 +233,10 @@ async fn accept_loop(
         {
             let sock2 = socket2::SockRef::from(&socket);
             if let Some(send_buffer_size) = buffer_sizes.send {
-                sock2
-                    .set_send_buffer_size(send_buffer_size)
-                    .unwrap_or_default();
+                let _best_effort = sock2.set_send_buffer_size(send_buffer_size);
             }
             if let Some(recv_buffer_size) = buffer_sizes.recv {
-                sock2
-                    .set_recv_buffer_size(recv_buffer_size)
-                    .unwrap_or_default();
+                let _best_effort = sock2.set_recv_buffer_size(recv_buffer_size);
             }
         }
 
@@ -768,21 +764,16 @@ fn build_tcp_listener(
         socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?
     };
 
-    listener_socket
-        .set_reuse_address(!cfg!(windows))
-        .unwrap_or_default();
+    // A listener also works without these options, so a failure is ignored.
+    let _best_effort = listener_socket.set_reuse_address(!cfg!(windows));
     if let Some(send_buffer_size) = tcp_buffer_sizes.0 {
-        listener_socket
-            .set_send_buffer_size(send_buffer_size)
-            .unwrap_or_default();
+        let _best_effort = listener_socket.set_send_buffer_size(send_buffer_size);
     }
     if let Some(recv_buffer_size) = tcp_buffer_sizes.1 {
-        listener_socket
-            .set_recv_buffer_size(recv_buffer_size)
-            .unwrap_or_default();
+        let _best_effort = listener_socket.set_recv_buffer_size(recv_buffer_size);
     }
     if address.is_ipv6() {
-        listener_socket.set_only_v6(false).unwrap_or_default();
+        let _best_effort = listener_socket.set_only_v6(false);
     }
 
     listener_socket.bind(&address.into())?;

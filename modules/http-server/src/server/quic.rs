@@ -187,11 +187,9 @@ impl QuicListenerHandle {
                 let udp_socket = match udp_socket.try_clone() {
                     Ok(udp_socket) => udp_socket,
                     Err(error) => {
-                        listen_error_tx
-                            .send(Some(io::Error::other(format!(
-                                "Failed to clone UDP socket for HTTP/3 endpoint {id}: {error}"
-                            ))))
-                            .unwrap_or_default();
+                        let _receiver_is_open = listen_error_tx.send(Some(io::Error::other(
+                            format!("Failed to clone UDP socket for HTTP/3 endpoint {id}: {error}"),
+                        )));
                         continue;
                     }
                 };
@@ -220,14 +218,17 @@ impl QuicListenerHandle {
                                 run_endpoint(endpoint, config, cancel_token, address).await;
                             }
                             Err(error) => {
-                                listen_error_tx.send(Some(error)).unwrap_or_default();
+                                // FIXME: `start` reads one message, which can be the
+                                // `None` that it sends itself, so this error can get
+                                // lost without a log.
+                                let _lost_after_start = listen_error_tx.send(Some(error));
                             }
                         }
                     })
                 });
             }
 
-            listen_error_tx.send(None).unwrap_or_default();
+            let _receiver_is_open = listen_error_tx.send(None);
             if let Some(error) = listen_error_rx.blocking_recv().unwrap_or(None) {
                 return Err(error);
             }
@@ -417,11 +418,10 @@ fn bind_udp_socket(address: SocketAddr) -> io::Result<std::net::UdpSocket> {
         Some(socket2::Protocol::UDP),
     )?;
 
-    listener_socket2
-        .set_reuse_address(!cfg!(windows))
-        .unwrap_or_default();
+    // A listener also works without these options, so a failure is ignored.
+    let _best_effort = listener_socket2.set_reuse_address(!cfg!(windows));
     if address.is_ipv6() {
-        listener_socket2.set_only_v6(false).unwrap_or_default();
+        let _best_effort = listener_socket2.set_only_v6(false);
     }
 
     listener_socket2.bind(&address.into())?;
