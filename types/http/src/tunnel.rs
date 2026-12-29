@@ -79,10 +79,31 @@ pub enum TunnelSide {
     Backend,
 }
 
-type Timer = Pin<Box<zincio::time::Sleep>>;
+trait Clock {
+    type Sleep: Future<Output = ()>;
+
+    fn now(&self) -> Instant;
+
+    fn sleep(&self, duration: Duration) -> Self::Sleep;
+}
+
+struct RuntimeClock;
+
+impl Clock for RuntimeClock {
+    type Sleep = zincio::time::Sleep;
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) -> Self::Sleep {
+        zincio::time::sleep(duration)
+    }
+}
 
 /// What both sides of a tunnel have done.
-struct Activity {
+struct Activity<'a, C> {
+    clock: &'a C,
     last: Cell<Instant>,
     is_half_closed: Cell<bool>,
     is_upload_complete: Cell<bool>,
@@ -90,9 +111,9 @@ struct Activity {
     failed: Cell<TunnelSide>,
 }
 
-impl Activity {
+impl<C: Clock> Activity<'_, C> {
     fn record(&self) {
-        self.last.set(Instant::now());
+        self.last.set(self.clock.now());
     }
 
     fn deadline(&self, limits: TunnelLimits) -> Option<Instant> {
@@ -107,13 +128,13 @@ impl Activity {
 
 /// One side of a tunnel. It records each byte that it takes or gives, its end
 /// and its errors.
-struct Watched<'a, S> {
+struct Watched<'a, S, C> {
     stream: S,
     side: TunnelSide,
-    activity: &'a Activity,
+    activity: &'a Activity<'a, C>,
 }
 
-impl<S> Watched<'_, S> {
+impl<S, C> Watched<'_, S, C> {
     fn watch<T>(&self, poll: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
         if matches!(poll, Poll::Ready(Err(_))) {
             self.activity.failed.set(self.side);
@@ -122,7 +143,7 @@ impl<S> Watched<'_, S> {
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Watched<'_, S> {
+impl<S: AsyncRead + Unpin, C: Clock> AsyncRead for Watched<'_, S, C> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -142,7 +163,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<'_, S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<'_, S> {
+impl<S: AsyncWrite + Unpin, C: Clock> AsyncWrite for Watched<'_, S, C> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -188,8 +209,22 @@ pub async fn copy_tunnel(
     backend: impl AsyncRead + AsyncWrite + Unpin,
     limits: TunnelLimits,
 ) -> TunnelEnd {
+    copy_with_clock(client, backend, limits, &RuntimeClock).await
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets and timers belong to one thread-per-core runtime and never move between threads"
+)]
+async fn copy_with_clock<C: Clock>(
+    client: impl AsyncRead + AsyncWrite + Unpin,
+    backend: impl AsyncRead + AsyncWrite + Unpin,
+    limits: TunnelLimits,
+    clock: &C,
+) -> TunnelEnd {
     let activity = Activity {
-        last: Cell::new(Instant::now()),
+        clock,
+        last: Cell::new(clock.now()),
         is_half_closed: Cell::new(false),
         is_upload_complete: Cell::new(false),
         failed: Cell::new(TunnelSide::Client),
@@ -206,7 +241,7 @@ pub async fn copy_tunnel(
     };
     let mut copy = pin!(tokio::io::copy_bidirectional(&mut client, &mut backend));
     // It can be early, because later bytes only move the deadline.
-    let mut timer: Option<(Instant, Timer)> = None;
+    let mut timer: Option<(Instant, Pin<Box<C::Sleep>>)> = None;
     let cause = std::future::poll_fn(|cx| {
         if let Poll::Ready(copied) = copy.as_mut().poll(cx) {
             return Poll::Ready(match copied {
@@ -221,13 +256,13 @@ pub async fn copy_tunnel(
             let Some(deadline) = activity.deadline(limits) else {
                 return Poll::Pending;
             };
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(clock.now());
             if left.is_zero() {
                 return Poll::Ready(EndCause::Silent);
             }
             let (_, sleep) = match &mut timer {
                 Some(timer) if timer.0 <= deadline => timer,
-                late => late.insert((deadline, Box::pin(zincio::time::sleep(left)))),
+                late => late.insert((deadline, Box::pin(clock.sleep(left)))),
             };
             if sleep.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
@@ -244,6 +279,11 @@ pub async fn copy_tunnel(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Wake, Waker};
+
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, duplex};
 
     use super::*;
@@ -251,25 +291,102 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(300);
     const LONG: Duration = Duration::from_secs(30);
 
+    /// A clock that [`ManualClock::run`] moves on.
+    #[derive(Clone)]
+    struct ManualClock {
+        now: Rc<Cell<Instant>>,
+        /// The end of the first sleep to end, among those polled last.
+        next_end: Rc<Cell<Option<Instant>>>,
+    }
+
+    struct ManualSleep {
+        clock: ManualClock,
+        end: Instant,
+    }
+
+    #[derive(Default)]
+    struct WakeFlag(AtomicBool);
+
+    impl Clock for ManualClock {
+        type Sleep = ManualSleep;
+
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+
+        fn sleep(&self, duration: Duration) -> ManualSleep {
+            ManualSleep {
+                clock: self.clone(),
+                end: self.now() + duration,
+            }
+        }
+    }
+
+    impl Future for ManualSleep {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            if self.clock.now() >= self.end {
+                return Poll::Ready(());
+            }
+            let next_end = &self.clock.next_end;
+            next_end.set(Some(
+                next_end.get().map_or(self.end, |next| next.min(self.end)),
+            ));
+            Poll::Pending
+        }
+    }
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self {
+                now: Rc::new(Cell::new(Instant::now())),
+                next_end: Rc::default(),
+            }
+        }
+
+        /// Runs `future`, which has to poll all of its sleeps whenever it is
+        /// polled. Time only passes while nothing else is left to do.
+        fn run<F: Future>(&self, future: F) -> F::Output {
+            let mut future = pin!(future);
+            let woken = Arc::new(WakeFlag::default());
+            let waker = Waker::from(Arc::clone(&woken));
+            loop {
+                self.next_end.set(None);
+                if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker))
+                {
+                    return output;
+                }
+                if !woken.0.swap(false, Ordering::Relaxed) {
+                    self.now.set(self.next_end.get().unwrap());
+                }
+            }
+        }
+    }
+
     /// Runs `script` with the far ends of a tunnel, and returns how the tunnel
     /// ended and when.
-    fn tunnel<F: Future<Output = (DuplexStream, DuplexStream)> + 'static>(
+    fn tunnel<F: Future<Output = (DuplexStream, DuplexStream)>>(
         limits: TunnelLimits,
-        script: impl FnOnce(DuplexStream, DuplexStream) -> F + 'static,
+        script: impl FnOnce(DuplexStream, DuplexStream, ManualClock) -> F,
     ) -> (TunnelEnd, Duration) {
-        let runtime = zincio::RuntimeBuilder::new()
-            .enable_timer(true)
-            .build()
-            .unwrap();
-        runtime.block_on(async move {
+        let clock = ManualClock::new();
+        clock.run(async {
             let (client, near_client) = duplex(1024);
             let (backend, near_backend) = duplex(1024);
-            let start = Instant::now();
+            let start = clock.now();
             let copy = async {
-                let end = copy_tunnel(near_client, near_backend, limits).await;
-                (end, start.elapsed())
+                let end = copy_with_clock(near_client, near_backend, limits, &clock).await;
+                (end, clock.now() - start)
             };
-            let (end, _open_until_the_end) = tokio::join!(copy, script(client, backend));
+            let (end, _open_until_the_end) =
+                tokio::join!(copy, script(client, backend, clock.clone()));
             end
         })
     }
@@ -287,18 +404,18 @@ mod tests {
             idle: Some(SHORT),
             half_closed: LONG,
         };
-        let (end, after) = tunnel(limits, |mut client, mut backend| async move {
+        let (end, after) = tunnel(limits, |mut client, mut backend, clock| async move {
             for _ in 0..3 {
-                zincio::time::sleep(SHORT / 2).await;
+                clock.sleep(SHORT / 2).await;
                 pass(&mut client, &mut backend).await;
-                zincio::time::sleep(SHORT / 2).await;
+                clock.sleep(SHORT / 2).await;
                 pass(&mut backend, &mut client).await;
             }
             (client, backend)
         });
         std::assert_matches!(end.cause, EndCause::Silent, "{end:?}");
         assert!(!end.is_upload_complete);
-        assert!(after >= SHORT * 7 / 2 && after < LONG, "{after:?}");
+        assert_eq!(after, SHORT * 4);
     }
 
     // Requirement: once one side has ended, whichever it is, the tunnel ends
@@ -311,24 +428,24 @@ mod tests {
                     idle,
                     half_closed: SHORT,
                 };
-                let (end, after) = tunnel(limits, move |client, backend| async move {
+                let (end, after) = tunnel(limits, move |client, backend, clock| async move {
                     let (mut ended, mut open) = if is_client_first {
                         (client, backend)
                     } else {
                         (backend, client)
                     };
                     // Nothing limits the silence before that.
-                    zincio::time::sleep(SHORT * 2).await;
+                    clock.sleep(SHORT * 2).await;
                     ended.shutdown().await.unwrap();
                     for _ in 0..4 {
-                        zincio::time::sleep(SHORT / 2).await;
+                        clock.sleep(SHORT / 2).await;
                         pass(&mut open, &mut ended).await;
                     }
                     (ended, open)
                 });
                 std::assert_matches!(end.cause, EndCause::Silent, "{end:?}");
                 assert_eq!(end.is_upload_complete, is_client_first);
-                assert!(after >= SHORT * 9 / 2 && after < LONG, "{after:?}");
+                assert_eq!(after, SHORT * 5);
             }
         }
     }
@@ -337,14 +454,14 @@ mod tests {
     #[test]
     fn a_tunnel_ends_with_both_sides() {
         let limits = TunnelLimits::new(None);
-        let (end, after) = tunnel(limits, |mut client, mut backend| async move {
+        let (end, after) = tunnel(limits, |mut client, mut backend, _clock| async move {
             client.shutdown().await.unwrap();
             backend.shutdown().await.unwrap();
             (client, backend)
         });
         std::assert_matches!(end.cause, EndCause::Closed, "{end:?}");
         assert!(end.is_upload_complete);
-        assert!(after < HALF_CLOSED_TIMEOUT, "{after:?}");
+        assert_eq!(after, Duration::ZERO);
     }
 
     // Requirement: the upload is complete only once the backend has all of it, whichever side fails.
@@ -356,20 +473,23 @@ mod tests {
             (4096, TunnelSide::Client, false),
             (1, TunnelSide::Backend, false),
         ] {
-            let (end, _) = tunnel(TunnelLimits::new(None), async move |client, backend| {
-                let (mut failing, mut open) = match side {
-                    TunnelSide::Client => (client, backend),
-                    TunnelSide::Backend => (backend, client),
-                };
-                if side == TunnelSide::Client {
-                    failing.write_all(&vec![0; upload]).await.unwrap();
-                }
-                drop(failing);
-                zincio::time::sleep(SHORT).await;
-                open.write_all(b"x").await.unwrap();
-                // Both ends are given back.
-                (open, duplex(1).0)
-            });
+            let (end, _) = tunnel(
+                TunnelLimits::new(None),
+                async move |client, backend, clock| {
+                    let (mut failing, mut open) = match side {
+                        TunnelSide::Client => (client, backend),
+                        TunnelSide::Backend => (backend, client),
+                    };
+                    if side == TunnelSide::Client {
+                        failing.write_all(&vec![0; upload]).await.unwrap();
+                    }
+                    drop(failing);
+                    clock.sleep(SHORT).await;
+                    open.write_all(b"x").await.unwrap();
+                    // Both ends are given back.
+                    (open, duplex(1).0)
+                },
+            );
             let EndCause::Failed(failure) = &end.cause else {
                 panic!("{end:?}");
             };
