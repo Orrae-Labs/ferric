@@ -48,12 +48,10 @@ impl ProcessGroup {
         killpg(self.0, None) != Err(Errno::ESRCH)
     }
 
-    /// Asks the processes to exit, so that they can clean up.
     pub(crate) fn request_exit(self) {
         self.signal(Signal::SIGTERM);
     }
 
-    /// Ends the processes at once.
     pub(crate) fn kill(self) {
         self.signal(Signal::SIGKILL);
     }

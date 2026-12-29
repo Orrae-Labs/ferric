@@ -82,7 +82,6 @@ impl<B: http_body::Body> http_body::Body for ActiveBody<B> {
     }
 }
 
-/// Logs and counts a program that is stopped because of the limit.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

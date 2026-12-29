@@ -20,7 +20,6 @@ use crate::output_timeout::Activity;
 #[cfg(unix)]
 use crate::process_group::{ProcessGroup, Upload};
 
-/// Time that a program has to exit after the request to do so.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -31,7 +30,6 @@ pub(crate) const TERMINATION_GRACE: Duration = Duration::from_secs(3);
 /// reaps, as in a container without an init process, never go away.
 const STOP_LIMIT: Duration = TERMINATION_GRACE.saturating_mul(2);
 
-/// How often to look whether a program that has to stop is gone.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -70,7 +68,6 @@ impl ResponseGuard {
     }
 }
 
-/// How often the server gets to check whether the client is still there.
 const CLIENT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Wakes the task of the request from time to time while the program is quiet.
@@ -208,7 +205,7 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
             let program = Rc::clone(&program);
             zincio::spawn_detached(async move {
                 if finished.await.is_err() {
-                    program.stop().await;
+                    program.stop_and_wait().await;
                 }
             });
         }
@@ -254,7 +251,7 @@ struct Program {
 #[derive(Clone, Copy)]
 enum Phase {
     Running,
-    /// Somebody has called [`Program::stop`].
+    /// Somebody has called [`Program::stop_and_wait`].
     Stopping,
     /// The program is reaped and its group is empty.
     Ended,
@@ -277,15 +274,14 @@ impl Program {
         is_later
     }
 
-    /// Stops the program and waits until all of its processes are gone.
     #[expect(
         clippy::future_not_send,
         reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn stop(&self) {
+    async fn stop_and_wait(&self) {
         // Only the first caller sends signals, so that nothing interrupts a program that
         // cleans up.
-        if !self.advance_to(Phase::Stopping) || self.look_for_end() {
+        if !self.advance_to(Phase::Stopping) || self.check_has_ended() {
             self.wait_for_end(STOP_LIMIT).await;
             return;
         }
@@ -310,8 +306,7 @@ impl Program {
         }
     }
 
-    /// Whether all processes of the program are gone.
-    fn look_for_end(&self) -> bool {
+    fn check_has_ended(&self) -> bool {
         match self.phase.get() {
             Phase::Ended => return true,
             Phase::Running | Phase::Stopping => {}
@@ -337,7 +332,7 @@ impl Program {
     )]
     async fn wait_for_end(&self, limit: Duration) {
         let start = Instant::now();
-        while !self.look_for_end() && start.elapsed() < limit {
+        while !self.check_has_ended() && start.elapsed() < limit {
             zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
         }
     }
@@ -349,14 +344,14 @@ impl Program {
     /// Returns an error when the status is not available.
     fn status(self: &Rc<Self>) -> std::io::Result<Option<ExitStatus>> {
         let status = self.process.borrow_mut().try_wait()?;
-        if status.is_some() && !self.look_for_end() {
+        if status.is_some() && !self.check_has_ended() {
             // Nothing else notices when the last process ends, and the ID of the group can
             // belong to another one after that.
             let program = Rc::downgrade(self);
             zincio::spawn_detached(async move {
                 while program
                     .upgrade()
-                    .is_some_and(|program| !program.look_for_end())
+                    .is_some_and(|program| !program.check_has_ended())
                 {
                     zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
                 }
@@ -366,7 +361,6 @@ impl Program {
     }
 }
 
-/// The standard input of a CGI program.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -384,7 +378,7 @@ impl cegla_cgi::client::Stdin for CgiStdin {
         reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
     )]
     async fn stop_program(self) {
-        self.program.stop().await;
+        self.program.stop_and_wait().await;
     }
 }
 
@@ -406,7 +400,6 @@ impl AsyncWrite for CgiStdin {
     }
 }
 
-/// A running CGI program.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
