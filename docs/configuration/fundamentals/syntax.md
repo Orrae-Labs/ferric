@@ -284,6 +284,7 @@ If Ferric cannot use the new configuration, for example because a certificate fi
 This includes a new HTTP, HTTPS or HTTP/3 port or a new `unix` socket that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
 
 - If the port still belongs to another listener of Ferric, such as the admin API that moves to a new address in the same reload, Ferric waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
+- If Ferric has a new port but cannot set up HTTP/3 on it, it logs an error that starts with `A part of the new configuration does not work`. The port then serves HTTPS without HTTP/3 until you restart Ferric.
 - If the admin API or the Prometheus endpoint cannot listen on its address, Ferric logs that and runs without it.
 
 When Ferric starts, an HTTP, HTTPS or HTTP/3 port or a `unix` socket that it cannot listen on is an error that ends the process.

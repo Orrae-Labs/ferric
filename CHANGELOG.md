@@ -621,6 +621,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Invalid HTTP/1.1 request targets are refused**: Ferric served `GET /a#b` as `/a`, and passed `*` on for every method, although it is only valid with `OPTIONS`. Both now get `400`, as over HTTP/2 and HTTP/3.
 - **HTTP/1.0 requests are no upgrades**: an HTTP/1.0 request with `Upgrade: websocket` could get a `101` and a tunnel to the backend, although HTTP/1.0 has neither. Ferric now ignores `Upgrade` in such a request and handles it like any other.
 - **`Upgrade` in a response is always named in `Connection`**: a response such as `426 Upgrade Required` had an `Upgrade` header without `Connection: upgrade`, which HTTP/1.1 requires.
+- **HTTP/3 that cannot start is an error**: when Ferric had the port but could not set up HTTP/3 on it, it said that it listens and usually logged no error, and all or some of the HTTP/3 connections failed. This now ends the process when Ferric starts. After a reload, Ferric logs the error and serves the port without HTTP/3.
 
 #### HTTP basic authentication
 

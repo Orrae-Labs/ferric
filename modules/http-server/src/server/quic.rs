@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
+use ferric_core::runtime::Runtime;
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
 use quinn::Incoming;
@@ -153,94 +154,107 @@ impl BoundQuicListeners {
 }
 
 pub(super) struct QuicListenerHandle {
-    cancel_token: Arc<CancellationToken>,
+    cancel_token: CancellationToken,
 }
 
 impl QuicListenerHandle {
     /// Starts one quinn endpoint for each socket on every primary runtime
-    /// thread.
+    /// thread, and waits until all of them are set up.
     ///
     /// # Errors
     ///
     /// Returns the first error of setting up an endpoint on a primary thread.
+    /// No endpoint is left then.
     pub(super) fn start(
         bound: BoundQuicListeners,
         config: &ConfigArcSwap,
-        runtime: &ferric_core::runtime::Runtime,
-    ) -> Result<Self, std::io::Error> {
-        let cancel_token = Arc::new(CancellationToken::new());
+        runtime: &Runtime,
+    ) -> io::Result<Self> {
+        // An endpoint that is missing on one thread would lose the connections
+        // that are routed to it, so an error stops the others too.
+        let stop_on_error = CancellationToken::new().drop_guard();
         for (address, udp_socket) in bound.0 {
+            start_endpoints(&udp_socket, address, config, stop_on_error.token(), runtime)?;
             ferric_core::log_info!("HTTP/3 server listening on {address}");
-            // Fan a single UDP socket out to one independent quinn endpoint per
-            // primary (per-CPU) thread. QuinnMTRuntime routes each datagram to the
-            // endpoint that owns the connection; the CID generator below makes sure
-            // the server connection IDs it issues route back to the same endpoint.
-            // One endpoint is pinned to each primary thread, so the number of
-            // endpoints must match the thread count.
-            let endpoints = quinn_mt_endpoints(runtime.primary_thread_count());
-
-            let (listen_error_tx, mut listen_error_rx) =
-                tokio::sync::mpsc::unbounded_channel::<Option<io::Error>>();
-
-            for (primary_thread, endpoint) in runtime.primary_threads().zip(endpoints) {
-                let id = primary_thread.index();
-                let udp_socket = match udp_socket.try_clone() {
-                    Ok(udp_socket) => udp_socket,
-                    Err(error) => {
-                        let _receiver_is_open = listen_error_tx.send(Some(io::Error::other(
-                            format!("Failed to clone UDP socket for HTTP/3 endpoint {id}: {error}"),
-                        )));
-                        continue;
-                    }
-                };
-                let quinn_runtime =
-                    Arc::new(QuinnMTRuntime::new(zincio_quinn::ZincioRuntime, endpoint));
-                let config = config.clone();
-                let cancel_token = cancel_token.clone();
-                let listen_error_tx = listen_error_tx.clone();
-
-                primary_thread.spawn(move || {
-                    let config = config.clone();
-                    let cancel_token = cancel_token.clone();
-                    let listen_error_tx = listen_error_tx.clone();
-                    let udp_socket = udp_socket.try_clone();
-                    let quinn_runtime = quinn_runtime.clone();
-                    Box::pin(async move {
-                        // The endpoint registers its socket with the runtime of
-                        // the thread that polls this future, so it is built here.
-                        let endpoint = udp_socket
-                            .map_err(|err| {
-                                io::Error::other(format!("Cannot listen to HTTP/3 port: {err}"))
-                            })
-                            .and_then(|udp_socket| build_endpoint(udp_socket, quinn_runtime));
-                        match endpoint {
-                            Ok(endpoint) => {
-                                run_endpoint(endpoint, config, cancel_token, address).await;
-                            }
-                            Err(error) => {
-                                // FIXME: `start` reads one message, which can be the
-                                // `None` that it sends itself, so this error can get
-                                // lost without a log.
-                                let _lost_after_start = listen_error_tx.send(Some(error));
-                            }
-                        }
-                    })
-                });
-            }
-
-            let _receiver_is_open = listen_error_tx.send(None);
-            if let Some(error) = listen_error_rx.blocking_recv().unwrap_or(None) {
-                return Err(error);
-            }
         }
-
-        Ok(Self { cancel_token })
+        Ok(Self {
+            cancel_token: stop_on_error.disarm(),
+        })
     }
 
     #[inline]
     pub(super) fn cancel(&self) {
         self.cancel_token.cancel();
     }
+}
+
+/// Fans `udp_socket` out to one independent quinn endpoint per primary
+/// (per-CPU) thread. [`QuinnMTRuntime`] routes each datagram to the endpoint
+/// that owns the connection.
+///
+/// # Errors
+///
+/// Returns the first error of setting up an endpoint.
+fn start_endpoints(
+    udp_socket: &std::net::UdpSocket,
+    address: SocketAddr,
+    config: &ConfigArcSwap,
+    cancel_token: &CancellationToken,
+    runtime: &Runtime,
+) -> io::Result<()> {
+    // One endpoint is pinned to each primary thread, so the number of endpoints
+    // must match the thread count.
+    let endpoints = quinn_mt_endpoints(runtime.primary_thread_count());
+    let (outcome_tx, outcomes) = mpsc::channel::<io::Result<()>>();
+
+    for (primary_thread, endpoint) in runtime.primary_threads().zip(endpoints) {
+        let udp_socket = udp_socket.try_clone().map_err(|error| {
+            io::Error::other(format!(
+                "Failed to clone UDP socket for HTTP/3 endpoint {}: {error}",
+                primary_thread.index()
+            ))
+        })?;
+        let quinn_runtime = Arc::new(QuinnMTRuntime::new(zincio_quinn::ZincioRuntime, endpoint));
+        let config = config.clone();
+        let cancel_token = cancel_token.clone();
+        let outcome_tx = outcome_tx.clone();
+
+        primary_thread.spawn(move || {
+            let config = config.clone();
+            let cancel_token = cancel_token.clone();
+            let outcome_tx = outcome_tx.clone();
+            let udp_socket = udp_socket.try_clone();
+            let quinn_runtime = quinn_runtime.clone();
+            Box::pin(async move {
+                // The endpoint registers its socket with the runtime of
+                // the thread that polls this future, so it is built here.
+                let endpoint = udp_socket
+                    .map_err(|err| io::Error::other(format!("Cannot listen to HTTP/3 port: {err}")))
+                    .and_then(|udp_socket| build_endpoint(udp_socket, quinn_runtime));
+                // Nobody waits any more after the error of another endpoint.
+                match endpoint {
+                    Ok(endpoint) => {
+                        let _start_has_failed = outcome_tx.send(Ok(()));
+                        // `start` would wait for a thread that has ended as long as this lives.
+                        drop(outcome_tx);
+                        run_endpoint(endpoint, config, cancel_token, address).await;
+                    }
+                    Err(error) => {
+                        let _start_has_failed = outcome_tx.send(Err(error));
+                    }
+                }
+            })
+        });
+    }
+
+    // A thread that has ended drops its sender without an outcome.
+    drop(outcome_tx);
+    for _ in runtime.primary_threads() {
+        outcomes.recv().map_err(|_| {
+            io::Error::other("a primary runtime thread ended before its HTTP/3 endpoint started")
+        })??;
+    }
+    Ok(())
 }
 
 /// Builds the quinn endpoint of one primary thread on `udp_socket`. Its
@@ -284,7 +298,7 @@ fn build_endpoint(
 async fn run_endpoint(
     endpoint: quinn::Endpoint,
     config: ConfigArcSwap,
-    cancel_token: Arc<CancellationToken>,
+    cancel_token: CancellationToken,
     address: SocketAddr,
 ) {
     while let Some(incoming) = tokio::select! {
@@ -292,7 +306,7 @@ async fn run_endpoint(
         () = cancel_token.cancelled() => None,
     } {
         let server_config = config.load_full();
-        let shutdown_token = (*cancel_token).clone();
+        let shutdown_token = cancel_token.clone();
         zincio::spawn_detached(async move {
             let _conn_guard = ConnectionCountGuard::new();
             serve_quic_connection(incoming, server_config, shutdown_token, address).await;
@@ -541,6 +555,62 @@ mod tests {
             });
             assert!(client_result.is_err() && server_result.is_err());
             assert_eq!(used.lock().take(), Some(expected), "{local_ip} {sni}");
+        }
+    }
+
+    // Requirement: `start` returns the error of an endpoint that cannot be set
+    // up, however late it comes, and leaves none of the others running. The
+    // control is the same without the socket that is not a UDP one.
+    #[cfg(unix)]
+    #[test]
+    fn an_endpoint_that_cannot_be_set_up_fails_the_start() {
+        use ferric_core::loader::ModuleLoader as _;
+        use std::net::UdpSocket;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixDatagram;
+        use std::time::{Duration, Instant};
+
+        let registry = crate::loader::BasicHttpModuleLoader::default()
+            .register_stages(ferric_core::registry::RegistryBuilder::new())
+            .build();
+        let module = crate::server::BasicHttpModule::new(
+            &registry,
+            &[],
+            &Arc::default(),
+            crate::server::TcpPort::Explicit { port: 443 },
+            &[],
+            &Arc::default(),
+        )
+        .unwrap();
+        for is_broken in [false, true] {
+            let mut runtime =
+                Runtime::new(&ferric_core::runtime::RuntimeSettings::default()).unwrap();
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let address = socket.local_addr().unwrap();
+            let mut sockets = vec![(address, socket)];
+            if is_broken {
+                let socket = OwnedFd::from(UnixDatagram::unbound().unwrap());
+                sockets.push((address, UdpSocket::from(socket)));
+            }
+            // The endpoints are built after this.
+            runtime.spawn_primary_task(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                Box::pin(async {})
+            });
+
+            let started =
+                QuicListenerHandle::start(BoundQuicListeners(sockets), &module.config, &runtime);
+
+            assert_eq!(started.is_err(), is_broken);
+            if let Ok(listener) = started {
+                assert!(UdpSocket::bind(address).is_err(), "nothing listens");
+                listener.cancel();
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while let Err(error) = UdpSocket::bind(address) {
+                assert!(Instant::now() < deadline, "still in use: {error}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
