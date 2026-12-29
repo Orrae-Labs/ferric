@@ -340,6 +340,34 @@ fn non_settings_first_frame_is_missing_settings() {
     assert_eq!(err.h3_code(), 0x010a);
 }
 
+// Requirement: the first frame of the control stream is SETTINGS, not one of an
+// unknown or reserved type (RFC 9114 Section 6.2.1). Its payload is not awaited.
+#[test]
+fn an_unknown_frame_before_settings_is_missing_settings() {
+    // The types 0x21 (reserved) and 0x42 (unknown).
+    for ty in [&[0x21][..], &[0x40, 0x42]] {
+        for payload_len in [0x00, 0x3f] {
+            let mut plane = ControlStreams::new(LocalSettings::default());
+            let mut conn = MockConn::new();
+            let peer = MockStream::new(conn.log.clone());
+            let mut wire = BytesMut::from(&[type_byte(STREAM_TYPE_CONTROL)][..]);
+            wire.extend_from_slice(ty);
+            wire.extend_from_slice(&[payload_len]);
+            if payload_len == 0 {
+                settings_frame(&LocalSettings::default().to_frame()).encode(&mut wire);
+            }
+            peer.feed(&wire);
+            conn.peer_unis.push_back(Box::new(peer));
+            let error = drain_events(&mut plane, &mut conn).err();
+            assert_eq!(
+                error.map(|error| error.h3_code()),
+                Some(0x010a),
+                "type {ty:?}, length {payload_len}"
+            );
+        }
+    }
+}
+
 #[test]
 fn data_and_push_promise_on_control_stream_are_frame_unexpected() {
     for frame in [

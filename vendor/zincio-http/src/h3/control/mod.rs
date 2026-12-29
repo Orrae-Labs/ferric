@@ -522,17 +522,22 @@ impl ControlStreams {
         let Some(control) = self.in_control.as_mut() else {
             return Ok(None);
         };
+        let ty = control.decoder.peek_frame_type();
+        if !self.settings_received {
+            // RFC 9114 Section 6.2.1: SETTINGS comes first, also before frames
+            // of unknown types, which the look at the type skips.
+            let skipped = control.decoder.take_ignored() > 0;
+            if skipped || ty.is_some_and(|ty| ty != FrameType::Whole(WholeFrame::Settings)) {
+                return Err(ControlError::MissingSettings);
+            }
+        }
         // RFC 9114 Sections 7.2.1, 7.2.2 and 7.2.5: these are not permitted
         // here, so their payload is not awaited.
         if let Some(
             FrameType::Data | FrameType::Whole(WholeFrame::Headers | WholeFrame::PushPromise),
-        ) = control.decoder.peek_frame_type()
+        ) = ty
         {
-            return Err(if self.settings_received {
-                ControlError::FrameUnexpected
-            } else {
-                ControlError::MissingSettings
-            });
+            return Err(ControlError::FrameUnexpected);
         }
         let next = control.decoder.next_frame();
         if !self.shared.count_ignored(&mut control.decoder) {
@@ -684,11 +689,6 @@ impl ControlStreams {
     /// Validates one frame read from the peer's control stream.
     #[inline]
     fn handle_control_frame(&mut self, frame: Frame) -> Result<(), ControlError> {
-        // RFC 9114 Section 6.2.1: the first frame must be SETTINGS; any
-        // other first frame is H3_MISSING_SETTINGS.
-        if !self.settings_received && !matches!(&frame, Frame::Settings(_)) {
-            return Err(ControlError::MissingSettings);
-        }
         match frame {
             Frame::Settings(settings) => {
                 if self.settings_received {
