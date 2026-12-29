@@ -182,7 +182,7 @@ fn relative_ref_from_fixed_base() {
 /// entry must be referenced with a Post-Base index (RFC 9204 2.1.2); a
 /// relative index above the peer's Largest Reference is a decompression
 /// failure that a strict client (Neqo/Firefox) turns into a connection
-/// close — which is the reported "concurrent requests ignored while a big
+/// close, which is the reported "concurrent requests ignored while a big
 /// download streams" hang.
 #[test]
 fn ack_base_uses_post_base_for_unacknowledged_entry() {
@@ -442,7 +442,7 @@ fn split_decoder_stream_chunk_repro() {
     // separate chunks. Feeding the first byte alone must NOT error.
     let mut enc = Encoder::new(256, false);
     enc.encode_section(128, &[hdr("a", "b")]);
-    // First byte only — must be tolerated (buffered), not a connection error.
+    // First byte only: must be tolerated (buffered), not a connection error.
     assert!(
         enc.feed_decoder_stream(&[0xFF]).is_ok(),
         "partial instruction must not raise QPACK_DECODER_STREAM_ERROR"

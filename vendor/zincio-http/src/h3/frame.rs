@@ -12,13 +12,13 @@
 //! - [`Frame::encode`]: the corresponding serializer.
 //!
 //! Parse-level validation follows RFC 9114 Section 7.1: a frame payload
-//! must contain exactly the fields identified for its type — extra bytes
+//! must contain exactly the fields identified for its type: extra bytes
 //! and truncated fields are `H3_FRAME_ERROR`. A variable-length integer may
 //! use more bytes than it needs (RFC 9000 Section 16). HTTP/2 frame types without an HTTP/3 equivalent
 //! (PRIORITY, PING, `WINDOW_UPDATE`, CONTINUATION) are `H3_FRAME_UNEXPECTED`
 //! (Section 7.2.8).
 //!
-//! What this module deliberately does *not* enforce — it is the driver's
+//! What this module deliberately does *not* enforce, as it is the driver's
 //! (connection-state) job:
 //!
 //! - stream-type rules (which frame types are legal on which stream, and
@@ -43,9 +43,7 @@ pub(super) const MAX_VARINT: u64 = (1 << 62) - 1;
 /// (RFC 9114 Section 7.2.4).
 ///
 /// Fewer than ten identifiers are defined; the implementation sends five.
-/// A frame carrying more than this is abusive (CVE-class algorithmic
-/// complexity: previously each entry paid a linear duplicate scan, giving
-/// O(n^2) work in the entry count) and is rejected with `H3_SETTINGS_ERROR`.
+/// A frame carrying more than this is abusive and is rejected with `H3_SETTINGS_ERROR`.
 pub const MAX_SETTINGS_ENTRIES: usize = 32;
 
 /// Maximum SETTINGS frame payload in bytes.
@@ -205,8 +203,8 @@ impl Frame {
     /// Whether this is one of the known HTTP/3 frame types (RFC 9114
     /// Section 7.2).
     ///
-    /// The decoder never surfaces unknown or reserved (grease) frame types
-    /// — they are consumed and skipped (Section 7.2.8) — so every frame it
+    /// The decoder never surfaces unknown or reserved (grease) frame types;
+    /// they are consumed and skipped (Section 7.2.8), so every frame it
     /// returns is by construction a known type. This method documents the
     /// request-stream rule (Section 4.1) that after the trailers only
     /// unknown frames may still appear.
@@ -400,7 +398,12 @@ impl FrameDecoder {
     /// Returns `Ok(None)` when the buffer does not yet hold a complete
     /// frame; callers must extend the buffer and poll again. Unknown and
     /// reserved frame types are consumed and skipped (RFC 9114 Section
-    /// 7.2.8) — a known frame behind them is still returned.
+    /// 7.2.8); a known frame behind them is still returned.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a frame breaks a rule of RFC 9114 Section 7. This is a
+    /// connection error.
     #[inline]
     pub fn next_frame(&mut self) -> Result<Option<Frame>, FrameError> {
         loop {
@@ -643,7 +646,7 @@ impl WholeFrame {
 }
 
 /// Reserved grease identifiers: `0x1f * N + 0x21` (RFC 9114 Sections 7.2.8
-/// and 7.2.4.1) — must be ignored, never interpreted.
+/// and 7.2.4.1). They must be ignored, never interpreted.
 #[inline]
 const fn is_grease(v: u64) -> bool {
     v >= 0x21 && (v - 0x21).is_multiple_of(0x1f)
@@ -662,9 +665,7 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
     let mut settings = Settings::new();
     let mut rest = payload;
     // Bound the entry count so a many-entry frame is rejected after
-    // bounded work. Duplicate detection below is O(1) per entry via the
-    // settings index (previously a linear scan per entry, i.e. O(n^2)
-    // in the entry count), so the overall parse is O(n).
+    // bounded work.
     let mut count: usize = 0;
     // Grease identifiers are not kept, but a repeated one is still a
     // duplicate (RFC 9114 Section 7.2.4.1; h3spec "treats a

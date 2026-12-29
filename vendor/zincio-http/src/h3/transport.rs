@@ -11,9 +11,9 @@
 //!
 //! - this endpoint's own outbound unidirectional streams (control stream,
 //!   QPACK encoder/decoder streams) via [`OpenStreams`];
-//! - the peer's inbound streams — request streams via [`Accept`], plus the
+//! - the peer's inbound streams: request streams via [`Accept`], plus the
 //!   peer's unidirectional streams (their control stream and QPACK
-//!   streams) — and
+//!   streams), and
 //! - connection-level state: handshake completion and graceful shutdown.
 //!
 //! Streams are consumed as trait objects (`Box<dyn BidiStream>`,

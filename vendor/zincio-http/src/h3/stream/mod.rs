@@ -4,7 +4,7 @@
 //! HTTP message exchange: the client's request HEADERS, body DATA and
 //! trailers, then the server's response HEADERS, DATA and trailers. This
 //! module wraps such a stream in a [`RequestStream`] that owns the frame
-//! decoder, decodes the requests' and response field sections with the
+//! decoder, decodes and encodes field sections with the
 //! connection's shared QPACK codecs, and abides by the RFC 9114 frame
 //! ordering rules:
 //!
@@ -266,20 +266,10 @@ impl SharedCodecs {
     #[inline]
     pub(super) fn take_waiters_for(&self, ids: &[u64]) -> Vec<Waker> {
         let mut waiters = self.waiters.lock();
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(waker) = waiters.remove(id) {
-                out.push(waker);
-            }
-        }
-        out
+        ids.iter().filter_map(|id| waiters.remove(id)).collect()
     }
 }
 
-/// One HTTP/3 request stream: the request/response exchange on a single
-/// bidirectional QUIC stream.
-///
-/// Owned by the connection driver, which reads the request
 /// Tracks an in-progress write so that a re-poll after a `Pending` transport
 /// drains the send buffer instead of re-encoding (which would duplicate bytes).
 enum PendingSend {
@@ -295,11 +285,7 @@ enum PendingSend {
 /// cost of copying the payload; beyond this size the copy is not worth it and
 /// the payload is written on its own.
 ///
-/// Increased from 1024 to 16384 (quinn's max datagram/frame coalesce):
-/// 1k-16k responses incurred two copies (coalesce in `poll_write_parts` +
-/// copy into `BytesMut buf` in `quinn::Send::poll_write`). 16k covers
-/// typical small responses (<16 KiB) in one write; larger payloads
-/// stay vectored to avoid copy.
+/// 16 KiB covers typical small responses in one write.
 const WRITE_INLINE_LIMIT: usize = 16384;
 
 /// A bidirectional HTTP/3 request stream.
@@ -913,7 +899,7 @@ impl RequestStream {
         loop {
             // RFC 9114 Sections 7.2.3-7.2.7: control-plane frames (CANCEL_PUSH,
             // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID) MUST NOT appear on a
-            // request stream and are H3_FRAME_UNEXPECTED — even when malformed,
+            // request stream and are H3_FRAME_UNEXPECTED, even when malformed,
             // so reject them at the type level before the decoder parses them.
             if let Some(FrameType::Whole(
                 WholeFrame::CancelPush
@@ -1047,7 +1033,7 @@ fn take_unblocked_for(
     section
 }
 
-/// The monotonic clock the QPACK decoder records blocked sections with.
+/// The clock the QPACK decoder records blocked sections with.
 #[inline]
 fn now() -> u64 {
     let since_epoch = std::time::SystemTime::now()

@@ -88,6 +88,11 @@ impl Decoder {
     /// table then matches the encoder's, and later blocks can be decoded
     /// (RFC 9113 Section 4.3). After any other error the decoder can't be
     /// used further.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a malformed block, and for a list over the limit as described
+    /// above.
     #[inline]
     pub fn decode(&mut self, buf: &[u8], list_size: &mut usize) -> Result<Vec<Header>, HpackError> {
         if let Some(size) = self.queued_size_update.take() {

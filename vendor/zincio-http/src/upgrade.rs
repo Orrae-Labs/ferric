@@ -66,6 +66,10 @@ impl Upgraded {
     /// connection itself, such as one handing a kernel TLS socket to
     /// `splice`.
     ///
+    /// # Errors
+    ///
+    /// Gives the `Upgraded` back when the I/O is not a `T`.
+    ///
     /// # Panics
     ///
     /// On a thread other than the one the connection was served on, as any
@@ -253,10 +257,6 @@ impl Future for OnUpgrade {
 /// Returns `None` if the request does not carry an upgrade token, which
 /// happens when the connection handler was not configured to support upgrades
 /// or the upgrade extension has already been consumed.
-///
-/// # Panics
-///
-/// Does not panic; returns `None` instead of panicking on missing state.
 #[inline]
 pub fn prepare_upgrade(req: &mut Request<impl Body>) -> Option<OnUpgrade> {
     req.extensions_mut().remove::<Upgrade>().map(|inner| {

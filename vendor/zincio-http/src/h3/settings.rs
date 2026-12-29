@@ -2,9 +2,9 @@
 //!
 //! Each endpoint advertises its own limits in the SETTINGS frame that
 //! opens its control stream; the driver interprets the peer's values from
-//! here. The values that shape our own codecs — the QPACK decoder's
+//! here. The values that shape our own codecs (the QPACK decoder's
 //! capacity and blocked-stream budget ([`LocalSettings`]) and the QPACK
-//! encoder's bound on the peer's dynamic table ([`PeerSettings`]) — are
+//! encoder's bound on the peer's dynamic table ([`PeerSettings`])) are
 //! the two settings each side understands.
 //!
 //! Validation of the SETTINGS *frame* (reserved identifiers, duplicates)

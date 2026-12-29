@@ -4,7 +4,7 @@
 //! for the [`zincio`] async runtime.
 //!
 //! `zincio-http` provides protocol-specific connection handlers behind a common
-//! [`HttpProtocol`] trait. Handlers receive an `http::Request<`[`Incoming`]`>`
+//! [`HttpProtocol`] trait. Handlers receive an <code>[http::Request]<[Incoming]></code>
 //! and return an `http::Response<B>` where `B` implements
 //! [`http_body::Body`] with `bytes::Bytes` chunks.
 //!

@@ -11,10 +11,8 @@
 //! and call [`FrameDecoder::next_frame`]; it returns `Ok(None)` until a
 //! complete frame is buffered.
 //!
-//! This module is the frame layer of the native HTTP/2 implementation
-//! (see `CUSTOM_HTTP2_IMPL.md`); stream and connection semantics
-//! (flow control, settings tracking, lifecycle) live in later steps on
-//! top of it.
+//! Stream and connection semantics (flow control, settings tracking,
+//! lifecycle) are not part of this module.
 
 use super::error::{H2Error, Reason};
 use bytes::{Bytes, BytesMut};
@@ -28,19 +26,21 @@ pub(super) const INITIAL_MAX_FRAME_SIZE_SETTING: u32 = 16_384;
 /// The largest settable frame payload size (2^24-1).
 pub const MAX_FRAME_SIZE_LIMIT: usize = 16_777_215;
 /// The initial connection flow-control window (RFC 9113 Section 6.9.1).
+///
 /// The connection window is always 65535 octets initially; unlike the
 /// per-stream window it cannot be raised via SETTINGS, only via
 /// `WINDOW_UPDATE`.
 pub const DEFAULT_CONNECTION_WINDOW_SIZE: u32 = 65_535;
-/// The initial per-stream flow-control window this server advertises via
-/// SETTINGS (RFC 9113 Section 6.5.2). The protocol default is 65535, but
-/// advertising a larger window (1MiB) reduces round-trips for large
-/// responses. This is *only* for the window we advertise; the window the
-/// peer advertises to us defaults to 65535 per RFC until its SETTINGS
-/// says otherwise.
+/// The initial per-stream flow-control window that this server advertises.
+///
+/// It goes out in SETTINGS (RFC 9113 Section 6.5.2). The protocol default is
+/// 65535, but a larger window reduces round trips for large request bodies.
+/// The window that the peer advertises to us is 65535 until its SETTINGS says
+/// otherwise.
 pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 256 * 1024;
-/// The least that a connection's receive window is by default: 16 streams with
-/// the default window. It is also the most that all request bodies of a
+/// The least that a connection's receive window is by default.
+///
+/// It has room for 16 streams with the default window. It is also the most that all request bodies of a
 /// connection hold in memory. It grows with the window of a stream, see
 /// [`STREAMS_PER_CONNECTION_WINDOW`].
 pub const MIN_CONNECTION_RECEIVE_WINDOW: u32 = 16 * DEFAULT_INITIAL_WINDOW_SIZE;
@@ -89,8 +89,9 @@ pub struct Setting {
     pub value: u32,
 }
 
-/// A parsed frame. Payloads are zero-copy views over the decoder's
-/// buffer (kept alive by `Bytes` refcounting until the frame is
+/// A parsed frame.
+///
+/// Payloads are zero-copy views over the decoder's buffer (kept alive by `Bytes` refcounting until the frame is
 /// dropped); the connection layer reassembles field blocks from the
 /// `block` fragments and applies stream semantics. Padding, when
 /// present, is validated and stripped.
@@ -219,6 +220,11 @@ impl FrameDecoder {
 
     /// Parses the next complete frame. Returns `Ok(None)` when more
     /// bytes are needed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a frame breaks a rule of RFC 9113 Section 6. This is a
+    /// connection error with the code in the [`H2Error`].
     #[inline]
     pub fn next_frame(&mut self) -> Result<Option<Frame>, H2Error> {
         let Some(&[len0, len1, len2, typ, flags, id0, id1, id2, id3]) =

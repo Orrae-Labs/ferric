@@ -217,7 +217,7 @@ impl Encoder {
     /// whose absolute index exceeds the Largest Reference the decoder has
     /// acknowledged: such an entry must instead be referenced with a Post-Base
     /// index. The shared encoder's own insert count (`dynamic.inserted()`) can
-    /// run far ahead of what the peer has acknowledged — for instance when the
+    /// run far ahead of what the peer has acknowledged, for instance when the
     /// client is busy consuming a large response body and lags on its
     /// decoder-stream acknowledgments. Encoding against the insert count there
     /// would emit relative references above the peer's Largest Reference, which
@@ -648,10 +648,15 @@ impl Encoder {
     /// Only an Insert Count Increment (4.4.3) is a connection error: a zero
     /// increment, or one that advances past the number of inserts sent
     /// (RFC 9204 Section 2.1.4). A Section Acknowledgment or Stream
-    /// Cancellation that matches no outstanding field section is benign —
+    /// Cancellation that matches no outstanding field section is benign:
     /// RFC 9204 Section 4.4 defines no error for it and a peer may send one
-    /// for a section already acknowledged or cancelled — so it is ignored
+    /// for a section already acknowledged or cancelled, so it is ignored
     /// rather than closing the connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`QpackError::DecoderStream`] for a malformed instruction and
+    /// for an invalid increment.
     #[inline]
     pub fn feed_decoder_stream(&mut self, buf: &[u8]) -> Result<(), QpackError> {
         self.decoder_stream_pending.extend_from_slice(buf);

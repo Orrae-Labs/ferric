@@ -1031,10 +1031,9 @@ where
                 // exhausted the chunk stays in `pending` and the
                 // channel is left undrained (see `drain_outbound`), so
                 // the stream task parks on backpressure until a
-                // WINDOW_UPDATE reopens the window. Resetting a slow
-                // consumer with INTERNAL_ERROR broke large (>=10MB)
-                // static files behind hyper clients, whose WINDOW_UPDATEs
-                // legitimately lag the file chunks.
+                // WINDOW_UPDATE reopens the window. A slow consumer is no
+                // error: the WINDOW_UPDATEs of hyper clients lag the chunks
+                // of large files.
                 entry.response_started = true;
                 entry.pending.push_back(Outgoing::Data { data, end_stream });
                 self.pump_stream(stream_id);

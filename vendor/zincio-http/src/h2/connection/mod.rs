@@ -148,7 +148,7 @@ pub struct PeerSettings {
     pub(super) enable_push: u32,
     pub(super) initial_window_size: u32,
     pub(super) max_frame_size: usize,
-    /// Kept for the field block decoder's bomb protection (C2).
+    /// Kept for the field block decoder's bomb protection.
     pub(super) max_header_list_size: u32,
 }
 
@@ -465,6 +465,10 @@ where
     /// Equivalent to [`Connection::handle`] with a handler that never
     /// completes; kept for tests and for callers that only want the
     /// connection-level behavior.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Connection::handle`].
     #[inline]
     pub async fn drive(self) -> std::io::Result<()> {
         self.handle(
@@ -481,6 +485,11 @@ where
     /// (a clone-free sequential borrow: the loop owns the closure for
     /// the connection's lifetime). Responses are framed onto the wire
     /// by this task as the stream tasks emit them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when reading or writing fails, and when either endpoint has broken
+    /// the protocol.
     #[inline]
     pub async fn handle<F, Fut, ResB, ResBE, ResE>(
         mut self,
@@ -725,7 +734,7 @@ where
 
     /// Reads the 24-octet client preface.
     ///
-    /// Returns `Ok(None)` on timeout (the connection closes quietly —
+    /// Returns `Ok(None)` on timeout (the connection closes quietly, as
     /// answering a peer that never spoke is meaningless), `Ok(Some(
     /// true))` on a match, and `Ok(Some(false))` when the peer sent
     /// something else (the caller answers with GOAWAY).

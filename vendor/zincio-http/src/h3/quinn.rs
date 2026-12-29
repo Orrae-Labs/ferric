@@ -6,7 +6,7 @@
 //!
 //! - [`quinn::Connection`] ↔ [`transport::Connection`]: `open_uni`/
 //!   `accept_uni`/`accept_bi` are driven through persistent `stream::unfold`
-//!   futures. The quinn accept/open futures are stateful — each poll
+//!   futures. The quinn accept/open futures are stateful: each poll
 //!   registers a waiter that must stay alive across polls, so creating a
 //!   fresh future every poll loses wakeups. The `unfold` streams keep one
 //!   in-flight future for the adapter's whole lifetime, `close` for
@@ -189,7 +189,7 @@ pub(super) struct Send {
     /// flow-control `Pending` (their own queues keep the unsent bytes and
     /// are only popped once `Ready`). Without this marker, each re-poll would
     /// `extend_from_slice` the same bytes again, duplicating and growing
-    /// `buf` without bound — fatal for large responses under backpressure.
+    /// `buf` without bound, which is fatal for large responses under backpressure.
     in_flight: Option<(usize, usize)>,
     bytes_sent: u64,
     stopped_future: Option<BoxFuture<Result<Option<quinn::VarInt>, quinn::StoppedError>>>,

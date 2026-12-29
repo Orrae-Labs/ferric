@@ -182,7 +182,7 @@ async fn real_h2_session_frames_decode() {
         .expect("server task failed");
 
     // The client's byte stream starts with the connection preface (which
-    // the frame codec itself never sees — the connection layer consumes
+    // the frame codec itself never sees; the connection layer consumes
     // it), followed by its initial SETTINGS.
     let c2s = log_c2s.bytes();
     assert!(c2s.starts_with(CLIENT_PREFACE), "missing client preface");

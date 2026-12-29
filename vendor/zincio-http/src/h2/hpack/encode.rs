@@ -5,11 +5,9 @@
 //! decoder table: it honors the peer's `SETTINGS_HEADER_TABLE_SIZE` via
 //! [`Encoder::queue_size_update`].
 //!
-//! Unlike the API sketch in `CUSTOM_HTTP2_IMPL.md` (`&[(HeaderName,
-//! &[u8])]`), [`Encoder::encode`] takes [`Header`] pairs, because
-//! `http::HeaderName` rejects HTTP/2 pseudo-headers (`:method`, ...)
-//! while they are a first-class part of HPACK header blocks; it also
-//! mirrors the [`Decoder`](super::decode::Decoder) API.
+//! [`Encoder::encode`] takes [`Header`] pairs, because `http::HeaderName`
+//! rejects HTTP/2 pseudo-headers (`:method`, ...) while they are a
+//! first-class part of HPACK header blocks.
 
 use super::{
     integer, string,

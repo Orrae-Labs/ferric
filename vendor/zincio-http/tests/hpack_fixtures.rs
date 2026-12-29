@@ -1,6 +1,6 @@
 //! HPACK fixture corpus: parsing and checks.
 //!
-//! Story files live in `tests/fixtures/hpack/stories/` — see the
+//! Story files live in `tests/fixtures/hpack/stories/`; see the
 //! `README.md` there for provenance and format. Decoder/encoder tests
 //! that consume the corpus are added by the HPACK implementation commits.
 

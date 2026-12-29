@@ -10,14 +10,14 @@
 //!   (idle/open/half-closed/closed), and turns messages from the
 //!   stream tasks into frames.
 //! - Each stream task runs the user's `request_fn` and pipes the
-//!   response body back over a [`mpsc`] channel ([`StreamMsg`]). It
+//!   response body back over a channel ([`StreamMsg`]). It
 //!   never touches the wire or the HPACK tables.
 //! - The request body handed to the user is [`H2Body`], fed by the
 //!   connection task, which never waits for it ([`recv`]).
 //! - The connection task ends a stream task by dropping its
 //!   [`StreamEntry`]: on `RST_STREAM`, and when the connection ends.
 //!
-//! Flow control lives on the connection side (C2): this module queues
+//! Flow control lives on the connection side: this module queues
 //! DATA via `StreamEntry::pending` and the connection drains it
 //! under the flow-control windows. The stream task waits when much is
 //! queued ([`send`]).

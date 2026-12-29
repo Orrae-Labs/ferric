@@ -44,8 +44,9 @@ const STREAM_CANCELLATION: u8 = 0x40;
 /// `00` + 6-bit increment: Insert Count Increment (RFC 9204 4.4.3).
 const INSERT_COUNT_INCREMENT: u8 = 0x00;
 
-/// The per-field overhead a field list's size includes (RFC 9114 Section
-/// 4.2.2): "the size of a field list is calculated based on the uncompressed
+/// The per-field overhead that the size of a field list includes.
+///
+/// RFC 9114 Section 4.2.2: "the size of a field list is calculated based on the uncompressed
 /// size of fields, including the length of the name and value in bytes plus
 /// an overhead of 32 bytes for each field".
 ///
@@ -114,7 +115,7 @@ pub struct Decoder {
     /// Decoded field-section size per stream, summed so the
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` budget applies across a stream's
     /// field sections (request headers, trailers) like
-    /// `SETTINGS_MAX_HEADER_LIST_SIZE` does for HTTP/2 — not per section.
+    /// `SETTINGS_MAX_HEADER_LIST_SIZE` does for HTTP/2, not per section.
     ///
     /// A stream's budget is only charged when a section is actually
     /// decoded, so a section buffered as blocked is charged when it is
@@ -294,6 +295,10 @@ impl Decoder {
     /// instructions are not otherwise acted upon: this decoder emits its own
     /// decoder-stream instructions and never tracks the peer's
     /// acknowledgements, so it only needs to validate what the peer sends.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`QpackError::DecoderStream`] for a malformed instruction.
     #[inline]
     pub fn feed_decoder_stream(&mut self, buf: &[u8]) -> Result<(), QpackError> {
         self.decoder_stream_pending.extend_from_slice(buf);
@@ -345,6 +350,11 @@ impl Decoder {
     /// in arrival order for each stream. The Section Acknowledgment for each is queued in
     /// the decoder stream, together with a coalesced Insert Count Increment
     /// when the table grew beyond the acknowledged count.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a malformed instruction, and when a section that it unblocks
+    /// cannot be decoded. Both are connection errors.
     #[inline]
     pub fn feed_encoder_stream(&mut self, buf: &[u8]) -> Result<Vec<UnblockedSection>, QpackError> {
         self.encoder_stream_pending.extend_from_slice(buf);
@@ -494,6 +504,11 @@ impl Decoder {
     /// order are never decoded early: a section on a stream with buffered
     /// blocked sections joins the queue even when it could be decoded
     /// already (RFC 9204 Section 2.2.1 requires in-order processing).
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`QpackError::SectionTooLarge`] for a section over the limits,
+    /// and with [`QpackError::DecompressionFailed`] for a malformed one.
     #[inline]
     pub fn decode_block(
         &mut self,
@@ -825,8 +840,8 @@ impl Decoder {
     /// returns the stream's new cumulative total. Creates the entry on
     /// first use.
     ///
-    /// `size` is the decoded size of the field lines — the name and value
-    /// octets plus [`FIELD_OVERHEAD`] per field — not the size of the
+    /// `size` is the decoded size of the field lines (the name and value
+    /// octets plus [`FIELD_OVERHEAD`] per field), not the size of the
     /// encoded block: Huffman encoding and index references make the two
     /// diverge arbitrarily (RFC 9114 Section 7.2.4.1).
     #[inline]

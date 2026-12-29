@@ -1058,7 +1058,7 @@ async fn dyn_handler(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_client_dynamic_table_reload_and_reconnect() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        // Connection 1: the "reload" pattern — the same page twice, so the
+        // Connection 1: the "reload" pattern, the same page twice, so the
         // second response references the entries the first one inserted.
         let (_server_ep, _client_ep, client_conn, server_conn) = loopback_pair().await;
         let cancel = CancellationToken::new();

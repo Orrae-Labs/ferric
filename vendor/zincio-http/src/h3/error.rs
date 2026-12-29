@@ -181,7 +181,7 @@ impl H3Error {
     /// Looks up a known HTTP/3 error by its RFC 9114 Section 8.1 code.
     ///
     /// Returns `None` for unknown codes. Per RFC 9114 Section 8.1, unknown
-    /// codes — including the reserved `0x1f * N + 0x21` family — are
+    /// codes, including the reserved `0x1f * N + 0x21` family, are
     /// treated as equivalent to [`H3Error::NoError`] by the wire protocol.
     #[must_use]
     pub const fn from_code(code: u64) -> Option<Self> {

@@ -692,8 +692,8 @@ fn eviction_into_unacknowledged_rejected() {
     // The encoder refuses to emit such an insert, so this feeds a
     // hostile peer's bytes directly.
     let mut dec = Decoder::new(88, 8);
-    // Set Dynamic Table Capacity 88, insert (a,a) and (b,b) — the table
-    // holds two 34-byte entries — then insert (c,c), which evicts the
+    // Set Dynamic Table Capacity 88, insert (a,a) and (b,b) (the table
+    // holds two 34-byte entries), then insert (c,c), which evicts the
     // never-acknowledged first entry.
     let es = [
         0x3f, 0x39, // Set Dynamic Table Capacity 88
@@ -898,7 +898,7 @@ fn truncated_inputs_do_not_panic() {
 
     // A complete instruction that references a missing dynamic entry still
     // errors once fully received (Insert with Name Reference, dynamic
-    // relative index 0, against an empty table — RFC 9204 4.3.2).
+    // relative index 0, against an empty table; RFC 9204 4.3.2).
     let mut dec2 = Decoder::new(220, 8);
     assert_eq!(
         dec2.feed_encoder_stream(b"\x80\x01a"),
@@ -997,7 +997,7 @@ fn split_encoder_stream_chunk_repro() {
 
     let mut dec = Decoder::new(4096, 8);
     assert!(dec.feed_encoder_stream(&cap).is_ok());
-    // First byte only — must be tolerated (buffered), not a connection
+    // First byte only: must be tolerated (buffered), not a connection
     // error.
     assert!(
         dec.feed_encoder_stream(&instruction[..1]).is_ok(),

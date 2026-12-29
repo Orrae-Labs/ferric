@@ -363,8 +363,7 @@ pub(crate) fn encoded_len(src: &[u8]) -> usize {
 pub(crate) fn decode(src: &[u8], dst: &mut Vec<u8>) -> Result<(), HpackError> {
     dst.clear();
     // The shortest HPACK Huffman code is five bits, so this is enough for
-    // every valid input while avoiding the repeated growth caused by the old
-    // `src.len() / 2` estimate.
+    // every valid input without growing.
     dst.reserve(
         src.len()
             .saturating_add(src.len() / 2)

@@ -94,7 +94,7 @@ async fn loopback_pair() -> Loopback {
 
 /// Like [`loopback_pair`] but with a tiny receive window on the client, so a
 /// modest payload forces the server's `Send` into repeated flow-control
-/// `Pending` re-polls — the exact path that used to duplicate buffered bytes
+/// `Pending` re-polls, the exact path that used to duplicate buffered bytes
 /// and grow the internal buffer without bound for large responses.
 async fn loopback_pair_tiny_window() -> Loopback {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
