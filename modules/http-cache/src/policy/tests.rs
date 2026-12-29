@@ -1397,3 +1397,41 @@ fn an_invalid_expires_means_already_expired() {
         assert_eq!(terms.freshness.ttl, Duration::ZERO, "{expires:?}");
     }
 }
+
+// Requirement: RFC 9111 section 3: a response with `must-understand` is stored
+// only if "the cache understands the response status code".
+#[test]
+fn must_understand_limits_storing_to_known_statuses() {
+    let decide = |status: u16, cache_control: &'static str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        let status = StatusCode::from_u16(status).unwrap();
+        evaluate_response_policy(status, &headers, false, false, None, false)
+    };
+    for status in [299, 399, 418, 499, 599] {
+        let decision = decide(status, "public, max-age=60, must-understand");
+        assert_eq!(
+            decision,
+            ResponseCacheDecision::Reject(RejectReason::NotCacheable),
+            "{status}"
+        );
+        // Control: without the directive, `public` is enough.
+        assert_matches!(
+            decide(status, "public, max-age=60"),
+            ResponseCacheDecision::Store(_)
+        );
+    }
+    for status in [200, 302, 404, 503] {
+        assert_matches!(
+            decide(status, "public, max-age=60, must-understand"),
+            ResponseCacheDecision::Store(_)
+        );
+    }
+    assert_eq!(
+        decide(200, "public, max-age=60, must-understand, no-store"),
+        ResponseCacheDecision::Reject(RejectReason::ResponseNoStore)
+    );
+}

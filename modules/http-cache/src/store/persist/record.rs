@@ -15,7 +15,8 @@
 //!
 //! - `0x09`: written when the key had the lines of a repeated `Vary` header
 //!   sorted, so an entry could answer a request with another order. Its policy
-//!   also stored `428`, `429`, `431` and `511` responses.
+//!   also stored `428`, `429`, `431` and `511` responses, and those with
+//!   `must-understand` and an unknown status.
 //! - `0x08`: also written when the key did not hold the client certificate, so the
 //!   response for one client could answer another.
 //! - `0x07`: also written when the key held neither the listener, the matched

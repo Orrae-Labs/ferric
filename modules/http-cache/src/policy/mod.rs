@@ -267,6 +267,7 @@ struct StandardCacheControl {
     private: bool,
     no_cache: bool,
     no_store: bool,
+    must_understand: bool,
     max_age: Option<Duration>,
     s_maxage: SMaxAge,
     stale_while_revalidate: Option<Duration>,
@@ -436,6 +437,10 @@ pub(crate) fn evaluate_response_policy(
         return ResponseCacheDecision::Reject(RejectReason::ResponseNoStore);
     }
 
+    if overriding.is_none() && standard.must_understand && !understands(status) {
+        return ResponseCacheDecision::Reject(RejectReason::NotCacheable);
+    }
+
     if (overriding.is_none() && standard.no_cache)
         || ls_control.is_some_and(|control| control.no_cache)
     {
@@ -516,6 +521,7 @@ fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
         // `private` response (RFC 9111 section 5.2.2.7), so the response is
         // not stored at all.
         no_store: has_directive(directives, "no-store") || field.has_unread_rest(),
+        must_understand: has_directive(directives, "must-understand"),
         must_revalidate: MustRevalidate::parse(directives),
         proxy_revalidate: has_directive(directives, "proxy-revalidate"),
         max_age: first_lifetime(directives, "max-age"),
@@ -873,6 +879,26 @@ const fn answers_only_its_request(status: StatusCode) -> bool {
     matches!(
         status.as_u16(),
         206 | 304 | 412 | 416 | 428 | 429 | 431 | 511
+    )
+}
+
+/// Whether the cache knows the caching rules of the status, which a response with
+/// `must-understand` requires (RFC 9111 section 5.2.2.3). These are the final
+/// statuses of RFC 9110 section 15 without those of [`answers_only_its_request`].
+const fn understands(status: StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        200..=205
+            | 300..=303
+            | 307
+            | 308
+            | 400..=411
+            | 413..=415
+            | 417
+            | 421
+            | 422
+            | 426
+            | 500..=505
     )
 }
 

@@ -175,6 +175,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Cache-Status` follows RFC 9211**: parsers read a stale answer as two caches, because of an unquoted comma in `detail`, and rejected `stored=true` and `fwd=hit`. The value now looks like `FerricCache; fwd=uri-miss; stored; detail=storable`, with `stored=?0` for a response that was not stored and `fwd=stale; fwd-status=304` for a revalidated one. `fwd` names the reason, such as `method`, `uri-miss`, `vary-miss`, `request` or `stale`. The `Cache-Status` of a CDN or another cache in front of the backend is kept, and the local `504` for `only-if-cached` no longer has one. Check scripts that search for `fwd=miss` or `stored=true`.
 - **A `no-store` request leaves the cache as it is**: when a request with `Cache-Control: no-store` caused a revalidation, the header fields of the `304` were written to the stored page, and to disk with `persist`. Only that client gets them now.
 - **A `HEAD` request that finds a new version refreshes the cache**: when the backend answered `HEAD` with another `ETag`, `Last-Modified` or `Content-Length` than the stored page has, `GET` requests still got the old page until it expired. The stored page is now stale from then on, and an answer with the same values updates its headers and lifetime.
+- **`must-understand` is followed**: a response with this `Cache-Control` directive and a status that HTTP doesn't define, such as `299`, was stored. It now passes through uncached.
 
 #### HTTP server core
 
