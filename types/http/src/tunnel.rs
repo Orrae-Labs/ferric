@@ -33,7 +33,6 @@ impl TunnelLimits {
     }
 }
 
-/// How a tunnel ended.
 #[derive(Debug)]
 pub struct TunnelEnd {
     pub cause: EndCause,
@@ -43,21 +42,17 @@ pub struct TunnelEnd {
     pub is_upload_complete: bool,
 }
 
-/// Why a tunnel ended.
 #[derive(Debug)]
 pub enum EndCause {
-    /// Both sides have ended.
     Closed,
     /// No byte came for as long as the limits allow.
     Silent,
-    /// A stream failed.
     Failed(TunnelFailure),
 }
 
 /// The first error in a tunnel.
 #[derive(Debug)]
 pub struct TunnelFailure {
-    /// The side whose stream failed.
     pub side: TunnelSide,
     pub error: io::Error,
 }
@@ -72,7 +67,6 @@ impl std::fmt::Display for TunnelFailure {
     }
 }
 
-/// One end of a tunnel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TunnelSide {
     Client,

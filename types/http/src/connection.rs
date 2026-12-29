@@ -115,7 +115,6 @@ pub fn remove_body_framing(headers: &mut HeaderMap) {
     }
 }
 
-/// Whether the `Connection` header has `option`, on any of its lines.
 #[must_use]
 pub fn has_connection_option(headers: &HeaderMap, option: &str) -> bool {
     token_list_of_lines(headers.get_all(header::CONNECTION).iter())

@@ -26,7 +26,6 @@ pub fn add_via(version: Version, headers: &mut HeaderMap) {
     }
 }
 
-/// Whether a request can be sent on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NextHop {
     Allowed,

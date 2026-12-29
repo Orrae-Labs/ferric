@@ -4,7 +4,6 @@
 //! A `;` in a part would start another attribute, and a control character
 //! would make the whole field invalid.
 
-/// Why a cookie with these settings would not work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvalidCookie {
     Name,

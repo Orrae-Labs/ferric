@@ -33,7 +33,6 @@ const _: () = assert!(MAX_STREAMS == 1024, "the window has room for all streams"
 /// octet less.
 const READ_LIMIT: u64 = 64 * 1024 - 1;
 
-/// The settings for HTTP/2 connections to backends.
 #[must_use]
 pub fn http2_builder() -> http2::Builder<ZincioExecutor> {
     let mut builder = http2::Builder::new(ZincioExecutor);
@@ -75,7 +74,6 @@ pub fn on_interim_response<B>(
 pub struct BoundedReads<I>(Take<I>);
 
 impl<I: AsyncRead> BoundedReads<I> {
-    /// Limits the reads from `io`.
     pub fn new(io: I) -> Self {
         Self(io.take(READ_LIMIT))
     }
