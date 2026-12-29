@@ -364,6 +364,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A reload drops all connections with old certificates**: a request during a reload could connect to an HTTPS backend with the old CA certificates and leave its connection to the new configuration. Ferron went on using that connection, even if its CA was no longer trusted. A new configuration now only has connections that were made with its own certificates.
 - **Responses that clients do not read take less memory**: when a client did not read the refusal of an authentication backend, Ferron read up to 2 MB of it ahead over HTTP/2, and pieces of up to 512 KiB over HTTP/1.1. This is now at most 512 KiB over HTTP/2, and pieces of up to 64 KiB over HTTP/1.1.
 - **A refusal contains no headers for the connection to the auth backend**: when the auth backend rejected a request, the client also got `Connection`, `Keep-Alive` and every header that `Connection` names. `Connection: close` from the auth backend thus closed the connection of the client. Ferric now removes them.
+- **`intercept_errors` keeps the login prompt**: with `intercept_errors` in `auth_to`, a 401 from the auth backend reached the client without `WWW-Authenticate`, so a browser showed no login prompt. The error page now keeps `WWW-Authenticate`, `Proxy-Authenticate` and `Retry-After` of the auth backend.
 
 #### Daemon mode
 

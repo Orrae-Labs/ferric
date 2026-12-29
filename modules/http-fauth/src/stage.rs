@@ -477,12 +477,32 @@ fn remove_uncopied_headers(
     }
 }
 
-/// Key of the backend that refused this request, and the status of its response. The pipeline
-/// runs again for `handle_error`, and the backend can count each request as a failed login.
-struct RefusedByBackend;
+/// The backend that refused this request, and its answer. The pipeline runs again for
+/// `handle_error`, and the backend can count each request as a failed login.
+struct RefusedByBackend {
+    config: ForwardedAuthConfig,
+    status: u16,
+    headers: http::HeaderMap,
+}
 
 impl TypeMapKey for RefusedByBackend {
-    type Value = (ForwardedAuthConfig, u16);
+    type Value = Self;
+}
+
+/// The headers of a refusal that an error page keeps. They tell the client how or when to try
+/// again, and a 401 and a 407 need their challenge (RFC 9110 sections 15.5.2 and 15.5.8).
+fn headers_for_error_page(refusal: &http::HeaderMap) -> http::HeaderMap {
+    let mut kept = http::HeaderMap::new();
+    for name in [
+        http::header::WWW_AUTHENTICATE,
+        http::header::PROXY_AUTHENTICATE,
+        http::header::RETRY_AFTER,
+    ] {
+        for value in refusal.get_all(&name) {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
 }
 
 /// Removes the header fields for the connection to the auth backend. The length of the body in
@@ -506,11 +526,17 @@ fn on_auth_failure(
     let auth_status = auth_response.status();
     remove_connection_headers_of_response(auth_response.headers_mut());
     if config.intercept_errors {
+        let status = auth_status.as_u16();
+        let headers = headers_for_error_page(auth_response.headers());
         ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
-            auth_status.as_u16(),
-            None,
+            status,
+            Some(headers.clone()),
         ));
-        ctx.insert::<RefusedByBackend>((config.clone(), auth_status.as_u16()));
+        ctx.insert::<RefusedByBackend>(RefusedByBackend {
+            config: config.clone(),
+            status,
+            headers,
+        });
     } else {
         ctx.res = Some(ferric_http::HttpResponse::Custom(auth_response.map(
             |body| {
@@ -599,10 +625,13 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 
         let mut copied = Vec::new();
         for config in &configs {
-            if let Some((refusing, status)) = ctx.get::<RefusedByBackend>()
-                && refusing == config
+            if let Some(refusal) = ctx.get::<RefusedByBackend>()
+                && refusal.config == *config
             {
-                ctx.res = Some(ferric_http::HttpResponse::BuiltinError(*status, None));
+                ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
+                    refusal.status,
+                    Some(refusal.headers.clone()),
+                ));
                 return Ok(StageOutcome::Stop);
             }
             match self.send_auth_request(ctx, config, &mut copied).await? {
@@ -855,7 +884,9 @@ mod tests {
                     let mut line = String::new();
                     while reader.read_line(&mut line).is_ok_and(|length| length > 0) {
                         if line == "\r\n" {
-                            let head = "HTTP/1.1 403 Forbidden\r\nContent-Length: 1000000\r\n\
+                            let head = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 1000000\r\n\
+                                        WWW-Authenticate: Basic realm=\"a\"\r\n\
+                                        WWW-Authenticate: Bearer\r\nRetry-After: 7\r\n\
                                         Keep-Alive: timeout=5\r\n\r\n";
                             let page = [head.as_bytes(), &vec![b'x'; 1_000_000]].concat();
                             if reader.get_mut().write_all(&page).is_err() {
@@ -909,7 +940,7 @@ mod tests {
                     )
                     .await
                     .expect("the request waits for the response of another one");
-                    assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 403));
+                    assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 401));
                     assert_eq!(connections.load(Ordering::Relaxed), opened);
                     unread.push(response);
                 }
@@ -938,13 +969,14 @@ mod tests {
                     1_000_000
                 );
                 let response = respond(&client, &url).await;
-                assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 403));
+                assert!(matches!(&response, HttpResponse::Custom(r) if r.status() == 401));
                 assert_eq!(connections.load(Ordering::Relaxed), 2);
             });
     }
 
     // Requirement: the run for `handle_error` gives the refusal again without a second request to
-    // the backend, but asks another backend.
+    // the backend, but asks another backend. Both answers have the challenge of the backend, which
+    // a 401 must have (RFC 9110 section 15.5.2), and `Retry-After`.
     #[test]
     fn a_second_run_does_not_ask_the_backend_again() {
         use ferric_core::config::ServerConfigurationValue;
@@ -988,10 +1020,15 @@ mod tests {
                     ctx.configuration = intercepting(url);
                     ctx.res = None;
                     assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
-                    assert!(matches!(
-                        ctx.res,
-                        Some(HttpResponse::BuiltinError(403, None))
-                    ));
+                    let Some(HttpResponse::BuiltinError(401, Some(headers))) = &ctx.res else {
+                        panic!("expected a 401 with headers");
+                    };
+                    assert_eq!(
+                        values(headers, "www-authenticate"),
+                        ["Basic realm=\"a\"", "Bearer"]
+                    );
+                    assert_eq!(values(headers, "retry-after"), ["7"]);
+                    assert_eq!(headers.len(), 3);
                 }
             });
         assert_eq!(connections.load(Ordering::Relaxed), 1);
