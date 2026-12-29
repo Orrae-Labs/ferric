@@ -54,9 +54,9 @@ protocol        ::= identifier | bare-string
 host            ::= ( '*' | hostname | ipv4 ) '.'?
                   | '[' ipv6 ']'
 
-hostname        ::= host-label ( '.' host-label )*
+hostname        ::= ( '*' '.' )? host-label ( '.' host-label )*
 
-host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
+host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+
 
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
 dec-octet       ::= DIGIT+   /* 0 to 255 without leading zeros, validated by parser */

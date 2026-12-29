@@ -74,6 +74,10 @@ pub enum ParseErrorKind {
     EmptyHostLabel {
         host: String,
     },
+    /// A `*` that is neither the whole name nor the whole first label.
+    MisplacedWildcard {
+        host: String,
+    },
     InvalidIpv4Address,
     InvalidIpv6Address,
     InvalidPort,
@@ -170,6 +174,10 @@ impl fmt::Display for ParseErrorKind {
             Self::EmptyHostLabel { host } => write!(
                 f,
                 "The host name `{host}` has two dots in a row. Write one dot between two labels"
+            ),
+            Self::MisplacedWildcard { host } => write!(
+                f,
+                "Unsupported host `{host}`. A `*` can only be the whole name or the whole first label, as in `*.example.com`, which matches every name below `example.com`"
             ),
             Self::InvalidIpv4Address => f.write_str(
                 "Invalid IPv4 address. Each of its four numbers is at most 255 and has no zeros before it",

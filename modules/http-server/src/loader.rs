@@ -1364,8 +1364,15 @@ mod tests {
         };
         for host in ["x.*.example.test", "*.*.example.test", "*.*", "example.*"] {
             for port in ["", ":8080"] {
-                let config =
-                    crate::config::testing::parse(&format!("{host}{port} {{\n root /a\n}}\n"));
+                // A file with such a name can't be read, but a configuration in JSON can have it.
+                let mut config = crate::config::testing::parse(&format!(
+                    "example.test{port} {{\n root /a\n}}\n"
+                ));
+                for port_config in config.ports.get_mut("http").unwrap() {
+                    for (filters, _) in &mut port_config.hosts {
+                        filters.host = Some(host.to_string());
+                    }
+                }
                 let error = BasicHttpModuleLoader::default()
                     .validate_configuration(&config)
                     .err()

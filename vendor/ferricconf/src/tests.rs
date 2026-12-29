@@ -2490,6 +2490,28 @@ fn two_dots_in_a_row_are_refused() {
     }
 }
 
+// Requirement: a `*` is the whole name of a host or its whole first label (section 4.2). The
+// server has no other patterns.
+#[test]
+fn a_wildcard_is_only_the_first_label() {
+    for host in [
+        "a.*.b", "a.*", "*.*", "*.*.a", "www*.a", "*www.a", "**", "1.*.0.1",
+    ] {
+        for text in [
+            format!("http {host} {{ }}"),
+            format!("b.test, tcp {host}:80 {{ }}"),
+        ] {
+            let host = host.to_string();
+            let kind = ParseErrorKind::MisplacedWildcard { host };
+            assert_eq!(error_kind(&text), kind, "{text}");
+        }
+    }
+    for host in ["*", "*:80", "*.a", "*.a.b:80", "tcp *"] {
+        let config = Config::from_str(&format!("{host} {{ }}")).unwrap();
+        assert_eq!(config.find_host_blocks()[0].get_host_patterns(), [host]);
+    }
+}
+
 // Requirement: an `include` or `use` ends at the end of its line. A global block after it is not a
 // part of it, and the path is no host.
 #[test]
@@ -2638,7 +2660,6 @@ fn hosts_can_start_with_digits() {
         ("tcp[::1] { }", ParseErrorKind::HostsNotSeparated),
         ("a:80[::1] { }", ParseErrorKind::HostsNotSeparated),
         ("a.b[::1] { }", ParseErrorKind::HostsNotSeparated),
-        ("www*.example { }", ParseErrorKind::InvalidHost),
         ("a/b { }", ParseErrorKind::InvalidHost),
     ] {
         assert_eq!(error_kind(text), kind, "{text}");

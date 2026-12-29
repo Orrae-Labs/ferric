@@ -86,8 +86,8 @@ host-block      ::= host-pattern ( ',' host-pattern )* block
 host-pattern    ::= protocol? host ( ':' port )?
 protocol        ::= identifier | bare-string
 host            ::= ( '*' | hostname | ipv4 ) '.'? | '[' ipv6 ']'
-hostname        ::= host-label ( '.' host-label )*
-host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
+hostname        ::= ( '*' '.' )? host-label ( '.' host-label )*
+host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
 dec-octet       ::= DIGIT+  /* 0 to 255 without leading zeros */
 ipv6            ::= ipv6-hex ( ':' ipv6-hex )*
@@ -119,7 +119,7 @@ http api.example.com {
 
 **Notes:**
 - Host blocks are only allowed at the top level.
-- The `*` wildcard matches any hostname or host label.
+- `*` alone matches any host. As the first label, as in `*.example.com`, it matches every name below the rest. Anywhere else, as in `www.*.com` or `www*.example.com`, it is an error.
 - Each label has at least one character, so two dots in a row are an error. One dot at the end of a host name, as in `example.com.`, is ignored.
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
@@ -437,7 +437,7 @@ The reference parser reports errors with:
 - `;` is an optional delimiter that can appear between statements (at top level or inside blocks). It ends a directive without a block, so in `a; b { }`, `b` is a host.
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
 - Match expressions are evaluated sequentially within a match block. Text without quotes must be on the line of its operator. Comments between them become comments before the block.
-- A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has letters, digits, `-` and `_`, or it is `*`.
+- A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has letters, digits, `-` and `_`. The first one can be `*` instead.
 - Dotted paths in identifiers and interpolation split on `.` to produce path segments. An empty segment, as in `request..path` or `request.`, is an error.
 - Number literals that include a `.` are split into a `Number` token and a `StringBare` continuation (e.g., `3.14` → `Number("3")` + `StringBare(".14")`).
 - A `Number` token immediately followed by `[` without whitespace is rejected as an error (e.g., `34[::1]34`), preventing silent token jamming.

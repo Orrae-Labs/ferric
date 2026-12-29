@@ -841,13 +841,17 @@ fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {
     if labels == ["*"] {
         return Ok(HostLabels::Wildcard);
     }
+    let name = labels.strip_prefix(&["*"]).unwrap_or(&labels);
+    if name.iter().any(|label| label.contains('*')) {
+        let host = host.to_string();
+        return Err(ParseErrorKind::MisplacedWildcard { host }.at(span));
+    }
     let is_label = |label: &&str| {
-        *label == "*"
-            || label
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        label
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
     };
-    if !labels.iter().all(is_label) {
+    if !name.iter().all(is_label) {
         return Err(ParseErrorKind::InvalidHost.at(span));
     }
     let is_number = |label: &&str| label.chars().all(|c| c.is_ascii_digit());
