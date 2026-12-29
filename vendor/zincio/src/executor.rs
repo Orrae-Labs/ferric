@@ -513,7 +513,7 @@ impl Runtime {
         fs_offload: bool,
         batch_size: usize,
     ) -> Self {
-        Runtime {
+        Self {
             inner: Some(Rc::new(RuntimeInner {
                 scheduler: Arc::new(Scheduler::new(driver.get_interruptor())),
                 driver: Rc::new(driver),

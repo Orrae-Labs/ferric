@@ -38,18 +38,18 @@ impl DriverKind {
     pub(crate) fn into_driver(self) -> Result<AnyDriver, std::io::Error> {
         match self {
             #[cfg(unix)]
-            DriverKind::Mio => AnyDriver::new_mio(),
+            Self::Mio => AnyDriver::new_mio(),
             #[cfg(windows)]
             DriverKind::Iocp => AnyDriver::new_iocp(),
-            DriverKind::Mock => Ok(AnyDriver::new_mock()),
+            Self::Mock => Ok(AnyDriver::new_mock()),
             #[cfg(target_os = "linux")]
-            DriverKind::IoUring => AnyDriver::new_uring(),
+            Self::IoUring => AnyDriver::new_uring(),
             #[cfg(target_os = "linux")]
-            DriverKind::IoUringCustom(builder) => AnyDriver::new_uring_custom(&builder),
+            Self::IoUringCustom(builder) => AnyDriver::new_uring_custom(&builder),
             #[cfg(target_os = "linux")]
-            DriverKind::IoUringEntries(entries) => AnyDriver::new_uring_with_entries(entries),
+            Self::IoUringEntries(entries) => AnyDriver::new_uring_with_entries(entries),
             #[cfg(target_os = "linux")]
-            DriverKind::IoUringCustomEntries(entries, builder) => {
+            Self::IoUringCustomEntries(entries, builder) => {
                 AnyDriver::new_uring_custom_with_entries(entries, &builder)
             }
         }

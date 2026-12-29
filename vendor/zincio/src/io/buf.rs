@@ -292,7 +292,7 @@ impl<I: IoBuf> IoBufWithCursor<I> {
     /// Create a new `IoBufWithCursor` with the given buffer.
     #[inline]
     pub(crate) fn new(buf: I) -> Self {
-        IoBufWithCursor { buf, cursor: 0 }
+        Self { buf, cursor: 0 }
     }
 
     /// Advance the cursor by `n` bytes.

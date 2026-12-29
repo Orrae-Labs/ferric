@@ -119,7 +119,7 @@ impl SignalKind {
 
 impl From<SignalKind> for libc::c_int {
     #[inline]
-    fn from(kind: SignalKind) -> libc::c_int {
+    fn from(kind: SignalKind) -> Self {
         kind.0
     }
 }

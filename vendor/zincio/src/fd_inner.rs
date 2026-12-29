@@ -76,7 +76,7 @@ impl InnerRawHandle {
         } else {
             mode
         };
-        let mut inner = InnerRawHandle {
+        let mut inner = Self {
             handle,
             token: Token(0),
             interest,

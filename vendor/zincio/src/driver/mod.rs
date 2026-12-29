@@ -107,13 +107,13 @@ pub enum AnyInterruptor {
 impl AnyInterruptor {
     pub(crate) fn interrupt(&self) {
         match self {
-            AnyInterruptor::Mock(interruptor) => interruptor.interrupt(),
+            Self::Mock(interruptor) => interruptor.interrupt(),
             #[cfg(windows)]
             AnyInterruptor::Iocp(interruptor) => interruptor.interrupt(),
             #[cfg(unix)]
-            AnyInterruptor::Mio(interruptor) => interruptor.interrupt(),
+            Self::Mio(interruptor) => interruptor.interrupt(),
             #[cfg(target_os = "linux")]
-            AnyInterruptor::IoUring(interruptor) => interruptor.interrupt(),
+            Self::IoUring(interruptor) => interruptor.interrupt(),
         }
     }
 }
@@ -209,12 +209,12 @@ impl AnyDriver {
     #[cfg(unix)]
     #[inline]
     pub(crate) fn new_mio() -> Result<Self, std::io::Error> {
-        Ok(AnyDriver::Mio(MioDriver::new()?))
+        Ok(Self::Mio(MioDriver::new()?))
     }
 
     #[inline]
     pub(crate) fn new_mock() -> Self {
-        AnyDriver::Mock(MockDriver::new())
+        Self::Mock(MockDriver::new())
     }
 
     #[cfg(windows)]
@@ -235,7 +235,7 @@ impl AnyDriver {
         entries: u32,
         builder: &io_uring::Builder,
     ) -> Result<Self, io::Error> {
-        Ok(AnyDriver::IoUring(UringDriver::new(entries, builder)?))
+        Ok(Self::IoUring(UringDriver::new(entries, builder)?))
     }
 
     #[cfg(target_os = "linux")]
@@ -282,10 +282,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.flush(),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.flush(),
-            AnyDriver::Mock(driver) => driver.flush(),
+            Self::Mio(driver) => driver.flush(),
+            Self::Mock(driver) => driver.flush(),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.flush(),
+            Self::IoUring(driver) => driver.flush(),
         }
     }
 
@@ -295,10 +295,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.should_flush(),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.should_flush(),
-            AnyDriver::Mock(driver) => driver.should_flush(),
+            Self::Mio(driver) => driver.should_flush(),
+            Self::Mock(driver) => driver.should_flush(),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.should_flush(),
+            Self::IoUring(driver) => driver.should_flush(),
         }
     }
 
@@ -308,10 +308,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.wait(timeout),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.wait(timeout),
-            AnyDriver::Mock(driver) => driver.wait(timeout),
+            Self::Mio(driver) => driver.wait(timeout),
+            Self::Mock(driver) => driver.wait(timeout),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.wait(timeout),
+            Self::IoUring(driver) => driver.wait(timeout),
         }
     }
 
@@ -326,10 +326,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.register_handle_with_mode(handle, interest, mode),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.register_handle_with_mode(handle, interest, mode),
-            AnyDriver::Mock(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            Self::Mio(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            Self::Mock(driver) => driver.register_handle_with_mode(handle, interest, mode),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            Self::IoUring(driver) => driver.register_handle_with_mode(handle, interest, mode),
         }
     }
 
@@ -343,10 +343,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.reregister_handle(handle, interest),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.reregister_handle(handle, interest),
-            AnyDriver::Mock(driver) => driver.reregister_handle(handle, interest),
+            Self::Mio(driver) => driver.reregister_handle(handle, interest),
+            Self::Mock(driver) => driver.reregister_handle(handle, interest),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.reregister_handle(handle, interest),
+            Self::IoUring(driver) => driver.reregister_handle(handle, interest),
         }
     }
 
@@ -356,10 +356,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.deregister_handle(handle),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.deregister_handle(handle),
-            AnyDriver::Mock(driver) => driver.deregister_handle(handle),
+            Self::Mio(driver) => driver.deregister_handle(handle),
+            Self::Mock(driver) => driver.deregister_handle(handle),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.deregister_handle(handle),
+            Self::IoUring(driver) => driver.deregister_handle(handle),
         }
     }
 
@@ -369,10 +369,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.supports_completion(),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.supports_completion(),
-            AnyDriver::Mock(driver) => driver.supports_completion(),
+            Self::Mio(driver) => driver.supports_completion(),
+            Self::Mock(driver) => driver.supports_completion(),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.supports_completion(),
+            Self::IoUring(driver) => driver.supports_completion(),
         }
     }
 
@@ -385,10 +385,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.submit_completion(op, waker),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.submit_completion(op, waker),
-            AnyDriver::Mock(driver) => driver.submit_completion(op, waker),
+            Self::Mio(driver) => driver.submit_completion(op, waker),
+            Self::Mock(driver) => driver.submit_completion(op, waker),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.submit_completion(op, waker),
+            Self::IoUring(driver) => driver.submit_completion(op, waker),
         }
     }
 
@@ -403,10 +403,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.submit_poll(handle, waker, interest),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.submit_poll(handle, waker, interest),
-            AnyDriver::Mock(driver) => driver.submit_poll(handle, waker, interest),
+            Self::Mio(driver) => driver.submit_poll(handle, waker, interest),
+            Self::Mock(driver) => driver.submit_poll(handle, waker, interest),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.submit_poll(handle, waker, interest),
+            Self::IoUring(driver) => driver.submit_poll(handle, waker, interest),
         }
     }
 
@@ -416,10 +416,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.poll_completion(token, waker),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.poll_completion(token, waker),
-            AnyDriver::Mock(driver) => driver.poll_completion(token, waker),
+            Self::Mio(driver) => driver.poll_completion(token, waker),
+            Self::Mock(driver) => driver.poll_completion(token, waker),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.poll_completion(token, waker),
+            Self::IoUring(driver) => driver.poll_completion(token, waker),
         }
     }
 
@@ -429,10 +429,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => driver.abandon_completion(token, late, state),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.abandon_completion(token, late, state),
-            AnyDriver::Mock(driver) => driver.abandon_completion(token, late, state),
+            Self::Mio(driver) => driver.abandon_completion(token, late, state),
+            Self::Mock(driver) => driver.abandon_completion(token, late, state),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.abandon_completion(token, late, state),
+            Self::IoUring(driver) => driver.abandon_completion(token, late, state),
         }
     }
 
@@ -442,10 +442,10 @@ impl AnyDriver {
             #[cfg(windows)]
             AnyDriver::Iocp(driver) => AnyInterruptor::Iocp(driver.get_interruptor()),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => AnyInterruptor::Mio(driver.get_interruptor()),
-            AnyDriver::Mock(driver) => AnyInterruptor::Mock(driver.get_interruptor()),
+            Self::Mio(driver) => AnyInterruptor::Mio(driver.get_interruptor()),
+            Self::Mock(driver) => AnyInterruptor::Mock(driver.get_interruptor()),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => AnyInterruptor::IoUring(driver.get_interruptor()),
+            Self::IoUring(driver) => AnyInterruptor::IoUring(driver.get_interruptor()),
         }
     }
 }
