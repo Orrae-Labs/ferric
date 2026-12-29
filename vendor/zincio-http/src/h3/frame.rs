@@ -291,7 +291,7 @@ pub enum FrameError {
     /// RFC 9114 Section 7.2.8).
     Unexpected(u64),
     /// `H3_SETTINGS_ERROR` (0x0109): a reserved setting identifier
-    /// (0x02-0x05) or a duplicate identifier in one SETTINGS frame
+    /// (0x00, 0x02-0x05) or a duplicate identifier in one SETTINGS frame
     /// (RFC 9114 Section 7.2.4).
     Settings,
     /// `H3_EXCESSIVE_LOAD` (0x0107): a frame longer than this endpoint is
@@ -653,8 +653,8 @@ const fn is_grease(v: u64) -> bool {
 }
 
 #[inline]
-fn is_reserved_setting(id: u64) -> bool {
-    (0x02..=0x05).contains(&id)
+const fn is_reserved_setting(id: u64) -> bool {
+    matches!(id, 0x00 | 0x02..=0x05)
 }
 
 #[inline]
@@ -1005,8 +1005,9 @@ mod tests {
         assert_eq!(err, FrameError::Settings);
         assert_eq!(err.h3_code(), 0x0109);
 
-        // Reserved identifiers 0x02-0x05 -> H3_SETTINGS_ERROR.
-        for id in 0x02..=0x05 {
+        // Reserved identifiers -> H3_SETTINGS_ERROR (RFC 9114 Sections
+        // 7.2.4.1 and 11.2.2).
+        for id in [0x00, 0x02, 0x03, 0x04, 0x05] {
             let mut wire = BytesMut::new();
             Frame::Settings({
                 let mut s = Settings::new();
@@ -1044,7 +1045,7 @@ mod tests {
     #[inline]
     fn distinct_test_ids(n: usize) -> Vec<u64> {
         // Distinct, non-reserved, non-grease identifiers for entry-cap
-        // tests (grease `0x21 + 0x1f*k` and reserved `0x02-0x05` are
+        // tests (grease `0x21 + 0x1f*k` and reserved ones are
         // skipped so every entry is inserted).
         let mut ids = Vec::new();
         let mut id = 0x1000u64;
