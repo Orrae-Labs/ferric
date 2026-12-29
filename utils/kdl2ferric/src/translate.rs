@@ -78,15 +78,11 @@ pub(crate) fn translate(
     }
     server.report_hosts_without_port(diagnostics);
 
-    let mut config = ferricconf::Config {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
-        statements: vec![],
-    };
+    let mut config = ferricconf::Config { statements: vec![] };
     for (name, nodes) in blocks {
         let (nodes, outer) = server.host(&name, nodes, diagnostics);
         let block = process_block(&nodes, &outer, diagnostics)?;
-        config.statements.push(server_block(&name, block));
+        config.statements.push(server_block(&name, block).into());
     }
     Ok(config)
 }
@@ -255,7 +251,6 @@ fn server_block(block_scope: &str, block: ferricconf::Block) -> ferricconf::Stat
         ferricconf::Statement::GlobalBlock(block)
     } else {
         ferricconf::Statement::HostBlock(ferricconf::HostBlock {
-            trailing_comment: None,
             hosts: block_scope
                 .split(',')
                 .map(|scope| {
@@ -339,12 +334,12 @@ struct BlockContext<'ctx> {
 /// Appends `option` to the block of the first `circuit_breaker` directive in
 /// `proxy_statements`, adding that directive (and its block) when missing.
 fn push_circuit_breaker_option(
-    proxy_statements: &mut Vec<ferricconf::Statement>,
+    proxy_statements: &mut Vec<ferricconf::ListedStatement>,
     option: ferricconf::Statement,
 ) {
     let existing = proxy_statements
         .iter_mut()
-        .find_map(|statement| match statement {
+        .find_map(|listed| match &mut listed.statement {
             ferricconf::Statement::Directive(directive) if directive.name == "circuit_breaker" => {
                 Some(directive)
             }
@@ -360,22 +355,24 @@ fn push_circuit_breaker_option(
             .block
             .get_or_insert_with(empty_block)
             .statements
-            .push(option);
+            .push(option.into());
     } else {
         let mut block = empty_block();
-        block.statements.push(option);
-        proxy_statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "circuit_breaker".to_string(),
-            args: vec![],
-            span: ferricconf::Span { line: 0, column: 0 },
-            block: Some(block),
-        }));
+        block.statements.push(option.into());
+        proxy_statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "circuit_breaker".to_string(),
+                args: vec![],
+                span: ferricconf::Span { line: 0, column: 0 },
+                block: Some(block),
+            })
+            .into(),
+        );
     }
 }
 
-fn is_provider_directive(statement: &ferricconf::Statement) -> bool {
-    match statement {
+fn is_provider_directive(listed: &ferricconf::ListedStatement) -> bool {
+    match &listed.statement {
         ferricconf::Statement::Directive(directive) => directive.name == "provider",
         ferricconf::Statement::HostBlock(_)
         | ferricconf::Statement::MatchBlock(_)
@@ -389,10 +386,8 @@ fn is_provider_directive(statement: &ferricconf::Statement) -> bool {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn empty_block() -> ferricconf::Block {
+pub(crate) const fn empty_block() -> ferricconf::Block {
     ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     }
@@ -461,7 +456,6 @@ fn process_block(
 
     for (key, block) in nested_directives {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: key,
             args: vec![],
             block: Some(block),
@@ -475,7 +469,6 @@ fn process_block(
         .any(is_provider_directive)
     {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "observability".to_string(),
             args: vec![],
             block: Some(observability_log),
@@ -488,7 +481,6 @@ fn process_block(
         .any(is_provider_directive)
     {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "observability".to_string(),
             args: vec![],
             block: Some(observability_error_log),
@@ -501,7 +493,6 @@ fn process_block(
         .any(is_provider_directive)
     {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "observability".to_string(),
             args: vec![],
             block: Some(observability_otlp),
@@ -510,9 +501,7 @@ fn process_block(
     }
 
     Ok(ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
-        statements,
+        statements: statements.into_iter().map(Into::into).collect(),
         span: ferricconf::Span { line: 0, column: 0 },
     })
 }
@@ -766,16 +755,12 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
 
     let mut tls_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
     if let (Some(cert), Some(key)) = (cert, key) {
-        tls_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        tls_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "provider".to_string(),
                 args: vec![ferricconf::Value::String(
                     "manual".to_string(),
@@ -783,11 +768,11 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
-        tls_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+            })
+            .into(),
+        );
+        tls_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "cert".to_string(),
                 args: vec![ferricconf::Value::String(
                     cert,
@@ -795,11 +780,11 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
-        tls_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+            })
+            .into(),
+        );
+        tls_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "key".to_string(),
                 args: vec![ferricconf::Value::String(
                     key,
@@ -807,10 +792,11 @@ fn translate_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "tls".to_string(),
         args: vec![],
         block: Some(tls_block),
@@ -832,25 +818,24 @@ fn translate_auto_tls(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "provider".to_string(),
-                args: vec![ferricconf::Value::String(
-                    "acme".to_string(),
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "provider".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        "acme".to_string(),
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     } else {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: host_tls::AUTO_TLS_OFF.to_string(),
             args: vec![],
             block: None,
@@ -871,22 +856,22 @@ fn translate_auto_tls_contact(node: &kdlite::dom::Node<'static>, ctx: &mut Block
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "contact".to_string(),
-                args: vec![ferricconf::Value::String(
-                    contact,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "contact".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        contact,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -902,22 +887,22 @@ fn translate_auto_tls_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "cache".to_string(),
-                args: vec![ferricconf::Value::String(
-                    cache,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "cache".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        cache,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -943,22 +928,22 @@ fn translate_auto_tls_directory(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "directory".to_string(),
-                args: vec![ferricconf::Value::String(
-                    value,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "directory".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        value,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -974,22 +959,22 @@ fn translate_auto_tls_challenge(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "challenge".to_string(),
-                args: vec![ferricconf::Value::String(
-                    challenge,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "challenge".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        challenge,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1054,19 +1039,19 @@ fn translate_auto_tls_option(
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: option.name().to_string(),
-                args: vec![value],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: option.name().to_string(),
+                    args: vec![value],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1086,22 +1071,22 @@ fn translate_auto_tls_eab(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "eab".to_string(),
-                args: vec![
-                    ferricconf::Value::String(key_id, ferricconf::Span { line: 0, column: 0 }),
-                    ferricconf::Value::String(hmac, ferricconf::Span { line: 0, column: 0 }),
-                ],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "eab".to_string(),
+                    args: vec![
+                        ferricconf::Value::String(key_id, ferricconf::Span { line: 0, column: 0 }),
+                        ferricconf::Value::String(hmac, ferricconf::Span { line: 0, column: 0 }),
+                    ],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1121,22 +1106,22 @@ fn translate_auto_tls_save_data(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "save".to_string(),
-                args: vec![
-                    ferricconf::Value::String(cert, ferricconf::Span { line: 0, column: 0 }),
-                    ferricconf::Value::String(key, ferricconf::Span { line: 0, column: 0 }),
-                ],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "save".to_string(),
+                    args: vec![
+                        ferricconf::Value::String(cert, ferricconf::Span { line: 0, column: 0 }),
+                        ferricconf::Value::String(key, ferricconf::Span { line: 0, column: 0 }),
+                    ],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1155,22 +1140,22 @@ fn translate_auto_tls_post_obtain_command(
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "post_obtain_command".to_string(),
-                args: vec![ferricconf::Value::String(
-                    cmd,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "post_obtain_command".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        cmd,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1242,22 +1227,22 @@ fn translate_tls_parameter(
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: parameter.name().to_string(),
-                args: vec![ferricconf::Value::String(
-                    value,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: parameter.name().to_string(),
+                    args: vec![ferricconf::Value::String(
+                        value,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1299,12 +1284,12 @@ fn translate_tls_client_certificate(node: &kdlite::dom::Node<'static>, ctx: &mut
         .statements
         .extend(std::iter::once(client_auth).chain(ca).map(|(name, value)| {
             ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
                 name: name.to_string(),
                 args: vec![value],
                 block: None,
                 span,
             })
+            .into()
         }));
 }
 
@@ -1317,15 +1302,11 @@ fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     let mut ocsp_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
-    ocsp_block
-        .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
+    ocsp_block.statements.push(
+        ferricconf::Statement::Directive(ferricconf::Directive {
             name: "enabled".to_string(),
             args: vec![ferricconf::Value::Boolean(
                 enabled,
@@ -1333,23 +1314,25 @@ fn translate_ocsp_stapling(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
             )],
             block: None,
             span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        })
+        .into(),
+    );
     nested_directives
         .entry("tls".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "ocsp".to_string(),
-            args: vec![],
-            block: Some(ocsp_block),
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "ocsp".to_string(),
+                args: vec![],
+                block: Some(ocsp_block),
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_scgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -1360,7 +1343,6 @@ fn translate_scgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(to) = to {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "scgi".to_string(),
             args: vec![ferricconf::Value::String(
                 to,
@@ -1395,22 +1377,22 @@ fn translate_scgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut Block
                     .to_string(),
             )
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "environment".to_string(),
-                args: vec![
-                    ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
-                    ferricconf::Value::String(value, ferricconf::Span { line: 0, column: 0 }),
-                ],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "environment".to_string(),
+                    args: vec![
+                        ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
+                        ferricconf::Value::String(value, ferricconf::Span { line: 0, column: 0 }),
+                    ],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     } else {
         diagnostics.warn(format!(
             "Directive '{}' was ignored because it is missing a name or value.",
@@ -1438,16 +1420,12 @@ fn translate_fcgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
         });
 
     let mut fcgi_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
     if let Some(to) = to {
-        fcgi_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        fcgi_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "backend".to_string(),
                 args: vec![ferricconf::Value::String(
                     to,
@@ -1455,12 +1433,12 @@ fn translate_fcgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
-    fcgi_block
-        .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
+    fcgi_block.statements.push(
+        ferricconf::Statement::Directive(ferricconf::Directive {
             name: "pass".to_string(),
             args: vec![ferricconf::Value::Boolean(
                 pass,
@@ -1468,10 +1446,11 @@ fn translate_fcgi(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
             )],
             block: None,
             span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        })
+        .into(),
+    );
 
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "fcgi".to_string(),
         args: vec![],
         block: Some(fcgi_block),
@@ -1487,7 +1466,6 @@ fn translate_fcgi_php(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(to) = to {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "fcgi_php".to_string(),
             args: vec![ferricconf::Value::String(
                 to,
@@ -1512,22 +1490,22 @@ fn translate_fcgi_extension(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
         nested_directives
             .entry("fcgi".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "extension".to_string(),
-                args: vec![ferricconf::Value::String(
-                    ext,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "extension".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        ext,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -1554,22 +1532,22 @@ fn translate_fcgi_environment(node: &kdlite::dom::Node<'static>, ctx: &mut Block
                     .to_string(),
             )
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "environment".to_string(),
-                args: vec![
-                    ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
-                    ferricconf::Value::String(value, ferricconf::Span { line: 0, column: 0 }),
-                ],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "environment".to_string(),
+                    args: vec![
+                        ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
+                        ferricconf::Value::String(value, ferricconf::Span { line: 0, column: 0 }),
+                    ],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     } else {
         diagnostics.warn(format!(
             "Directive '{}' was ignored because it is missing a name or value.",
@@ -1599,7 +1577,6 @@ fn translate_status(
     if code != 401 && !is_written {
         let status_block = status_options_block(node, diagnostics);
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "status".to_string(),
             args: vec![ferricconf::Value::Integer(
                 code,
@@ -1618,8 +1595,6 @@ fn status_options_block(
     diagnostics: &mut MigrationDiagnostics,
 ) -> ferricconf::Block {
     let mut status_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
@@ -1629,10 +1604,8 @@ fn status_options_block(
             match key {
                 "url" => {
                     if let kdlite::dom::Value::String(s) = &entry.value {
-                        status_block
-                            .statements
-                            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                                trailing_comment: None,
+                        status_block.statements.push(
+                            ferricconf::Statement::Directive(ferricconf::Directive {
                                 name: "url".to_string(),
                                 args: vec![ferricconf::Value::String(
                                     s.to_string(),
@@ -1640,7 +1613,9 @@ fn status_options_block(
                                 )],
                                 block: None,
                                 span: ferricconf::Span { line: 0, column: 0 },
-                            }));
+                            })
+                            .into(),
+                        );
                     }
                 }
                 "regex" => {
@@ -1652,10 +1627,8 @@ fn status_options_block(
                                     .to_string(),
                             );
                         }
-                        status_block
-                            .statements
-                            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                                trailing_comment: None,
+                        status_block.statements.push(
+                            ferricconf::Statement::Directive(ferricconf::Directive {
                                 name: "regex".to_string(),
                                 args: vec![ferricconf::Value::String(
                                     s.to_string(),
@@ -1663,15 +1636,15 @@ fn status_options_block(
                                 )],
                                 block: None,
                                 span: ferricconf::Span { line: 0, column: 0 },
-                            }));
+                            })
+                            .into(),
+                        );
                     }
                 }
                 "body" => {
                     if let kdlite::dom::Value::String(s) = &entry.value {
-                        status_block
-                            .statements
-                            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                                trailing_comment: None,
+                        status_block.statements.push(
+                            ferricconf::Statement::Directive(ferricconf::Directive {
                                 name: "body".to_string(),
                                 args: vec![ferricconf::Value::String(
                                     s.to_string(),
@@ -1679,15 +1652,15 @@ fn status_options_block(
                                 )],
                                 block: None,
                                 span: ferricconf::Span { line: 0, column: 0 },
-                            }));
+                            })
+                            .into(),
+                        );
                     }
                 }
                 "location" => {
                     if let kdlite::dom::Value::String(s) = &entry.value {
-                        status_block
-                            .statements
-                            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                                trailing_comment: None,
+                        status_block.statements.push(
+                            ferricconf::Statement::Directive(ferricconf::Directive {
                                 name: "location".to_string(),
                                 args: vec![convert_placeholders_into_interpolated_strings(
                                     s,
@@ -1695,7 +1668,9 @@ fn status_options_block(
                                 )],
                                 block: None,
                                 span: ferricconf::Span { line: 0, column: 0 },
-                            }));
+                            })
+                            .into(),
+                        );
                     }
                 }
                 _ => {}
@@ -1721,7 +1696,6 @@ fn translate_address_list(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
         }
         ctx.statements
             .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
                 name: node.name().to_owned(),
                 args: vec![ferricconf::Value::String(
                     address,
@@ -1740,7 +1714,6 @@ fn translate_abort(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "abort".to_string(),
         args: vec![ferricconf::Value::Boolean(
             enabled,
@@ -1770,16 +1743,12 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
             .and_then(|e| kdl_f64(&e.value));
 
         let mut rl_block = ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         };
         if let Some(rate) = rate {
-            rl_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            rl_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "rate".to_string(),
                     args: vec![ferricconf::Value::Float(
                         rate,
@@ -1787,13 +1756,13 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
         if let Some(burst) = burst {
-            rl_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            rl_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "burst".to_string(),
                     args: vec![ferricconf::Value::Float(
                         burst,
@@ -1801,10 +1770,11 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "rate_limit".to_string(),
             args: vec![],
             block: Some(rl_block),
@@ -1812,7 +1782,6 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
         }));
     } else {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "rate_limit".to_string(),
             args: vec![ferricconf::Value::Boolean(
                 false,
@@ -1834,15 +1803,11 @@ fn translate_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(path) = path {
         let mut log_block = ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         };
-        log_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        log_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "access_log".to_string(),
                 args: vec![ferricconf::Value::String(
                     path,
@@ -1850,18 +1815,22 @@ fn translate_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) 
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
         let statements = &mut observability_log.statements;
-        statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "provider".to_string(),
-            args: vec![ferricconf::Value::String(
-                "file".to_string(),
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "provider".to_string(),
+                args: vec![ferricconf::Value::String(
+                    "file".to_string(),
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
         statements.extend(log_block.statements);
     }
 }
@@ -1877,26 +1846,30 @@ fn translate_error_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(path) = path {
         let statements = &mut observability_error_log.statements;
-        statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "provider".to_string(),
-            args: vec![ferricconf::Value::String(
-                "file".to_string(),
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
-        statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "error_log".to_string(),
-            args: vec![ferricconf::Value::String(
-                path,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "provider".to_string(),
+                args: vec![ferricconf::Value::String(
+                    "file".to_string(),
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
+        statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "error_log".to_string(),
+                args: vec![ferricconf::Value::String(
+                    path,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     }
 }
 
@@ -1910,8 +1883,6 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(endpoint) = endpoint {
         let mut signal_block = ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         };
@@ -1921,10 +1892,8 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
             .find(|e| e.key() == Some("protocol"))
             .and_then(|e| kdl_str(&e.value).map(str::to_string))
         {
-            signal_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            signal_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "protocol".to_string(),
                     args: vec![ferricconf::Value::String(
                         proto,
@@ -1932,7 +1901,9 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
         if let Some(auth) = node
             .entries
@@ -1940,10 +1911,8 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
             .find(|e| e.key() == Some("authorization"))
             .and_then(|e| kdl_str(&e.value).map(str::to_string))
         {
-            signal_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            signal_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "authorization".to_string(),
                     args: vec![ferricconf::Value::String(
                         auth,
@@ -1951,17 +1920,17 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
         if !observability_otlp
             .statements
             .iter()
             .any(is_provider_directive)
         {
-            observability_otlp
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            observability_otlp.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "provider".to_string(),
                     args: vec![ferricconf::Value::String(
                         "otlp".to_string(),
@@ -1969,12 +1938,12 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
-        observability_otlp
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        observability_otlp.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: node.name().replace("otlp_", ""),
                 args: vec![ferricconf::Value::String(
                     endpoint,
@@ -1982,7 +1951,9 @@ fn translate_otlp_endpoints(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                 )],
                 block: Some(signal_block),
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
 }
 
@@ -1998,8 +1969,8 @@ fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(value) = value {
-        observability_log.statements.iter_mut().for_each(|s| {
-            if let ferricconf::Statement::Directive(d) = s
+        observability_log.statements.iter_mut().for_each(|listed| {
+            if let ferricconf::Statement::Directive(d) = &mut listed.statement
                 && d.name == "access_pattern"
             {
                 d.args.iter_mut().for_each(|a| {
@@ -2009,8 +1980,8 @@ fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
                 });
             }
         });
-        observability_otlp.statements.iter_mut().for_each(|s| {
-            if let ferricconf::Statement::Directive(d) = s
+        observability_otlp.statements.iter_mut().for_each(|listed| {
+            if let ferricconf::Statement::Directive(d) = &mut listed.statement
                 && d.name == "access_pattern"
             {
                 d.args.iter_mut().for_each(|a| {
@@ -2090,10 +2061,8 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
     // FIXME: Ferric 3 takes a text pattern in `access_pattern`; `format` only
     // selects the formatter, such as `text` or `json`.
     if let Some(value) = value {
-        observability_log
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        observability_log.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "format".to_string(),
                 args: vec![ferricconf::Value::String(
                     value.clone(),
@@ -2101,11 +2070,11 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
-        observability_otlp
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+            })
+            .into(),
+        );
+        observability_otlp.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "format".to_string(),
                 args: vec![ferricconf::Value::String(
                     value,
@@ -2113,7 +2082,9 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
 }
 
@@ -2124,15 +2095,11 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
         ..
     } = ctx;
     let mut log_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
-    log_block
-        .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
+    log_block.statements.push(
+        ferricconf::Statement::Directive(ferricconf::Directive {
             name: "format".to_string(),
             args: vec![ferricconf::Value::String(
                 "json".to_string(),
@@ -2140,15 +2107,15 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
             )],
             block: None,
             span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        })
+        .into(),
+    );
     for entry in &node.entries {
         if let Some(key) = entry.key()
             && let kdlite::dom::Value::String(s) = &entry.value
         {
-            log_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            log_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "field".to_string(),
                     args: vec![
                         ferricconf::Value::String(
@@ -2162,7 +2129,9 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
                     ],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
     }
     observability_log
@@ -2208,15 +2177,15 @@ fn translate_otlp_option(
         }
     });
     if let Some(value) = value {
-        observability_otlp
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        observability_otlp.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: option.name().to_string(),
                 args: vec![value],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
 }
 
@@ -2255,10 +2224,8 @@ fn translate_log_rotation(
                 (observability_error_log, "error_log_rotate_keep")
             }
         };
-        log_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        log_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: name.to_string(),
                 args: vec![ferricconf::Value::Integer(
                     value,
@@ -2266,7 +2233,9 @@ fn translate_log_rotation(
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     }
 }
 
@@ -2283,16 +2252,12 @@ fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     let proxy_block = nested_directives
         .entry("proxy".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         });
     if let Some(to) = to {
-        proxy_block
-            .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
+        proxy_block.statements.push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
                 name: "upstream".to_string(),
                 args: vec![ferricconf::Value::String(
                     to,
@@ -2300,7 +2265,9 @@ fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
                 )],
                 block: None,
                 span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            })
+            .into(),
+        );
     } else {
         diagnostics.warn("Directive 'proxy' was ignored because it is missing a target.");
     }
@@ -2309,7 +2276,7 @@ fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
             .key()
             .and_then(|key| proxy_entry_option(key, &entry.value))
         {
-            proxy_block.statements.push(option);
+            proxy_block.statements.push(option.into());
         }
     }
 }
@@ -2320,31 +2287,29 @@ fn translate_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
 fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferricconf::Statement> {
     let directive = match key {
         "unix" => ferricconf::Directive {
-            trailing_comment: None,
             name: "upstream".to_string(),
             args: vec![ferricconf::Value::String(
                 "http://backend".to_string(),
                 ferricconf::Span { line: 0, column: 0 },
             )],
             block: Some(ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
-                    name: "unix".to_string(),
-                    args: vec![ferricconf::Value::String(
-                        kdl_str(value)?.to_string(),
-                        ferricconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferricconf::Span { line: 0, column: 0 },
-                })],
+                statements: vec![
+                    ferricconf::Statement::Directive(ferricconf::Directive {
+                        name: "unix".to_string(),
+                        args: vec![ferricconf::Value::String(
+                            kdl_str(value)?.to_string(),
+                            ferricconf::Span { line: 0, column: 0 },
+                        )],
+                        block: None,
+                        span: ferricconf::Span { line: 0, column: 0 },
+                    })
+                    .into(),
+                ],
                 span: ferricconf::Span { line: 0, column: 0 },
             }),
             span: ferricconf::Span { line: 0, column: 0 },
         },
         "limit" => ferricconf::Directive {
-            trailing_comment: None,
             name: "limit".to_string(),
             args: vec![ferricconf::Value::Integer(
                 kdl_i64(value)?,
@@ -2354,7 +2319,6 @@ fn proxy_entry_option(key: &str, value: &kdlite::dom::Value<'_>) -> Option<ferri
             span: ferricconf::Span { line: 0, column: 0 },
         },
         "idle_timeout" => ferricconf::Directive {
-            trailing_comment: None,
             name: "idle_timeout".to_string(),
             args: vec![ferricconf::Value::String(
                 // FIXME: Ferric 3 durations have no `ms` suffix, so it rejects this value.
@@ -2380,22 +2344,22 @@ fn translate_lb_health_check(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
     nested_directives
         .entry("proxy".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "circuit_breaker".to_string(),
-            args: vec![ferricconf::Value::Boolean(
-                enabled,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "circuit_breaker".to_string(),
+                args: vec![ferricconf::Value::Boolean(
+                    enabled,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_lb_health_check_max_fails(
@@ -2411,8 +2375,6 @@ fn translate_lb_health_check_max_fails(
         let proxy_statements = &mut nested_directives
             .entry("proxy".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
@@ -2420,7 +2382,6 @@ fn translate_lb_health_check_max_fails(
         push_circuit_breaker_option(
             proxy_statements,
             ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
                 name: "max_fails".to_string(),
                 args: vec![ferricconf::Value::Integer(
                     i128_to_i64_saturating(*i),
@@ -2444,31 +2405,31 @@ fn translate_proxy_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
     nested_directives
         .entry("proxy".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: node
-                .name()
-                .to_string()
-                .strip_prefix("proxy_")
-                .unwrap_or_else(|| {
-                    node.name()
-                        .strip_prefix("lb_")
-                        .unwrap_or_else(|| node.name())
-                })
-                .to_string(),
-            args: vec![ferricconf::Value::Boolean(
-                enabled,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: node
+                    .name()
+                    .to_string()
+                    .strip_prefix("proxy_")
+                    .unwrap_or_else(|| {
+                        node.name()
+                            .strip_prefix("lb_")
+                            .unwrap_or_else(|| node.name())
+                    })
+                    .to_string(),
+                args: vec![ferricconf::Value::Boolean(
+                    enabled,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_lb_algorithm(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -2483,22 +2444,22 @@ fn translate_lb_algorithm(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
         nested_directives
             .entry("proxy".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "algorithm".to_string(),
-                args: vec![ferricconf::Value::String(
-                    alg,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "algorithm".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        alg,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -2512,8 +2473,6 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
         let proxy_statements = &mut nested_directives
             .entry("proxy".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
@@ -2521,7 +2480,6 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
         push_circuit_breaker_option(
             proxy_statements,
             ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
                 name: "window".to_string(),
                 args: vec![ferricconf::Value::String(
                     // FIXME: Ferric 3 durations have no `ms` suffix, so it rejects this value.
@@ -2547,22 +2505,22 @@ fn translate_proxy_proxy_header(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         nested_directives
             .entry("proxy".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "proxy_header".to_string(),
-                args: vec![ferricconf::Value::String(
-                    ver,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "proxy_header".to_string(),
+                    args: vec![ferricconf::Value::String(
+                        ver,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -2574,22 +2532,21 @@ fn translate_proxy_srv(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(to) = to {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "proxy".to_string(),
             args: vec![],
             block: Some(ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
-                    name: "srv".to_string(),
-                    args: vec![ferricconf::Value::String(
-                        to,
-                        ferricconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferricconf::Span { line: 0, column: 0 },
-                })],
+                statements: vec![
+                    ferricconf::Statement::Directive(ferricconf::Directive {
+                        name: "srv".to_string(),
+                        args: vec![ferricconf::Value::String(
+                            to,
+                            ferricconf::Span { line: 0, column: 0 },
+                        )],
+                        block: None,
+                        span: ferricconf::Span { line: 0, column: 0 },
+                    })
+                    .into(),
+                ],
                 span: ferricconf::Span { line: 0, column: 0 },
             }),
             span: ferricconf::Span { line: 0, column: 0 },
@@ -2605,7 +2562,6 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     if !enabled {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "forward_proxy".to_string(),
             args: vec![ferricconf::Value::Boolean(
                 false,
@@ -2617,8 +2573,6 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         return;
     }
     let mut fp_block = ferricconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: vec![],
         span: ferricconf::Span { line: 0, column: 0 },
     };
@@ -2640,15 +2594,15 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
                             | kdlite::dom::Value::Null => None,
                         })
                         .collect::<Vec<_>>();
-                    fp_block.statements.push(ferricconf::Statement::Directive(
-                        ferricconf::Directive {
-                            trailing_comment: None,
+                    fp_block.statements.push(
+                        ferricconf::Statement::Directive(ferricconf::Directive {
                             name: "allow_domains".to_string(),
                             args: domains,
                             block: None,
                             span: ferricconf::Span { line: 0, column: 0 },
-                        },
-                    ));
+                        })
+                        .into(),
+                    );
                 }
                 "allow_ports" => {
                     let ports = child
@@ -2665,22 +2619,21 @@ fn translate_forward_proxy(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
                             | kdlite::dom::Value::Null => None,
                         })
                         .collect::<Vec<_>>();
-                    fp_block.statements.push(ferricconf::Statement::Directive(
-                        ferricconf::Directive {
-                            trailing_comment: None,
+                    fp_block.statements.push(
+                        ferricconf::Statement::Directive(ferricconf::Directive {
                             name: "allow_ports".to_string(),
                             args: ports,
                             block: None,
                             span: ferricconf::Span { line: 0, column: 0 },
-                        },
-                    ));
+                        })
+                        .into(),
+                    );
                 }
                 _ => {}
             }
         }
     }
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "forward_proxy".to_string(),
         args: vec![],
         block: Some(fp_block),
@@ -2724,7 +2677,6 @@ fn translate_proxy_request_headers(
         RequestHeaderEdit::Add => {
             if let (Some(name), Some(value)) = (name, value) {
                 ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
                     name: "request_header".to_string(),
                     args: vec![
                         ferricconf::Value::String(
@@ -2743,7 +2695,6 @@ fn translate_proxy_request_headers(
         RequestHeaderEdit::Remove => {
             if let Some(name) = name {
                 ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
                     name: "request_header".to_string(),
                     args: vec![ferricconf::Value::String(
                         format!("-{name}"),
@@ -2759,7 +2710,6 @@ fn translate_proxy_request_headers(
         RequestHeaderEdit::Replace => {
             if let (Some(name), Some(value)) = (name, value) {
                 ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
                     name: "request_header".to_string(),
                     args: vec![
                         ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
@@ -2776,13 +2726,11 @@ fn translate_proxy_request_headers(
     nested_directives
         .entry("proxy".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(directive);
+        .push(directive.into());
 }
 
 fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -2799,7 +2747,6 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
             "Directive 'auth_to_concurrent_conns #null' became 'auth_to_concurrent_conns false', which means no limit. Ferric 3 recommends a limit.",
         );
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: node.name().to_string(),
             args: vec![ferricconf::Value::Boolean(
                 false,
@@ -2828,7 +2775,6 @@ fn translate_concurrent_conns(node: &kdlite::dom::Node<'static>, ctx: &mut Block
             return;
         }
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: node.name().to_string(),
             args: vec![ferricconf::Value::Integer(
                 value,
@@ -2852,7 +2798,6 @@ fn translate_root(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>)
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(path) = path {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "root".to_string(),
             args: vec![ferricconf::Value::String(
                 path,
@@ -2873,7 +2818,6 @@ fn translate_static_file_flags(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: node.name().to_string(),
         args: vec![ferricconf::Value::Boolean(
             enabled,
@@ -2896,7 +2840,6 @@ fn translate_mime_type(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let (Some(ext), Some(mime)) = (ext, mime) {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "mime_type".to_string(),
             args: vec![
                 ferricconf::Value::String(ext, ferricconf::Span { line: 0, column: 0 }),
@@ -2925,7 +2868,6 @@ fn translate_index(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
         })
         .collect::<Vec<_>>();
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "index".to_string(),
         args: files,
         block: None,
@@ -2947,14 +2889,11 @@ fn translate_cache(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
         nested_directives
             .entry("cache".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             });
     } else {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "cache".to_string(),
             args: vec![ferricconf::Value::Boolean(
                 enabled,
@@ -2975,22 +2914,22 @@ fn translate_cache_max_entries(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
         nested_directives
             .entry("cache".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "max_entries".to_string(),
-                args: vec![ferricconf::Value::Integer(
-                    value,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "max_entries".to_string(),
+                    args: vec![ferricconf::Value::Integer(
+                        value,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -3006,22 +2945,22 @@ fn translate_cache_max_response_size(
         nested_directives
             .entry("cache".to_string())
             .or_insert_with(|| ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
                 statements: vec![],
                 span: ferricconf::Span { line: 0, column: 0 },
             })
             .statements
-            .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
-                name: "max_response_size".to_string(),
-                args: vec![ferricconf::Value::Integer(
-                    value,
-                    ferricconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferricconf::Span { line: 0, column: 0 },
-            }));
+            .push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
+                    name: "max_response_size".to_string(),
+                    args: vec![ferricconf::Value::Integer(
+                        value,
+                        ferricconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferricconf::Span { line: 0, column: 0 },
+                })
+                .into(),
+            );
     }
 }
 
@@ -3046,19 +2985,19 @@ fn translate_cache_vary(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
     nested_directives
         .entry("cache".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "vary".to_string(),
-            args: headers,
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "vary".to_string(),
+                args: headers,
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_cache_ignore(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -3082,19 +3021,19 @@ fn translate_cache_ignore(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCont
     nested_directives
         .entry("cache".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "ignore".to_string(),
-            args: headers,
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "ignore".to_string(),
+                args: headers,
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_file_cache_control(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -3105,7 +3044,6 @@ fn translate_file_cache_control(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(value) = value {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "file_cache_control".to_string(),
             args: vec![ferricconf::Value::String(
                 value,
@@ -3136,16 +3074,12 @@ fn translate_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
 
     if let (Some(search), Some(replace)) = (search, replace) {
         let mut replace_block = ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         };
         if !once {
-            replace_block
-                .statements
-                .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
+            replace_block.statements.push(
+                ferricconf::Statement::Directive(ferricconf::Directive {
                     name: "once".to_string(),
                     args: vec![ferricconf::Value::Boolean(
                         false,
@@ -3153,10 +3087,11 @@ fn translate_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
                     )],
                     block: None,
                     span: ferricconf::Span { line: 0, column: 0 },
-                }));
+                })
+                .into(),
+            );
         }
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "replace".to_string(),
             args: vec![
                 ferricconf::Value::String(search, ferricconf::Span { line: 0, column: 0 }),
@@ -3175,7 +3110,6 @@ fn translate_replace_last_modified(node: &kdlite::dom::Node<'static>, ctx: &mut 
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "replace_last_modified".to_string(),
         args: vec![ferricconf::Value::Boolean(
             value,
@@ -3203,7 +3137,6 @@ fn translate_replace_filter_types(node: &kdlite::dom::Node<'static>, ctx: &mut B
         })
         .collect::<Vec<_>>();
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "replace_filter_types".to_string(),
         args: types,
         block: None,
@@ -3227,7 +3160,6 @@ fn translate_if(
         .and_then(|e| kdl_str(&e.value))
         .ok_or_else(|| anyhow::anyhow!("if condition must be a string name"))?;
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "if".to_string(),
         args: vec![ferricconf::Value::String(
             condition_name.to_string(),
@@ -3263,7 +3195,6 @@ fn translate_if_not(
         .and_then(|e| kdl_str(&e.value))
         .ok_or_else(|| anyhow::anyhow!("if_not condition must be a string name"))?;
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "if_not".to_string(),
         args: vec![ferricconf::Value::String(
             condition_name.to_string(),
@@ -3301,7 +3232,6 @@ fn translate_error_config(
         | kdlite::dom::Value::Null => None,
     });
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "handle_error".to_string(),
         args: condition_name
             .into_iter()
@@ -3376,7 +3306,6 @@ fn translate_condition(
                 ferricconf::Value::String(range.to_owned(), ferricconf::Span { line: 0, column: 0 })
             });
             statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-                trailing_comment: None,
                 name: "block".to_string(),
                 args: everyone.to_vec(),
                 block: None,
@@ -3385,7 +3314,6 @@ fn translate_condition(
         }
     }
     statements.push(ferricconf::Statement::MatchBlock(ferricconf::MatchBlock {
-        trailing_comment: None,
         matcher: condition_name.to_string(),
         expr: ferric3_conditions,
         span: ferricconf::Span { line: 0, column: 0 },
@@ -3705,7 +3633,6 @@ fn translate_location(
     if !expr.is_empty() {
         let name = format!("ferric2__location_{:x}", rand::random::<u64>());
         let matcher = ferricconf::Statement::MatchBlock(ferricconf::MatchBlock {
-            trailing_comment: None,
             matcher: name.clone(),
             expr,
             span: ferricconf::Span { line: 0, column: 0 },
@@ -3721,7 +3648,7 @@ fn translate_location(
             return Ok(());
         }
         block = empty_block();
-        block.statements = vec![matcher, conditional];
+        block.statements = vec![matcher.into(), conditional.into()];
     }
     ctx.statements
         .push(block_directive("location", location_path, block));
@@ -3734,7 +3661,6 @@ fn block_directive(
     block: ferricconf::Block,
 ) -> ferricconf::Statement {
     ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: name.to_owned(),
         args: vec![ferricconf::Value::String(
             argument,
@@ -3774,7 +3700,6 @@ fn translate_default_http_port(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
     let BlockContext { statements, .. } = ctx;
     let default_http_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "default_http_port".to_string(),
         args: vec![default_http_port.map_or(
             ferricconf::Value::Boolean(false, ferricconf::Span { line: 0, column: 0 }),
@@ -3789,7 +3714,6 @@ fn translate_default_https_port(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
     let BlockContext { statements, .. } = ctx;
     let default_https_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: "default_https_port".to_string(),
         args: vec![default_https_port.map_or(
             ferricconf::Value::Boolean(false, ferricconf::Span { line: 0, column: 0 }),
@@ -3818,19 +3742,19 @@ fn translate_protocols(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext
     nested_directives
         .entry("http".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "protocols".to_string(),
-            args: protocols,
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "protocols".to_string(),
+                args: protocols,
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_timeout(
@@ -3848,19 +3772,19 @@ fn translate_timeout(
     nested_directives
         .entry("http".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "timeout".to_string(),
-            args: vec![timeout],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "timeout".to_string(),
+                args: vec![timeout],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -3881,19 +3805,19 @@ fn translate_h2_settings(
     nested_directives
         .entry("http".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: node.name().to_string(),
-            args: vec![value],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: node.name().to_string(),
+                args: vec![value],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -3908,22 +3832,22 @@ fn translate_protocol_flags(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     nested_directives
         .entry("http".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: node.name().to_string(),
-            args: vec![ferricconf::Value::Boolean(
-                value,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: node.name().to_string(),
+                args: vec![ferricconf::Value::Boolean(
+                    value,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_buffer_sizes(
@@ -3947,22 +3871,22 @@ fn translate_buffer_sizes(
     nested_directives
         .entry("http".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: node.name().to_string(),
-            args: vec![ferricconf::Value::Integer(
-                i128_to_i64_saturating(value),
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: node.name().to_string(),
+                args: vec![ferricconf::Value::Integer(
+                    i128_to_i64_saturating(value),
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -3981,22 +3905,22 @@ fn translate_listen_ip(
     nested_directives
         .entry("tcp".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "listen_ip".to_string(),
-            args: vec![ferricconf::Value::String(
-                listen_ip,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "listen_ip".to_string(),
+                args: vec![ferricconf::Value::String(
+                    listen_ip,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -4011,22 +3935,22 @@ fn translate_io_uring(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
     nested_directives
         .entry("runtime".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "io_uring".to_string(),
-            args: vec![ferricconf::Value::Boolean(
-                value,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "io_uring".to_string(),
+                args: vec![ferricconf::Value::Boolean(
+                    value,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
 }
 
 fn translate_tcp_send_buffer(
@@ -4044,22 +3968,22 @@ fn translate_tcp_send_buffer(
     nested_directives
         .entry("tcp".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "send_buf".to_string(),
-            args: vec![ferricconf::Value::Integer(
-                buffer_size,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "send_buf".to_string(),
+                args: vec![ferricconf::Value::Integer(
+                    buffer_size,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -4078,22 +4002,22 @@ fn translate_tcp_recv_buffer(
     nested_directives
         .entry("tcp".to_string())
         .or_insert_with(|| ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         })
         .statements
-        .push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
-            name: "recv_buf".to_string(),
-            args: vec![ferricconf::Value::Integer(
-                buffer_size,
-                ferricconf::Span { line: 0, column: 0 },
-            )],
-            block: None,
-            span: ferricconf::Span { line: 0, column: 0 },
-        }));
+        .push(
+            ferricconf::Statement::Directive(ferricconf::Directive {
+                name: "recv_buf".to_string(),
+                args: vec![ferricconf::Value::Integer(
+                    buffer_size,
+                    ferricconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferricconf::Span { line: 0, column: 0 },
+            })
+            .into(),
+        );
     Ok(())
 }
 
@@ -4119,7 +4043,6 @@ fn translate_header(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_
     });
     if let (Some(name), Some(value)) = (name, value) {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "header".to_string(),
             args: vec![
                 ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
@@ -4144,7 +4067,6 @@ fn translate_header_remove(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCon
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(name) = name {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "header".to_string(),
             args: vec![ferricconf::Value::String(
                 format!("-{name}"),
@@ -4178,7 +4100,6 @@ fn translate_header_replace(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
     });
     if let (Some(name), Some(value)) = (name, value) {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "header".to_string(),
             args: vec![
                 ferricconf::Value::String(name, ferricconf::Span { line: 0, column: 0 }),
@@ -4204,7 +4125,6 @@ fn translate_server_administrator_email(
         && let kdlite::dom::Value::String(s) = &e.value
     {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "admin_email".to_string(),
             args: vec![ferricconf::Value::String(
                 s.to_string(),
@@ -4225,7 +4145,6 @@ fn translate_error_page(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let (Some(code), Some(path)) = (code, path) {
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "error_page".to_string(),
             args: vec![
                 ferricconf::Value::Integer(code, ferricconf::Span { line: 0, column: 0 }),
@@ -4259,7 +4178,6 @@ fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
         //   request.host !~ "^www\\."
         // }
         statements.push(ferricconf::Statement::MatchBlock(ferricconf::MatchBlock {
-            trailing_comment: None,
             matcher: match_id_str.clone(),
             expr: vec![ferricconf::MatcherExpression {
                 left: ferricconf::Operand::Identifier(
@@ -4282,53 +4200,52 @@ fn translate_wwwredirect(node: &kdlite::dom::Node<'static>, ctx: &mut BlockConte
         //   }
         // }
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "if".to_string(),
             args: vec![ferricconf::Value::String(
                 match_id_str,
                 ferricconf::Span { line: 0, column: 0 },
             )],
             block: Some(ferricconf::Block {
-                trailing_comments: HashMap::new(),
-                blank_lines_before: HashMap::new(),
-                statements: vec![ferricconf::Statement::Directive(ferricconf::Directive {
-                    trailing_comment: None,
-                    name: "status".to_string(),
-                    args: vec![ferricconf::Value::Integer(
-                        301,
-                        ferricconf::Span { line: 0, column: 0 },
-                    )],
-                    block: Some(ferricconf::Block {
-                        trailing_comments: HashMap::new(),
-                        blank_lines_before: HashMap::new(),
-                        statements: vec![ferricconf::Statement::Directive(ferricconf::Directive {
-                            trailing_comment: None,
-                            name: "location".to_string(),
-                            args: vec![ferricconf::Value::InterpolatedString(
-                                vec![
-                                    ferricconf::StringPart::Expression(vec![
-                                        "request".to_string(),
-                                        "scheme".to_string(),
-                                    ]),
-                                    ferricconf::StringPart::Literal("://www.".to_string()),
-                                    ferricconf::StringPart::Expression(vec![
-                                        "request".to_string(),
-                                        "host".to_string(),
-                                    ]),
-                                    ferricconf::StringPart::Expression(vec![
-                                        "request".to_string(),
-                                        "uri".to_string(),
-                                    ]),
-                                ],
-                                ferricconf::Span { line: 0, column: 0 },
-                            )],
-                            block: None,
+                statements: vec![
+                    ferricconf::Statement::Directive(ferricconf::Directive {
+                        name: "status".to_string(),
+                        args: vec![ferricconf::Value::Integer(
+                            301,
+                            ferricconf::Span { line: 0, column: 0 },
+                        )],
+                        block: Some(ferricconf::Block {
+                            statements: vec![
+                                ferricconf::Statement::Directive(ferricconf::Directive {
+                                    name: "location".to_string(),
+                                    args: vec![ferricconf::Value::InterpolatedString(
+                                        vec![
+                                            ferricconf::StringPart::Expression(vec![
+                                                "request".to_string(),
+                                                "scheme".to_string(),
+                                            ]),
+                                            ferricconf::StringPart::Literal("://www.".to_string()),
+                                            ferricconf::StringPart::Expression(vec![
+                                                "request".to_string(),
+                                                "host".to_string(),
+                                            ]),
+                                            ferricconf::StringPart::Expression(vec![
+                                                "request".to_string(),
+                                                "uri".to_string(),
+                                            ]),
+                                        ],
+                                        ferricconf::Span { line: 0, column: 0 },
+                                    )],
+                                    block: None,
+                                    span: ferricconf::Span { line: 0, column: 0 },
+                                })
+                                .into(),
+                            ],
                             span: ferricconf::Span { line: 0, column: 0 },
-                        })],
+                        }),
                         span: ferricconf::Span { line: 0, column: 0 },
-                    }),
-                    span: ferricconf::Span { line: 0, column: 0 },
-                })],
+                    })
+                    .into(),
+                ],
                 span: ferricconf::Span { line: 0, column: 0 },
             }),
             span: ferricconf::Span { line: 0, column: 0 },
@@ -4365,7 +4282,6 @@ fn translate_url_flag(
         UrlFlag::UrlSanitize => ("url_sanitize", !enabled),
     };
     statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-        trailing_comment: None,
         name: name.to_string(),
         args: vec![ferricconf::Value::Boolean(
             value,
@@ -4400,8 +4316,6 @@ fn translate_rewrite(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
             );
         }
         let mut block = ferricconf::Block {
-            trailing_comments: HashMap::new(),
-            blank_lines_before: HashMap::new(),
             statements: vec![],
             span: ferricconf::Span { line: 0, column: 0 },
         };
@@ -4409,10 +4323,8 @@ fn translate_rewrite(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
             if let Some(key) = entry.key()
                 && let kdlite::dom::Value::Bool(b) = &entry.value
             {
-                block
-                    .statements
-                    .push(ferricconf::Statement::Directive(ferricconf::Directive {
-                        trailing_comment: None,
+                block.statements.push(
+                    ferricconf::Statement::Directive(ferricconf::Directive {
                         name: key.to_string(),
                         args: vec![ferricconf::Value::Boolean(
                             *b,
@@ -4420,11 +4332,12 @@ fn translate_rewrite(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
                         )],
                         block: None,
                         span: ferricconf::Span { line: 0, column: 0 },
-                    }));
+                    })
+                    .into(),
+                );
             }
         }
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
-            trailing_comment: None,
             name: "rewrite".to_string(),
             args: vec![
                 ferricconf::Value::String(regex, ferricconf::Span { line: 0, column: 0 }),

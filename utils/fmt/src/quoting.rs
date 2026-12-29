@@ -20,8 +20,16 @@ fn reads_back_as_text(s: &str) -> bool {
     let Ok(config) = Config::from_str(&format!("name {s}\n")) else {
         return false;
     };
-    let [Statement::Directive(directive)] = config.statements.as_slice() else {
+    let [listed] = config.statements.as_slice() else {
         return false;
+    };
+    let directive = match &listed.statement {
+        Statement::Directive(directive) => directive,
+        Statement::HostBlock(_)
+        | Statement::MatchBlock(_)
+        | Statement::GlobalBlock(_)
+        | Statement::SnippetBlock(_)
+        | Statement::Comment(..) => return false,
     };
     matches!(directive.args.as_slice(), [Value::String(text, _)] if text == s)
 }
@@ -183,7 +191,9 @@ mod tests {
         for case in cases {
             let escaped = escape_quoted_string(case);
             let config = ferricconf::Config::from_str(&format!("x \"{escaped}\"")).unwrap();
-            let [ferricconf::Statement::Directive(directive)] = config.statements.as_slice() else {
+            assert_eq!(config.statements.len(), 1);
+            let ferricconf::Statement::Directive(directive) = &config.statements[0].statement
+            else {
                 panic!("expected one directive for {case:?}");
             };
             let [ferricconf::Value::String(parsed, _)] = directive.args.as_slice() else {

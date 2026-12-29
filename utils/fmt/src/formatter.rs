@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use ferricconf::{
-    Block, Config, HostBlock, HostLabels, HostPattern, MatchBlock, Operand, SnippetBlock, Span,
-    Statement, Value,
+    Block, Config, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock, Operand,
+    SnippetBlock, Span, Statement, Value,
 };
 
 use crate::config::FormatConfig;
@@ -54,61 +54,47 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_config(&mut self, config: &Config, output: &mut String) {
-        for (i, stmt) in config.statements.iter().enumerate() {
-            let blank = config.blank_lines_before.get(&i).copied().unwrap_or(0);
-            let blank = blank.min(self.config.max_blank_lines);
-            if i > 0 {
-                for _ in 0..blank {
-                    output.push('\n');
-                }
-            }
-            let has_semicolon = stmt.needs_semicolon_before(config.statements.iter().skip(i + 1));
-            self.format_statement(stmt, output, &config.trailing_comments, i, has_semicolon);
-        }
+        self.format_statements(&config.statements, output);
         if !self.config.trailing_newline && output.ends_with('\n') {
             output.pop();
         }
     }
 
-    fn format_statement(
-        &mut self,
-        stmt: &Statement,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-        has_semicolon: bool,
-    ) {
-        match stmt {
-            Statement::Directive(d) => {
-                self.format_directive(d, output, trailing_comments, idx, has_semicolon);
+    fn format_statements(&mut self, statements: &[ListedStatement], output: &mut String) {
+        for (index, listed) in statements.iter().enumerate() {
+            if index > 0 {
+                let blank_lines = listed.blank_lines_before.min(self.config.max_blank_lines);
+                for _ in 0..blank_lines {
+                    output.push('\n');
+                }
             }
-            Statement::HostBlock(h) => self.format_host_block(h, output, trailing_comments, idx),
-            Statement::MatchBlock(m) => self.format_match_block(m, output, trailing_comments, idx),
-            Statement::GlobalBlock(b) => {
-                self.format_global_block(b, output, trailing_comments, idx);
+            output.push_str(&self.indent());
+            self.format_statement(&listed.statement, output);
+            if listed.needs_semicolon_before(statements.iter().skip(index + 1)) {
+                output.push(';');
             }
-            Statement::SnippetBlock(s) => {
-                self.format_snippet_block(s, output, trailing_comments, idx);
+            if let Some(comment) = &listed.trailing_comment {
+                output.push(' ');
+                output.push_str(comment);
             }
-            Statement::Comment(text, _) => {
-                output.push_str(&self.indent());
-                output.push_str(text);
-                output.push('\n');
-            }
+            output.push('\n');
         }
     }
 
-    fn format_directive(
-        &mut self,
-        d: &ferricconf::Directive,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-        has_semicolon: bool,
-    ) {
+    fn format_statement(&mut self, stmt: &Statement, output: &mut String) {
+        match stmt {
+            Statement::Directive(d) => self.format_directive(d, output),
+            Statement::HostBlock(h) => self.format_host_block(h, output),
+            Statement::MatchBlock(m) => self.format_match_block(m, output),
+            Statement::GlobalBlock(b) => self.format_block(b, output),
+            Statement::SnippetBlock(s) => self.format_snippet_block(s, output),
+            Statement::Comment(text, _) => output.push_str(text),
+        }
+    }
+
+    fn format_directive(&mut self, d: &ferricconf::Directive, output: &mut String) {
         let gaps_with_continuations = self.find_directive_continuation_gaps(d);
 
-        output.push_str(&self.indent());
         output.push_str(&d.name);
 
         for (arg_idx, arg) in d.args.iter().enumerate() {
@@ -132,18 +118,9 @@ impl<'a> Formatter<'a> {
         }
 
         if let Some(block) = &d.block {
-            output.push_str(" {\n");
-            self.depth += 1;
-            self.format_block_contents(block, output);
-            self.depth -= 1;
-            output.push_str(&self.indent());
-            output.push('}');
+            output.push(' ');
+            self.format_block(block, output);
         }
-        if has_semicolon {
-            output.push(';');
-        }
-        Self::format_trailing_comment(trailing_comments, idx, output);
-        output.push('\n');
     }
 
     /// Finds which argument gaps in a directive had line continuations in the original source.
@@ -156,38 +133,18 @@ impl<'a> Formatter<'a> {
             .map_or_else(HashSet::new, |text| continuation_gaps(text, d.args.len()))
     }
 
-    fn format_host_block(
-        &mut self,
-        h: &HostBlock,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-    ) {
-        output.push_str(&self.indent());
+    fn format_host_block(&mut self, h: &HostBlock, output: &mut String) {
         for (i, host) in h.hosts.iter().enumerate() {
             if i > 0 {
                 output.push_str(", ");
             }
             Self::format_host_pattern(host, output);
         }
-        output.push_str(" {\n");
-        self.depth += 1;
-        self.format_block_contents(&h.block, output);
-        self.depth -= 1;
-        output.push_str(&self.indent());
-        output.push('}');
-        Self::format_trailing_comment(trailing_comments, idx, output);
-        output.push('\n');
+        output.push(' ');
+        self.format_block(&h.block, output);
     }
 
-    fn format_match_block(
-        &mut self,
-        m: &MatchBlock,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-    ) {
-        output.push_str(&self.indent());
+    fn format_match_block(&mut self, m: &MatchBlock, output: &mut String) {
         output.push_str("match ");
         output.push_str(&m.matcher);
         output.push_str(" {\n");
@@ -204,71 +161,22 @@ impl<'a> Formatter<'a> {
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
-        Self::format_trailing_comment(trailing_comments, idx, output);
-        output.push('\n');
     }
 
-    fn format_global_block(
-        &mut self,
-        block: &Block,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-    ) {
-        output.push_str(&self.indent());
-        output.push_str("{\n");
-        self.depth += 1;
-        self.format_block_contents(block, output);
-        self.depth -= 1;
-        output.push_str(&self.indent());
-        output.push('}');
-        Self::format_trailing_comment(trailing_comments, idx, output);
-        output.push('\n');
-    }
-
-    fn format_snippet_block(
-        &mut self,
-        s: &SnippetBlock,
-        output: &mut String,
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-    ) {
-        output.push_str(&self.indent());
+    fn format_snippet_block(&mut self, s: &SnippetBlock, output: &mut String) {
         output.push_str("snippet ");
         output.push_str(&s.name);
-        output.push_str(" {\n");
+        output.push(' ');
+        self.format_block(&s.block, output);
+    }
+
+    fn format_block(&mut self, block: &Block, output: &mut String) {
+        output.push_str("{\n");
         self.depth += 1;
-        self.format_block_contents(&s.block, output);
+        self.format_statements(&block.statements, output);
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
-        Self::format_trailing_comment(trailing_comments, idx, output);
-        output.push('\n');
-    }
-
-    fn format_block_contents(&mut self, block: &Block, output: &mut String) {
-        for (i, stmt) in block.statements.iter().enumerate() {
-            let blank = block.blank_lines_before.get(&i).copied().unwrap_or(0);
-            let blank = blank.min(self.config.max_blank_lines);
-            if i > 0 {
-                for _ in 0..blank {
-                    output.push('\n');
-                }
-            }
-            let has_semicolon = stmt.needs_semicolon_before(block.statements.iter().skip(i + 1));
-            self.format_statement(stmt, output, &block.trailing_comments, i, has_semicolon);
-        }
-    }
-
-    fn format_trailing_comment(
-        trailing_comments: &std::collections::HashMap<usize, String>,
-        idx: usize,
-        output: &mut String,
-    ) {
-        if let Some(comment) = trailing_comments.get(&idx) {
-            output.push(' ');
-            output.push_str(comment);
-        }
     }
 
     fn is_raw(&self, span: Span) -> bool {

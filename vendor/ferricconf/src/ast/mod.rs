@@ -2,7 +2,6 @@
 
 mod display;
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 
 use crate::is_include_name;
@@ -10,12 +9,63 @@ use crate::lexer::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    pub statements: Vec<Statement>,
-    /// The comment after each statement on its last line, by the index of the statement.
-    pub trailing_comments: HashMap<usize, String>,
-    /// How many blank lines are before a statement, by its index. Statements without any are
-    /// not in here.
-    pub blank_lines_before: HashMap<usize, usize>,
+    pub statements: Vec<ListedStatement>,
+}
+
+/// A statement in the list of a file or a block, with what is written around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedStatement {
+    pub statement: Statement,
+    /// The comment after the statement on its last line.
+    pub trailing_comment: Option<String>,
+    pub blank_lines_before: usize,
+}
+
+impl From<Statement> for ListedStatement {
+    fn from(statement: Statement) -> Self {
+        Self {
+            statement,
+            trailing_comment: None,
+            blank_lines_before: 0,
+        }
+    }
+}
+
+impl ListedStatement {
+    /// Whether a semicolon has to be written between this statement and those `following` it.
+    /// Without it, a directive would take a global block after it, and its name could be a host
+    /// of a host block after it.
+    #[must_use]
+    pub fn needs_semicolon_before<'a>(
+        &self,
+        following: impl IntoIterator<Item = &'a Self>,
+    ) -> bool {
+        let directive = match &self.statement {
+            Statement::Directive(directive) => directive,
+            Statement::HostBlock(_)
+            | Statement::MatchBlock(_)
+            | Statement::GlobalBlock(_)
+            | Statement::SnippetBlock(_)
+            | Statement::Comment(..) => return false,
+        };
+        if directive.block.is_some() {
+            return false;
+        }
+        let mut has_comment_behind = self.trailing_comment.is_some();
+        for listed in following {
+            match &listed.statement {
+                Statement::Comment(..) => has_comment_behind = true,
+                Statement::GlobalBlock(_) => {
+                    return !has_comment_behind && !is_include_name(&directive.name);
+                }
+                Statement::HostBlock(_) => return directive.args.is_empty(),
+                Statement::Directive(_) | Statement::MatchBlock(_) | Statement::SnippetBlock(_) => {
+                    return false;
+                }
+            }
+        }
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,51 +80,6 @@ pub enum Statement {
     Comment(String, Span),
 }
 
-impl Statement {
-    /// Whether a semicolon has to be written between this statement and those `following` it.
-    /// Without it, a directive would take a global block after it, and its name could be a host
-    /// of a host block after it.
-    #[must_use]
-    pub fn needs_semicolon_before<'a>(
-        &self,
-        following: impl IntoIterator<Item = &'a Self>,
-    ) -> bool {
-        let directive = match self {
-            Self::Directive(directive) => directive,
-            Self::HostBlock(_)
-            | Self::MatchBlock(_)
-            | Self::GlobalBlock(_)
-            | Self::SnippetBlock(_)
-            | Self::Comment(..) => return false,
-        };
-        if directive.block.is_some() {
-            return false;
-        }
-        let mut has_comment_behind = directive.trailing_comment.is_some();
-        for statement in following {
-            match statement {
-                Self::Comment(..) => has_comment_behind = true,
-                Self::GlobalBlock(_) => {
-                    return !has_comment_behind && !is_include_name(&directive.name);
-                }
-                Self::HostBlock(_) => return directive.args.is_empty(),
-                Self::Directive(_) | Self::MatchBlock(_) | Self::SnippetBlock(_) => return false,
-            }
-        }
-        false
-    }
-
-    fn trailing_comment(&self) -> Option<&str> {
-        match self {
-            Self::Directive(directive) => directive.trailing_comment.as_deref(),
-            Self::HostBlock(block) => block.trailing_comment.as_deref(),
-            Self::MatchBlock(block) => block.trailing_comment.as_deref(),
-            Self::SnippetBlock(block) => block.trailing_comment.as_deref(),
-            Self::GlobalBlock(_) | Self::Comment(..) => None,
-        }
-    }
-}
-
 /// A setting, such as `root "/srv" { ... }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Directive {
@@ -82,7 +87,6 @@ pub struct Directive {
     pub args: Vec<Value>,
     pub block: Option<Block>,
     pub span: Span,
-    pub trailing_comment: Option<String>,
 }
 
 /// A named condition, which is met if all of its expressions are:
@@ -98,7 +102,6 @@ pub struct MatchBlock {
     pub matcher: String,
     pub expr: Vec<MatcherExpression>,
     pub span: Span,
-    pub trailing_comment: Option<String>,
 }
 
 /// The settings of one or several hosts.
@@ -107,7 +110,6 @@ pub struct HostBlock {
     pub hosts: Vec<HostPattern>,
     pub block: Block,
     pub span: Span,
-    pub trailing_comment: Option<String>,
 }
 
 /// Directives that other blocks can use by name.
@@ -116,18 +118,13 @@ pub struct SnippetBlock {
     pub name: String,
     pub block: Block,
     pub span: Span,
-    pub trailing_comment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
-    pub statements: Vec<Statement>,
+    pub statements: Vec<ListedStatement>,
     /// The position of the `{`.
     pub span: Span,
-    /// As in [`Config`].
-    pub trailing_comments: HashMap<usize, String>,
-    /// As in [`Config`].
-    pub blank_lines_before: HashMap<usize, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

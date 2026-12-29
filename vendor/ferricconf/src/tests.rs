@@ -13,8 +13,8 @@ impl Config {
     fn find_host_blocks(&self) -> Vec<&HostBlock> {
         self.statements
             .iter()
-            .filter_map(|statement| {
-                if let Statement::HostBlock(block) = statement {
+            .filter_map(|listed| {
+                if let Statement::HostBlock(block) = &listed.statement {
                     Some(block)
                 } else {
                     None
@@ -26,8 +26,8 @@ impl Config {
     fn find_match_blocks(&self) -> Vec<&MatchBlock> {
         self.statements
             .iter()
-            .filter_map(|statement| {
-                if let Statement::MatchBlock(block) = statement {
+            .filter_map(|listed| {
+                if let Statement::MatchBlock(block) = &listed.statement {
                     Some(block)
                 } else {
                     None
@@ -47,11 +47,11 @@ impl Block {
     }
 }
 
-fn find_directives<'a>(statements: &'a [Statement], name: &str) -> Vec<&'a Directive> {
+fn find_directives<'a>(statements: &'a [ListedStatement], name: &str) -> Vec<&'a Directive> {
     statements
         .iter()
-        .filter_map(|statement| {
-            if let Statement::Directive(directive) = statement
+        .filter_map(|listed| {
+            if let Statement::Directive(directive) = &listed.statement
                 && directive.name == name
             {
                 Some(directive)
@@ -230,9 +230,9 @@ fn example_global_block() {
     let global_block = config
         .statements
         .iter()
-        .find(|s| matches!(s, Statement::GlobalBlock(_)))
+        .find(|s| matches!(s.statement, Statement::GlobalBlock(_)))
         .expect("Global block not found");
-    if let Statement::GlobalBlock(block) = global_block {
+    if let Statement::GlobalBlock(block) = &global_block.statement {
         let runtime = block
             .find_directive("runtime")
             .expect("runtime directive not found");
@@ -253,9 +253,9 @@ fn example_snippet() {
     let snippet_block = config
         .statements
         .iter()
-        .find(|s| matches!(s, Statement::SnippetBlock(_)))
+        .find(|s| matches!(s.statement, Statement::SnippetBlock(_)))
         .expect("Snippet block not found");
-    if let Statement::SnippetBlock(sb) = snippet_block {
+    if let Statement::SnippetBlock(sb) = &snippet_block.statement {
         assert_eq!(sb.name, "set_curl");
         let header = sb
             .block
@@ -291,7 +291,7 @@ fn example_true_example_host_block() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.matches_host("true.example") {
                     Some(hb)
                 } else {
@@ -327,7 +327,7 @@ fn example_http_host_block() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.hosts.iter().any(|h| {
                     h.protocol.as_deref() == Some("http")
                         && h.labels == crate::ast::HostLabels::Wildcard
@@ -357,7 +357,7 @@ fn example_example_com_host_block() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.matches_host("example.com") {
                     Some(hb)
                 } else {
@@ -389,7 +389,7 @@ fn example_tcp_service() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb
                     .hosts
                     .iter()
@@ -416,7 +416,7 @@ fn example_tcp_service() {
 fn example_8443_block() {
     let config = Config::from_str(EXAMPLE).unwrap();
     let has_wildcard = config.statements.iter().any(|s| {
-        if let Statement::HostBlock(hb) = s {
+        if let Statement::HostBlock(hb) = &s.statement {
             hb.hosts
                 .iter()
                 .any(|h| h.labels == HostLabels::Wildcard && h.port == Some(8443))
@@ -496,7 +496,7 @@ fn test_host_patterns() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.hosts[0].labels
                     == crate::ast::HostLabels::IpAddr(std::net::IpAddr::V6(
                         std::net::Ipv6Addr::LOCALHOST,
@@ -516,7 +516,7 @@ fn test_host_patterns() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.hosts[0].port == Some(8080) {
                     Some(hb)
                 } else {
@@ -539,7 +539,7 @@ fn test_host_patterns() {
         .statements
         .iter()
         .find_map(|s| {
-            if let Statement::HostBlock(hb) = s {
+            if let Statement::HostBlock(hb) = &s.statement {
                 if hb.hosts[0].as_str() == "127.0.0.1" {
                     Some(hb)
                 } else {
@@ -565,7 +565,7 @@ fn test_top_level_ambiguity() {
     }
     "#;
     let config = Config::from_str(input_quoted).expect("dir_quoted should parse successfully now");
-    if let Statement::Directive(d) = &config.statements[0] {
+    if let Statement::Directive(d) = &config.statements[0].statement {
         assert_eq!(d.name, "dir_quoted");
         assert_eq!(d.args[0].as_str(), Some("arg"));
         assert!(d.has_block());
@@ -579,7 +579,7 @@ fn test_top_level_ambiguity() {
     dir_bare arg { }
     ";
     let config = Config::from_str(input_bare).expect("dir_bare failed");
-    if let Statement::HostBlock(hb) = &config.statements[0] {
+    if let Statement::HostBlock(hb) = &config.statements[0].statement {
         assert_eq!(hb.hosts[0].protocol.as_deref(), Some("dir_bare"));
         // "arg" is parsed as part of the host label sequence.
         // wait, parse_host_pattern consumes "dir_bare" then "arg".
@@ -599,7 +599,7 @@ fn test_mixed_string_edge_case() {
     dir_mixed "arg1" arg2 "arg3"
     "#;
     let config = Config::from_str(input).expect("dir_mixed failed");
-    if let Statement::Directive(d) = &config.statements[0] {
+    if let Statement::Directive(d) = &config.statements[0].statement {
         assert_eq!(d.name, "dir_mixed");
         assert_eq!(d.args[0].as_str(), Some("arg1"));
         assert_eq!(d.args[1].as_str(), Some("arg2"));
@@ -654,7 +654,7 @@ fn test_error_only_comments() {
         config
             .statements
             .iter()
-            .all(|statement| matches!(statement, Statement::Comment(..)))
+            .all(|listed| matches!(listed.statement, Statement::Comment(..)))
     );
 }
 
@@ -1006,7 +1006,7 @@ fn test_edge_empty_global_block() {
     let input = "{ }";
     let config = Config::from_str(input).expect("empty global block should parse");
     assert_eq!(config.statements.len(), 1);
-    if let Statement::GlobalBlock(block) = &config.statements[0] {
+    if let Statement::GlobalBlock(block) = &config.statements[0].statement {
         assert_eq!(block.statements.len(), 0);
     } else {
         panic!("Expected GlobalBlock");
@@ -1020,7 +1020,7 @@ fn test_edge_nested_blocks() {
     let input = "outer { inner { deep { } } }";
     let config = Config::from_str(input).expect("nested blocks should parse");
     // The first statement is a HostBlock with hostname "outer"
-    if let Statement::HostBlock(hb) = &config.statements[0] {
+    if let Statement::HostBlock(hb) = &config.statements[0].statement {
         assert!(
             matches!(hb.hosts[0].labels, HostLabels::Hostname(ref labels) if labels[0] == "outer")
         );
@@ -1043,7 +1043,7 @@ fn test_edge_nested_blocks_via_display() {
     let formatted = config.to_string();
     let reparsed = Config::from_str(&formatted);
     if let Ok(reparsed) = reparsed
-        && let Statement::Directive(d) = &reparsed.statements[0]
+        && let Statement::Directive(d) = &reparsed.statements[0].statement
     {
         assert_eq!(d.name, "outer");
         assert!(d.has_block());
@@ -1057,7 +1057,7 @@ fn test_edge_multiple_global_blocks() {
     let global_blocks = config
         .statements
         .iter()
-        .filter(|s| matches!(s, Statement::GlobalBlock(_)));
+        .filter(|s| matches!(s.statement, Statement::GlobalBlock(_)));
     assert_eq!(global_blocks.count(), 2);
 }
 
@@ -1071,7 +1071,7 @@ snippet foo {
 }
 ";
     let config = Config::from_str(input).expect("snippet with nested block should parse");
-    if let Statement::SnippetBlock(sb) = &config.statements[0] {
+    if let Statement::SnippetBlock(sb) = &config.statements[0].statement {
         assert_eq!(sb.name, "foo");
         let nested = sb.block.find_directive("nested");
         assert!(nested.is_some());
@@ -1260,7 +1260,7 @@ fn test_edge_multiple_consecutive_comments() {
         config
             .statements
             .iter()
-            .all(|statement| matches!(statement, Statement::Comment(..)))
+            .all(|listed| matches!(listed.statement, Statement::Comment(..)))
     );
 }
 
@@ -1371,7 +1371,7 @@ fn test_display_nested_blocks() {
     let reparsed = Config::from_str(&formatted);
     // Note: nested blocks may be parsed differently depending on context
     if let Ok(reparsed) = reparsed
-        && let Statement::Directive(d) = &reparsed.statements[0]
+        && let Statement::Directive(d) = &reparsed.statements[0].statement
     {
         assert_eq!(d.name, "outer");
         assert!(d.has_block());
@@ -1411,11 +1411,7 @@ interp_val "{{app.root}}"
 
 #[test]
 fn test_display_empty_config() {
-    let config = Config {
-        statements: vec![],
-        trailing_comments: std::collections::HashMap::new(),
-        blank_lines_before: std::collections::HashMap::new(),
-    };
+    let config = Config { statements: vec![] };
     let formatted = config.to_string();
     assert_eq!(formatted, "");
 }
@@ -1452,7 +1448,7 @@ snippet foo {
     // Verify round-trip works when snippet is on its own line
     let reparsed = Config::from_str(&formatted);
     if let Ok(reparsed) = reparsed
-        && let Statement::SnippetBlock(sb) = &reparsed.statements[0]
+        && let Statement::SnippetBlock(sb) = &reparsed.statements[0].statement
     {
         assert_eq!(sb.name, "foo");
         let bar = sb.block.find_directive("bar");
@@ -1469,7 +1465,7 @@ fn test_display_global_block() {
     let global_blocks = reparsed
         .statements
         .iter()
-        .filter(|s| matches!(s, Statement::GlobalBlock(_)));
+        .filter(|s| matches!(s.statement, Statement::GlobalBlock(_)));
     assert_eq!(global_blocks.count(), 1);
 }
 
@@ -1963,7 +1959,7 @@ fn test_jammed_ip_addresses() {
         .statements
         .first()
         .expect("expected a statement");
-    let Statement::Directive(directive) = ip else {
+    let Statement::Directive(directive) = &ip.statement else {
         panic!("expected a directive, got {ip:?}");
     };
     assert_eq!(directive.name, "ip");
@@ -2070,7 +2066,7 @@ fn comments_between_the_hosts_of_a_list() {
         let comments: Vec<_> = comments
             .iter()
             .map(|comment| {
-                let Statement::Comment(comment, _) = comment else {
+                let Statement::Comment(comment, _) = &comment.statement else {
                     panic!("{comment:?} in {text}");
                 };
                 comment.as_str()
@@ -2125,8 +2121,9 @@ fn a_comment_after_a_directive_is_not_in_a_list_of_hosts() {
 fn values(text: &str) -> Vec<String> {
     let config = Config::from_str(&format!("x {{\n{text}\n}}\n")).unwrap();
     let statements = &config.find_host_blocks()[0].block.statements;
-    let [Statement::Directive(directive)] = statements.as_slice() else {
-        panic!("not one directive: {statements:?}");
+    assert_eq!(statements.len(), 1, "{statements:?}");
+    let Statement::Directive(directive) = &statements[0].statement else {
+        panic!("no directive: {statements:?}");
     };
     directive.args.iter().map(ToString::to_string).collect()
 }
@@ -2257,9 +2254,10 @@ fn written_text_reads_back_equal() {
 
 /// Everything in a configuration except for its blank lines and positions.
 fn values_of(config: &Config) -> String {
-    fn clear_blank_lines(statements: &mut [Statement]) {
-        for statement in statements {
-            let block = match statement {
+    fn clear_blank_lines(statements: &mut [ListedStatement]) {
+        for listed in statements {
+            listed.blank_lines_before = 0;
+            let block = match &mut listed.statement {
                 Statement::Directive(directive) => directive.block.as_mut(),
                 Statement::HostBlock(host_block) => Some(&mut host_block.block),
                 Statement::GlobalBlock(block) => Some(block),
@@ -2267,7 +2265,6 @@ fn values_of(config: &Config) -> String {
                 Statement::MatchBlock(_) | Statement::Comment(..) => None,
             };
             if let Some(block) = block {
-                block.blank_lines_before.clear();
                 clear_blank_lines(&mut block.statements);
             }
         }
@@ -2289,16 +2286,20 @@ fn a_comment_ends_before_all_carriage_returns() {
     assert_eq!(config.to_string(), "# a\n\nb # c ");
 }
 
+fn blank_lines_of(statements: &[ListedStatement]) -> Vec<usize> {
+    let blank_lines = statements.iter().map(|listed| listed.blank_lines_before);
+    blank_lines.collect()
+}
+
 #[test]
 fn blank_lines_are_counted() {
     for (text, expected) in [
-        ("a\n\n\nb\nc", [Some(2), None]),
-        ("a\r\n\r\nb\r\nc", [Some(1), None]),
-        ("a.test, b.test, c.test {\n}\n\nb\nc", [Some(1), None]),
+        ("a\n\n\nb\nc", [0, 2, 0]),
+        ("a\r\n\r\nb\r\nc", [0, 1, 0]),
+        ("a.test, b.test, c.test {\n}\n\nb\nc", [0, 1, 0]),
     ] {
         let config = Config::from_str(text).unwrap();
-        let blank_lines = [1, 2].map(|index| config.blank_lines_before.get(&index).copied());
-        assert_eq!(blank_lines, expected, "{text:?}");
+        assert_eq!(blank_lines_of(&config.statements), expected, "{text:?}");
     }
     let config = Config::from_str("# a\r\nb # c\r\n").unwrap();
     assert_eq!(config.to_string(), "# a\n\nb # c");
@@ -2384,11 +2385,11 @@ fn an_include_ends_at_the_end_of_its_line() {
             for config in [&config, &written] {
                 let directives = config.find_directives("root");
                 assert!(directives.is_empty(), "{text}");
-                let [
-                    Statement::Directive(directive),
-                    ..,
-                    Statement::GlobalBlock(block),
-                ] = config.statements.as_slice()
+                let [first, .., last] = config.statements.as_slice() else {
+                    panic!("{text}: {config:?}");
+                };
+                let (Statement::Directive(directive), Statement::GlobalBlock(block)) =
+                    (&first.statement, &last.statement)
                 else {
                     panic!("{text}: {config:?}");
                 };
@@ -2487,11 +2488,12 @@ match x {
 }";
     let config = Config::from_str(text).unwrap();
     assert_eq!(config.to_string(), expected);
-    assert_eq!(config.blank_lines_before.get(&2), Some(&1));
-    let Statement::GlobalBlock(block) = &config.statements[0] else {
+    let blank_lines = blank_lines_of(&config.statements);
+    assert_eq!(blank_lines, [0, 0, 1, 0, 0, 0, 0, 0]);
+    let Statement::GlobalBlock(block) = &config.statements[0].statement else {
         panic!("no global block");
     };
-    assert_eq!(block.blank_lines_before, [(2, 1), (3, 1)].into());
+    assert_eq!(blank_lines_of(&block.statements), [0, 0, 1, 1]);
 }
 
 #[test]

@@ -1,9 +1,8 @@
 //! Changes of a parsed configuration before it is written or compared.
 
-use std::collections::HashMap;
 use std::str::FromStr as _;
 
-use ferricconf::{Block, Config, Statement};
+use ferricconf::{Block, Config, ListedStatement, Statement};
 
 /// Whether `text` is a configuration that equals `config`, except for blank lines.
 #[expect(
@@ -15,18 +14,17 @@ pub(crate) fn reads_back_as(text: &str, mut config: Config) -> bool {
         return false;
     };
     for config in [&mut config, &mut read_back] {
-        config.blank_lines_before.clear();
-        for block in config.statements.iter_mut().filter_map(child_block) {
-            clear_blank_lines(block);
-        }
+        clear_blank_lines(&mut config.statements);
     }
     read_back == config
 }
 
-fn clear_blank_lines(block: &mut Block) {
-    block.blank_lines_before.clear();
-    for child in block.statements.iter_mut().filter_map(child_block) {
-        clear_blank_lines(child);
+fn clear_blank_lines(statements: &mut [ListedStatement]) {
+    for listed in statements {
+        listed.blank_lines_before = 0;
+        if let Some(block) = child_block(listed) {
+            clear_blank_lines(&mut block.statements);
+        }
     }
 }
 
@@ -50,43 +48,18 @@ fn sort_block(block: &mut Block) {
 
     let mut section = 0;
     let mut sorted = Vec::with_capacity(block.statements.len());
-    for (index, statement) in std::mem::take(&mut block.statements)
-        .into_iter()
-        .enumerate()
-    {
-        let is_boundary = is_expanded_in_place(&statement);
+    for listed in std::mem::take(&mut block.statements) {
+        let is_boundary = is_expanded_in_place(&listed.statement);
         section += usize::from(is_boundary);
-        sorted.push((section, index, statement));
+        sorted.push((section, listed));
         section += usize::from(is_boundary);
     }
-    sorted.sort_by(|(section, _, statement), (other_section, _, other)| {
+    sorted.sort_by(|(section, listed), (other_section, other)| {
         section
             .cmp(other_section)
-            .then_with(|| name(statement).cmp(name(other)))
+            .then_with(|| name(&listed.statement).cmp(name(&other.statement)))
     });
-
-    let new_indexes: HashMap<usize, usize> = sorted
-        .iter()
-        .enumerate()
-        .map(|(new_index, (_, index, _))| (*index, new_index))
-        .collect();
-    block.trailing_comments = reindex(&mut block.trailing_comments, &new_indexes);
-    block.blank_lines_before = reindex(&mut block.blank_lines_before, &new_indexes);
-    block.statements = sorted
-        .into_iter()
-        .map(|(_, _, statement)| statement)
-        .collect();
-}
-
-/// Moves what belongs to a statement to the new index of the statement.
-fn reindex<T>(
-    by_index: &mut HashMap<usize, T>,
-    new_indexes: &HashMap<usize, usize>,
-) -> HashMap<usize, T> {
-    by_index
-        .drain()
-        .filter_map(|(index, entry)| Some((*new_indexes.get(&index)?, entry)))
-        .collect()
+    block.statements = sorted.into_iter().map(|(_, listed)| listed).collect();
 }
 
 /// Whether other directives take the place of the statement.
@@ -110,8 +83,8 @@ fn name(statement: &Statement) -> &str {
     }
 }
 
-const fn child_block(statement: &mut Statement) -> Option<&mut Block> {
-    match statement {
+const fn child_block(listed: &mut ListedStatement) -> Option<&mut Block> {
+    match &mut listed.statement {
         Statement::Directive(directive) => directive.block.as_mut(),
         Statement::HostBlock(host_block) => Some(&mut host_block.block),
         Statement::GlobalBlock(block) => Some(block),

@@ -13,13 +13,12 @@
 //! println!("{}", config); // Prints the formatted configuration
 //! ```
 
-use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::net::IpAddr;
 
 use super::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
-    Operand, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
+    MatcherExpression, Operand, SnippetBlock, Statement, StringPart, Value,
 };
 
 /// The spaces before a line that is in `depth` blocks.
@@ -37,8 +36,8 @@ impl fmt::Display for Indentation {
 }
 
 impl Statement {
-    /// Writes the statement without its trailing comment and line break. Further lines of it are
-    /// indented for `depth` blocks.
+    /// Writes the statement without a line break after it. Further lines of it are indented for
+    /// `depth` blocks.
     fn write_indented(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
         match self {
             Self::Directive(directive) => directive.write_indented(f, depth),
@@ -53,13 +52,34 @@ impl Statement {
     }
 }
 
+impl ListedStatement {
+    /// Writes the statement and what follows it on its last line. The statements `following` it
+    /// can make a semicolon necessary.
+    fn write_before(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        following: &[Self],
+        depth: usize,
+    ) -> fmt::Result {
+        self.statement.write_indented(f, depth)?;
+        if self.needs_semicolon_before(following) {
+            f.write_char(';')?;
+        }
+        if let Some(comment) = &self.trailing_comment {
+            write!(f, " {comment}")?;
+        }
+        Ok(())
+    }
+}
+
 impl Block {
     fn write_statements(&self, f: &mut fmt::Formatter<'_>, depth: usize) -> fmt::Result {
-        for (i, statement) in self.statements.iter().enumerate() {
+        let mut rest = self.statements.as_slice();
+        while let Some((listed, following)) = rest.split_first() {
             write!(f, "{}", Indentation { depth })?;
-            statement.write_indented(f, depth)?;
-            write_end(f, &self.statements, i, &self.trailing_comments)?;
+            listed.write_before(f, following, depth)?;
             f.write_char('\n')?;
+            rest = following;
         }
         Ok(())
     }
@@ -115,39 +135,6 @@ impl SnippetBlock {
     }
 }
 
-/// Writes what follows the statement at `index` of a list on the same line.
-fn write_end(
-    f: &mut fmt::Formatter<'_>,
-    statements: &[Statement],
-    index: usize,
-    trailing_comments: &HashMap<usize, String>,
-) -> fmt::Result {
-    let Some((statement, following)) = statements.get(index..).and_then(<[Statement]>::split_first)
-    else {
-        return Ok(());
-    };
-    if statement.needs_semicolon_before(following) {
-        f.write_char(';')?;
-    }
-    let comment = match statement {
-        // Only the list has the comment of a global block.
-        Statement::GlobalBlock(_) => trailing_comments.get(&index).map(String::as_str),
-        Statement::Directive(_)
-        | Statement::HostBlock(_)
-        | Statement::MatchBlock(_)
-        | Statement::SnippetBlock(_)
-        | Statement::Comment(..) => statement.trailing_comment(),
-    };
-    write_trailing_comment(f, comment)
-}
-
-fn write_trailing_comment(f: &mut fmt::Formatter<'_>, comment: Option<&str>) -> fmt::Result {
-    if let Some(comment) = comment {
-        write!(f, " {comment}")?;
-    }
-    Ok(())
-}
-
 /// Writes text for a place between double quotes.
 fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     for character in text.chars() {
@@ -182,12 +169,13 @@ fn write_float(f: &mut fmt::Formatter<'_>, number: f64) -> fmt::Result {
 
 impl fmt::Display for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, statement) in self.statements.iter().enumerate() {
-            if i > 0 {
+        let mut rest = self.statements.as_slice();
+        while let Some((listed, following)) = rest.split_first() {
+            listed.write_before(f, following, 0)?;
+            if !following.is_empty() {
                 f.write_str("\n\n")?;
             }
-            statement.write_indented(f, 0)?;
-            write_end(f, &self.statements, i, &self.trailing_comments)?;
+            rest = following;
         }
         Ok(())
     }
@@ -195,36 +183,31 @@ impl fmt::Display for Config {
 
 impl fmt::Display for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_indented(f, 0)?;
-        write_trailing_comment(f, self.trailing_comment())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for Directive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_indented(f, 0)?;
-        write_trailing_comment(f, self.trailing_comment.as_deref())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for HostBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_indented(f, 0)?;
-        write_trailing_comment(f, self.trailing_comment.as_deref())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for MatchBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_indented(f, 0)?;
-        write_trailing_comment(f, self.trailing_comment.as_deref())
+        self.write_indented(f, 0)
     }
 }
 
 impl fmt::Display for SnippetBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_indented(f, 0)?;
-        write_trailing_comment(f, self.trailing_comment.as_deref())
+        self.write_indented(f, 0)
     }
 }
 

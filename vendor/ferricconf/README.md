@@ -168,8 +168,8 @@ use std::str::FromStr;
 use ferricconf::{Config, Statement};
 
 let config = Config::from_str(input)?;
-for statement in &config.statements {
-    if let Statement::HostBlock(host_block) = statement {
+for listed in &config.statements {
+    if let Statement::HostBlock(host_block) = &listed.statement {
         for host in &host_block.hosts {
             println!("{}", host.as_str());
         }

@@ -13,8 +13,8 @@
 //! "#;
 //!
 //! let config = Config::from_str(text).unwrap();
-//! let [Statement::HostBlock(host_block)] = config.statements.as_slice() else {
-//!     panic!("not one host block");
+//! let Statement::HostBlock(host_block) = &config.statements[0].statement else {
+//!     panic!("not a host block");
 //! };
 //! assert_eq!(host_block.hosts[0].as_str(), "example.com:8080");
 //! assert_eq!(host_block.block.to_string(), "    root \"/var/www/example\"\n");
@@ -28,8 +28,8 @@ mod parser;
 mod tests;
 
 pub use ast::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
-    Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
+    MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 pub use error::{ParseError, ParseErrorKind};
 pub use lexer::{Gap, Lexer, Span, Token, TokenKind};

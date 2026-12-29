@@ -82,13 +82,15 @@ pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnos
             // not ask for one of the client.
             let mut tls = empty_block();
             push(&mut tls, "provider", Value::String("acme".into(), NOWHERE));
-            block.statements.push(Statement::Directive(Directive {
-                trailing_comment: None,
-                name: "tls".into(),
-                args: Vec::new(),
-                block: Some(tls),
-                span: NOWHERE,
-            }));
+            block.statements.push(
+                Statement::Directive(Directive {
+                    name: "tls".into(),
+                    args: Vec::new(),
+                    block: Some(tls),
+                    span: NOWHERE,
+                })
+                .into(),
+            );
         }
         let mut has_tls = false;
         for tls in tls_blocks(block) {
@@ -196,16 +198,16 @@ fn host_names(statement: &Statement) -> String {
 )]
 pub(crate) fn take_setting(block: &mut Block) -> Option<ClientCertificates> {
     let mut setting = None;
-    block.statements.retain_mut(|statement| {
-        let Statement::Directive(directive) = statement else {
+    block.statements.retain_mut(|listed| {
+        let Statement::Directive(directive) = &mut listed.statement else {
             return true;
         };
         let Some(tls) = directive.block.as_mut().filter(|_| directive.name == "tls") else {
             return true;
         };
         let mut found = None;
-        tls.statements.retain(|statement| {
-            let Statement::Directive(directive) = statement else {
+        tls.statements.retain(|listed| {
+            let Statement::Directive(directive) = &listed.statement else {
                 return true;
             };
             match directive.name.as_str() {
@@ -232,11 +234,13 @@ pub(crate) fn take_setting(block: &mut Block) -> Option<ClientCertificates> {
 }
 
 fn push(block: &mut Block, name: &str, value: Value) {
-    block.statements.push(Statement::Directive(Directive {
-        trailing_comment: None,
-        name: name.to_owned(),
-        args: vec![value],
-        block: None,
-        span: NOWHERE,
-    }));
+    block.statements.push(
+        Statement::Directive(Directive {
+            name: name.to_owned(),
+            args: vec![value],
+            block: None,
+            span: NOWHERE,
+        })
+        .into(),
+    );
 }

@@ -17,8 +17,8 @@ use ferric_core::config::{
     ServerConfigurationValue,
 };
 use ferricconf::{
-    Block, Config, Directive, HostLabels, MAX_BLOCK_DEPTH, MatchBlock, Operand, Operator,
-    SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, HostLabels, ListedStatement, MAX_BLOCK_DEPTH, MatchBlock, Operand,
+    Operator, SnippetBlock, Statement, StringPart, Value,
 };
 
 type GroupedPorts = BTreeMap<
@@ -241,8 +241,8 @@ impl SourceLoader {
         self.include_stack.push(path.clone());
 
         let mut statements = Vec::new();
-        for statement in config.statements {
-            match statement {
+        for listed in config.statements {
+            match listed.statement {
                 Statement::Directive(directive) if directive.name == "include" => {
                     let include_path = extract_top_level_include_path(&directive, &path)?;
                     let directory = path.parent().unwrap_or_else(|| Path::new("."));
@@ -527,7 +527,7 @@ fn collect_global_scope_from_statement<'a>(
         Statement::SnippetBlock(snippet_block) => register_snippet(scope, snippet_block, file)?,
         Statement::GlobalBlock(block) => {
             for nested in &block.statements {
-                collect_global_scope_from_statement(nested, file, scope)?;
+                collect_global_scope_from_statement(&nested.statement, file, scope)?;
             }
         }
         Statement::Directive(_) | Statement::HostBlock(_) | Statement::Comment(..) => {}
@@ -537,13 +537,13 @@ fn collect_global_scope_from_statement<'a>(
 }
 
 fn collect_block_scope<'a>(
-    statements: &'a [Statement],
+    statements: &'a [ListedStatement],
     file: &'a Path,
 ) -> Result<ScopeDefinitions<'a>, TranslationError> {
     let mut scope = ScopeDefinitions::default();
 
-    for statement in statements {
-        match statement {
+    for listed in statements {
+        match &listed.statement {
             Statement::MatchBlock(match_block) => register_matcher(&mut scope, match_block, file)?,
             Statement::SnippetBlock(snippet_block) => {
                 register_snippet(&mut scope, snippet_block, file)?;
@@ -624,8 +624,8 @@ fn translate_block<'a>(
         MergedBlock::new(Some(span_from(file, block.span.line, block.span.column)));
     translated.matchers = scope.visible_matchers();
 
-    for statement in &block.statements {
-        match statement {
+    for listed in &block.statements {
+        match &listed.statement {
             Statement::Directive(directive) => {
                 merge_directive_into_block(
                     directive,

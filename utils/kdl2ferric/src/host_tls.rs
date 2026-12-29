@@ -3,7 +3,9 @@
 
 use std::mem;
 
-use ferricconf::{Block, Config, Directive, HostBlock, HostLabels, HostPattern, Statement, Value};
+use ferricconf::{
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, Statement, Value,
+};
 
 use crate::client_certificates::{self, ClientCertificates};
 use crate::translate::MigrationDiagnostics;
@@ -50,7 +52,7 @@ enum Scope {
 pub(crate) fn apply_to_hosts(config: &mut Config, diagnostics: &mut MigrationDiagnostics) {
     let mut servers: Vec<Server> = mem::take(&mut config.statements)
         .into_iter()
-        .map(Server::new)
+        .map(|listed| Server::new(listed.statement))
         .collect();
     let shared: Vec<SharedTls> = servers.iter().flat_map(shared_tls).collect();
     servers = servers
@@ -58,7 +60,10 @@ pub(crate) fn apply_to_hosts(config: &mut Config, diagnostics: &mut MigrationDia
         .flat_map(|server| with_shared_tls(server, &shared))
         .collect();
     client_certificates::require(&mut servers, diagnostics);
-    config.statements = servers.into_iter().map(|server| server.statement).collect();
+    config.statements = servers
+        .into_iter()
+        .map(|server| ListedStatement::from(server.statement))
+        .collect();
 }
 
 impl Server {
@@ -89,8 +94,8 @@ impl Server {
 /// the top, as Ferron 2 ignored `auto_tls` in a `location`.
 fn take_auto_tls_off(block: &mut Block) -> bool {
     let mut is_off = false;
-    block.statements.retain_mut(|statement| {
-        let Statement::Directive(directive) = statement else {
+    block.statements.retain_mut(|listed| {
+        let Statement::Directive(directive) = &mut listed.statement else {
             return true;
         };
         if let Some(block) = &mut directive.block {
@@ -119,8 +124,8 @@ fn shared_tls(server: &Server) -> Vec<SharedTls> {
         | Statement::SnippetBlock(_)
         | Statement::Comment(_, _) => return Vec::new(),
     };
-    let directive = block.statements.iter().find_map(|statement| {
-        let Statement::Directive(directive) = statement else {
+    let directive = block.statements.iter().find_map(|listed| {
+        let Statement::Directive(directive) = &listed.statement else {
             return None;
         };
         provider(directive).map(|_| directive)
@@ -141,7 +146,7 @@ fn provider(tls: &Directive) -> Option<&str> {
     block
         .statements
         .iter()
-        .find_map(|statement| match statement {
+        .find_map(|listed| match &listed.statement {
             Statement::Directive(directive) if directive.name == "provider" => {
                 match directive.args.first() {
                     Some(Value::String(provider, _)) => Some(provider.as_str()),
@@ -210,14 +215,14 @@ fn with_shared_tls(mut server: Server, shared: &[SharedTls]) -> Vec<Server> {
             if hosts.iter().any(|pattern| pattern.port.is_some()) {
                 let tls = tls.and_then(|index| shared.get(index));
                 let tls = tls.and_then(|tls| tls.directive.clone());
-                block.statements.extend(tls.map(Statement::Directive));
+                let tls = tls.map(Statement::Directive).map(ListedStatement::from);
+                block.statements.extend(tls);
             }
             Server {
                 statement: Statement::HostBlock(HostBlock {
                     hosts,
                     block,
                     span: host.span,
-                    trailing_comment: host.trailing_comment.clone(),
                 }),
                 client_certificates: server.client_certificates.clone(),
                 is_auto_tls_off: server.is_auto_tls_off,
@@ -246,8 +251,8 @@ pub(crate) fn has_port(statement: &Statement) -> bool {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn tls_blocks(block: &mut Block) -> impl Iterator<Item = &mut Block> {
-    block.statements.iter_mut().filter_map(|statement| {
-        let Statement::Directive(directive) = statement else {
+    block.statements.iter_mut().filter_map(|listed| {
+        let Statement::Directive(directive) = &mut listed.statement else {
             return None;
         };
         directive.block.as_mut().filter(|_| directive.name == "tls")

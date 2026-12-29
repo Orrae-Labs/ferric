@@ -1,12 +1,11 @@
 //! Builds a [`Config`] from tokens. Each rule of the grammar has its own function.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use crate::ast::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
-    Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
+    MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::error::{ParseError, ParseErrorKind};
 use crate::is_include_name;
@@ -20,14 +19,6 @@ pub const MAX_BLOCK_DEPTH: usize = 100;
 enum ParsedNumber {
     Integer(i64),
     Float(f64),
-}
-
-/// The statements of a file or a block.
-#[derive(Default)]
-struct StatementList {
-    statements: Vec<Statement>,
-    trailing_comments: HashMap<usize, String>,
-    blank_lines_before: HashMap<usize, usize>,
 }
 
 impl FromStr for Config {
@@ -72,12 +63,8 @@ impl Parser {
     }
 
     fn parse_config(mut self) -> Result<Config, ParseError> {
-        let list = self.parse_statements(TokenKind::Eof)?;
-        Ok(Config {
-            statements: list.statements,
-            trailing_comments: list.trailing_comments,
-            blank_lines_before: list.blank_lines_before,
-        })
+        let statements = self.parse_statements(TokenKind::Eof)?;
+        Ok(Config { statements })
     }
 
     fn peek(&self) -> &Token {
@@ -129,28 +116,29 @@ impl Parser {
     }
 
     /// Reads the statements up to the token `end`, which stays.
-    fn parse_statements(&mut self, end: TokenKind) -> Result<StatementList, ParseError> {
-        let mut list = StatementList::default();
+    fn parse_statements(&mut self, end: TokenKind) -> Result<Vec<ListedStatement>, ParseError> {
+        let mut statements: Vec<ListedStatement> = Vec::new();
         let mut possible_host = None;
         loop {
             if self.skip_semicolons() {
                 possible_host = None;
             }
             if self.check(end) {
-                return Ok(list);
+                return Ok(statements);
             }
-            let blank_lines = self.peek().gap.blank_lines();
-            if blank_lines > 0 {
-                list.blank_lines_before
-                    .insert(list.statements.len(), blank_lines);
-            }
+            let blank_lines_before = self.peek().gap.blank_lines();
             if let Some(comment) = self.take_comment() {
-                list.statements.push(comment);
+                statements.push(ListedStatement {
+                    statement: comment,
+                    trailing_comment: None,
+                    blank_lines_before,
+                });
                 continue;
             }
 
             let is_top_level = end == TokenKind::Eof;
-            let mut statement = self.parse_statement(is_top_level, &mut list.statements)?;
+            let mut inner_comments = Vec::new();
+            let statement = self.parse_statement(is_top_level, &mut inner_comments)?;
             if is_host_block(&statement)
                 && let Some(error) = possible_host
             {
@@ -158,12 +146,20 @@ impl Parser {
             }
             let is_ended = self.skip_semicolons();
             possible_host = missing_comma(&statement).filter(|_| !is_ended);
-            if let Some(comment) = self.take_if(|token| token.kind == TokenKind::TrailingComment) {
-                set_trailing_comment(&mut statement, comment.lexeme.clone());
-                list.trailing_comments
-                    .insert(list.statements.len(), comment.lexeme);
+            let trailing_comment = self
+                .take_if(|token| token.kind == TokenKind::TrailingComment)
+                .map(|comment| comment.lexeme);
+
+            let first = statements.len();
+            statements.extend(inner_comments.into_iter().map(ListedStatement::from));
+            statements.push(ListedStatement {
+                statement,
+                trailing_comment,
+                blank_lines_before: 0,
+            });
+            if let Some(first) = statements.get_mut(first) {
+                first.blank_lines_before = blank_lines_before;
             }
-            list.statements.push(statement);
         }
     }
 
@@ -214,15 +210,10 @@ impl Parser {
             return Err(ParseErrorKind::BlocksTooDeep.at(span));
         }
         self.depth += 1;
-        let list = self.parse_statements(TokenKind::RBrace)?;
+        let statements = self.parse_statements(TokenKind::RBrace)?;
         self.expect(TokenKind::RBrace)?;
         self.depth -= 1;
-        Ok(Block {
-            statements: list.statements,
-            span,
-            trailing_comments: list.trailing_comments,
-            blank_lines_before: list.blank_lines_before,
-        })
+        Ok(Block { statements, span })
     }
 
     fn parse_snippet_block(&mut self) -> Result<SnippetBlock, ParseError> {
@@ -231,7 +222,6 @@ impl Parser {
             name: self.expect(TokenKind::Identifier)?.lexeme,
             block: self.parse_block()?,
             span,
-            trailing_comment: None,
         })
     }
 
@@ -260,7 +250,6 @@ impl Parser {
             matcher,
             expr,
             span,
-            trailing_comment: None,
         })
     }
 
@@ -391,7 +380,6 @@ impl Parser {
             args,
             block,
             span: name.span,
-            trailing_comment: None,
         })
     }
 
@@ -547,7 +535,6 @@ impl Parser {
             hosts,
             block: self.parse_block()?,
             span,
-            trailing_comment: None,
         })
     }
 
@@ -685,17 +672,6 @@ impl Parser {
             rest = after;
         }
         Some(0)
-    }
-}
-
-fn set_trailing_comment(statement: &mut Statement, comment: String) {
-    match statement {
-        Statement::Directive(directive) => directive.trailing_comment = Some(comment),
-        Statement::HostBlock(block) => block.trailing_comment = Some(comment),
-        Statement::MatchBlock(block) => block.trailing_comment = Some(comment),
-        Statement::SnippetBlock(block) => block.trailing_comment = Some(comment),
-        // Only the list that has the statement keeps it.
-        Statement::GlobalBlock(_) | Statement::Comment(..) => {}
     }
 }
 

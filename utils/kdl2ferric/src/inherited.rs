@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use ferricconf::{Block, Directive, Span, Statement, Value};
+use ferricconf::{Block, Directive, ListedStatement, Span, Statement, Value};
 use kdlite::dom::Node;
 
 use crate::access::{first_value, property, text, text_property};
@@ -174,7 +174,7 @@ impl Inherited {
         }
         let block = (!options.is_empty()).then(|| {
             let mut block = empty_block();
-            block.statements = options;
+            block.statements = options.into_iter().map(ListedStatement::from).collect();
             block
         });
         statements.push(directive("auth_to", vec![string(&url)], block));
@@ -198,7 +198,9 @@ impl Inherited {
             let extensions = node.entries.iter().filter_map(|entry| text(&entry.value));
             let extensions =
                 extensions.map(|name| directive("extension", vec![string(&name)], None));
-            block.statements.extend(extensions);
+            block
+                .statements
+                .extend(extensions.map(ListedStatement::from));
         }
         for node in self.all("cgi_interpreter") {
             let args = node.entries.iter().map(|entry| {
@@ -206,13 +208,15 @@ impl Inherited {
                 text(&entry.value).map_or(boolean(false), |arg| string(&arg))
             });
             let interpreter = directive("interpreter", args.collect(), None);
-            block.statements.push(interpreter);
+            block.statements.push(interpreter.into());
         }
         for node in self.all("cgi_environment") {
             let mut args = node.entries.iter().map(|entry| text(&entry.value));
             if let (Some(Some(name)), Some(Some(value))) = (args.next(), args.next()) {
                 let args = vec![string(&name), string(&value)];
-                block.statements.push(directive("environment", args, None));
+                block
+                    .statements
+                    .push(directive("environment", args, None).into());
             } else {
                 diagnostics.warn(
                     "Directive 'cgi_environment' was ignored because it is missing a name or value.",
@@ -245,7 +249,7 @@ impl Inherited {
             let everyone = vec![string("0.0.0.0/0"), string("::/0")];
             block
                 .statements
-                .push(directive("trusted_proxy", everyone, None));
+                .push(directive("trusted_proxy", everyone, None).into());
             block
         });
         let header = vec![string("x-forwarded-for")];
@@ -256,7 +260,6 @@ impl Inherited {
 
 fn directive(name: &str, args: Vec<Value>, block: Option<Block>) -> Statement {
     Statement::Directive(Directive {
-        trailing_comment: None,
         name: name.to_owned(),
         args,
         block,

@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use ferricconf::{Block, Config, Statement};
+use ferricconf::{Block, Config, ListedStatement, Statement};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &str| {
@@ -17,7 +17,6 @@ fuzz_target!(|input: &str| {
 
     // Writing sets its own blank lines.
     for config in [&mut config, &mut read_back] {
-        config.blank_lines_before.clear();
         clear_blank_lines(&mut config.statements);
     }
     assert_eq!(
@@ -26,10 +25,10 @@ fuzz_target!(|input: &str| {
     );
 });
 
-fn clear_blank_lines(statements: &mut [Statement]) {
-    for statement in statements {
-        if let Some(block) = block_mut(statement) {
-            block.blank_lines_before.clear();
+fn clear_blank_lines(statements: &mut [ListedStatement]) {
+    for listed in statements {
+        listed.blank_lines_before = 0;
+        if let Some(block) = block_mut(&mut listed.statement) {
             clear_blank_lines(&mut block.statements);
         }
     }

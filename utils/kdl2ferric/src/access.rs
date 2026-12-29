@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use ferricconf::{
-    Block, Directive, MatchBlock, MatcherExpression, Operand, Operator, Span, Statement, Value,
+    Block, Directive, ListedStatement, MatchBlock, MatcherExpression, Operand, Operator, Span,
+    Statement, Value,
 };
 use kdlite::dom::Node;
 
@@ -725,7 +726,6 @@ fn write_matchers(filters: &[Filter], statements: &mut Vec<Statement>) -> Vec<St
             let name = format!("ferric2__status_{:x}", rand::random::<u64>());
             let variable = variable.iter().map(ToString::to_string).collect();
             statements.push(Statement::MatchBlock(MatchBlock {
-                trailing_comment: None,
                 matcher: name.clone(),
                 expr: vec![MatcherExpression {
                     left: Operand::Identifier(variable, NOWHERE),
@@ -761,7 +761,7 @@ fn percent_decoded(url: &str) -> String {
 /// Puts `content` into an `if` (or `if_not`) block for each of the `matchers`.
 fn conditional(name: &str, matcher: &str, content: Vec<Statement>) -> Statement {
     let mut block = empty_block();
-    block.statements = content;
+    block.statements = content.into_iter().map(ListedStatement::from).collect();
     directive(
         name,
         vec![Value::String(matcher.to_owned(), NOWHERE)],
@@ -771,7 +771,6 @@ fn conditional(name: &str, matcher: &str, content: Vec<Statement>) -> Statement 
 
 fn directive(name: &str, args: Vec<Value>, block: Option<Block>) -> Statement {
     Statement::Directive(Directive {
-        trailing_comment: None,
         name: name.to_owned(),
         args,
         block,
@@ -787,23 +786,23 @@ fn basic_auth(users: &[&User], realm: Option<&str>, has_brute_force_protection: 
     let mut block = empty_block();
     if let Some(realm) = realm {
         let realm = directive("realm", vec![string(realm)], None);
-        block.statements.push(realm);
+        block.statements.push(realm.into());
     }
     // It is on by default in Ferric 3.
     if !has_brute_force_protection {
         let off = vec![Value::Boolean(false, NOWHERE)];
         block
             .statements
-            .push(directive("brute_force_protection", off, None));
+            .push(directive("brute_force_protection", off, None).into());
     }
     let mut list = empty_block();
     let entries = users.iter();
     list.statements = entries
-        .map(|user| directive(&user.name, vec![string(&user.hash)], None))
+        .map(|user| directive(&user.name, vec![string(&user.hash)], None).into())
         .collect();
     block
         .statements
-        .push(directive("users", Vec::new(), Some(list)));
+        .push(directive("users", Vec::new(), Some(list)).into());
     directive("basic_auth", Vec::new(), Some(block))
 }
 

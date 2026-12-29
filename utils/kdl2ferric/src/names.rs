@@ -2,13 +2,12 @@
 //! They are written without quotes, so other text could become a shorter name, more
 //! values or other directives.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
 use ferricconf::{
-    Block, Config, Directive, HostBlock, HostPattern, MatchBlock, MatcherExpression, Operand,
-    Operator, Span, Statement, StringPart, Value,
+    Block, Config, Directive, HostBlock, HostPattern, ListedStatement, MatchBlock,
+    MatcherExpression, Operand, Operator, Span, Statement, StringPart, Value,
 };
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
@@ -41,18 +40,20 @@ impl std::error::Error for UnusableName {}
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn check(statements: &[Statement]) -> Result<(), UnusableName> {
-    statements.iter().try_for_each(|statement| match statement {
-        Statement::Directive(directive) => check_directive(directive),
-        Statement::HostBlock(host) => check_host(host),
-        Statement::MatchBlock(block) => check_match(block),
-        Statement::GlobalBlock(block) => check(&block.statements),
-        Statement::SnippetBlock(snippet) => {
-            check_name(&snippet.name)?;
-            check(&snippet.block.statements)
-        }
-        Statement::Comment(_, _) => Ok(()),
-    })
+pub(crate) fn check(statements: &[ListedStatement]) -> Result<(), UnusableName> {
+    statements
+        .iter()
+        .try_for_each(|listed| match &listed.statement {
+            Statement::Directive(directive) => check_directive(directive),
+            Statement::HostBlock(host) => check_host(host),
+            Statement::MatchBlock(block) => check_match(block),
+            Statement::GlobalBlock(block) => check(&block.statements),
+            Statement::SnippetBlock(snippet) => {
+                check_name(&snippet.name)?;
+                check(&snippet.block.statements)
+            }
+            Statement::Comment(_, _) => Ok(()),
+        })
 }
 
 fn check_directive(directive: &Directive) -> Result<(), UnusableName> {
@@ -74,7 +75,6 @@ fn check_directive(directive: &Directive) -> Result<(), UnusableName> {
 
 fn check_host(host: &HostBlock) -> Result<(), UnusableName> {
     let written = Statement::HostBlock(HostBlock {
-        trailing_comment: None,
         hosts: host.hosts.clone(),
         block: empty_block(),
         span: NOWHERE,
@@ -172,13 +172,12 @@ fn check_name(name: &str) -> Result<(), UnusableName> {
 /// What Ferric 3 reads for `statement`, if this is one statement.
 fn read_back(statement: &Statement) -> Option<Statement> {
     let config = Config::from_str(&statement.to_string()).ok()?;
-    let [statement] = <[Statement; 1]>::try_from(config.statements).ok()?;
-    Some(statement)
+    let [listed] = <[ListedStatement; 1]>::try_from(config.statements).ok()?;
+    Some(listed.statement)
 }
 
 fn directive(name: &str, value: Value) -> Statement {
     Statement::Directive(Directive {
-        trailing_comment: None,
         name: name.to_owned(),
         args: vec![value],
         block: None,
@@ -188,17 +187,14 @@ fn directive(name: &str, value: Value) -> Statement {
 
 fn match_block(name: &str, expr: Vec<MatcherExpression>) -> Statement {
     Statement::MatchBlock(MatchBlock {
-        trailing_comment: None,
         matcher: name.to_owned(),
         expr,
         span: NOWHERE,
     })
 }
 
-fn empty_block() -> Block {
+const fn empty_block() -> Block {
     Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
         statements: Vec::new(),
         span: NOWHERE,
     }
