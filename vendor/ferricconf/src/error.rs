@@ -175,7 +175,9 @@ impl fmt::Display for ParseErrorKind {
                 "Invalid IPv4 address. Each of its four numbers is at most 255 and has no zeros before it",
             ),
             Self::InvalidIpv6Address => f.write_str("Invalid IPv6 address"),
-            Self::InvalidPort => f.write_str("Invalid port number"),
+            Self::InvalidPort => f.write_str(
+                "Invalid port number. Write digits only, for a number that is at most 65535",
+            ),
         }
     }
 }

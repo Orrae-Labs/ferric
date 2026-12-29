@@ -2425,6 +2425,11 @@ fn no_part_of_a_host_is_lost() {
     assert_eq!(hosts("http true { }"), ["http true"]);
     for (text, kind) in [
         ("a:80.b { }", ParseErrorKind::InvalidPort),
+        ("a.b:+80 { }", ParseErrorKind::InvalidPort),
+        ("127.0.0.1:+80 { }", ParseErrorKind::InvalidPort),
+        ("[::1]:+80 { }", ParseErrorKind::InvalidPort),
+        ("*:-1 { }", ParseErrorKind::InvalidPort),
+        ("a.b: { }", ParseErrorKind::InvalidPort),
         ("http . { }", ParseErrorKind::InvalidHost),
         ("http .example { }", ParseErrorKind::InvalidHost),
         ("[] { }", ParseErrorKind::InvalidIpv6Address),

@@ -820,8 +820,15 @@ fn variable_path(name: &str, span: Span) -> Result<Vec<String>, ParseError> {
 }
 
 fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
-    text.parse()
-        .map_err(|_| ParseErrorKind::InvalidPort.at(span))
+    // The parser for integers accepts a plus sign.
+    let port = text
+        .chars()
+        .all(|c| c.is_ascii_digit())
+        .then(|| text.parse());
+    match port {
+        Some(Ok(port)) => Ok(port),
+        Some(Err(_)) | None => Err(ParseErrorKind::InvalidPort.at(span)),
+    }
 }
 
 fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {

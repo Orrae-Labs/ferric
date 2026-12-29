@@ -410,7 +410,7 @@ The reference parser reports errors with:
 ### 8.2 Validation rules
 
 - IPv4 octets must be in range 0–255 and have no leading zeros, because other programs read `010` as an octal number (validated by parser)
-- Host patterns require proper formatting
+- Host patterns require proper formatting. A port has only digits and is at most 65535, so `example.com:+80` is an error
 - Match expressions require valid operands and operators
 
 ## 9. Implementation notes
