@@ -21,6 +21,7 @@ example.com {
 ```
 
 - The path is one plain string. Quote it if it looks like a number: `location "123"`. Interpolation is not supported.
+- Ferric resolves `.` and `..` segments in request paths before it compares them, so it refuses a location path that has one.
 - Matching is prefix-based and the most specific location wins.
 - `/admin`, `/admin/` and `//admin` are the same location. Ferric merges blocks for the same location in one enclosing block.
 - Ferric compares decoded paths. `location "/a+b"` and `location "/a%2Bb"` are the same and match `/a+b` and `/a%2Bb`. `%2F` separates path segments like `/`.

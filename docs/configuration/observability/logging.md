@@ -10,7 +10,7 @@ Ferric writes two log signals:
 | Access logs      | One entry per HTTP request: method, path, status, duration, and similar fields |
 | Application logs | Server messages: startup, configuration reloads, errors, debug output |
 
-Configure access logs per host with the `log` directive. Configure application logs with `console_log` and `error_log`, or with an `observability` block that uses `provider console` or `provider file`.
+Configure access logs per host with the `log` directive. Ferric chooses the logs of a request before it matches the path, so it refuses the logging directives and `observability` in `location`, `if`, `if_not` and `handle_error` blocks. Configure application logs with `console_log` and `error_log`, or with an `observability` block that uses `provider console` or `provider file`.
 
 There is no separate error log signal. The `error_log` directive is the file sink for the application log signal.
 

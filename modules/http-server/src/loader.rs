@@ -829,7 +829,7 @@ fn register_http_server_base_directives(registry: &mut DirectiveRegistry) {
     reg(
         registry,
         "disable_symlinks",
-        "disable_symlinks <false|true|disable_not_owner>",
+        "disable_symlinks [false|true|if_not_owner]",
         "This directive specifies whether to disable following symlinks in static file serving.",
         false,
         None,
@@ -937,7 +937,7 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         registry,
         "protocols",
         "protocols <name>...",
-        "This directive specifies the enabled HTTP protocols. Supported values: h1 (HTTP/1.1), h2 (HTTP/2), h3 (HTTP/3). Default: h1 h2 h3",
+        "This directive specifies the enabled HTTP protocols. Supported values: h1 (HTTP/1.1), h2 (HTTP/2), h2c (HTTP/2 without TLS), h3 (HTTP/3). Default: h1 h2 h3",
         false,
         None,
         http,

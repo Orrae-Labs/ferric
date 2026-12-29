@@ -29,7 +29,7 @@ If a request continues below a matched file path, Ferric carries the unmatched s
 | `index`             | `<filename: string>...`  | Filenames to try when a request path is a directory.            | `index.html index.htm index.xhtml`  |
 | `directory_listing` | `[bool]`                 | Generate an HTML listing when a directory has no index file.    | `false`                             |
 
-Ferric tries `index` names in order. The first existing file replaces the directory path in the file context. This applies only when the resolved path is a directory and there is no `path_info`.
+Ferric tries `index` names in order. A name can have variables, such as `"{{env.INDEX_FILE}}"`. The first existing file replaces the directory path in the file context. This applies only when the resolved path is a directory and there is no `path_info`.
 
 Each name is relative to the requested directory and can include a subdirectory, such as `app/index.html`. An absolute path, such as `/index.php`, or a name with `..` is a configuration error.
 

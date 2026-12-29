@@ -13,6 +13,7 @@ use ferric_core::config::{
 };
 use ferric_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
+use ferric_http::file_descriptor::SymlinkMode;
 use ferric_http::variables::is_variable_name;
 
 use crate::config::{
@@ -64,6 +65,7 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
         ] | args(0) => [
             ServerConfigurationValue::Boolean(_, _)
         ], {});
+        check_symlink_modes(config)?;
 
         validate_directive!(config, ctx.used_directives, admin_email, args(1) => [
             ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
@@ -93,11 +95,39 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
     }
 }
 
-/// Refuses `index` names that lead out of the requested directory.
+/// Refuses `disable_symlinks` values that no request could apply.
+fn check_symlink_modes(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let entries = config.directives.get("disable_symlinks");
+    for entry in entries.into_iter().flatten() {
+        for value in &entry.args {
+            SymlinkMode::from_config_value(value).map_err(|error| {
+                ConfigurationValidationError::from(error.to_string()).with_span(entry_span(entry))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `index` names that are no text or lead out of the requested directory.
 fn check_index_names(
     config: &ServerConfigurationBlock,
 ) -> Result<(), ConfigurationValidationError> {
     for entry in config.directives.get("index").into_iter().flatten() {
+        let is_text = |value: &ServerConfigurationValue| {
+            matches!(
+                value,
+                ServerConfigurationValue::String(_, _)
+                    | ServerConfigurationValue::InterpolatedString(_, _)
+            )
+        };
+        if !entry.args.iter().all(is_text) {
+            return Err(ConfigurationValidationError::from(
+                "`index` takes file names. Put quotes around a name that is a number or a boolean",
+            )
+            .with_span(entry_span(entry)));
+        }
         let mut names = entry
             .args
             .iter()
@@ -464,6 +494,7 @@ fn validate_conditional_blocks(
             ))
             .with_span(entry_span(entry)));
         };
+        check_host_only_directives(children, block_directive)?;
         check_client_ip_is_unconditional(children, block_directive)
             .map_err(|e| prepare_error(&e, entry))?;
         let name = block_argument(entry, block_directive).map_err(|e| prepare_error(&e, entry))?;
@@ -515,6 +546,42 @@ fn condition_warning(name: &str, expr: &ServerConfigurationMatcherExpr) -> Optio
     }
 }
 
+/// Refuses directives in a nested block that Ferric reads before it knows which
+/// nested blocks apply, so that they would have no effect there.
+fn check_host_only_directives(
+    block: &ServerConfigurationBlock,
+    directive: BlockDirective,
+) -> Result<(), ConfigurationValidationError> {
+    let http_settings = block
+        .directives
+        .get("http")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.children.as_ref())
+        .flat_map(|http| http.directives.iter())
+        .filter(|(name, _)| *name != "options_allowed_methods");
+    let host_only = block
+        .directives
+        .iter()
+        .filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "observability" | "log" | "error_log" | "console_log"
+            )
+        })
+        .chain(http_settings)
+        .min_by_key(|(name, _)| *name);
+    let Some((name, entries)) = host_only else {
+        return Ok(());
+    };
+    Err(ConfigurationValidationError::from(format!(
+        "`{name}` has no effect in a `{}` block, because Ferric reads it before it matches the \
+         request with such blocks. Move it to the host block or to the global block",
+        directive.name()
+    ))
+    .with_span(entries.first().and_then(entry_span)))
+}
+
 /// Validates that `if`, `if_not`, `location` and `handle_error` directives
 /// have blocks and arguments they can use.
 fn validate_subblocks(
@@ -532,12 +599,13 @@ fn validate_subblocks(
             .iter()
             .flat_map(|v| v.iter())
         {
-            if location_block.children.is_none() {
+            let Some(children) = &location_block.children else {
                 return Err(ConfigurationValidationError::from(
                     "`location` directive must have a block",
                 )
                 .with_span(entry_span(location_block)));
-            }
+            };
+            check_host_only_directives(children, BlockDirective::Location)?;
             block_argument(location_block, BlockDirective::Location)
                 .map_err(|e| prepare_error(&e, location_block))?;
         }
@@ -556,6 +624,7 @@ fn validate_subblocks(
                 )
                 .with_span(entry_span(handle_error_block)));
             };
+            check_host_only_directives(children, BlockDirective::HandleError)?;
             check_client_ip_is_unconditional(children, BlockDirective::HandleError)
                 .map_err(|e| prepare_error(&e, handle_error_block))?;
             handle_error_codes(handle_error_block)
@@ -879,6 +948,79 @@ mod tests {
         }
     }
 
+    // Requirement: a value that no request could apply is an error of the
+    // configuration, not of every request.
+    #[test]
+    fn unknown_symlink_modes_are_refused() {
+        for (value, valid) in [
+            ("", true),
+            ("true", true),
+            ("false", true),
+            ("if_not_owner", true),
+            ("disable_not_owner", false),
+            ("yes", false),
+        ] {
+            let config = parse(&format!("{{\ndisable_symlinks {value}\n}}")).global_config;
+            assert_eq!(check_symlink_modes(&config).is_ok(), valid, "{value}");
+        }
+    }
+
+    // Requirement: HTTP/2 limits that Ferric cannot apply are refused when the
+    // configuration is checked (they are 32-bit values, RFC 9113 section 6.5.1).
+    #[test]
+    fn http2_limits_that_do_not_fit_are_refused() {
+        for name in ["h2_max_concurrent_streams", "h2_max_header_list_size"] {
+            for (value, valid) in [
+                ("0", true),
+                ("4294967295", true),
+                ("4294967296", false),
+                ("-1", false),
+            ] {
+                let config = parse(&format!("{{\nhttp {{\n{name} {value}\n}}\n}}")).global_config;
+                let mut ctx = ConfigurationValidatorContext {
+                    used_directives: HashSet::new(),
+                    is_global: true,
+                    scoped_validators: std::rc::Rc::new(HashMap::new()),
+                    diagnostics: Vec::new(),
+                    scope: None,
+                };
+                let result = validate_http_block(&config, &mut ctx).map_err(|e| e.to_string());
+                assert_eq!(result.is_ok(), valid, "{name} {value}: {result:?}");
+            }
+        }
+    }
+
+    // Requirement: a directive that has no effect in a nested block is refused
+    // there.
+    #[test]
+    fn settings_of_a_host_are_refused_in_nested_blocks() {
+        for (settings, refused) in [
+            ("log \"/a.log\"", Some("log")),
+            ("error_log \"/a.log\"", Some("error_log")),
+            ("console_log", Some("console_log")),
+            ("observability {\nprovider otlp\n}", Some("observability")),
+            ("http {\ntimeout 5\n}", Some("timeout")),
+            ("http {\nprotocol_proxy\n}", Some("protocol_proxy")),
+            ("http {\ntrace {\ngenerate\n}\n}", Some("trace")),
+            ("http {\noptions_allowed_methods GET\n}", None),
+            ("control_plane {\nname a\n}", None),
+        ] {
+            for block in ["location /a", "if any", "if_not any", "handle_error 404"] {
+                let result = validate(&format!(
+                    "match any {{ request.method == GET }}\nexample.com:80 {{\n{block} {{\n{settings}\n}}\n}}"
+                ));
+                match (result, refused) {
+                    (Ok(()), None) => {}
+                    (Err(message), Some(name)) => assert!(
+                        message.starts_with(&format!("`{name}` has no effect")),
+                        "{message}"
+                    ),
+                    (result, _) => panic!("{block} {settings}: {result:?}"),
+                }
+            }
+        }
+    }
+
     // Requirement: an `index` name that would never be used is an error.
     #[test]
     fn index_names_outside_the_directory_are_refused() {
@@ -889,6 +1031,9 @@ mod tests {
             ("\"../shared/index.html\"", Some("../shared/index.html")),
             ("app/../index.html", Some("app/../index.html")),
             ("a.html\nindex /b.html", Some("/b.html")),
+            ("\"{{env.FERRIC_TEST_INDEX}}\"", None),
+            ("index.html 404", Some("number")),
+            ("false", Some("boolean")),
         ] {
             let config = parse(&format!("{{\nindex {names}\n}}")).global_config;
             let message = check_index_names(&config).err().map(|e| e.to_string());

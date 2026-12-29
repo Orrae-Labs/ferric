@@ -59,6 +59,9 @@ pub(crate) enum PrepareError {
     InvalidArgument {
         directive: BlockDirective,
     },
+    DotSegmentInLocation {
+        path: String,
+    },
     InvalidErrorCode {
         code: i64,
     },
@@ -100,6 +103,11 @@ impl fmt::Display for PrepareError {
                 };
                 write!(f, "`{}` directive {expected}", directive.name())
             }
+            Self::DotSegmentInLocation { path } => write!(
+                f,
+                "`location` path `{path}` has a `.` or `..` segment, which Ferric resolves in \
+                 request paths before it compares them, so no request can match"
+            ),
             Self::InvalidErrorCode { code } => {
                 write!(f, "Invalid error code {code} in `handle_error` directive")
             }
@@ -122,6 +130,7 @@ impl std::error::Error for PrepareError {
             Self::MissingBlock { .. }
             | Self::UndefinedMatcher { .. }
             | Self::InvalidArgument { .. }
+            | Self::DotSegmentInLocation { .. }
             | Self::InvalidErrorCode { .. }
             | Self::ConditionalClientIp { .. }
             // `Display` already prints the error.
@@ -406,7 +415,7 @@ pub(crate) fn check_client_ip_is_unconditional(
 /// # Errors
 ///
 /// Returns an error naming `directive` if there is not exactly one argument or
-/// it is not a plain string.
+/// it is not a plain string, and one for a path that no request can have.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -416,7 +425,18 @@ pub(crate) fn block_argument(
     directive: BlockDirective,
 ) -> Result<&str, PrepareError> {
     match entry.args.as_slice() {
-        [ServerConfigurationValue::String(argument, _)] => Ok(argument),
+        [ServerConfigurationValue::String(argument, _)] => {
+            let has_dot_segment = directive == BlockDirective::Location
+                && path_segments(argument)
+                    .iter()
+                    .any(|segment| matches!(segment.as_str(), "." | ".."));
+            if has_dot_segment {
+                return Err(PrepareError::DotSegmentInLocation {
+                    path: argument.clone(),
+                });
+            }
+            Ok(argument)
+        }
         _ => Err(PrepareError::InvalidArgument { directive }),
     }
 }

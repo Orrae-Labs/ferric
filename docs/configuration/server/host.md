@@ -168,6 +168,8 @@ The `http` block holds these directives. A host block or the global block can ha
 
 A per-host override applies to requests whose host matches the host block. A host block without the directive inherits it from the global `http` block. Ferric reads global-only directives from the top-level `http` block only. Placing `url_sanitize` or `url_reject_backslash` in a host block has no effect.
 
+Only `options_allowed_methods` works in a `location`, `if`, `if_not` or `handle_error` block, because Ferric reads the others before it knows which of these blocks apply. Ferric refuses the others there.
+
 ### `protocols`
 
 `protocols <protocols: string>...` sets the enabled HTTP protocols:

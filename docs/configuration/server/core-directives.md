@@ -123,7 +123,7 @@ Default: `[::]:<http-port>`.
 
 `recv_buf <size: integer>` sets the TCP receive buffer size. The value must resolve to a non-negative integer at runtime. Default: OS default.
 
-`backlog <size: integer>` sets the maximum number of pending connections on the listener socket. Default: `-1` unlimited on Windows, BSD, and macOS, and `4096` elsewhere.
+`backlog <size: integer>` sets the maximum number of pending connections on the listener socket, and `-1` sets no limit. Default: `-1` unlimited on Windows, BSD, and macOS, and `4096` elsewhere.
 
 Ferric turns on TCP keepalive for accepted connections, and for those to backends, so that a client or backend that vanished without closing its connection does not hold it forever. The first probe follows after 60 seconds of silence, then one every 15 seconds, and the system closes the connection after 5 probes without an answer. While sent data is not acknowledged, the system sends no probes, and its retransmission timeout applies instead, which can take longer. OpenBSD uses its system-wide times instead.
 
@@ -152,7 +152,7 @@ Default: none.
 
 | Directive | Arguments                  | Description                     | Default                       |
 | --------- | -------------------------- | ------------------------------- | ----------------------------- |
-| `backlog` | `<size: integer>`          | Maximum pending connections     | `-1` (unlimited)              |
+| `backlog` | `<size: integer>`          | Maximum pending connections, or `-1` for no limit | `-1` (unlimited)              |
 | `mode`    | `<mode: string\|integer>`  | File permissions for the socket | OS default respecting `umask` |
 | `owner`   | `<user: string\|integer>`  | Owner of the socket             | Process user                  |
 | `group`   | `<group: string\|integer>` | Group of the socket             | Process group                 |

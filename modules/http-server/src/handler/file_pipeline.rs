@@ -632,12 +632,8 @@ fn resolve_index_files(ctx: &HttpContext) -> Vec<String> {
     } else {
         entries
             .iter()
-            .flat_map(|entry| {
-                entry
-                    .args
-                    .iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-            })
+            .flat_map(|entry| &entry.args)
+            .filter_map(|name| name.as_string_with_interpolations(ctx))
             .collect()
     }
 }
@@ -1037,6 +1033,17 @@ mod tests {
             assert_eq!(path, expected, "{original} {current}");
         }
         assert_eq!(trailing_slash_path("/sub", None, 1), "/sub/");
+    }
+
+    // Requirement: an index name can have variables.
+    #[test]
+    fn variables_in_index_names_are_filled_in() {
+        let mut ctx = HttpContext::default();
+        ctx.variables.insert("page".to_string(), "home".to_string());
+        ctx.configuration.add_layer(
+            crate::config::testing::parse("{\nindex \"{{page}}.html\" index.html\n}").global_config,
+        );
+        assert_eq!(resolve_index_files(&ctx), ["home.html", "index.html"]);
     }
 
     // Requirement: an index name that leaves the directory is never opened and

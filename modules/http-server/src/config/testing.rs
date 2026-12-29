@@ -61,6 +61,14 @@ pub(crate) const REFUSED_BLOCK_ARGUMENTS: &[(&str, &str)] = &[
         "`location` directive must have one argument, a path string",
     ),
     (
+        "location /a/../b",
+        "`location` path `/a/../b` has a `.` or `..` segment, which Ferric resolves in request paths before it compares them, so no request can match",
+    ),
+    (
+        "location /a/%2E",
+        "`location` path `/a/%2E` has a `.` or `..` segment, which Ferric resolves in request paths before it compares them, so no request can match",
+    ),
+    (
         "if 1",
         "`if` directive must have one argument, a matcher name",
     ),

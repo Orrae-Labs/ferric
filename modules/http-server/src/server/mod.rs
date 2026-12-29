@@ -457,6 +457,16 @@ fn resolve_tcp_addresses(
     Ok(addresses)
 }
 
+/// The size of a listener's queue of new connections. `-1` is the largest that
+/// the system allows.
+fn backlog_size(value: &ServerConfigurationValue) -> anyhow::Result<i32> {
+    value
+        .as_number()
+        .and_then(|size| i32::try_from(size).ok())
+        .filter(|size| *size >= -1)
+        .ok_or_else(|| anyhow::anyhow!("must be an integer between -1 (no limit) and {}", i32::MAX))
+}
+
 fn resolve_tcp_listener_options(
     global_config: &ServerConfigurationBlock,
     port: u16,
@@ -466,19 +476,11 @@ fn resolve_tcp_listener_options(
 
     let multipath = tcp_config.is_some_and(|config| config.get_flag("multipath"));
 
-    let backlog = match tcp_config.and_then(|config| config.get_value("backlog")) {
-        Some(value) => {
-            let Some(size) = value.as_number() else {
-                anyhow::bail!("tcp.backlog must be a number");
-            };
-
-            Some(
-                i32::try_from(size)
-                    .map_err(|_| anyhow::anyhow!("tcp.backlog must be a non-negative integer"))?,
-            )
-        }
-        None => None,
-    };
+    let backlog = tcp_config
+        .and_then(|config| config.get_value("backlog"))
+        .map(backlog_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("tcp.backlog {error}"))?;
 
     Ok(tcp::TcpListenerOptions {
         address,
@@ -603,8 +605,8 @@ fn resolve_http3_settings(
 ///
 /// # Errors
 ///
-/// Returns an error when `h2_initial_window_size`, `h2_max_frame_size` or a
-/// numeric `h3_*` setting is not an integer in its range.
+/// Returns an error when a numeric `h2_*` or `h3_*` setting is not an integer in
+/// its range.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -622,6 +624,8 @@ pub(crate) fn validate_http_settings(
         "h2_max_frame_size",
         Some(H2_MAX_FRAME_SIZE_RANGE),
     )?;
+    resolve_http_u32(http_config, "h2_max_concurrent_streams")?;
+    resolve_http_u32(http_config, "h2_max_header_list_size")?;
     resolve_http3_settings(http_config)?;
     Ok(())
 }

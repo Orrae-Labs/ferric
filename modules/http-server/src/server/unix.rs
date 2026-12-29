@@ -672,8 +672,9 @@ pub(super) fn resolve_unix_listener_options(
         let children = entry.children.as_ref();
         let backlog = children
             .and_then(|c| c.get_value("backlog"))
-            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
-            .map(|n| i32::try_from(n).unwrap_or(-1));
+            .map(super::backlog_size)
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("unix `backlog` {e}"))?;
         let mode = permission_value(children, "mode")?
             .map(parse_mode_value)
             .transpose()
@@ -928,6 +929,27 @@ mod tests {
             "{{\n unix /run/test.sock {{\n {directives}\n }}\n}}\n"
         ));
         resolve_unix_listener_options(&configuration.global_config)
+    }
+
+    // Requirement: a backlog that cannot be applied is an error.
+    #[test]
+    fn a_backlog_is_a_size_or_no_limit() {
+        for (backlog, expected) in [
+            ("0", Some(0)),
+            ("128", Some(128)),
+            ("-1", Some(-1)),
+            ("-2", None),
+            ("2147483648", None),
+            ("\"128\"", None),
+        ] {
+            match options(&format!("backlog {backlog}")) {
+                Ok(options) => assert_eq!(options[0].backlog, expected, "{backlog}"),
+                Err(error) => {
+                    assert_eq!(expected, None, "{backlog}: {error}");
+                    assert!(error.to_string().starts_with("unix `backlog`"), "{error}");
+                }
+            }
+        }
     }
 
     // Requirement: a directive that limits who can use a socket is applied or
