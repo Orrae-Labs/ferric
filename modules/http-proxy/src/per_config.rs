@@ -61,22 +61,17 @@ impl<T> PerConfigCache<T> {
 /// Health check probe loops (and any future per-config background task)
 /// are registered here so that a config reload cancels the old generation
 /// instead of leaking one infinite loop per reload.
+///
+/// Each task has a `T` that requests can reach it with.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct TaskRegistry {
-    inner: DashMap<Vec<usize>, tokio::task::AbortHandle, FxBuildHasher>,
+pub(crate) struct TaskRegistry<T> {
+    inner: DashMap<Vec<usize>, (tokio::task::AbortHandle, T), FxBuildHasher>,
 }
 
-impl Default for TaskRegistry {
-    #[inline]
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TaskRegistry {
+impl<T: Clone> TaskRegistry<T> {
     #[inline]
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -85,50 +80,43 @@ impl TaskRegistry {
         }
     }
 
-    /// Spawn and register the task for `key` unless one is running.
-    ///
-    /// Returns `true` when a new task was spawned.
+    /// The value of the running task for `key`, which `spawn` starts if there is
+    /// none.
     #[inline]
-    pub(crate) fn ensure(
+    pub(crate) fn get_or_spawn(
         &self,
         key: &[usize],
-        spawn: impl FnOnce() -> tokio::task::AbortHandle,
-    ) -> bool {
+        spawn: impl FnOnce() -> (tokio::task::AbortHandle, T),
+    ) -> T {
         match self.inner.entry(key.to_vec()) {
-            dashmap::Entry::Occupied(entry) if !entry.get().is_finished() => false,
-            dashmap::Entry::Occupied(mut entry) => {
-                entry.insert(spawn());
-                true
+            dashmap::Entry::Occupied(entry) if !entry.get().0.is_finished() => {
+                entry.get().1.clone()
             }
-            dashmap::Entry::Vacant(entry) => {
-                entry.insert(spawn());
-                true
+            entry @ (dashmap::Entry::Occupied(_) | dashmap::Entry::Vacant(_)) => {
+                entry.insert(spawn()).1.clone()
             }
         }
     }
 
-    /// Whether `key` has a task that has not ended.
+    /// The value of the task for `key`, unless it has ended.
     #[inline]
     #[must_use]
-    pub(crate) fn is_running(&self, key: &[usize]) -> bool {
-        self.inner.get(key).is_some_and(|task| !task.is_finished())
+    pub(crate) fn running(&self, key: &[usize]) -> Option<T> {
+        self.inner
+            .get(key)
+            .filter(|task| !task.0.is_finished())
+            .map(|task| task.1.clone())
     }
 
-    /// Abort every registered task and remove it from the registry.
-    ///
-    /// Handles are collected before aborting so no shard lock is held
-    /// while a task is cancelled.
+    /// Aborts every registered task and removes it from the registry.
     #[inline]
     pub(crate) fn abort_all(&self) {
-        let handles: Vec<_> = self
-            .inner
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
-        for handle in handles {
-            handle.abort();
-        }
-        self.inner.clear();
+        // In one step for each task. One that a request adds meanwhile either
+        // stays registered or is aborted too.
+        self.inner.retain(|_, (task, _)| {
+            task.abort();
+            false
+        });
     }
 
     #[cfg(test)]
@@ -147,20 +135,16 @@ mod tests {
     use super::TaskRegistry;
 
     #[tokio::test]
-    async fn task_registry_ensure_is_idempotent() {
+    async fn a_key_has_one_task_that_all_requests_reach() {
         let registry = TaskRegistry::new();
-        let key = vec![1usize, 2, 3];
-        let spawns = Arc::new(AtomicUsize::new(0));
-
-        let spawn = || {
-            spawns.fetch_add(1, Ordering::Relaxed);
-            tokio::spawn(async {}).abort_handle()
-        };
-        assert!(registry.ensure(&key, spawn));
-        assert!(!registry.ensure(&key, spawn));
-        assert!(!registry.ensure(&key, spawn));
+        let task = tokio::spawn(std::future::pending::<()>());
+        let first = registry.get_or_spawn(&[1, 2, 3], || (task.abort_handle(), "first"));
+        assert_eq!(first, "first");
+        let second = registry.get_or_spawn(&[1, 2, 3], || panic!("a task is running"));
+        assert_eq!(second, "first");
+        assert_eq!(registry.running(&[1, 2, 3]), Some("first"));
+        assert_eq!(registry.running(&[1]), None);
         assert_eq!(registry.len(), 1);
-        assert_eq!(spawns.load(Ordering::Relaxed), 1);
     }
 
     // A task of a replaced configuration ends by itself. It must not keep the
@@ -168,14 +152,13 @@ mod tests {
     #[tokio::test]
     async fn task_registry_replaces_a_task_that_ended() {
         let registry = TaskRegistry::new();
-        let spawn = |task: tokio::task::JoinHandle<()>| move || task.abort_handle();
-        assert!(registry.ensure(&[1], spawn(tokio::spawn(async {}))));
-        while registry.is_running(&[1]) {
+        registry.get_or_spawn(&[1], || (tokio::spawn(async {}).abort_handle(), 1));
+        while registry.running(&[1]).is_some() {
             tokio::task::yield_now().await;
         }
-        assert!(registry.ensure(&[1], spawn(tokio::spawn(std::future::pending()))));
-        assert!(registry.is_running(&[1]));
-        assert!(!registry.ensure(&[1], || panic!("a task is running")));
+        let task = tokio::spawn(std::future::pending::<()>());
+        registry.get_or_spawn(&[1], || (task.abort_handle(), 2));
+        assert_eq!(registry.running(&[1]), Some(2));
     }
 
     #[tokio::test]
@@ -187,16 +170,16 @@ mod tests {
 
         let spawn = || {
             let counter = Arc::clone(&count);
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 loop {
                     counter.fetch_add(1, Ordering::Relaxed);
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
-            })
-            .abort_handle()
+            });
+            (task.abort_handle(), ())
         };
-        assert!(registry.ensure(&key_a, spawn));
-        assert!(registry.ensure(&key_b, spawn));
+        registry.get_or_spawn(&key_a, spawn);
+        registry.get_or_spawn(&key_b, spawn);
 
         tokio::time::sleep(Duration::from_millis(5)).await;
         registry.abort_all();

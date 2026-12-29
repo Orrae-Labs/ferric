@@ -213,7 +213,9 @@ pub(crate) fn inject_upstream_state_span_attributes(
         );
         sa.insert(
             "ferric.proxy.upstream.consecutive_failures",
-            TraceAttributeValue::I64(i64::try_from(hc.phase.fail_count()).unwrap_or(i64::MAX)),
+            TraceAttributeValue::I64(
+                i64::try_from(hc.phase.consecutive_fails()).unwrap_or(i64::MAX),
+            ),
         );
     }
 

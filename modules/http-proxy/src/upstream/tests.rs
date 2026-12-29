@@ -233,7 +233,7 @@ fn test_backend_set_filters_unhealthy() {
         make_upstream("http://backend1"),
         HealthCheckState {
             phase: HealthPhase::Unhealthy {
-                fails: 2,
+                consecutive_fails: 2,
                 consecutive_passes: 0,
             },
             ..Default::default()
@@ -723,7 +723,7 @@ fn attempts(
     for backend in backends {
         let phase = if unhealthy.contains(&backend.proxy_to.as_str()) {
             HealthPhase::Unhealthy {
-                fails: 2,
+                consecutive_fails: 2,
                 consecutive_passes: 0,
             }
         } else {

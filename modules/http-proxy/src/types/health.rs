@@ -197,10 +197,7 @@ pub(crate) enum HealthPhase {
         consecutive_fails: u64,
     },
     Unhealthy {
-        // FIXME: a pass does not restart this count, so the span attribute
-        // `ferric.proxy.upstream.consecutive_failures` also counts failures
-        // from before a pass while the upstream is unhealthy.
-        fails: u64,
+        consecutive_fails: u64,
         consecutive_passes: u64,
     },
 }
@@ -226,10 +223,12 @@ impl HealthPhase {
 
     #[inline]
     #[must_use]
-    pub(crate) const fn fail_count(self) -> u64 {
+    pub(crate) const fn consecutive_fails(self) -> u64 {
         match self {
-            Self::Healthy { consecutive_fails } => consecutive_fails,
-            Self::Unhealthy { fails, .. } => fails,
+            Self::Healthy { consecutive_fails }
+            | Self::Unhealthy {
+                consecutive_fails, ..
+            } => consecutive_fails,
         }
     }
 
@@ -252,7 +251,7 @@ impl HealthPhase {
                 if consecutive_fails >= config.consecutive_fails {
                     (
                         Self::Unhealthy {
-                            fails: consecutive_fails,
+                            consecutive_fails,
                             consecutive_passes: 0,
                         },
                         Some(HealthTransition::MarkedUnhealthy { consecutive_fails }),
@@ -263,8 +262,7 @@ impl HealthPhase {
             }
             (
                 Self::Unhealthy {
-                    fails,
-                    consecutive_passes,
+                    consecutive_passes, ..
                 },
                 ProbeVerdict::Passed,
             ) => {
@@ -279,16 +277,21 @@ impl HealthPhase {
                 } else {
                     (
                         Self::Unhealthy {
-                            fails,
+                            consecutive_fails: 0,
                             consecutive_passes,
                         },
                         None,
                     )
                 }
             }
-            (Self::Unhealthy { fails, .. }, ProbeVerdict::Failed) => (
+            (
                 Self::Unhealthy {
-                    fails: fails + 1,
+                    consecutive_fails, ..
+                },
+                ProbeVerdict::Failed,
+            ) => (
+                Self::Unhealthy {
+                    consecutive_fails: consecutive_fails + 1,
                     consecutive_passes: 0,
                 },
                 None,

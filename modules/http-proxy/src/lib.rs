@@ -105,7 +105,7 @@ pub struct ProxyState {
     /// The results of the active health checks of this configuration load.
     active_health_check_state: ArcSwap<types::health::HealthCheckStates>,
     flapping_state: types::flapping::FlappingStateMap,
-    health_check_tasks: TaskRegistry,
+    health_check_tasks: TaskRegistry<Arc<health_check::ProbeTargets>>,
     retry_budget_states: PerConfigCache<SharedRetryBudget>,
     sweeper: Sweeper,
 }
@@ -177,7 +177,8 @@ impl ProxyState {
         config: &crate::config::ProxyConfig,
         ctx: &HttpContext,
     ) {
-        if self.health_check_tasks.is_running(config_keys) {
+        if let Some(targets) = self.health_check_tasks.running(config_keys) {
+            targets.add_from_request(&config.upstreams);
             return;
         }
         let has_health_checks = config
@@ -199,9 +200,13 @@ impl ProxyState {
             return;
         };
 
-        self.health_check_tasks.ensure(config_keys, || {
+        let targets = self.health_check_tasks.get_or_spawn(config_keys, || {
+            let targets = Arc::new(health_check::ProbeTargets::new(
+                &config.upstreams,
+                crate::config::backends_depend_on_request(ctx),
+            ));
             let task = health_check::spawn_health_check_task(
-                config.upstreams.clone(),
+                Arc::clone(&targets),
                 self.active_health_check_state.load_full(),
                 Arc::clone(&self.dns_caches),
                 &runtime_handle,
@@ -212,9 +217,10 @@ impl ProxyState {
                     stage::proxy_layers(&ctx.configuration),
                 ),
             );
-
-            task.abort_handle()
+            (task.abort_handle(), targets)
         });
+        // Another request can have started the task meanwhile.
+        targets.add_from_request(&config.upstreams);
     }
 }
 

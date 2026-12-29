@@ -3,10 +3,13 @@
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
+use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
 use tokio::io::AsyncWriteExt as _;
-use tokio::time::sleep_until;
+use tokio::time::timeout_at;
 
 use ferric_core::cast::usize_to_f64;
 use ferric_core::config::ServerConfigurationBlock;
@@ -257,7 +260,7 @@ impl std::error::Error for ProbeError {
 #[inline]
 async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
     let config = &upstream.inner.settings.health_check;
-    let start = SystemTime::now();
+    let start = Instant::now();
 
     // The request keeps the hostname as its authority so the `Host` header and
     // the TLS server name stay correct, while the connector is pinned to the
@@ -277,12 +280,8 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
     )
     .await;
 
-    let response_time = start
-        .elapsed()
-        .unwrap_or_else(|_| Duration::from_secs(config.timeout.as_secs() + 1));
-
     ProbeResult {
-        response_time,
+        response_time: start.elapsed(),
         outcome,
     }
 }
@@ -423,28 +422,51 @@ async fn send_probe(
         .await?)
 }
 
-fn probe_verdict(config: &UpstreamHealthCheckConfig, result: &ProbeResult) -> ProbeVerdict {
-    let passed = result.outcome.as_ref().is_ok_and(|response| {
-        let status_ok = config.expect_status.matches(response.status);
+/// The first expectation that a probe did not meet.
+#[derive(Debug)]
+enum ProbeFailure<'a> {
+    NoResponse(&'a ProbeError),
+    Status(u16),
+    ResponseTime { limit: Duration },
+    Body { expected: &'a str },
+}
 
-        let time_ok = config
-            .response_time_threshold
-            .is_none_or(|threshold| result.response_time <= threshold);
-
-        let body_ok = config.checked_body_text().is_none_or(|expected| {
-            response
-                .body
-                .as_ref()
-                .is_some_and(|body| String::from_utf8_lossy(body).contains(expected))
-        });
-
-        status_ok && time_ok && body_ok
-    });
-    if passed {
-        ProbeVerdict::Passed
-    } else {
-        ProbeVerdict::Failed
+impl ProbeFailure<'_> {
+    fn describe(&self, config: &UpstreamHealthCheckConfig, response_time: Duration) -> String {
+        match self {
+            Self::NoResponse(error) => error.to_string(),
+            Self::Status(status) => format!("Status {status} (expected {})", config.expect_status),
+            Self::ResponseTime { limit } => {
+                format!("Response after {response_time:?} (expected within {limit:?})")
+            }
+            Self::Body { expected } => format!("Body without `{expected}`"),
+        }
     }
+}
+
+fn check_probe<'a>(
+    config: &'a UpstreamHealthCheckConfig,
+    result: &'a ProbeResult,
+) -> Result<(), ProbeFailure<'a>> {
+    let response = result.outcome.as_ref().map_err(ProbeFailure::NoResponse)?;
+    if !config.expect_status.matches(response.status) {
+        return Err(ProbeFailure::Status(response.status));
+    }
+    if let Some(limit) = config.response_time_threshold
+        && result.response_time > limit
+    {
+        return Err(ProbeFailure::ResponseTime { limit });
+    }
+    if let Some(expected) = config.checked_body_text() {
+        let has_text = response
+            .body
+            .as_ref()
+            .is_some_and(|body| String::from_utf8_lossy(body).contains(expected));
+        if !has_text {
+            return Err(ProbeFailure::Body { expected });
+        }
+    }
+    Ok(())
 }
 
 fn log_recovery(
@@ -471,24 +493,17 @@ fn log_recovery(
 fn log_marked_unhealthy(
     upstream: &Arc<ResolvedUpstream>,
     config: &UpstreamHealthCheckConfig,
-    result: &ProbeResult,
+    cause: &str,
     consecutive_fails: u64,
     event_sink: &ferric_observability::CompositeEventSink,
 ) {
-    let error_msg = match &result.outcome {
-        Ok(response) => format!(
-            "Status {} (expected {})",
-            response.status, config.expect_status
-        ),
-        Err(e) => e.to_string(),
-    };
     let (health_attrs, upstream_log_id) = crate::upstream::health_upstream_attrs(upstream);
     event_sink.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
             level: ferric_observability::LogLevel::Warn,
             message: format!(
                 "Upstream {} marked unhealthy: {} ({}/{})",
-                upstream_log_id, error_msg, consecutive_fails, config.consecutive_fails
+                upstream_log_id, cause, consecutive_fails, config.consecutive_fails
             ),
             summary: "Upstream marked unhealthy".into(),
             target: super::LOG_TARGET,
@@ -515,15 +530,20 @@ fn process_probe_result(
 
     for (upstream, result) in result {
         let mut state = state_map.entry(Arc::clone(upstream)).or_default();
-        let verdict = probe_verdict(config, result);
-        match verdict {
-            ProbeVerdict::Passed => successes += 1,
-            ProbeVerdict::Failed => failures += 1,
-        }
+        let failure = check_probe(config, result).err();
+        let verdict = if failure.is_none() {
+            successes += 1;
+            ProbeVerdict::Passed
+        } else {
+            failures += 1;
+            ProbeVerdict::Failed
+        };
         match state.phase.advance(verdict, config) {
             Some(HealthTransition::Recovered) => log_recovery(upstream, config, event_sink),
             Some(HealthTransition::MarkedUnhealthy { consecutive_fails }) => {
-                log_marked_unhealthy(upstream, config, result, consecutive_fails, event_sink);
+                let cause =
+                    failure.map_or_default(|cause| cause.describe(config, result.response_time));
+                log_marked_unhealthy(upstream, config, &cause, consecutive_fails, event_sink);
             }
             None => {}
         }
@@ -622,6 +642,80 @@ pub(crate) fn is_upstream_healthy(
         .is_none_or(|state| state.phase.is_healthy())
 }
 
+/// How long the backends of a request are probed after it, if the URL depends on
+/// the request.
+const KEEP_PROBED: Duration = Duration::from_mins(10);
+
+/// The most upstreams that one configuration has probed. Clients could choose
+/// any number of them if the URL depends on the request.
+const MAX_TARGETS: usize = 1024;
+
+/// The upstreams that the health check task of one configuration probes.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProbeTargets {
+    /// When a request last had each upstream.
+    upstreams: Mutex<FxHashMap<Upstream, Instant>>,
+    /// Whether each request can have other upstreams.
+    depend_on_request: bool,
+    /// Wakes the task for a new upstream.
+    added: tokio::sync::Notify,
+}
+
+impl ProbeTargets {
+    #[must_use]
+    pub(crate) fn new(upstreams: &[Upstream], depend_on_request: bool) -> Self {
+        let now = Instant::now();
+        let upstreams = upstreams
+            .iter()
+            .filter(|upstream| upstream.inner().settings.health_check.enabled)
+            .map(|upstream| (upstream.clone(), now))
+            .collect();
+        Self {
+            upstreams: Mutex::new(upstreams),
+            depend_on_request,
+            added: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Has the upstreams of a request probed from now on.
+    pub(crate) fn add_from_request(&self, upstreams: &[Upstream]) {
+        if !self.depend_on_request {
+            return;
+        }
+        let now = Instant::now();
+        let mut has_new = false;
+        let mut targets = self.upstreams.lock();
+        for upstream in upstreams {
+            if let Some(last_request) = targets.get_mut(upstream) {
+                *last_request = now;
+            } else if upstream.inner().settings.health_check.enabled && targets.len() < MAX_TARGETS
+            {
+                targets.insert(upstream.clone(), now);
+                has_new = true;
+            }
+        }
+        drop(targets);
+        if has_new {
+            self.added.notify_one();
+        }
+    }
+
+    /// The upstreams to probe at `now`, without those that requests no longer
+    /// have.
+    fn current(&self, now: Instant) -> Vec<Upstream> {
+        let mut targets = self.upstreams.lock();
+        if self.depend_on_request {
+            targets.retain(|_, last_request| {
+                now.saturating_duration_since(*last_request) < KEEP_PROBED
+            });
+        }
+        targets.keys().cloned().collect()
+    }
+}
+
 /// The task ends once `configuration` is no longer in use.
 ///
 /// It takes a runtime handle because the pipeline stage that starts it has no
@@ -632,7 +726,7 @@ pub(crate) fn is_upstream_healthy(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn spawn_health_check_task(
-    upstreams: Vec<Upstream>,
+    targets: Arc<ProbeTargets>,
     state_map: HealthCheckStateMap,
     dns_caches: Arc<DnsCaches>,
     runtime_handle: &tokio::runtime::Handle,
@@ -641,45 +735,27 @@ pub(crate) fn spawn_health_check_task(
     configuration: ProbedConfiguration,
 ) -> tokio::task::JoinHandle<()> {
     runtime_handle.spawn(async move {
-        let checked: Vec<Upstream> = upstreams
-            .into_iter()
-            .filter(|upstream| upstream.inner().settings.health_check.enabled)
-            .collect();
-
-        if checked.is_empty() {
-            std::future::pending::<()>().await;
-            return;
-        }
-
-        for upstream in &checked {
-            log_health_check_init(
-                &event_sink,
-                upstream,
-                &upstream.inner().settings.health_check,
-            );
-        }
-
         let run = ProbeRun {
             state_map,
             event_sink,
             metrics_resolved_ip,
         };
+        let mut backends = ProbedBackends::default();
         while configuration.is_in_use() {
+            let upstreams = targets.current(Instant::now());
+            run.update_backends(&mut backends, upstreams, &dns_caches)
+                .await;
+
             let now = tokio::time::Instant::now();
             let mut next_wake = now + MAX_SLEEP;
-
             let mut probes_due = Vec::new();
-
-            for upstream in &checked {
+            for (upstream, backends) in &backends {
                 let interval = upstream.inner().settings.health_check.interval;
-                let upstreams =
-                    resolve_probe_upstreams(upstream, &dns_caches, &run.event_sink).await;
-
-                for upstream in upstreams {
-                    if let Err(left) = claim_probe(&run.state_map, &upstream, interval) {
+                for backend in backends {
+                    if let Err(left) = claim_probe(&run.state_map, backend, interval) {
                         next_wake = next_wake.min(now + left.min(MAX_SLEEP));
                     } else {
-                        probes_due.push(upstream);
+                        probes_due.push(Arc::clone(backend));
                         next_wake = now;
                     }
                 }
@@ -689,10 +765,13 @@ pub(crate) fn spawn_health_check_task(
                 run.probe_all(probes_due).await;
             }
 
-            sleep_until(next_wake).await;
+            let _is_new_target = timeout_at(next_wake, targets.added.notified()).await;
         }
     })
 }
+
+/// The backends that each upstream resolved to when they were last probed.
+type ProbedBackends = FxHashMap<Upstream, Vec<Arc<ResolvedUpstream>>>;
 
 /// The longest time between two checks for due probes.
 const MAX_SLEEP: Duration = Duration::from_mins(1);
@@ -854,6 +933,41 @@ struct ProbeRun {
 }
 
 impl ProbeRun {
+    /// Resolves `upstreams`, and forgets the health of the backends that only
+    /// other upstreams in `backends` had. Without probes it would stay as it is.
+    async fn update_backends(
+        &self,
+        backends: &mut ProbedBackends,
+        upstreams: Vec<Upstream>,
+        dns_caches: &DnsCaches,
+    ) {
+        for upstream in &upstreams {
+            if !backends.contains_key(upstream) {
+                let config = &upstream.inner().settings.health_check;
+                log_health_check_init(&self.event_sink, upstream, config);
+            }
+        }
+        // One name whose lookup takes long must not hold up the others.
+        let resolved = join_all(
+            upstreams
+                .iter()
+                .map(|upstream| resolve_probe_upstreams(upstream, dns_caches, &self.event_sink)),
+        )
+        .await;
+        let current: ProbedBackends = upstreams.into_iter().zip(resolved).collect();
+        let previous = std::mem::replace(backends, current);
+        let gone: Vec<_> = previous
+            .into_iter()
+            .filter(|(upstream, _)| !backends.contains_key(upstream))
+            .flat_map(|(_, backends)| backends)
+            .collect();
+        for backend in gone {
+            if !backends.values().flatten().any(|other| *other == backend) {
+                self.state_map.remove(&backend);
+            }
+        }
+    }
+
     async fn probe_all(&self, probes_due: Vec<Arc<ResolvedUpstream>>) {
         // Aborts the probes if the health check task is aborted.
         let mut probe_tasks = tokio::task::JoinSet::new();
@@ -953,7 +1067,7 @@ mod tests {
             ..Default::default()
         };
         let upstream = backend("http://localhost:8080");
-        let healthy_after = |status: u16| {
+        let phase_after = |status: u16| {
             let result = ProbeResult {
                 response_time: Duration::from_millis(1),
                 outcome: Ok(ProbeResponse { status, body: None }),
@@ -966,21 +1080,27 @@ mod tests {
                 &event_sink,
                 false,
             );
-            state_map.get(&upstream).expect("probed").phase.is_healthy()
+            state_map.get(&upstream).expect("probed").phase
         };
 
-        assert!(healthy_after(500));
-        assert!(healthy_after(200));
-        assert!(healthy_after(500), "two failures with a pass between them");
-        assert!(!healthy_after(500), "two failures in a row");
-
-        assert!(!healthy_after(200));
-        assert!(!healthy_after(500));
-        assert!(
-            !healthy_after(200),
-            "two passes with a failure between them"
-        );
-        assert!(healthy_after(200), "two passes in a row");
+        let healthy = |consecutive_fails| HealthPhase::Healthy { consecutive_fails };
+        let unhealthy = |consecutive_fails, consecutive_passes| HealthPhase::Unhealthy {
+            consecutive_fails,
+            consecutive_passes,
+        };
+        for (status, phase) in [
+            (500, healthy(1)),
+            (200, healthy(0)),
+            (500, healthy(1)),
+            (500, unhealthy(2, 0)),
+            (500, unhealthy(3, 0)),
+            (200, unhealthy(0, 1)),
+            (500, unhealthy(1, 0)),
+            (200, unhealthy(0, 1)),
+            (200, healthy(0)),
+        ] {
+            assert_eq!(phase_after(status), phase);
+        }
     }
 
     #[test]
@@ -1024,7 +1144,7 @@ mod tests {
         assert_eq!(
             state.phase,
             HealthPhase::Unhealthy {
-                fails: 2,
+                consecutive_fails: 2,
                 consecutive_passes: 0
             }
         );
@@ -1228,7 +1348,7 @@ mod tests {
         };
         let (result, ()) = tokio::join!(probe_upstream(&upstream), serve);
         let config = &upstream.inner.settings.health_check;
-        assert_matches!(probe_verdict(config, &result), ProbeVerdict::Passed);
+        assert_matches!(check_probe(config, &result), Ok(()));
         let body = result.outcome.unwrap().body.unwrap();
         assert_eq!(body.len(), MAX_CHECKED_BODY);
     }
@@ -1273,12 +1393,12 @@ mod tests {
             ..Default::default()
         };
         assert_matches!(
-            probe_verdict(&config(HealthCheckMethod::Head), &result),
-            ProbeVerdict::Passed
+            check_probe(&config(HealthCheckMethod::Head), &result),
+            Ok(())
         );
         assert_matches!(
-            probe_verdict(&config(HealthCheckMethod::Get), &result),
-            ProbeVerdict::Failed
+            check_probe(&config(HealthCheckMethod::Get), &result),
+            Err(ProbeFailure::Body { expected: "ok" })
         );
     }
 
@@ -1341,7 +1461,7 @@ mod tests {
         assert_eq!(
             state.phase,
             HealthPhase::Unhealthy {
-                fails: 1,
+                consecutive_fails: 1,
                 consecutive_passes: 0
             }
         );
@@ -1436,7 +1556,7 @@ mod tests {
             backend("http://localhost:8080"),
             HealthCheckState {
                 phase: HealthPhase::Unhealthy {
-                    fails: 2,
+                    consecutive_fails: 2,
                     consecutive_passes: 0,
                 },
                 ..Default::default()
@@ -1510,24 +1630,125 @@ mod tests {
         );
     }
 
+    fn probed_upstream(address: SocketAddr, interval: Duration) -> Upstream {
+        let mut target = (*backend(&format!("http://{address}"))).clone();
+        let settings = Arc::make_mut(&mut target.inner.settings);
+        settings.health_check.enabled = true;
+        settings.health_check.interval = interval;
+        settings.health_check.consecutive_fails = 1;
+        Upstream::Static(crate::types::upstream::StaticUpstream {
+            url: target.proxy_to,
+            target: ConnectTarget::Literal,
+            inner: target.inner,
+        })
+    }
+
+    // Requirement: `active_check` covers the backends of every request, also if
+    // the URL depends on the request and the probes have already started.
+    #[tokio::test]
+    async fn the_backend_of_a_later_request_is_probed() {
+        let [first, later] = [
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        ];
+        let interval = Duration::from_hours(1);
+        let [first_upstream, later_upstream] = [&first, &later]
+            .map(|listener| probed_upstream(listener.local_addr().unwrap(), interval));
+        let targets = Arc::new(ProbeTargets::new(&[first_upstream], true));
+        let task = spawn_health_check_task(
+            Arc::clone(&targets),
+            Arc::default(),
+            Arc::default(),
+            &tokio::runtime::Handle::current(),
+            Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
+            false,
+            ProbedConfiguration::new(crate::connections::current_generation(), [].into_iter()),
+        );
+        let limit = Duration::from_secs(30);
+        let probe = tokio::time::timeout(limit, first.accept()).await;
+        drop(probe.expect("a probe of the first backend"));
+        targets.add_from_request(std::slice::from_ref(&later_upstream));
+        let probe = tokio::time::timeout(limit, later.accept()).await;
+        drop(probe.expect("a probe of the later backend"));
+        task.abort();
+    }
+
+    // Requirement: clients cannot make Ferric probe any number of backends for
+    // ever, and a backend that is no longer probed does not stay unhealthy.
+    #[tokio::test]
+    async fn backends_that_requests_no_longer_have_are_forgotten() {
+        let upstream = |port| {
+            probed_upstream(
+                SocketAddr::from(([192, 0, 2, 1], port)),
+                Duration::from_secs(1),
+            )
+        };
+        let many: Vec<_> = (1..=2000).map(upstream).collect();
+        let targets = ProbeTargets::new(&many[..1], true);
+        targets.add_from_request(&many);
+        let now = Instant::now();
+        let probed = targets.current(now);
+        assert_eq!(probed.len(), MAX_TARGETS);
+
+        let run = ProbeRun {
+            state_map: Arc::default(),
+            event_sink: Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
+            metrics_resolved_ip: true,
+        };
+        let dns_caches = DnsCaches::default();
+        let mut backends = ProbedBackends::default();
+        run.update_backends(&mut backends, probed, &dns_caches)
+            .await;
+        for backend in backends.values().flatten() {
+            assert!(claim_probe(&run.state_map, backend, Duration::from_secs(1)).is_ok());
+        }
+        assert_eq!(run.state_map.len(), MAX_TARGETS);
+
+        let later = targets.current(now + KEEP_PROBED * 2);
+        assert_eq!(later, []);
+        run.update_backends(&mut backends, later, &dns_caches).await;
+        assert!(run.state_map.is_empty());
+
+        let fixed = ProbeTargets::new(&many[..1], false);
+        fixed.add_from_request(&many);
+        assert_eq!(fixed.current(now + KEEP_PROBED * 2).len(), 1);
+    }
+
+    // Requirement: the log names the expectation that the probe did not meet.
+    #[test]
+    fn a_failure_names_its_cause() {
+        let config = UpstreamHealthCheckConfig {
+            response_time_threshold: Some(Duration::from_millis(50)),
+            body_match: Some("ok".to_string()),
+            ..Default::default()
+        };
+        for (status, time, body, cause) in [
+            (500, 1, "ok", "Status 500 (expected 2xx, 3xx)"),
+            (200, 70, "ok", "Response after 70ms (expected within 50ms)"),
+            (200, 1, "no", "Body without `ok`"),
+        ] {
+            let result = ProbeResult {
+                response_time: Duration::from_millis(time),
+                outcome: Ok(ProbeResponse {
+                    status,
+                    body: Some(body.into()),
+                }),
+            };
+            let failure = check_probe(&config, &result).unwrap_err();
+            assert_eq!(failure.describe(&config, result.response_time), cause);
+        }
+    }
+
     #[tokio::test]
     async fn hosts_with_the_same_upstream_share_the_probes() {
         const INTERVAL: Duration = Duration::from_millis(200);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut target = (*backend(&format!("http://{}", listener.local_addr().unwrap()))).clone();
-        let settings = Arc::make_mut(&mut target.inner.settings);
-        settings.health_check.enabled = true;
-        settings.health_check.interval = INTERVAL;
-        let upstream = Upstream::Static(crate::types::upstream::StaticUpstream {
-            url: target.proxy_to,
-            target: ConnectTarget::Literal,
-            inner: target.inner,
-        });
+        let upstream = probed_upstream(listener.local_addr().unwrap(), INTERVAL);
 
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let hosts = [(); 2].map(|()| {
             spawn_health_check_task(
-                vec![upstream.clone()],
+                Arc::new(ProbeTargets::new(std::slice::from_ref(&upstream), false)),
                 state_map.clone(),
                 Arc::default(),
                 &tokio::runtime::Handle::current(),

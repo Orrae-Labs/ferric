@@ -401,6 +401,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Reverse proxy settings are checked before they are used**: `ferric validate` now reports an unknown `algorithm`, `proxy_header`, `active_check` `method` or `expect_status`, a `limit` or `weight` below 1, and `p2c_ewma` settings outside their range. Before, these made every request fail with 502, or Ferric used another value without telling you. `flapping_transitions` can be at most 1000. A very large value stopped Ferric at the first change of a circuit.
 - **`expect_status` takes the values from its documentation**: `3xx` and lists with spaces such as `2xx, 3xx` work, and a list can combine classes, codes and ranges.
 - **Valid reverse proxy settings pass validation**: durations in whole seconds without quotes, request variables in the name of an `srv` upstream, `active_check` in an `srv` block and `metrics_resolved_ip` are no longer refused or reported as unused.
+- **Health checks cover backends that depend on the request**: with a request variable in the URL, the `unix` path or the `srv` name, `active_check` probed only the backends of the first request. All others always counted as healthy.
+- **The log says why a health check failed**: a response that was too slow or did not contain `body_match` was logged as `Status 200 (expected ...)`.
+- **A change of the system clock doesn't fail health checks**: the response time of a probe no longer depends on it.
+- **`ferric.proxy.upstream.consecutive_failures` counts only consecutive failures**: a health check that passes starts the count of an unhealthy backend anew.
 
 #### Forward proxy
 
