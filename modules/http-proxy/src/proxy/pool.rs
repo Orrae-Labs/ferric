@@ -970,10 +970,10 @@ fn handle_upgrade(
                         client.abort();
                         silent
                     }
-                    None => Err(TunnelError::Client),
+                    None => Err(TunnelError::ClientUpgrade),
                 }
             }
-            Err(error) => Err(TunnelError::Backend(error)),
+            Err(error) => Err(TunnelError::BackendUpgrade(error)),
         };
         let (level, message, error) = match silent {
             Ok(()) => (

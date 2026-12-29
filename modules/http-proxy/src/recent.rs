@@ -6,21 +6,18 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How many values a [`RecentCache`] keeps.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) const MAX_RECENT: usize = 1024;
 
-/// The most recently used values, up to [`MAX_RECENT`].
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RecentCache<K, V> {
     entries: HashMap<K, Recent<V>>,
-    /// Counts the uses of `entries`.
     uses: AtomicU64,
 }
 

@@ -16,7 +16,6 @@ const SETTING_LENGTH: usize = 6;
 const SETTINGS_FRAME: u8 = 4;
 const ENABLE_CONNECT_PROTOCOL: u16 = 8;
 
-/// How much of the first frame has come.
 enum Progress {
     Header {
         bytes: [u8; FRAME_HEADER_LENGTH],

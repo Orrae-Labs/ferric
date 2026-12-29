@@ -34,7 +34,6 @@ const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
 /// How many backends one request looks at. The next requests go on.
 const MAX_LOOKED_AT: usize = 10_000;
 
-/// What the proxy remembers about each backend.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
