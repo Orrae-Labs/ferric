@@ -77,7 +77,7 @@ match same_origin {
 }
 ```
 
-Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferric logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here.
+Without the braces, the right side is always text, quoted or not: `request.method == GET` compares with the text `GET`, and `request.header.x_requested_host == request.host` with the text `request.host`. Ferric logs a warning when a condition compares with text that is the name of a variable. A placeholder inside a longer text, such as `"www.{{request.host}}"`, is text as well. A raw string works like a normal one here. To compare with a text that looks like a placeholder, put a backslash before it in a normal string: `"\{{request.host}}"`.
 
 `"{{env.NAME}}"` reads an environment variable. On the right side, it must be set and not empty, because the condition can never work otherwise. Validation, startup and reload fail if it isn't. Run `ferric validate` with the same environment as the server.
 

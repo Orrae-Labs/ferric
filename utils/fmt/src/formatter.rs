@@ -9,7 +9,7 @@ use ferricconf::{
 };
 
 use crate::config::FormatConfig;
-use crate::quoting::{format_raw_string, format_string_value};
+use crate::quoting::should_quote;
 use crate::source_analysis::SourceAnalysis;
 
 /// If `source` is provided, line continuations and raw strings (`r"..."`) from
@@ -106,8 +106,10 @@ impl<'a> Formatter<'a> {
             }
             match arg {
                 // Without quotes, `tls manual {` would be the host `manual`.
-                Value::String(s, span) if self.depth == 0 && d.block.is_some() => {
-                    self.format_quoted_string(s, *span, output);
+                Value::String(_, span)
+                    if self.depth == 0 && d.block.is_some() && !self.is_raw(*span) =>
+                {
+                    output.push_str(&arg.to_string());
                 }
                 Value::String(..)
                 | Value::Integer(..)
@@ -184,33 +186,28 @@ impl<'a> Formatter<'a> {
             .is_some_and(|source| source.is_raw(span.line, span.column))
     }
 
-    fn format_string(&self, s: &str, span: Span, output: &mut String) {
-        if self.config.normalize_quotes && !self.is_raw(span) {
-            output.push_str(&format_string_value(s, self.config.quote_style));
-        } else {
-            self.format_quoted_string(s, span, output);
-        }
-    }
-
-    fn format_quoted_string(&self, s: &str, span: Span, output: &mut String) {
-        if self.is_raw(span) {
-            output.push_str(&format_raw_string(s));
-        } else {
-            output.push('"');
-            output.push_str(&crate::quoting::escape_quoted_string(s));
-            output.push('"');
-        }
+    fn format_raw_string(text: &str, output: &mut String) {
+        output.push_str("r\"");
+        output.push_str(text);
+        output.push('"');
     }
 
     fn format_value(&self, value: &Value, output: &mut String) {
         match value {
-            Value::String(s, span) => self.format_string(s, *span, output),
+            Value::String(text, span) if self.is_raw(*span) => {
+                Self::format_raw_string(text, output);
+            }
+            Value::String(text, _)
+                if self.config.normalize_quotes && !should_quote(text, self.config.quote_style) =>
+            {
+                output.push_str(text);
+            }
             Value::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
             // Unlike `f64`, a value writes `1.0` with its point. It also separates the name of
             // a variable that ends with a brace from the braces after it.
-            Value::Float(..) | Value::InterpolatedString(..) => {
+            Value::String(..) | Value::Float(..) | Value::InterpolatedString(..) => {
                 output.push_str(&value.to_string());
             }
             Value::Boolean(b, _) => {
@@ -257,13 +254,18 @@ impl<'a> Formatter<'a> {
             Operand::Identifier(parts, _) => {
                 output.push_str(&parts.join("."));
             }
-            // Without quotes, a name is a variable, and an address such as `203.0.113.10` or a
-            // path is a syntax error.
-            Operand::String(s, span) => self.format_quoted_string(s, *span, output),
+            Operand::Placeholder(parts, span) if self.is_raw(*span) => {
+                Self::format_raw_string(&format!("{{{{{}}}}}", parts.join(".")), output);
+            }
+            Operand::String(text, span) if self.is_raw(*span) => {
+                Self::format_raw_string(text, output);
+            }
             Operand::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
-            Operand::Float(..) => {
+            // Text stays in quotes. Without them, a name is a variable, and an address such as
+            // `203.0.113.10` or a path is a syntax error.
+            Operand::Placeholder(..) | Operand::String(..) | Operand::Float(..) => {
                 output.push_str(&operand.to_string());
             }
         }
@@ -886,6 +888,24 @@ example.com:443 {
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.starts_with("proxy \"http://a:1\" {\n"), "{output}");
         assert!(output.contains("upstream x \\\n"), "{output}");
+    }
+
+    // Requirement: braces that are text stay text, in the form that they have.
+    #[test]
+    fn braces_that_are_text_are_kept() {
+        let input = "a \"\\{{b}} \\\"c\\\"\" r\"{{b}}\"\nmatch m {\n    a ~ \"^b{{2}}$\"\n    \
+                     a == \"\\{{b.c}}\"\n    a == \"{{b.c}}\"\n    a == r\"{{b.c}}\"\n}\n";
+        let config = Config::from_str(input).unwrap();
+        let analysis = crate::source_analysis::analyze_input(input);
+        for options in [
+            &["ferric-fmt"][..],
+            &["ferric-fmt", "--no-normalize-quotes"],
+        ] {
+            let format = crate::Cli::parse_from(options).format_config();
+            let output = format_config_with_analysis(&config, &format, Some(&analysis));
+            assert_eq!(output, input, "{options:?}");
+        }
+        assert!(crate::tree::reads_back_as(input, config));
     }
 
     // Requirement: a comment ends at each kind of line end, and nothing after it is lost.

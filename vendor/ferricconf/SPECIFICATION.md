@@ -210,6 +210,8 @@ match english_language {
 }
 ```
 
+A quoted or raw string that is a dotted name in double braces as a whole, such as `"{{request.host}}"`, is the variable with this name. Any other string is text, also with braces in it, such as `"^a{{2}}$"` or `"\{{request.host}}"`.
+
 **Operators:**
 | Operator | Meaning | Example |
 |----------|---------|---------|
@@ -224,7 +226,7 @@ match english_language {
 ### 5.1 Strings
 
 Strings can be specified as:
-- **Quoted strings** - enclosed in double quotes, support escape sequences (`\n`, `\r`, `\t`, `\\`, `\"`). Invalid escape sequences (e.g., `\z`, `\$`) are a parse error.
+- **Quoted strings** - enclosed in double quotes, support escape sequences (`\n`, `\r`, `\t`, `\\`, `\"`, `\{`). Invalid escape sequences (e.g., `\z`, `\$`) are a parse error.
 - **Raw strings** - prefixed with `r`, enclosed in double quotes. No escape processing — all characters are literal. Useful for regex patterns (e.g., `r"^/api/v1(?:/|$)"`).
 - **Bare strings** - unquoted sequences of any characters except whitespace, `{`, `}`, `"`, `#`, `,`, and `;`. Including characters like `.`, `:`, `*`, `/`, `[`, and `]` directly. Note that `[`/`]` brackets are structural at line start for IPv6 host patterns, but part of bare strings in directive arguments.
 
@@ -236,6 +238,9 @@ Strings can be specified as:
 | `\t` | tab |
 | `\\` | backslash |
 | `\"` | double quote |
+| `\{` | opening brace that is not a part of `{{` |
+
+`\{` is for text with braces that is not a variable: `"\{{name}} is \"text\""`. A single brace needs no escape.
 
 Other escape sequences (e.g., `\z`, `\$`, `\x41`) are **invalid** and produce a parse error. Use a raw string (`r"..."`) if you need literal backslashes.
 
@@ -437,7 +442,7 @@ The reference parser reports errors with:
 - Blocks can be nested up to 100 levels deep. Deeper nesting is an error.
 - Host patterns can be comma-separated in host blocks.
 - `;` is an optional delimiter that can appear between statements (at top level or inside blocks). It ends a directive without a block, so in `a; b { }`, `b` is a host.
-- Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
+- Interpolation syntax uses double braces `{{ }}`. In a quoted string, a brace written as `\{` doesn't start an interpolation. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text. The operands of a match expression have their own rule (section 4.5).
 - Match expressions are evaluated sequentially within a match block. Text without quotes must be on the line of its operator. Comments between them become comments before the block.
 - A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has ASCII letters, digits, `-` and `_`. The first one can be `*` instead.
 - Dotted paths in identifiers and interpolation split on `.` to produce path segments. An empty segment, as in `request..path` or `request.`, is an error.

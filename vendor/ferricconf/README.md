@@ -152,7 +152,7 @@ server_name example.com  # inline comment
 
 | Type            | Example             | Description                                        |
 | --------------- | ------------------- | -------------------------------------------------- |
-| String (quoted) | `"hello world"`     | Supports escape sequences (`\n`, `\t`, `\\`, `\"`) |
+| String (quoted) | `"hello world"`     | Supports escape sequences (`\n`, `\r`, `\t`, `\\`, `\"`, `\{`) |
 | String (bare)   | `example.com`       | Unquoted alphanumeric with `_-.:/+*`               |
 | Number          | `80`, `3.14`, `-10` | Integer or decimal                                 |
 | Boolean         | `true`, `false`     | Case-sensitive literals                            |

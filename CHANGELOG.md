@@ -766,6 +766,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Only the longest location counts**: Ferron 2 used the settings of only the longest `location` for a request. Ferron 3 also uses those of the shorter ones, and `ferron-kdl2ferron` converted a `location` without `remove_base=#true` to a condition that comes before every other location. With `/api` and `/` proxied to two backends, `/api` went to that of `/`, and a login or address list of `/api` could be replaced. The converted blocks now exclude the requests for longer locations, also if their paths are escaped. A warning says so if Ferron 3 removes a path from the URL that Ferron 2 kept.
 - **Conditions of other hosts are copied**: in Ferron 2, a host could use a `condition` of `*` or another host before it in the file. `ferron-kdl2ferron` converted this to a file that Ferron 3 refuses. It now copies the condition to the host, and prints a warning if it has several definitions.
 - **Converted configurations can be read by Ferron**: `ferron-kdl2ferron` wrote a value with a variable and an apostrophe, such as `"{{request.uri.path}}'s"`, and characters that cannot be shown, with escapes that Ferron refuses.
+- **Double braces stay text**: `ferric-kdl2ferric` wrote text such as `{{name}}`, which Ferron 2 does not replace, so that Ferric read it as a variable, or refused the file. It now writes `\{{name}}`.
 
 #### Configuration formatter
 
@@ -898,6 +899,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A port has only digits**: `example.com:+80 { ... }` was accepted as port 80. The sign is an error now.
 - **A `*` inside a host name is an error for every protocol, with its position**: Ferric refused names such as `www.*.org` and `*.*.example.org` only in blocks for HTTP. In a block for another protocol, such as `tcp`, such a name was accepted. `ferric-fmt` and `ferric-kdl2ferric` now refuse them too.
 - **Host names that are not ASCII are an error**: `münchen.example { ... }` was accepted, but no request ever matched it, because clients send such a name in its `xn--` form. The error asks for this form: `xn--mnchen-3ya.example`. **Check your configuration** with `ferric validate`.
+- **`{{` can be text in a string with quotes**: a normal string always read `{{` as the start of a variable, and a raw string cannot have quotes, so text with both could not be written. `\{` is now a brace that starts no variable, as in `"\{{name}} is \"text\""`. It was a syntax error before. In a condition, `"\{{request.host}}"` is this text and not the variable.
 
 #### Abuse protection
 

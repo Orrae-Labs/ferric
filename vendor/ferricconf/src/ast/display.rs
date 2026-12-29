@@ -21,6 +21,7 @@ use super::{
     Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
     MatcherExpression, Operand, SnippetBlock, Statement, StringPart, Value,
 };
+use crate::placeholder_name;
 
 /// The spaces before a line that is in `depth` blocks.
 struct Indentation {
@@ -136,7 +137,8 @@ impl SnippetBlock {
     }
 }
 
-/// Writes text for a place between double quotes.
+/// Writes text for a place between double quotes, except that a variable in it would be read as
+/// one.
 fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     for character in text.chars() {
         match character {
@@ -151,10 +153,21 @@ fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     Ok(())
 }
 
-fn write_quoted(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
-    f.write_char('"')?;
-    write_escaped(f, text)?;
-    f.write_char('"')
+/// Writes text for a place between double quotes, in which no variable starts. `next` is the
+/// character that is written after it.
+fn write_escaped_literal(
+    f: &mut fmt::Formatter<'_>,
+    text: &str,
+    next: Option<char>,
+) -> fmt::Result {
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('{') {
+        write_escaped(f, before)?;
+        let is_double = after.chars().next().or(next) == Some('{');
+        f.write_str(if is_double { "\\{" } else { "{" })?;
+        rest = after;
+    }
+    write_escaped(f, rest)
 }
 
 /// Writes a number that is read as a float again, also if it is a whole one.
@@ -224,21 +237,25 @@ impl fmt::Display for Block {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            // Only a raw string can have braces that are not a variable.
-            // FIXME: a raw string can't have quotes, so text with `{{` and a quote is written as a
-            // quoted string, which is read as a variable or an error.
-            Self::String(text, _) if text.contains("{{") && !text.contains('"') => {
-                write!(f, "r\"{text}\"")
+            Self::String(text, _) => {
+                f.write_char('"')?;
+                write_escaped_literal(f, text, None)?;
+                f.write_char('"')
             }
-            Self::String(text, _) => write_quoted(f, text),
             Self::Integer(integer, _) => write!(f, "{integer}"),
             Self::Float(number, _) => write_float(f, *number),
             Self::Boolean(boolean, _) => write!(f, "{boolean}"),
             Self::InterpolatedString(parts, _) => {
                 f.write_char('"')?;
-                for part in parts {
+                let mut rest = parts.as_slice();
+                while let Some((part, following)) = rest.split_first() {
+                    rest = following;
                     match part {
-                        StringPart::Literal(literal) => write_escaped(f, literal)?,
+                        // A brace before another part could be the first one of a variable.
+                        StringPart::Literal(literal) => {
+                            let next = following.first().map(|_| '{');
+                            write_escaped_literal(f, literal, next)?;
+                        }
                         StringPart::Expression(path) => {
                             let name = path.join(".");
                             f.write_str("{{")?;
@@ -288,7 +305,16 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identifier(parts, _) => f.write_str(&parts.join(".")),
-            Self::String(text, _) => write_quoted(f, text),
+            Self::Placeholder(parts, _) => write!(f, "\"{{{{{}}}}}\"", parts.join(".")),
+            Self::String(text, _) => {
+                f.write_char('"')?;
+                if placeholder_name(text).is_some() {
+                    write_escaped_literal(f, text, None)?;
+                } else {
+                    write_escaped(f, text)?;
+                }
+                f.write_char('"')
+            }
             Self::Integer(integer, _) => write!(f, "{integer}"),
             Self::Float(number, _) => write_float(f, *number),
         }

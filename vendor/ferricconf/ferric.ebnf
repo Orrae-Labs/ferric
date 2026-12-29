@@ -74,7 +74,8 @@ string          ::= quoted-string
 quoted-string   ::= '"' quoted-char* '"'
 
 quoted-char     ::= [^"\\]
-                  | '\\' .
+                  | '\\' ( 'n' | 'r' | 't' | '\\' | '"' | '{' )
+                  /* `{{` starts an interpolation, unless one of its braces is written as `\{` */
 
 raw-string      ::= 'r' '"' raw-char* '"'
 

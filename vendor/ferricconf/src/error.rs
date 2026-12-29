@@ -137,6 +137,11 @@ impl fmt::Display for ParseErrorKind {
                 f.write_str("Text without quotes must be on the line of its operator")
             }
             Self::ExpectedValue { found } => write!(f, "Expected a value, got {found}"),
+            Self::ExpectedVariableName {
+                found: TokenKind::InterpEnd,
+            } => f.write_str(
+                "There is no name between '{{' and '}}'. For braces as text, write \"\\{{\" in quotes",
+            ),
             Self::ExpectedVariableName { found } => {
                 write!(f, "Expected the name of a variable, got {found}")
             }
@@ -168,7 +173,10 @@ impl fmt::Display for ParseErrorKind {
                 f.write_str("A number can't be followed by '[' without whitespace")
             }
             Self::UnterminatedBracket => f.write_str("Expected ']' after the text in brackets"),
-            Self::UnterminatedVariable(text) => write!(f, "Expected '}}}}' after {text:?}"),
+            Self::UnterminatedVariable(text) => write!(
+                f,
+                "Expected '}}}}' after {text:?}. For braces as text, write \"\\{{{{\" in quotes"
+            ),
             Self::EmptyVariablePart { name } => write!(
                 f,
                 "The name of the variable `{name}` has an empty part. Write one dot between two parts, and none at the start or the end"

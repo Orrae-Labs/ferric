@@ -102,6 +102,7 @@ const fn clear_expression(
 const fn clear_operand(operand: &mut Operand) {
     match operand {
         Operand::Identifier(_, span)
+        | Operand::Placeholder(_, span)
         | Operand::String(_, span)
         | Operand::Integer(_, span)
         | Operand::Float(_, span) => *span = NOWHERE,

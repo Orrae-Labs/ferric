@@ -2268,6 +2268,135 @@ fn written_text_reads_back_equal() {
     }
 }
 
+/// Each text of up to `length` characters that braces, quotes and escapes can make ambiguous.
+fn ambiguous_texts(length: usize) -> Vec<String> {
+    let mut longest = vec![String::new()];
+    let mut texts = longest.clone();
+    for _ in 0..length {
+        longest = longest
+            .iter()
+            .flat_map(|text| ['{', '}', '"', '\\', 'a', '.'].map(|next| format!("{text}{next}")))
+            .collect();
+        texts.extend_from_slice(&longest);
+    }
+    texts
+}
+
+// Requirement: `\{` in a quoted string is a brace that starts no variable (section 5.1).
+#[test]
+fn an_escaped_brace_starts_no_variable() {
+    let text = |text: &str| StringPart::Literal(text.to_string());
+    let variable = |name: &str| StringPart::Expression(vec![name.to_string()]);
+    for (source, expected) in [
+        (r#""\{{a}} \"b\"""#, vec![text("{{a}} \"b\"")]),
+        (r#""{\{a}}""#, vec![text("{{a}}")]),
+        (r#""\{\{a}}""#, vec![text("{{a}}")]),
+        (r#""\{ {""#, vec![text("{ {")]),
+        (r#""\{{{a}}""#, vec![text("{"), variable("a")]),
+        (r#""{{a}}\{{b}}""#, vec![variable("a"), text("{{b}}")]),
+        (r#""é\{{b}}{{a}}""#, vec![text("é{{b}}"), variable("a")]),
+    ] {
+        let config = Config::from_str(&format!("x {source}")).unwrap();
+        let value = &config.find_directives("x")[0].args[0];
+        let parts = value.as_interpolated_string().map_or_else(
+            || vec![StringPart::Literal(value.as_str().unwrap().to_string())],
+            <[StringPart]>::to_vec,
+        );
+        assert_eq!(parts, expected, "{source}");
+    }
+    let error = Config::from_str(r#"x "{{a""#).unwrap_err().to_string();
+    assert!(error.contains(r#"write "\{{" in quotes"#), "{error}");
+    let error = Config::from_str(r#"x "{{}}""#).unwrap_err().to_string();
+    assert!(error.contains(r#"write "\{{" in quotes"#), "{error}");
+}
+
+// Requirement: in a condition, only a whole text in braces is a variable, and `\{` prevents it.
+#[test]
+fn an_operand_is_a_variable_or_text() {
+    for (source, is_variable) in [
+        (r#""{{b.c}}""#, true),
+        (r#""{{ b.c }}""#, true),
+        (r#"r"{{b.c}}""#, true),
+        (r#""\{{b.c}}""#, false),
+        (r#""{{b}}""#, false),
+        (r#""^\\d{{2}}$""#, false),
+        (r#""x{{b.c}}""#, false),
+    ] {
+        let config = Config::from_str(&format!("match a {{ x == {source} }}")).unwrap();
+        let operand = &config.find_match_blocks()[0].expr[0].right;
+        assert_eq!(
+            matches!(operand, Operand::Placeholder(path, _) if path == &["b", "c"]),
+            is_variable,
+            "{source}"
+        );
+        assert_eq!(operand.as_str().is_none(), is_variable, "{source}");
+        let written = config.to_string();
+        assert_equal_except_layout(&Config::from_str(&written).unwrap(), &config, &written);
+    }
+    let name = "b..c".to_string();
+    assert_eq!(
+        error_kind("match a { x == \"{{b..c}}\" }"),
+        ParseErrorKind::EmptyVariablePart { name }
+    );
+}
+
+// Requirement: each text can be written, whatever braces and quotes it has.
+#[test]
+fn each_text_reads_back_equal() {
+    let span = crate::Span { line: 1, column: 1 };
+    let directive = |args| {
+        Statement::Directive(Directive {
+            name: "x".to_string(),
+            args,
+            block: None,
+            span,
+        })
+    };
+    let assert_reads_back = |statements: Vec<Statement>| {
+        let config = Config {
+            statements: statements.into_iter().map(ListedStatement::from).collect(),
+        };
+        let written = config.to_string();
+        let again = Config::from_str(&written).unwrap_or_else(|error| panic!("{error}: {written}"));
+        assert_equal_except_layout(&again, &config, &written);
+    };
+
+    let texts = ambiguous_texts(5);
+    assert_eq!(texts.len(), 9331);
+    let values = texts.iter().map(|text| Value::String(text.clone(), span));
+    assert_reads_back(vec![directive(values.collect())]);
+    // Text around a dotted name, which could be a variable of a condition.
+    let operands = texts
+        .iter()
+        .flat_map(|text| [text.clone(), format!("{{{{a.b{text}")]);
+    let expr = operands.map(|text| MatcherExpression {
+        left: Operand::String(text, span),
+        op: Operator::Eq,
+        right: Operand::Integer(1, span),
+        span,
+    });
+    assert_reads_back(vec![Statement::MatchBlock(MatchBlock {
+        matcher: "a".to_string(),
+        expr: expr.collect(),
+        span,
+    })]);
+
+    let mut short_texts = ambiguous_texts(3);
+    short_texts.retain(|text| !text.is_empty());
+    let mut values = Vec::new();
+    for before in &short_texts {
+        for after in &short_texts {
+            let parts = vec![
+                StringPart::Literal(before.clone()),
+                StringPart::Expression(vec!["a".to_string()]),
+                StringPart::Literal(after.clone()),
+            ];
+            values.push(Value::InterpolatedString(parts, span));
+        }
+    }
+    assert_reads_back(vec![directive(values)]);
+}
+
 fn assert_equal_except_layout(one: &Config, other: &Config, text: &str) {
     assert!(
         one.clone().is_equal_except_layout(other.clone()),

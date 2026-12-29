@@ -40,3 +40,14 @@ pub use parser::MAX_BLOCK_DEPTH;
 fn is_include_name(name: &str) -> bool {
     matches!(name, "include" | "use")
 }
+
+/// The name of the variable if the whole text of an operand is one, as in `{{request.host}}`.
+/// Other text with braces, such as the pattern `^a{{2}}`, has no variable.
+fn placeholder_name(text: &str) -> Option<&str> {
+    let name = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+    let is_name = name.contains('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    is_name.then_some(name)
+}

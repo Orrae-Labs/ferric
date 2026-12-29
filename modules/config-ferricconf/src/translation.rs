@@ -798,28 +798,12 @@ fn translate_match_expression(
     }
 }
 
-/// The variable name if the whole text is one `{{name}}` placeholder.
-///
-/// The parser reports quoted, raw and bare text alike, so text without braces
-/// can't be told apart from the name of a variable on the right of an operator.
-fn placeholder_name(text: &str) -> Option<&str> {
-    let name = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
-    let is_name = name.contains('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    is_name.then_some(name)
-}
-
 fn translate_operand(operand: &Operand) -> ServerConfigurationMatcherOperand {
     match operand {
-        Operand::Identifier(parts, _) => {
+        Operand::Identifier(parts, _) | Operand::Placeholder(parts, _) => {
             ServerConfigurationMatcherOperand::Identifier(parts.join("."))
         }
-        Operand::String(value, _) => placeholder_name(value).map_or_else(
-            || ServerConfigurationMatcherOperand::String(value.clone()),
-            |name| ServerConfigurationMatcherOperand::Identifier(name.to_owned()),
-        ),
+        Operand::String(value, _) => ServerConfigurationMatcherOperand::String(value.clone()),
         Operand::Integer(value, _) => ServerConfigurationMatcherOperand::Integer(*value),
         Operand::Float(value, _) => ServerConfigurationMatcherOperand::Float(*value),
     }

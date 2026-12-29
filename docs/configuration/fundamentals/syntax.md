@@ -118,6 +118,19 @@ match api_request {
 > [!note]
 > A raw string does not support interpolation (`{{...}}`). Use a normal string when you need variable substitution.
 
+### Braces as text
+
+In a normal string, `{{` starts a variable. To write it as text, put a backslash before it, or use a raw string. A raw string cannot have quotes in it:
+
+```ferric
+example.com {
+    header X-Template "\{{name}} is \"text\""
+    header X-Pattern r"{{name}}"
+}
+```
+
+`"{{}}"` and a `{{` without `}}` cause a parse error. A single brace needs no backslash.
+
 The parts of the name of a variable are separated by one dot, so `request..host` and `request.` cause a parse error.
 
 The name of a directive starts with a letter and has only letters, digits, `_` and `-`. A name such as `_admin` or `john.doe`, and a string without a closing quote, cause a parse error.

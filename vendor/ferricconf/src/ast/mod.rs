@@ -232,6 +232,8 @@ pub struct MatcherExpression {
 pub enum Operand {
     /// The name of a variable, split at its dots.
     Identifier(Vec<String>, Span),
+    /// The name of a variable in quotes and braces, as in `"{{request.host}}"`, split at its dots.
+    Placeholder(Vec<String>, Span),
     String(String, Span),
     Integer(i64, Span),
     Float(f64, Span),
@@ -242,6 +244,7 @@ impl Operand {
     pub const fn span(&self) -> Span {
         match self {
             Self::Identifier(_, span)
+            | Self::Placeholder(_, span)
             | Self::String(_, span)
             | Self::Integer(_, span)
             | Self::Float(_, span) => *span,

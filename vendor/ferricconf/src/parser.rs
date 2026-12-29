@@ -8,8 +8,8 @@ use crate::ast::{
     MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::error::{ParseError, ParseErrorKind};
-use crate::is_include_name;
 use crate::lexer::{Gap, Lexer, Span, Token, TokenKind};
+use crate::{is_include_name, placeholder_name};
 
 /// How deep blocks can be nested.
 ///
@@ -53,6 +53,7 @@ impl Parser {
             end: Token {
                 kind: TokenKind::Eof,
                 lexeme: String::new(),
+                escaped_braces: Vec::new(),
                 span: end,
                 offset: length,
                 gap: Gap::NewLine { blank_lines: 0 },
@@ -309,8 +310,12 @@ impl Parser {
                 }
                 Ok(Operand::Identifier(variable_path(&name, span)?, span))
             }
-            TokenKind::StringBare | TokenKind::StringQuoted | TokenKind::StringRaw => {
-                Ok(Operand::String(token.lexeme, span))
+            TokenKind::StringBare => Ok(Operand::String(token.lexeme, span)),
+            TokenKind::StringQuoted | TokenKind::StringRaw => {
+                match placeholder_name(&token.lexeme).filter(|_| token.escaped_braces.is_empty()) {
+                    Some(name) => Ok(Operand::Placeholder(variable_path(name, span)?, span)),
+                    None => Ok(Operand::String(token.lexeme, span)),
+                }
             }
             TokenKind::Number => match self.parse_number(&token)? {
                 ParsedNumber::Integer(integer) => Ok(Operand::Integer(integer, span)),
@@ -392,7 +397,7 @@ impl Parser {
                 Ok(Value::String(text, span))
             }
             TokenKind::StringBare | TokenKind::StringQuoted => {
-                let parts = split_interpolated_string(&token.lexeme, span)?;
+                let parts = split_interpolated_string(&token)?;
                 if parts.is_empty() {
                     let text = self.parse_adjacent_brackets(token.lexeme)?;
                     Ok(Value::String(text, span))
@@ -870,11 +875,25 @@ fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {
     Ok(HostLabels::Hostname(labels))
 }
 
-/// Splits text at its variables. The result is empty if it has none.
-fn split_interpolated_string(text: &str, span: Span) -> Result<Vec<StringPart>, ParseError> {
+/// Splits `rest`, which is the end of the text of `token`, at the first `{{` without an escaped
+/// brace.
+fn split_at_variable<'a>(token: &Token, rest: &'a str) -> Option<(&'a str, &'a str)> {
+    let start = token.lexeme.len() - rest.len();
+    let is_escaped = |offset| token.escaped_braces.binary_search(&offset).is_ok();
+    rest.match_indices('{').find_map(|(offset, _)| {
+        let (literal, braces) = rest.split_at_checked(offset)?;
+        let variable = braces.strip_prefix("{{")?;
+        let opening = start + offset;
+        (!is_escaped(opening) && !is_escaped(opening + 1)).then_some((literal, variable))
+    })
+}
+
+/// Splits the text of a string at its variables. The result is empty if it has none.
+fn split_interpolated_string(token: &Token) -> Result<Vec<StringPart>, ParseError> {
+    let span = token.span;
     let mut parts = Vec::new();
-    let mut rest = text;
-    while let Some((literal, variable)) = rest.split_once("{{") {
+    let mut rest = token.lexeme.as_str();
+    while let Some((literal, variable)) = split_at_variable(token, rest) {
         let Some((path, after)) = variable.split_once("}}") else {
             return Err(ParseErrorKind::UnterminatedVariable(format!("{{{{{variable}")).at(span));
         };

@@ -108,7 +108,9 @@ fn check_match(block: &MatchBlock) -> Result<(), UnusableName> {
     for expression in &block.expr {
         for operand in [&expression.left, &expression.right] {
             match operand {
-                Operand::Identifier(path, _) => check_variable(path)?,
+                Operand::Identifier(path, _) | Operand::Placeholder(path, _) => {
+                    check_variable(operand, path)?;
+                }
                 Operand::String(..) | Operand::Integer(..) | Operand::Float(..) => {}
             }
         }
@@ -116,17 +118,21 @@ fn check_match(block: &MatchBlock) -> Result<(), UnusableName> {
     Ok(())
 }
 
-/// Checks the name of a variable in a condition.
-fn check_variable(path: &[String]) -> Result<(), UnusableName> {
+/// Checks that the name of the variable `operand` in a condition is `path`.
+fn check_variable(operand: &Operand, path: &[String]) -> Result<(), UnusableName> {
     let expression = MatcherExpression {
-        left: Operand::Identifier(path.to_vec(), NOWHERE),
+        left: operand.clone(),
         right: Operand::Integer(1, NOWHERE),
         op: Operator::Eq,
         span: NOWHERE,
     };
     let is_same = |read: &MatcherExpression| {
-        matches!(&read.left, Operand::Identifier(other, _) if other == path)
-            && matches!(read.right, Operand::Integer(1, _))
+        matches!(
+            (&read.left, operand),
+            (Operand::Identifier(one, _), Operand::Identifier(other, _))
+                | (Operand::Placeholder(one, _), Operand::Placeholder(other, _))
+                if one == other
+        ) && matches!(read.right, Operand::Integer(1, _))
     };
     let is_read_back = matches!(
         read_back(&match_block("name", vec![expression])),

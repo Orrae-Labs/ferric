@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
-use ferric_core::config::ServerConfigurationHostFilters;
+use ferric_core::config::{ServerConfigurationHostFilters, ServerConfigurationMatcherOperand};
 
 struct TestDir {
     dir: tempfile::TempDir,
@@ -859,4 +859,27 @@ fn a_long_chain_of_includes_is_refused() {
         translation_error(&error),
         TranslationError::IncludeTooDeep { path } if path.ends_with("0.conf")
     );
+}
+
+// Requirement: on the right of an operator, a name in quotes and braces is a variable, and
+// `\{{` is text.
+#[test]
+fn adapt_reads_escaped_braces_of_a_condition_as_text() {
+    let dir = TestDir::new();
+    for (right, expected) in [
+        (
+            r#""{{request.host}}""#,
+            ServerConfigurationMatcherOperand::Identifier("request.host".to_string()),
+        ),
+        (
+            r#""\{{request.host}}""#,
+            ServerConfigurationMatcherOperand::String("{{request.host}}".to_string()),
+        ),
+    ] {
+        let text = format!("example.com {{\n    match m {{\n        a.b == {right}\n    }}\n}}\n");
+        let config = adapt_file(&dir.write("main.conf", &text));
+        let (_, block) = &config.ports["http"][0].hosts[0];
+        let operand = &block.matchers["m"].exprs[0].right;
+        assert_eq!(format!("{operand:?}"), format!("{expected:?}"));
+    }
 }

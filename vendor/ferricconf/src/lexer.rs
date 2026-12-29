@@ -75,6 +75,9 @@ pub struct Token {
     /// The text of an identifier, number, string, boolean, keyword or comment. It is without
     /// quotes and escapes, and empty for other tokens.
     pub lexeme: String,
+    /// The byte offsets in `lexeme` of the braces that are written as `\{`, in ascending order.
+    /// No variable starts with them.
+    pub escaped_braces: Vec<usize>,
     pub span: Span,
     /// The bytes in the text before this token.
     pub offset: usize,
@@ -175,6 +178,8 @@ pub struct Lexer<'a> {
     previous: Option<PreviousToken>,
     /// Whether there was a comma since the last token that is not a comment.
     has_pending_comma: bool,
+    /// The `escaped_braces` of the string that is read.
+    escaped_braces: Vec<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -188,6 +193,7 @@ impl<'a> Lexer<'a> {
             },
             previous: None,
             has_pending_comma: false,
+            escaped_braces: Vec::new(),
         }
     }
 
@@ -241,6 +247,7 @@ impl<'a> Lexer<'a> {
             return Ok(Some(Token {
                 kind,
                 lexeme,
+                escaped_braces: std::mem::take(&mut self.escaped_braces),
                 span,
                 offset,
                 gap,
@@ -374,7 +381,13 @@ impl<'a> Lexer<'a> {
             match self.cursor.advance() {
                 None => return Err(ParseErrorKind::UnterminatedString.at(start)),
                 Some('"') => return Ok(text),
-                Some('\\') => text.push(self.read_escaped_character(span)?),
+                Some('\\') => {
+                    let character = self.read_escaped_character(span)?;
+                    if character == '{' {
+                        self.escaped_braces.push(text.len());
+                    }
+                    text.push(character);
+                }
                 Some(character) => text.push(character),
             }
         }
@@ -386,7 +399,7 @@ impl<'a> Lexer<'a> {
             Some('n') => Ok('\n'),
             Some('r') => Ok('\r'),
             Some('t') => Ok('\t'),
-            Some(character @ ('\\' | '"')) => Ok(character),
+            Some(character @ ('\\' | '"' | '{')) => Ok(character),
             other => Err(ParseErrorKind::InvalidEscapeSequence(other).at(span)),
         }
     }

@@ -39,7 +39,11 @@ const RESERVED_WORDS: [&str; 9] = [
     "true", "false", "in", "==", "!=", "~", "~=", "snippet", "match",
 ];
 
-fn should_quote(s: &str, style: QuoteStyle) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn should_quote(s: &str, style: QuoteStyle) -> bool {
     match style {
         QuoteStyle::AlwaysDouble => true,
         QuoteStyle::Auto => {
@@ -49,45 +53,6 @@ fn should_quote(s: &str, style: QuoteStyle) -> bool {
                 || !reads_back_as_text(s)
         }
     }
-}
-
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn escape_quoted_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\n' => result.push_str("\\n"),
-            '\r' => result.push_str("\\r"),
-            '\t' => result.push_str("\\t"),
-            '\\' => result.push_str("\\\\"),
-            '"' => result.push_str("\\\""),
-            _ => result.push(c),
-        }
-    }
-    result
-}
-
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn format_string_value(s: &str, style: QuoteStyle) -> String {
-    if should_quote(s, style) {
-        format!("\"{}\"", escape_quoted_string(s))
-    } else {
-        s.to_string()
-    }
-}
-
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn format_raw_string(s: &str) -> String {
-    format!("r\"{s}\"")
 }
 
 #[cfg(test)]
@@ -174,47 +139,5 @@ mod tests {
     fn test_should_quote_always_double() {
         assert!(should_quote("hello", QuoteStyle::AlwaysDouble));
         assert!(should_quote("example.com", QuoteStyle::AlwaysDouble));
-    }
-
-    #[test]
-    fn test_escape_unescape_roundtrip() {
-        let cases = vec![
-            "hello world",
-            "line1\nline2",
-            "tab\there",
-            "back\\slash",
-            "quote\"inside",
-            "",
-            "multi\n\r\t\\\"escape",
-        ];
-        // Requirement: ferricconf reads the escaped string back as the original value.
-        for case in cases {
-            let escaped = escape_quoted_string(case);
-            let config = ferricconf::Config::from_str(&format!("x \"{escaped}\"")).unwrap();
-            assert_eq!(config.statements.len(), 1);
-            let ferricconf::Statement::Directive(directive) = &config.statements[0].statement
-            else {
-                panic!("expected one directive for {case:?}");
-            };
-            let [ferricconf::Value::String(parsed, _)] = directive.args.as_slice() else {
-                panic!("expected one string argument for {case:?}");
-            };
-            assert_eq!(parsed, case, "Roundtrip failed for: {case:?}");
-        }
-    }
-
-    #[test]
-    fn test_format_string_value() {
-        assert_eq!(format_string_value("hello", QuoteStyle::Auto), "hello");
-        assert_eq!(
-            format_string_value("hello world", QuoteStyle::Auto),
-            "\"hello world\""
-        );
-        assert_eq!(format_string_value("true", QuoteStyle::Auto), "\"true\"");
-        assert_eq!(format_string_value("42", QuoteStyle::Auto), "\"42\"");
-        assert_eq!(
-            format_string_value("hello", QuoteStyle::AlwaysDouble),
-            "\"hello\""
-        );
     }
 }

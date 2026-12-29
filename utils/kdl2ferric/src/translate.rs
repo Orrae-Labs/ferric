@@ -3326,7 +3326,8 @@ fn has_client_address(expression: &ferricconf::MatcherExpression) -> bool {
     [&expression.left, &expression.right]
         .into_iter()
         .any(|operand| match operand {
-            ferricconf::Operand::Identifier(path, _) => {
+            ferricconf::Operand::Identifier(path, _)
+            | ferricconf::Operand::Placeholder(path, _) => {
                 path.first().is_some_and(|first| first == "remote")
             }
             ferricconf::Operand::String(text, _) => text.contains("remote."),
@@ -3432,9 +3433,10 @@ fn matcher_expression(
     let right = match right {
         // Another name stays as it is, so that it is refused as a name.
         ferricconf::Operand::Identifier(path, span) if path.iter().all(is_plain) => {
-            ferricconf::Operand::String(format!("{{{{{}}}}}", path.join(".")), span)
+            ferricconf::Operand::Placeholder(path, span)
         }
         ferricconf::Operand::Identifier(..)
+        | ferricconf::Operand::Placeholder(..)
         | ferricconf::Operand::String(..)
         | ferricconf::Operand::Integer(..)
         | ferricconf::Operand::Float(..) => right,
@@ -4518,6 +4520,22 @@ mod tests {
         assert_eq!(i128_to_i64_saturating(i128::from(i64::MAX) + 1), i64::MAX);
         assert_eq!(i128_to_i64_saturating(i128::from(i64::MIN)), i64::MIN);
         assert_eq!(i128_to_i64_saturating(i128::from(i64::MIN) - 1), i64::MIN);
+    }
+
+    // Requirement: Ferron 2 has no `{{name}}`, so such text stays text in Ferric 3.
+    #[test]
+    fn double_braces_stay_text() {
+        let output = translate_source(
+            "example.com {\n  header \"X\" \"{{a}} \\\"b\\\"\"\n  header \"Y\" \"{{path}}\"\n  \
+             header \"Z\" \"{{path}{method}\"\n}\n",
+        );
+        for expected in [
+            r#"header "X" "\{{a}} \"b\"""#,
+            r#"header "Y" "\{{path}}""#,
+            r#"header "Z" "\{{path}{{request.method}}""#,
+        ] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
     }
 
     #[test]
