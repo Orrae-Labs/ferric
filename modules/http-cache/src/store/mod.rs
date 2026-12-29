@@ -800,11 +800,13 @@ impl CacheStore {
 /// stored values for the same field names. Field names absent from the 304
 /// keep their stored values. `HeaderMap::extend` appends instead, which would
 /// accumulate duplicate `Cache-Control` (and other) values on every revalidation.
+/// `Content-Length` is never updated (section 3.2): it describes the stored body.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn merge_revalidation_headers(stored: &mut HeaderMap, update: HeaderMap) {
+pub(crate) fn merge_revalidation_headers(stored: &mut HeaderMap, mut update: HeaderMap) {
+    update.remove(header::CONTENT_LENGTH);
     let names: Vec<http::header::HeaderName> = update.keys().cloned().collect();
     for name in names {
         stored.remove(name);

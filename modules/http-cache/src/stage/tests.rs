@@ -1186,6 +1186,20 @@ async fn exchange(
     ctx: &mut HttpContext,
     upstream: ferric_http::HttpResponse,
 ) -> (bool, http::StatusCode, String) {
+    let (asked_upstream, response) = exchange_response(stage, ctx, upstream).await;
+    (asked_upstream, response.status(), response.into_body())
+}
+
+/// [`exchange`], with the whole response.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn exchange_response(
+    stage: &HttpCacheStage,
+    ctx: &mut HttpContext,
+    upstream: ferric_http::HttpResponse,
+) -> (bool, http::Response<String>) {
     let asked_upstream = match stage.run(ctx).await.unwrap() {
         StageOutcome::Continue => {
             ctx.res = Some(upstream);
@@ -1194,23 +1208,21 @@ async fn exchange(
         StageOutcome::Stop => false,
     };
     stage.run_inverse(ctx).await.unwrap();
-    match ctx.res.take() {
+    let response = match ctx.res.take() {
         Some(ferric_http::HttpResponse::Custom(response)) => {
-            let status = response.status();
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            (
-                asked_upstream,
-                status,
-                String::from_utf8(body.to_vec()).unwrap(),
-            )
+            let (parts, body) = response.into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            http::Response::from_parts(parts, String::from_utf8(body.to_vec()).unwrap())
         }
-        Some(ferric_http::HttpResponse::BuiltinError(status, _)) => (
-            asked_upstream,
-            http::StatusCode::from_u16(status).unwrap(),
-            String::new(),
-        ),
+        Some(ferric_http::HttpResponse::BuiltinError(status, headers)) => {
+            let mut response = http::Response::new(String::new());
+            *response.status_mut() = http::StatusCode::from_u16(status).unwrap();
+            *response.headers_mut() = headers.unwrap_or_default();
+            response
+        }
         Some(ferric_http::HttpResponse::Abort) | None => panic!("no response"),
-    }
+    };
+    (asked_upstream, response)
 }
 
 // `auth_to { copy X-Auth-User }` sets the identity header before the cache
@@ -2409,4 +2421,36 @@ fn stale_if_error_covers_only_the_statuses_of_rfc_5861() {
             assert_eq!(answered, expected);
         });
     }
+}
+
+// Requirement: RFC 9111 section 3.2: a cache updates every stored field except,
+// among others, "The Content-Length header field."
+#[test]
+fn a_304_does_not_change_the_stored_content_length() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [
+            ("cache-control", "public, max-age=300"),
+            ("etag", "\"v1\""),
+            ("content-length", "4"),
+        ];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        let update = [("content-length", "0"), ("x-updated", "yes")];
+        let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &update, "");
+        let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+        let (_, revalidated) = exchange_response(&stage, &mut ctx, not_modified).await;
+
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let mut ctx = cached_context("/page", &[]);
+        let (asked_upstream, hit) = exchange_response(&stage, &mut ctx, unused).await;
+        assert!(!asked_upstream);
+        for response in [revalidated, hit] {
+            assert_eq!(response.headers()["content-length"], "4");
+            // Control: other fields are updated.
+            assert_eq!(response.headers()["x-updated"], "yes");
+            assert_eq!(response.body(), "page");
+        }
+    });
 }

@@ -165,6 +165,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Proxy-Authentication-Info` is not stored**: with a proxy that asks for a login in front of the origin, the cache stored this header of one client's response and sent it to other clients. It is now left out of stored responses, like `Proxy-Authenticate` and `Proxy-Authorization` (RFC 9111 section 3.1).
 - **A failed write is reported as failed**: when a page was stored with `stale-if-error` and a `POST`, `PUT`, `DELETE` or WebSocket request for the same URL got a 5xx error from the backend, the client got `200` with the stored page, as if the write had worked. `stale-if-error` now answers only `GET` and `HEAD` requests.
 - **`stale-if-error` covers `500`, `502`, `503` and `504` only**: any 5xx status, such as `501 Not Implemented` or `505`, was replaced by the stored page. Statuses that RFC 5861 does not list as an error now reach the client.
+- **A `304` no longer changes the `Content-Length` of a stored page**: when a backend sent `Content-Length: 0` or another size with `304 Not Modified`, clients got the stored page with that wrong length, so it was cut off or the connection failed. The stored length is now kept.
 
 #### HTTP server core
 
