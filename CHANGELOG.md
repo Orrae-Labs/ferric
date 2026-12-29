@@ -162,6 +162,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`max_entries` is a real limit**: the cache splits its entries over several parts and gave each part at least one, so a small `max_entries` was exceeded. With `max_entries 1`, a zone could hold a response per part, for example 16 on a machine with 4 CPUs. The limit now holds, also after a reload that lowers it.
 - **IPv4-mapped ranges work in `purge_allowed_ips`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron refused their `PURGE` requests. It now counts as the IPv4 range.
 - **Rate-limit answers are never stored**: a `429 Too Many Requests` with `Cache-Control: public` or `s-maxage` was stored, so one client's rate limit was served to every other client until it expired. `428`, `429`, `431` and `511` responses now always pass through uncached, as RFC 6585 requires. With `persist`, the stored responses of earlier versions are dropped once at startup.
+- **`Proxy-Authentication-Info` is not stored**: with a proxy that asks for a login in front of the origin, the cache stored this header of one client's response and sent it to other clients. It is now left out of stored responses, like `Proxy-Authenticate` and `Proxy-Authorization` (RFC 9111 section 3.1).
 
 #### HTTP server core
 

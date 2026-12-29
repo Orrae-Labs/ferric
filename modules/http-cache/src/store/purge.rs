@@ -69,7 +69,9 @@ pub(super) fn entry_matches_purge(
     })
 }
 
-/// Hop-by-hop headers a proxy must not forward or store (RFC 9110 section 7.6.1).
+/// Hop-by-hop headers a proxy must not forward or store (RFC 9110 section
+/// 7.6.1), and the proxy authentication fields that a cache must not store
+/// (RFC 9111 section 3.1).
 ///
 /// A proxy consumes these headers and must not pass them on. `Connection` is
 /// handled separately because it also names additional hop-by-hop fields.
@@ -77,6 +79,7 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
     "keep-alive",
     "proxy-authenticate",
+    "proxy-authentication-info",
     "proxy-authorization",
     "te",
     "trailer",

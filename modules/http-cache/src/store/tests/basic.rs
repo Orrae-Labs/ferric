@@ -491,6 +491,9 @@ fn zero_capacity_store_skips_insert() {
     assert_eq!(store.len(), 0);
 }
 
+// Requirement: RFC 9110 section 7.6.1 for the hop-by-hop fields, and RFC 9111
+// section 3.1 for `Proxy-Authenticate`, `Proxy-Authentication-Info` and
+// `Proxy-Authorization`, which a cache must not store.
 #[test]
 fn strip_store_headers_removes_hop_by_hop_and_age() {
     let mut headers = HeaderMap::new();
@@ -509,6 +512,10 @@ fn strip_store_headers_removes_hop_by_hop_and_age() {
         PROXY_AUTHENTICATE,
         HeaderValue::from_static("Basic realm=test"),
     );
+    headers.insert(
+        "proxy-authentication-info",
+        HeaderValue::from_static("nextnonce=\"n\""),
+    );
     headers.insert(PROXY_AUTHORIZATION, HeaderValue::from_static("Basic abc"));
     headers.insert(TE, HeaderValue::from_static("trailers"));
     headers.insert(TRAILER, HeaderValue::from_static("X-Checksum"));
@@ -523,6 +530,7 @@ fn strip_store_headers_removes_hop_by_hop_and_age() {
     assert!(!headers.contains_key("X-Custom"));
     assert!(!headers.contains_key("keep-alive"));
     assert!(!headers.contains_key(PROXY_AUTHENTICATE));
+    assert!(!headers.contains_key("proxy-authentication-info"));
     assert!(!headers.contains_key(PROXY_AUTHORIZATION));
     assert!(!headers.contains_key(TE));
     assert!(!headers.contains_key(TRAILER));
