@@ -117,7 +117,7 @@ Example output in text format:
 ```text
 # HELP http_server_active_requests Number of active HTTP requests
 # TYPE http_server_active_requests gauge
-http_server_active_requests 5
+http_server_active_requests 5.0
 
 # HELP http_server_request_duration_seconds Duration of HTTP requests in seconds
 # TYPE http_server_request_duration_seconds histogram
@@ -148,6 +148,7 @@ http_server_request_duration_seconds_count{http_request_method="GET"} 195
 Ferric converts OpenTelemetry metric names and types to Prometheus format:
 
 - OpenTelemetry metric names become snake_case.
+- The unit becomes a suffix, unless the name already ends with it: `_seconds` for `s`, `_bytes` for `By`, and `_ratio` for `1` on a gauge. The name of a counter ends with `_total`. For example, `process.cpu.time` becomes `process_cpu_time_seconds_total`.
 - Attributes, promoted baggage keys and control plane metadata become Prometheus labels.
 - Counters, gauges, and histograms keep their type.
 

@@ -89,6 +89,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Prometheus endpoints check their settings**: an `endpoint_listen` that is not an IP address with a port, an `endpoint_format` other than `text` or `protobuf`, and `endpoint_native_histograms` with the text format are configuration errors. Before, Ferric listened on `127.0.0.1:8889` or used the text format without a message. The documented form `":8889"` never worked; use `"0.0.0.0:8889"` or `"[::]:8889"`.
 - **A Prometheus address that is in use refuses the configuration**: Ferric does not start, and a reload keeps the previous configuration. Before, it only logged a warning and ran without the endpoint.
 - **Prometheus blocks with one address need the same format**: blocks with the same `endpoint_listen` and a different `endpoint_format` or `endpoint_native_histograms` competed for the port, and are now a configuration error. Each block now applies its own `baggage` to its metrics.
+- **Prometheus metric names have their unit**: `http.server.request.duration` is now `http_server_request_duration_seconds`, as the documentation and the Grafana dashboard say, and `process.memory.usage` is `process_memory_usage_bytes`. The names follow the OpenTelemetry rules for Prometheus: `_seconds`, `_bytes`, and `_ratio` for a gauge without a unit such as `process_cpu_utilization_ratio`. Counters end with one `_total`; before, `ferric.tls.handshake.total` was `ferric_tls_handshake_total_total`.
 
 #### Module API
 
@@ -697,6 +698,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
 - **Prometheus settings that were ignored**: `endpoint_native_histograms` without a value now turns native histograms on, and a second `baggage` block is a configuration error.
 - **A failed Prometheus scrape is logged**: the endpoint answered with the status 500 without a reason in the log.
+- **Prometheus metrics keep fractions**: counters and gauges were cut to whole numbers, so `process.cpu.time` stayed at 0 and `process.cpu.utilization` was 0 or 1.
+- **Prometheus time series do not depend on the first event**: if the first event of a metric had no labels, for example no promoted baggage, the labels of all later events were lost. The same labels in another order made a second time series.
+- **Dropped events do not count for `max_distinct`**: with `provider prometheus`, the baggage of an event that was not recorded used up one of the distinct values.
 
 #### CGI, FastCGI and SCGI
 

@@ -11,9 +11,9 @@ use std::error::Error;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use ferric_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
+use ferric_core::cast::{i64_to_f64, u64_to_f64};
 use ferric_core::listeners::bind_early;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
@@ -28,12 +28,16 @@ use ferric_observability::{
     Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
     ObservabilityContext, SignedOrFloat, UnsignedOrFloat,
 };
-use prometheus_client::encoding::{EncodeLabelKey, EncodeLabelSet, EncodeLabelValue};
+use prometheus_client::encoding::{
+    EncodeLabelKey, EncodeLabelSet, EncodeLabelValue, EncodeMetric, MetricEncoder,
+};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::exemplar::{CounterWithExemplar, HistogramWithExemplars};
 use prometheus_client::metrics::family::{Family, MetricConstructor};
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{self, Histogram, NativeHistogramConfig};
+use prometheus_client::metrics::{MetricType, TypedMetric};
+use prometheus_client::registry::Unit;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
@@ -46,8 +50,17 @@ const DEFAULT_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// The labels of a time series, sorted so that their order in an event does not
+/// make another series.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct DynamicLabels(Vec<(String, String)>);
+
+impl From<Vec<(String, String)>> for DynamicLabels {
+    fn from(mut labels: Vec<(String, String)>) -> Self {
+        labels.sort_unstable();
+        Self(labels)
+    }
+}
 
 impl EncodeLabelSet for DynamicLabels {
     fn encode(
@@ -164,20 +177,35 @@ struct PrometheusProviderCache {
 
 type MetricCache = HashMap<&'static str, CachedMetric>;
 
+type LabelPairs = Vec<(String, String)>;
+
+/// A counter of fractions with an exemplar. `prometheus_client` has a family
+/// only of its integer counterpart.
+#[derive(Clone, Debug, Default)]
+struct ExemplarCounter(CounterWithExemplar<LabelPairs, f64, AtomicU64>);
+
+impl TypedMetric for ExemplarCounter {
+    const TYPE: MetricType = MetricType::Counter;
+}
+
+impl EncodeMetric for ExemplarCounter {
+    fn encode(&self, encoder: MetricEncoder<'_>) -> Result<(), fmt::Error> {
+        self.0.encode(encoder)
+    }
+
+    fn metric_type(&self) -> MetricType {
+        Self::TYPE
+    }
+}
+
+/// The time series of one metric. Which labels an event has can depend on the
+/// request, so a metric without labels is a family as well.
 enum CachedMetric {
-    BareCounter(CounterWithExemplar<Vec<(String, String)>>),
-    BareGauge(Gauge),
-    BareHistogram(Histogram),
-    BareHistogramWithExemplars(HistogramWithExemplars<Vec<(String, String)>>),
-    FamilyCounter(Family<DynamicLabels, CounterWithExemplar<Vec<(String, String)>>>),
-    FamilyGauge(Family<DynamicLabels, Gauge>),
-    FamilyHistogram(Family<DynamicLabels, Histogram, NativeHistogramConstructor>),
-    FamilyHistogramWithExemplars(
-        Family<
-            DynamicLabels,
-            HistogramWithExemplars<Vec<(String, String)>>,
-            ExemplarHistogramConstructor,
-        >,
+    Counter(Family<DynamicLabels, ExemplarCounter>),
+    Gauge(Family<DynamicLabels, Gauge<f64, AtomicU64>>),
+    NativeHistogram(Family<DynamicLabels, Histogram, NativeHistogramConstructor>),
+    Histogram(
+        Family<DynamicLabels, HistogramWithExemplars<LabelPairs>, ExemplarHistogramConstructor>,
     ),
 }
 
@@ -266,15 +294,13 @@ struct ExemplarHistogramConstructor {
     buckets: Option<Cow<'static, [f64]>>,
 }
 
-impl MetricConstructor<HistogramWithExemplars<Vec<(String, String)>>>
-    for ExemplarHistogramConstructor
-{
-    fn new_metric(&self) -> HistogramWithExemplars<Vec<(String, String)>> {
+impl MetricConstructor<HistogramWithExemplars<LabelPairs>> for ExemplarHistogramConstructor {
+    fn new_metric(&self) -> HistogramWithExemplars<LabelPairs> {
         HistogramWithExemplars::new(classic_buckets(self.buckets.as_ref()).into_iter())
     }
 }
 
-fn exemplar_labels(event: &MetricEvent) -> Option<Vec<(String, String)>> {
+fn exemplar_labels(event: &MetricEvent) -> Option<LabelPairs> {
     event
         .trace_context
         .as_ref()
@@ -290,46 +316,73 @@ fn exemplar_labels(event: &MetricEvent) -> Option<Vec<(String, String)>> {
 /// How one metric event changes its Prometheus metric.
 #[derive(Clone, Copy)]
 enum MetricUpdate {
-    CounterInc(u64),
-    GaugeInc(i64),
-    GaugeSet(i64),
+    CounterInc(f64),
+    GaugeInc(f64),
+    GaugeSet(f64),
     Observe(f64),
 }
 
 impl MetricUpdate {
-    /// Returns `None` for a negative float counter increment, which the exporter
-    /// does not record.
+    /// Returns `None` for an amount that would spoil a sum for good: one that is
+    /// not finite, or a negative increment of a counter.
     fn plan(measurement: &Measurement) -> Option<Self> {
+        let unsigned = |amount: &UnsignedOrFloat| match amount {
+            UnsignedOrFloat::F64(amount) => *amount,
+            UnsignedOrFloat::U64(amount) => u64_to_f64(*amount),
+        };
         match measurement {
-            Measurement::Counter(UnsignedOrFloat::F64(amount)) => {
-                if *amount < 0.0 {
-                    None
-                } else {
-                    Some(Self::CounterInc(f64_to_u64_saturating(*amount)))
-                }
+            Measurement::Counter(amount) => {
+                let amount = unsigned(amount);
+                (amount.is_finite() && amount >= 0.0).then_some(Self::CounterInc(amount))
             }
-            Measurement::Counter(UnsignedOrFloat::U64(amount)) => Some(Self::CounterInc(*amount)),
-            Measurement::UpDownCounter(SignedOrFloat::F64(delta)) => {
-                Some(Self::GaugeInc(f64_to_i64_saturating(*delta)))
+            Measurement::UpDownCounter(delta) => {
+                let delta = match delta {
+                    SignedOrFloat::F64(delta) => *delta,
+                    SignedOrFloat::I64(delta) => i64_to_f64(*delta),
+                };
+                delta.is_finite().then_some(Self::GaugeInc(delta))
             }
-            Measurement::UpDownCounter(SignedOrFloat::I64(delta)) => Some(Self::GaugeInc(*delta)),
-            Measurement::Gauge(MetricValue::F64(level)) => {
-                Some(Self::GaugeSet(f64_to_i64_saturating(*level)))
+            Measurement::Gauge(level) => Some(Self::GaugeSet(match level {
+                MetricValue::F64(level) => *level,
+                MetricValue::I64(level) => i64_to_f64(*level),
+                MetricValue::U64(level) => u64_to_f64(*level),
+            })),
+            Measurement::Histogram { sample, .. } => {
+                let sample = unsigned(sample);
+                sample.is_finite().then_some(Self::Observe(sample))
             }
-            Measurement::Gauge(MetricValue::I64(level)) => Some(Self::GaugeSet(*level)),
-            Measurement::Gauge(MetricValue::U64(level)) => {
-                Some(Self::GaugeSet(i64::try_from(*level).unwrap_or(i64::MAX)))
-            }
-            Measurement::Histogram {
-                sample: UnsignedOrFloat::F64(sample),
-                ..
-            } => Some(Self::Observe(*sample)),
-            Measurement::Histogram {
-                sample: UnsignedOrFloat::U64(sample),
-                ..
-            } => Some(Self::Observe(u64_to_f64(*sample))),
         }
     }
+}
+
+/// The name and the unit of a metric for Prometheus. The registry appends the
+/// unit to the name, and `_total` to the name of a counter.
+///
+/// This follows the specification "Prometheus and `OpenMetrics` Compatibility" of
+/// `OpenTelemetry`: a unit becomes a suffix in words, unless the name has it. An
+/// annotation in braces, such as `{request}`, is no unit, and `1` is a ratio only
+/// for a gauge.
+fn name_and_unit(event: &MetricEvent) -> (String, Option<Unit>) {
+    let mut name = event.name.replace('.', "_");
+    let (is_counter, is_gauge) = match event.measurement {
+        Measurement::Counter(_) => (true, false),
+        Measurement::Gauge(_) => (false, true),
+        Measurement::UpDownCounter(_) | Measurement::Histogram { .. } => (false, false),
+    };
+    if is_counter && let Some(stem) = name.strip_suffix("_total") {
+        name.truncate(stem.len());
+    }
+    let unit = match event.unit {
+        Some("s") => Unit::Seconds,
+        Some("By") => Unit::Bytes,
+        Some("1") if is_gauge => Unit::Other("ratio".to_string()),
+        Some(_) | None => return (name, None),
+    };
+    let stem = name.strip_suffix(unit.as_str());
+    if let Some(stem) = stem.and_then(|stem| stem.strip_suffix('_')) {
+        name.truncate(stem.len());
+    }
+    (name, Some(unit))
 }
 
 /// The label name for an attribute, a baggage key or a metadata key.
@@ -371,8 +424,8 @@ fn build_labels(
     promotions: &[BaggageKeyPromotion],
     tracker: &mut DistinctValueTracker,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
-) -> DynamicLabels {
-    let mut labels: Vec<(String, String)> = Vec::with_capacity(event.attributes.len());
+) -> LabelPairs {
+    let mut labels: LabelPairs = Vec::with_capacity(event.attributes.len());
     for (attribute, value) in &event.attributes {
         let raw = match value {
             MetricAttributeValue::F64(number) => number.to_string(),
@@ -420,54 +473,28 @@ fn build_labels(
         }
     }
 
-    DynamicLabels(labels)
+    labels
 }
 
 /// Create the Prometheus metric for a name seen for the first time.
 ///
-/// `labelled` picks a `Family` over a bare metric. Histograms use the event's
-/// classic buckets (or the defaults when it has none), with native buckets
-/// added when `format` has them and exemplars otherwise.
-fn new_cached_metric(
-    measurement: &Measurement,
-    format: EndpointFormat,
-    labelled: bool,
-) -> CachedMetric {
-    match (measurement, labelled) {
-        (Measurement::Counter(_), false) => {
-            CachedMetric::BareCounter(CounterWithExemplar::default())
+/// Histograms use the event's classic buckets (or the defaults when it has
+/// none), with native buckets added when `format` has them and exemplars
+/// otherwise.
+fn new_cached_metric(measurement: &Measurement, format: EndpointFormat) -> CachedMetric {
+    match measurement {
+        Measurement::Counter(_) => CachedMetric::Counter(Family::default()),
+        Measurement::Gauge(_) | Measurement::UpDownCounter(_) => {
+            CachedMetric::Gauge(Family::default())
         }
-        (Measurement::Counter(_), true) => CachedMetric::FamilyCounter(Family::default()),
-        (Measurement::Gauge(_) | Measurement::UpDownCounter(_), false) => {
-            CachedMetric::BareGauge(Gauge::default())
-        }
-        (Measurement::Gauge(_) | Measurement::UpDownCounter(_), true) => {
-            CachedMetric::FamilyGauge(Family::default())
-        }
-        (Measurement::Histogram { buckets, .. }, labelled) => {
+        Measurement::Histogram { buckets, .. } => {
+            let buckets = buckets.clone();
             if format.has_native_histograms() {
-                let constructor = NativeHistogramConstructor {
-                    buckets: buckets.clone(),
-                };
-                if labelled {
-                    CachedMetric::FamilyHistogram(Family::new_with_constructor(constructor))
-                } else {
-                    let metric: Histogram = constructor.new_metric();
-                    CachedMetric::BareHistogram(metric)
-                }
+                let constructor = NativeHistogramConstructor { buckets };
+                CachedMetric::NativeHistogram(Family::new_with_constructor(constructor))
             } else {
-                let constructor = ExemplarHistogramConstructor {
-                    buckets: buckets.clone(),
-                };
-                if labelled {
-                    CachedMetric::FamilyHistogramWithExemplars(Family::new_with_constructor(
-                        constructor,
-                    ))
-                } else {
-                    let metric: HistogramWithExemplars<Vec<(String, String)>> =
-                        constructor.new_metric();
-                    CachedMetric::BareHistogramWithExemplars(metric)
-                }
+                let constructor = ExemplarHistogramConstructor { buckets };
+                CachedMetric::Histogram(Family::new_with_constructor(constructor))
             }
         }
     }
@@ -478,74 +505,60 @@ fn register_cached_metric(
     event: &MetricEvent,
     metric: &CachedMetric,
 ) {
-    let name = event.name.replace('.', "_");
-    let help = format_description(event);
+    fn register(
+        registry: &mut prometheus_client::registry::Registry,
+        event: &MetricEvent,
+        metric: impl prometheus_client::registry::Metric,
+    ) {
+        let help = format_description(event);
+        match name_and_unit(event) {
+            (name, Some(unit)) => registry.register_with_unit(name, help, unit, metric),
+            (name, None) => registry.register(name, help, metric),
+        }
+    }
     match metric {
-        CachedMetric::BareCounter(m) => registry.register(name, help, m.clone()),
-        CachedMetric::BareGauge(m) => registry.register(name, help, m.clone()),
-        CachedMetric::BareHistogram(m) => registry.register(name, help, m.clone()),
-        CachedMetric::BareHistogramWithExemplars(m) => registry.register(name, help, m.clone()),
-        CachedMetric::FamilyCounter(m) => registry.register(name, help, m.clone()),
-        CachedMetric::FamilyGauge(m) => registry.register(name, help, m.clone()),
-        CachedMetric::FamilyHistogram(m) => registry.register(name, help, m.clone()),
-        CachedMetric::FamilyHistogramWithExemplars(m) => registry.register(name, help, m.clone()),
+        CachedMetric::Counter(family) => register(registry, event, family.clone()),
+        CachedMetric::Gauge(family) => register(registry, event, family.clone()),
+        CachedMetric::NativeHistogram(family) => register(registry, event, family.clone()),
+        CachedMetric::Histogram(family) => register(registry, event, family.clone()),
     }
 }
 
-/// Apply an update to the cached metric. An update whose kind does not match
-/// the metric already registered under that name is dropped.
+/// Apply an update to the time series with these labels. An update whose kind
+/// does not match the metric already registered under that name is dropped, and
+/// its labels are not built, since they would count for `max_distinct`.
 fn apply_update(
     cached: &CachedMetric,
-    labels: &DynamicLabels,
+    labels: impl FnOnce() -> LabelPairs,
     update: MetricUpdate,
     event: &MetricEvent,
 ) {
+    let labels = || DynamicLabels::from(labels());
     match (cached, update) {
-        (CachedMetric::BareCounter(c), MetricUpdate::CounterInc(amount)) => {
-            c.inc_by(amount, exemplar_labels(event), None);
+        (CachedMetric::Counter(family), MetricUpdate::CounterInc(amount)) => {
+            let counter = family.get_or_create(&labels());
+            counter.0.inc_by(amount, exemplar_labels(event), None);
         }
-        (CachedMetric::FamilyCounter(f), MetricUpdate::CounterInc(amount)) => {
-            f.get_or_create(labels)
-                .inc_by(amount, exemplar_labels(event), None);
+        (CachedMetric::Gauge(family), MetricUpdate::GaugeInc(delta)) => {
+            family.get_or_create(&labels()).inc_by(delta);
         }
-        (CachedMetric::BareGauge(g), MetricUpdate::GaugeInc(delta)) => {
-            g.inc_by(delta);
+        (CachedMetric::Gauge(family), MetricUpdate::GaugeSet(level)) => {
+            family.get_or_create(&labels()).set(level);
         }
-        (CachedMetric::FamilyGauge(f), MetricUpdate::GaugeInc(delta)) => {
-            f.get_or_create(labels).inc_by(delta);
+        (CachedMetric::NativeHistogram(family), MetricUpdate::Observe(sample)) => {
+            family.get_or_create(&labels()).observe(sample);
         }
-        (CachedMetric::BareGauge(g), MetricUpdate::GaugeSet(level)) => {
-            g.set(level);
-        }
-        (CachedMetric::FamilyGauge(f), MetricUpdate::GaugeSet(level)) => {
-            f.get_or_create(labels).set(level);
-        }
-        (CachedMetric::BareHistogram(h), MetricUpdate::Observe(sample)) => {
-            h.observe(sample);
-        }
-        (CachedMetric::FamilyHistogram(f), MetricUpdate::Observe(sample)) => {
-            f.get_or_create(labels).observe(sample);
-        }
-        (CachedMetric::BareHistogramWithExemplars(h), MetricUpdate::Observe(sample)) => {
-            h.observe(sample, exemplar_labels(event), None);
-        }
-        (CachedMetric::FamilyHistogramWithExemplars(f), MetricUpdate::Observe(sample)) => {
-            f.get_or_create(labels)
-                .observe(sample, exemplar_labels(event), None);
+        (CachedMetric::Histogram(family), MetricUpdate::Observe(sample)) => {
+            let histogram = family.get_or_create(&labels());
+            histogram.observe(sample, exemplar_labels(event), None);
         }
         (
-            CachedMetric::BareCounter(_) | CachedMetric::FamilyCounter(_),
+            CachedMetric::Counter(_),
             MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_) | MetricUpdate::Observe(_),
         )
+        | (CachedMetric::Gauge(_), MetricUpdate::CounterInc(_) | MetricUpdate::Observe(_))
         | (
-            CachedMetric::BareGauge(_) | CachedMetric::FamilyGauge(_),
-            MetricUpdate::CounterInc(_) | MetricUpdate::Observe(_),
-        )
-        | (
-            CachedMetric::BareHistogram(_)
-            | CachedMetric::FamilyHistogram(_)
-            | CachedMetric::BareHistogramWithExemplars(_)
-            | CachedMetric::FamilyHistogramWithExemplars(_),
+            CachedMetric::NativeHistogram(_) | CachedMetric::Histogram(_),
             MetricUpdate::CounterInc(_) | MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_),
         ) => {}
     }
@@ -560,8 +573,6 @@ async fn emit_metric(
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     format: EndpointFormat,
 ) {
-    let labels = build_labels(event, promotions, tracker, control_plane_metadata);
-
     let Some(update) = MetricUpdate::plan(&event.measurement) else {
         return;
     };
@@ -569,12 +580,13 @@ async fn emit_metric(
     let cached = match cache.entry(event.name) {
         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
         std::collections::hash_map::Entry::Vacant(e) => {
-            let metric = new_cached_metric(&event.measurement, format, !labels.0.is_empty());
+            let metric = new_cached_metric(&event.measurement, format);
             register_cached_metric(&mut *registry.write().await, event, &metric);
             e.insert(metric)
         }
     };
-    apply_update(cached, &labels, update, event);
+    let labels = || build_labels(event, promotions, tracker, control_plane_metadata);
+    apply_update(cached, labels, update, event);
 }
 
 fn format_description(event: &MetricEvent) -> String {
@@ -850,7 +862,7 @@ mod tests {
 
         let start = Instant::now();
         // The events are handled in order, so the other one was handled as well.
-        while !scrape(listen, "new").is_ok_and(|text| text.contains("old_token_total 1")) {
+        while !scrape(listen, "new").is_ok_and(|text| text.contains("old_token_total 1.0")) {
             assert!(start.elapsed() < Duration::from_secs(5), "no metrics");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -902,7 +914,6 @@ mod tests {
         let mut tracker = DistinctValueTracker::new();
         let labels = build_labels(&event, promotions, &mut tracker, Some(&Arc::new(metadata)));
         labels
-            .0
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>()
@@ -978,6 +989,123 @@ mod tests {
         text
     }
 
+    fn with_unit(mut event: MetricEvent, unit: &'static str) -> MetricEvent {
+        event.unit = Some(unit);
+        event
+    }
+
+    // Requirement: OpenTelemetry, "Prometheus and OpenMetrics Compatibility": the unit is a suffix
+    // in words that does not repeat, `{...}` is no unit, `1` is a ratio for gauges, and counters
+    // end with one `_total`.
+    #[tokio::test]
+    async fn names_have_the_suffix_of_the_unit_and_the_type() {
+        let one = UnsignedOrFloat::U64(1);
+        let counter = || Measurement::Counter(one);
+        let gauge = || Measurement::Gauge(MetricValue::F64(0.5));
+        let histogram = || Measurement::Histogram {
+            buckets: None,
+            sample: one,
+        };
+        for (name, measurement, unit, sample) in [
+            (
+                "process.cpu.time",
+                counter(),
+                "s",
+                "process_cpu_time_seconds_total 1.0",
+            ),
+            ("a.duration", histogram(), "s", "a_duration_seconds_count 1"),
+            ("a.ttl_seconds", gauge(), "s", "a_ttl_seconds 0.5"),
+            ("a.memory", gauge(), "By", "a_memory_bytes 0.5"),
+            ("a.utilization", gauge(), "1", "a_utilization_ratio 0.5"),
+            ("a.parts", counter(), "1", "a_parts_total 1.0"),
+            ("a.requests", counter(), "{request}", "a_requests_total 1.0"),
+            (
+                "a.requests_total",
+                counter(),
+                "{request}",
+                "a_requests_total 1.0",
+            ),
+            (
+                "a.handshake.total",
+                counter(),
+                "{handshake}",
+                "a_handshake_total 1.0",
+            ),
+        ] {
+            let text = render(&[with_unit(event(name, measurement, vec![]), unit)]).await;
+            assert!(text.lines().any(|line| line == sample), "{sample}: {text}");
+        }
+    }
+
+    // Requirement: a time series is its set of labels, so the exported series do not depend on
+    // which event comes first or on the order of its labels.
+    #[tokio::test]
+    async fn series_do_not_depend_on_the_order_of_events_and_labels() {
+        let count = |labels: &[&'static str]| {
+            let labels = labels
+                .iter()
+                .map(|name| (*name, MetricAttributeValue::Bool(true)));
+            event(
+                "n",
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
+                labels.collect(),
+            )
+        };
+        let events = [count(&[]), count(&["a", "b"]), count(&["b", "a"])];
+        let mut reversed = events.clone();
+        reversed.reverse();
+        for events in [events, reversed] {
+            let text = render(&events).await;
+            for sample in ["n_total 1.0", "n_total{a=\"1\",b=\"1\"} 2.0"] {
+                assert!(text.lines().any(|line| line == sample), "{sample}: {text}");
+            }
+        }
+    }
+
+    // Requirement: `max_distinct` limits the values that are exported, so an event that is not
+    // recorded does not use one up.
+    #[tokio::test]
+    async fn a_dropped_event_does_not_count_for_max_distinct() {
+        let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
+        let mut cache = MetricCache::new();
+        let mut tracker = DistinctValueTracker::new();
+        let promotions = [BaggageKeyPromotion {
+            max_distinct: Some(1),
+            ..promotion("tenant", None)
+        }];
+        for (measurement, tenant) in [
+            (Measurement::Counter(UnsignedOrFloat::F64(-1.0)), "first"),
+            (Measurement::Counter(UnsignedOrFloat::U64(1)), "second"),
+            (Measurement::Gauge(MetricValue::I64(1)), "third"),
+        ] {
+            let mut event = event("n", measurement, vec![]);
+            event.trace_context = Some(ferric_observability::EventTraceContext {
+                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".parse().unwrap(),
+                span_id: "00f067aa0ba902b7".parse().unwrap(),
+                baggage: Some(format!("tenant={tenant}")),
+                tracestate: None,
+                sampled: Some(false),
+            });
+            let format = EndpointFormat::Text;
+            emit_metric(
+                &registry,
+                &event,
+                &mut cache,
+                &promotions,
+                &mut tracker,
+                None,
+                format,
+            )
+            .await;
+        }
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &*registry.read().await).unwrap();
+        assert!(text.contains("n_total{tenant=\"second\"} 1.0"), "{text}");
+        assert_eq!(tracker.canonicalize("tenant", "third", Some(1)), None);
+        let second = tracker.canonicalize("tenant", "second", Some(1));
+        assert_eq!(second.as_deref(), Some("second"));
+    }
+
     #[tokio::test]
     async fn counter_adds_integer_and_float_increments() {
         let text = render(&[
@@ -993,30 +1121,38 @@ mod tests {
             ),
         ])
         .await;
-        // A float increment is truncated toward zero, so 3.7 adds 3.
-        assert!(text.contains("req_count_total 5"), "{text}");
+        assert!(text.contains("req_count_total 5.7"), "{text}");
+    }
+
+    // Requirement: `OpenMetrics`, "Counter": a counter never decreases. An amount that is not
+    // finite would spoil a sum until the end of the process.
+    #[tokio::test]
+    async fn an_unusable_amount_is_not_recorded() {
+        for amount in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut measurements = vec![Measurement::Counter(UnsignedOrFloat::F64(amount))];
+            if !amount.is_finite() {
+                measurements.push(Measurement::UpDownCounter(SignedOrFloat::F64(amount)));
+                measurements.push(Measurement::Histogram {
+                    buckets: None,
+                    sample: UnsignedOrFloat::F64(amount),
+                });
+            }
+            for measurement in measurements {
+                let text = render(&[event("bad", measurement, vec![])]).await;
+                assert!(!text.contains("bad"), "{text}");
+            }
+        }
     }
 
     #[tokio::test]
-    async fn negative_float_counter_is_not_registered() {
-        let text = render(&[event(
-            "neg.count",
-            Measurement::Counter(UnsignedOrFloat::F64(-1.0)),
-            vec![],
-        )])
-        .await;
-        assert!(!text.contains("neg_count"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn gauge_set_saturates_large_unsigned_values() {
-        let text = render(&[event(
-            "big.gauge",
-            Measurement::Gauge(MetricValue::U64(u64::MAX)),
-            vec![],
-        )])
-        .await;
-        assert!(text.contains(&format!("big_gauge {}", i64::MAX)), "{text}");
+    async fn gauges_keep_fractions_and_large_values() {
+        for (level, sample) in [
+            (MetricValue::F64(0.25), "load 0.25"),
+            (MetricValue::U64(u64::MAX), "load 18446744073709553000.0"),
+        ] {
+            let text = render(&[event("load", Measurement::Gauge(level), vec![])]).await;
+            assert!(text.lines().any(|line| line == sample), "{text}");
+        }
     }
 
     #[tokio::test]
@@ -1035,7 +1171,7 @@ mod tests {
             ),
         ])
         .await;
-        assert!(text.contains("mem_use{cpu_mode=\"user\"} 6"), "{text}");
+        assert!(text.contains("mem_use{cpu_mode=\"user\"} 6.0"), "{text}");
     }
 
     #[tokio::test]
