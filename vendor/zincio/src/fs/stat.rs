@@ -4,7 +4,7 @@
 //! [`symlink_metadata`].
 
 #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
-use std::ffi::CString;
+use crate::fs::c_path;
 
 use crate::fs::Metadata;
 #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
@@ -26,27 +26,15 @@ use crate::op::Op;
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions to access the path
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Metadata> {
     let path = path.as_ref();
 
     #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let path_cstr = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = crate::op::StatxOp::new(libc::AT_FDCWD, path_cstr, 0, libc::STATX_ALL);
-            let statx = std::future::poll_fn(move |cx| op.poll_completion(cx, &driver)).await?;
-            return Ok(Metadata::from_statx(statx));
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let path_cstr = c_path(path)?;
+        let mut op = crate::op::StatxOp::new(libc::AT_FDCWD, path_cstr, 0, libc::STATX_ALL);
+        let statx = std::future::poll_fn(move |cx| op.poll_completion(cx, &driver)).await?;
+        return Ok(Metadata::from_statx(statx));
     }
 
     if crate::executor::offload_fs() {
@@ -77,32 +65,20 @@ pub async fn metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Meta
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions to access the path
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn symlink_metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Metadata> {
     let path = path.as_ref();
 
     #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let path_cstr = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = crate::op::StatxOp::new(
-                libc::AT_FDCWD,
-                path_cstr,
-                libc::AT_SYMLINK_NOFOLLOW,
-                libc::STATX_ALL,
-            );
-            let statx = std::future::poll_fn(move |cx| op.poll_completion(cx, &driver)).await?;
-            return Ok(Metadata::from_statx(statx));
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let path_cstr = c_path(path)?;
+        let mut op = crate::op::StatxOp::new(
+            libc::AT_FDCWD,
+            path_cstr,
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_ALL,
+        );
+        let statx = std::future::poll_fn(move |cx| op.poll_completion(cx, &driver)).await?;
+        return Ok(Metadata::from_statx(statx));
     }
 
     if crate::executor::offload_fs() {

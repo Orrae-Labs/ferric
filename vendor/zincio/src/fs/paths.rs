@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::fs::file::File;
 use crate::fs::open_options::OpenOptions;
-use crate::io::{AsyncRead, AsyncWrite, IoBuf};
+use crate::io::{AsyncRead, AsyncWrite};
 
 /// Returns the canonical form of a path with all components normalized.
 ///
@@ -66,9 +66,7 @@ pub fn read(
                 break;
             }
 
-            let slice =
-                unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), buf.buf_len().min(read)) };
-            bytes.extend_from_slice(slice);
+            bytes.extend_from_slice(buf.get(..read).unwrap_or(&buf));
         }
 
         Ok(bytes)
@@ -131,7 +129,9 @@ pub fn write(
                     "failed to write whole buffer",
                 ));
             }
-            slice = &slice[w..];
+            slice = slice.get(w..).ok_or_else(|| {
+                std::io::Error::other("the system has written more than the buffer holds")
+            })?;
         }
         Box::pin(file.flush()).await
     })

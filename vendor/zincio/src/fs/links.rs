@@ -4,7 +4,7 @@
 //! [`symlink_file`], and [`symlink`], plus Windows-specific symlink helpers.
 
 #[cfg(target_os = "linux")]
-use std::ffi::CString;
+use crate::fs::c_path;
 
 #[cfg(target_os = "linux")]
 use crate::op::{HardLinkOp, Op, SymlinkOp};
@@ -26,9 +26,6 @@ use crate::op::{HardLinkOp, Op, SymlinkOp};
 /// - `dst` already exists
 /// - The source and destination are on different filesystems
 /// - The process lacks permissions
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn hard_link(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -37,26 +34,11 @@ pub async fn hard_link(
     let dst = dst.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let src_cstr = CString::new(src.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let dst_cstr = CString::new(dst.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-
-            let driver = driver.expect("invalid driver state");
-            let mut op = HardLinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let src_cstr = c_path(src)?;
+        let dst_cstr = c_path(dst)?;
+        let mut op = HardLinkOp::new(src_cstr, dst_cstr);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {
@@ -89,9 +71,6 @@ pub async fn hard_link(
 /// - `dst` already exists
 /// - The process lacks permissions to create the symlink
 /// - The platform does not support symbolic links
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn symlink_dir(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -100,26 +79,11 @@ pub async fn symlink_dir(
     let dst = dst.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            // On Linux with io_uring, use SymlinkOp
-            let src_cstr = CString::new(src.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let dst_cstr = CString::new(dst.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = SymlinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let src_cstr = c_path(src)?;
+        let dst_cstr = c_path(dst)?;
+        let mut op = SymlinkOp::new(src_cstr, dst_cstr);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {
@@ -162,9 +126,6 @@ pub async fn symlink_dir(
 /// - `dst` already exists
 /// - The process lacks permissions to create the symlink
 /// - The platform does not support symbolic links
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn symlink_file(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -173,26 +134,11 @@ pub async fn symlink_file(
     let dst = dst.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            // On Linux with io_uring, use SymlinkOp
-            let src_cstr = CString::new(src.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let dst_cstr = CString::new(dst.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = SymlinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let src_cstr = c_path(src)?;
+        let dst_cstr = c_path(dst)?;
+        let mut op = SymlinkOp::new(src_cstr, dst_cstr);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {

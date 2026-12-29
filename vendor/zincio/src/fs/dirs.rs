@@ -5,7 +5,7 @@
 //! [`create_dir_all`].
 
 #[cfg(target_os = "linux")]
-use std::ffi::CString;
+use crate::fs::c_path;
 
 use crate::fs::stat::metadata;
 #[cfg(target_os = "linux")]
@@ -28,9 +28,6 @@ use crate::op::{MkDirOp, Op, RenameOp, UnlinkOp};
 /// - `to` already exists and is not overwritable
 /// - The source and destination are on different filesystems
 /// - The process lacks permissions
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn rename(
     from: impl AsRef<std::path::Path>,
     to: impl AsRef<std::path::Path>,
@@ -39,25 +36,11 @@ pub async fn rename(
     let to = to.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let from_cstr = CString::new(from.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let to_cstr = CString::new(to.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = RenameOp::new(from_cstr, to_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let from_cstr = c_path(from)?;
+        let to_cstr = c_path(to)?;
+        let mut op = RenameOp::new(from_cstr, to_cstr);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {
@@ -88,26 +71,14 @@ pub async fn rename(
 /// - `path` is not a directory
 /// - The directory is not empty
 /// - The process lacks permissions
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn remove_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let path_cstr = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = UnlinkOp::new(path_cstr, true);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let path_cstr = c_path(path)?;
+        let mut op = UnlinkOp::new(path_cstr, true);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {
@@ -135,26 +106,14 @@ pub async fn remove_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let path_cstr = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            let mut op = UnlinkOp::new(path_cstr, false);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let path_cstr = c_path(path)?;
+        let mut op = UnlinkOp::new(path_cstr, false);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {
@@ -184,27 +143,15 @@ pub async fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<(
 /// - A component in the path is not a directory
 /// - The process lacks permissions
 /// - The directory already exists
-///
-/// # Panics
-/// Panics if the I/O driver is in an invalid state.
 pub async fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
     #[cfg(target_os = "linux")]
-    {
-        let driver = crate::executor::current_driver();
-        if driver.as_ref().is_some_and(|d| d.supports_completion()) {
-            let path_cstr = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid path: {e}"),
-                )
-            })?;
-            let driver = driver.expect("invalid driver state");
-            // mode 0o777 is standard for mkdir, umask will be applied
-            let mut op = MkDirOp::new(path_cstr, 0o777);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
-        }
+    if let Some(driver) = crate::executor::completion_driver() {
+        let path_cstr = c_path(path)?;
+        // mode 0o777 is standard for mkdir, umask will be applied
+        let mut op = MkDirOp::new(path_cstr, 0o777);
+        return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
     }
 
     if crate::executor::offload_fs() {

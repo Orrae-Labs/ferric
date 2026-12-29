@@ -40,7 +40,7 @@ impl DriverKind {
             #[cfg(unix)]
             Self::Mio => AnyDriver::new_mio(),
             #[cfg(windows)]
-            DriverKind::Iocp => AnyDriver::new_iocp(),
+            Self::Iocp => AnyDriver::new_iocp(),
             Self::Mock => Ok(AnyDriver::new_mock()),
             #[cfg(target_os = "linux")]
             Self::IoUring => AnyDriver::new_uring(),

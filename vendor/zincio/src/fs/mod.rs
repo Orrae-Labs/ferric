@@ -47,6 +47,17 @@ pub use open_options::*;
 pub use paths::*;
 pub use stat::*;
 
+/// The path in the form that the system takes it.
+#[cfg(target_os = "linux")]
+fn c_path(path: &std::path::Path) -> std::io::Result<std::ffi::CString> {
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Invalid path: {error}"),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -86,7 +97,7 @@ mod tests {
                 .expect("read_to_string helper should succeed");
             assert_eq!(string, "hello world");
 
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path).expect("the test has made this file");
         });
     }
 
@@ -116,7 +127,7 @@ mod tests {
             read.expect("read_exact_at should succeed");
             assert_eq!(&out, b"cdef");
 
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path).expect("the test has made this file");
         });
     }
 
@@ -137,7 +148,7 @@ mod tests {
             assert!(!md.is_dir());
             assert!(!md.is_symlink());
 
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path).expect("the test has made this file");
         });
     }
 
@@ -177,7 +188,7 @@ mod tests {
             assert_eq!(md.len(), 0);
             assert!(md.is_file());
 
-            let _ = std::fs::remove_file(path);
+            std::fs::remove_file(path).expect("the test has made this file");
         });
     }
 

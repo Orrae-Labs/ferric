@@ -13,7 +13,7 @@ use crate::fs::Metadata;
 use crate::io::{iobuf_to_slice, iobufmut_to_slice, IoBuf, IoBufMut, IoBufWithCursor};
 use crate::{
     driver::RegistrationMode,
-    executor::current_driver,
+    executor::{completion_driver, current_driver},
     fd_inner::InnerRawHandle,
     io::{AsyncRead, AsyncWrite},
     op::{ReadAtOp, WriteAtOp},
@@ -145,28 +145,22 @@ impl File {
     /// This is an internal method used to create a `File` with a custom cursor position.
     #[inline]
     pub(crate) fn from_std_with_cursor(inner: std::fs::File, cursor: u64) -> Self {
-        let io = if let Some(driver) = current_driver() {
-            if driver.supports_completion() {
-                #[cfg(unix)]
-                let raw_handle = inner.as_raw_fd();
-                #[cfg(windows)]
-                let raw_handle = RawOsHandle::Handle(inner.as_raw_handle());
+        #[cfg(unix)]
+        let raw_handle = inner.as_raw_fd();
+        #[cfg(windows)]
+        let raw_handle = RawOsHandle::Handle(inner.as_raw_handle());
 
-                match InnerRawHandle::new_with_driver_and_mode(
+        let io = completion_driver()
+            .and_then(|driver| {
+                InnerRawHandle::new_with_driver_and_mode(
                     &driver,
                     raw_handle,
                     Interest::READABLE | Interest::WRITABLE,
                     RegistrationMode::Completion,
-                ) {
-                    Ok(handle) => FileIo::Completion(handle),
-                    Err(_) => FileIo::Blocking,
-                }
-            } else {
-                FileIo::Blocking
-            }
-        } else {
-            FileIo::Blocking
-        };
+                )
+                .ok()
+            })
+            .map_or(FileIo::Blocking, FileIo::Completion);
 
         Self { io, inner, cursor }
     }
@@ -180,7 +174,7 @@ impl File {
 
     /// Returns the completion handle if this file is using `io_uring` completion.
     #[inline]
-    fn completion_handle(&self) -> Option<&InnerRawHandle> {
+    const fn completion_handle(&self) -> Option<&InnerRawHandle> {
         match &self.io {
             FileIo::Completion(handle) => Some(handle),
             FileIo::Blocking => None,
@@ -511,11 +505,9 @@ impl File {
         if let Some(handle) = self.completion_handle() {
             #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
             {
-                use std::ffi::CString;
-
                 let mut op = crate::op::StatxOp::new(
                     handle.handle,
-                    CString::new(b"").expect("invalid path"),
+                    c"".to_owned(),
                     libc::AT_EMPTY_PATH,
                     libc::STATX_ALL,
                 );

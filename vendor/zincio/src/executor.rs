@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-#[cfg(feature = "blocking-default")]
+#[cfg(all(test, feature = "blocking-default"))]
 use crate::blocking::DefaultBlockingThreadPool;
 use crate::blocking::{BlockingThreadPool, SpawnBlockingError};
 use crate::driver::AnyDriver;
@@ -79,8 +79,12 @@ where
     type Output = ();
 
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "projection of the pin to `future`; no crate for it is a dependency"
+    )]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: once `self` is pinned we never move `future`.
+        // SAFETY: nothing here moves `future` out of `self`.
         let this = unsafe { self.get_unchecked_mut() };
 
         if this.state.borrow().canceled {
@@ -115,8 +119,12 @@ where
     type Output = ();
 
     #[inline]
+    #[expect(
+        unsafe_code,
+        reason = "projection of the pin to `future`; no crate for it is a dependency"
+    )]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: once `self` is pinned we never move `future`.
+        // SAFETY: nothing here moves `future` out of `self`.
         let this = unsafe { self.get_unchecked_mut() };
         // SAFETY: `future` is pinned together with `self`.
         match unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx) {
@@ -255,12 +263,29 @@ impl Drop for CurrentRuntimeGuard {
 ///
 /// Returns `None` if called outside a runtime context.
 pub(crate) fn current_driver() -> Option<Rc<AnyDriver>> {
-    CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        runtime
-            .as_ref()
-            .map(|runtime_inner| runtime_inner.driver.clone())
-    })
+    CURRENT_RUNTIME
+        .with_borrow(|runtime| runtime.as_ref().map(|runtime| Rc::clone(&runtime.driver)))
+}
+
+/// Get the I/O driver for the current runtime if it supports completion-based I/O.
+#[cfg(feature = "fs")]
+pub(crate) fn completion_driver() -> Option<Rc<AnyDriver>> {
+    current_driver().filter(|driver| driver.supports_completion())
+}
+
+/// Get the current runtime, for something that only a runtime can spawn.
+///
+/// # Panics
+/// Panics if called outside a runtime context.
+#[expect(
+    clippy::panic,
+    reason = "the functions that spawn document this panic, and most of them have no error to return"
+)]
+fn runtime_to_spawn(what: &str) -> Rc<RuntimeInner> {
+    let Some(runtime) = CURRENT_RUNTIME.with_borrow(Clone::clone) else {
+        panic!("can't spawn {what} outside runtime");
+    };
+    runtime
 }
 
 /// Get the timer for the current runtime.
@@ -268,16 +293,7 @@ pub(crate) fn current_driver() -> Option<Rc<AnyDriver>> {
 /// Returns `None` if called outside a runtime context or if timers are not enabled.
 #[cfg(feature = "time")]
 pub(crate) fn current_timer() -> Option<Rc<Timer>> {
-    CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        runtime.as_ref().map(|runtime_inner| {
-            runtime_inner
-                .timer
-                .as_ref()
-                .expect("timer not enabled")
-                .clone()
-        })
-    })
+    CURRENT_RUNTIME.with_borrow(|runtime| runtime.as_ref()?.timer.clone())
 }
 
 /// Get the zombie reaper channel for the current runtime.
@@ -285,10 +301,7 @@ pub(crate) fn current_timer() -> Option<Rc<Timer>> {
 /// Returns `None` if called outside a runtime context or if process support is not enabled.
 #[cfg(feature = "process")]
 pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<ZombieReaperMessage>> {
-    let runtime = CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        runtime.as_ref().map(std::clone::Clone::clone)
-    })?;
+    let runtime = CURRENT_RUNTIME.with_borrow(Clone::clone)?;
     let option = runtime
         .zombie_reaper
         .try_borrow()
@@ -322,16 +335,7 @@ pub fn spawn<T>(future: impl Future<Output = T> + 'static) -> JoinHandle<T>
 where
     T: 'static,
 {
-    let runtime = CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        if let Some(runtime_inner) = &*runtime {
-            runtime_inner.clone()
-        } else {
-            panic!("can't spawn a task outside runtime");
-        }
-    });
-
-    runtime.spawn(future)
+    runtime_to_spawn("a task").spawn(future)
 }
 
 /// Spawn a detached task on the current runtime without a `JoinHandle`.
@@ -344,15 +348,7 @@ where
 /// Panics if called outside a runtime context.
 #[inline]
 pub fn spawn_detached(future: impl Future<Output = ()> + 'static) {
-    let runtime = CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        if let Some(runtime_inner) = &*runtime {
-            runtime_inner.clone()
-        } else {
-            panic!("can't spawn a task outside runtime");
-        }
-    });
-    runtime.spawn_detached(future);
+    runtime_to_spawn("a task").spawn_detached(future);
 }
 
 /// Spawn a blocking task on the thread pool.
@@ -361,7 +357,7 @@ pub fn spawn_detached(future: impl Future<Output = ()> + 'static) {
 /// a future that resolves to the result.
 ///
 /// # Errors
-/// Returns an error if spawning the blocking task fails.
+/// Returns an error if spawning the blocking task fails, or if the runtime has no thread pool.
 ///
 /// # Panics
 /// Panics if called outside a runtime context.
@@ -378,16 +374,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let runtime = CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        if let Some(runtime_inner) = &*runtime {
-            runtime_inner.clone()
-        } else {
-            panic!("can't spawn a blocking task outside runtime");
-        }
-    });
-
-    runtime.spawn_blocking(f).await
+    runtime_to_spawn("a blocking task").spawn_blocking(f).await
 }
 
 /// Check if file I/O should be offloaded to blocking threads.
@@ -396,14 +383,8 @@ where
 #[cfg(feature = "fs")]
 #[inline]
 pub(crate) fn offload_fs() -> bool {
-    CURRENT_RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        if let Some(runtime_inner) = &*runtime {
-            runtime_inner.fs_offload
-        } else {
-            false
-        }
-    })
+    CURRENT_RUNTIME
+        .with_borrow(|runtime| runtime.as_ref().is_some_and(|runtime| runtime.fs_offload))
 }
 
 pub(crate) struct RuntimeInner {
@@ -434,7 +415,7 @@ pub(crate) struct RuntimeInner {
 /// assert_eq!(value, 42);
 /// ```
 pub struct Runtime {
-    inner: Option<Rc<RuntimeInner>>,
+    inner: Rc<RuntimeInner>,
 }
 
 impl RuntimeInner {
@@ -473,11 +454,8 @@ impl RuntimeInner {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let pool = self
-            .blocking_pool
-            .as_ref()
-            .expect("blocking pool not initialized");
-        crate::blocking::spawn_blocking(pool.as_ref(), f).await
+        let pool = self.blocking_pool.as_deref().ok_or(SpawnBlockingError)?;
+        crate::blocking::spawn_blocking(pool, f).await
     }
 }
 
@@ -485,8 +463,7 @@ impl Runtime {
     /// Create a new runtime with the given driver.
     ///
     /// By default, this enables the timer and file I/O offload.
-    #[allow(dead_code)]
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn new(driver: AnyDriver) -> Self {
         #[cfg(not(feature = "blocking-default"))]
         let blocking_pool = None;
@@ -514,7 +491,7 @@ impl Runtime {
         batch_size: usize,
     ) -> Self {
         Self {
-            inner: Some(Rc::new(RuntimeInner {
+            inner: Rc::new(RuntimeInner {
                 scheduler: Arc::new(Scheduler::new(driver.get_interruptor())),
                 driver: Rc::new(driver),
                 blocking_pool,
@@ -529,57 +506,41 @@ impl Runtime {
                 },
                 #[cfg(feature = "process")]
                 zombie_reaper: RefCell::new(None),
-            })),
+            }),
         }
     }
 
     /// Spawn a task on this runtime.
     ///
     /// Returns a `JoinHandle` that can be awaited to get the task's output.
-    ///
-    /// # Panics
-    /// Panics if the runtime has been dropped.
     #[inline]
     pub fn spawn<T>(&self, future: impl Future<Output = T> + 'static) -> JoinHandle<T>
     where
         T: 'static,
     {
-        self.inner
-            .as_ref()
-            .expect("runtime has been dropped")
-            .spawn(future)
+        self.inner.spawn(future)
     }
 
     /// Spawn a detached task without a `JoinHandle`.
     ///
     /// Saves one `Rc<RefCell<JoinState>>` alloc per task; use for http
     /// per-connection handlers.
-    ///
-    /// # Panics
-    /// Panics if the runtime has been dropped.
     #[inline]
     pub fn spawn_detached(&self, future: impl Future<Output = ()> + 'static) {
-        self.inner
-            .as_ref()
-            .expect("runtime has been dropped")
-            .spawn_detached(future);
+        self.inner.spawn_detached(future);
     }
 
     /// Spawn a blocking task on this runtime's thread pool.
     ///
     /// # Errors
-    /// Returns an error if spawning the blocking task fails.
-    ///
-    /// # Panics
-    /// Panics if the runtime has been dropped.
+    /// Returns an error if spawning the blocking task fails, or if the runtime has no thread pool.
     #[inline]
     pub async fn spawn_blocking<T, F>(&self, f: F) -> Result<T, SpawnBlockingError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let inner = self.inner.as_ref().expect("runtime has been dropped");
-        inner.spawn_blocking(f).await
+        self.inner.spawn_blocking(f).await
     }
 
     /// Run the runtime and execute the given future to completion.
@@ -588,13 +549,17 @@ impl Runtime {
     /// the provided future completes.
     ///
     /// # Panics
-    /// Panics if the runtime has been dropped.
+    /// Panics if the caller is inside a runtime, or on another thread than that of this one.
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a `Runtime` is `!Send`, so it is still on the thread that made its scheduler"
+    )]
     pub fn block_on<T>(&self, future: impl Future<Output = T> + 'static) -> T
     where
         T: 'static,
     {
-        let inner = self.inner.as_ref().expect("runtime has been dropped");
+        let inner = &self.inner;
         let _runtime_guard = CurrentRuntimeGuard::enter(inner.clone());
 
         let mut future = std::pin::pin!(future);
@@ -616,7 +581,7 @@ impl Runtime {
             // are included in the same batch.
             #[cfg(feature = "time")]
             if let Some(timer) = inner.timer.as_ref() {
-                let _ = timer.spin_and_get_deadline();
+                timer.spin_and_get_deadline();
             }
 
             batch.clear();
@@ -635,12 +600,10 @@ impl Runtime {
                 }
 
                 #[cfg(feature = "time")]
-                let (deadline, woken_up) = if let Some(timer) = inner.timer.as_ref() {
-                    // Spin the timing wheel
-                    timer.spin_and_get_deadline()
-                } else {
-                    (None, false)
-                };
+                let (deadline, woken_up) = inner
+                    .timer
+                    .as_ref()
+                    .map_or((None, false), |timer| timer.spin_and_get_deadline());
 
                 #[cfg(feature = "time")]
                 if woken_up {
@@ -657,6 +620,10 @@ impl Runtime {
                 continue;
             }
 
+            #[expect(
+                clippy::iter_with_drain,
+                reason = "the next round of the loop uses the buffer again"
+            )]
             for message in batch.drain(..) {
                 let task = match message {
                     Message::Run(task) => task,
@@ -690,16 +657,13 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // Drop all tasks with current runtime entered
-        let inner = self.inner.take().expect("runtime has been dropped");
         #[cfg(feature = "process")]
-        if let Some(zombie_reaper) = inner.zombie_reaper.borrow_mut().take() {
+        if let Some(zombie_reaper) = self.inner.zombie_reaper.borrow_mut().take() {
             zombie_reaper.close();
         }
-        let runtime_guard = CurrentRuntimeGuard::enter(inner.clone());
-        inner.scheduler.close();
-        drop(inner);
-        drop(runtime_guard);
+        // The code of the futures that are dropped here may use the runtime.
+        let _runtime_guard = CurrentRuntimeGuard::enter(Rc::clone(&self.inner));
+        self.inner.scheduler.close();
     }
 }
 
@@ -748,7 +712,7 @@ mod tests {
             });
         });
 
-        let _ = tx.send(());
+        tx.send(()).unwrap();
         rt_thread.join().unwrap();
     }
 
@@ -783,6 +747,10 @@ mod tests {
                 move || {
                     let mut wakes = 0;
                     // Kept, so that dropping them does not synchronize the threads.
+                    #[expect(
+                        clippy::collection_is_never_read,
+                        reason = "it only delays the drop of the wakers"
+                    )]
                     let mut used = Vec::new();
                     while let Ok(waker) = receiver.recv() {
                         woken.store(true, Ordering::Relaxed);

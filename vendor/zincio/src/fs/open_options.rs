@@ -137,42 +137,42 @@ impl OpenOptions {
 
     /// Sets whether the file should be opened for reading.
     #[inline]
-    pub fn read(&mut self, read: bool) -> &mut Self {
+    pub const fn read(&mut self, read: bool) -> &mut Self {
         self.flags.set_read(read);
         self
     }
 
     /// Sets whether the file should be opened for writing.
     #[inline]
-    pub fn write(&mut self, write: bool) -> &mut Self {
+    pub const fn write(&mut self, write: bool) -> &mut Self {
         self.flags.set_write(write);
         self
     }
 
     /// Sets whether the file should be opened in append mode.
     #[inline]
-    pub fn append(&mut self, append: bool) -> &mut Self {
+    pub const fn append(&mut self, append: bool) -> &mut Self {
         self.flags.set_append(append);
         self
     }
 
     /// Sets whether the file should be truncated if it already exists.
     #[inline]
-    pub fn truncate(&mut self, truncate: bool) -> &mut Self {
+    pub const fn truncate(&mut self, truncate: bool) -> &mut Self {
         self.flags.set_truncate(truncate);
         self
     }
 
     /// Sets whether the file should be created if it does not exist.
     #[inline]
-    pub fn create(&mut self, create: bool) -> &mut Self {
+    pub const fn create(&mut self, create: bool) -> &mut Self {
         self.flags.set_create(create);
         self
     }
 
     /// Sets whether the file should be created exclusively (fails if it already exists).
     #[inline]
-    pub fn create_new(&mut self, create_new: bool) -> &mut Self {
+    pub const fn create_new(&mut self, create_new: bool) -> &mut Self {
         self.flags.set_create_new(create_new);
         self
     }

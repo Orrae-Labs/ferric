@@ -164,8 +164,16 @@ pub(crate) struct Scheduler {
 // Another thread can still drop it with the last `Arc`. There is nothing in it by then that is
 // bound to a thread: the runtime owns an `Arc` until it has called `close`, which drops every
 // future, and `spawn` stores none after that.
+#[expect(
+    unsafe_code,
+    reason = "the wakers of a task are `Send`, and they hold the scheduler of its `!Send` future"
+)]
 unsafe impl Send for Scheduler {}
 // SAFETY: as for `Send`.
+#[expect(
+    unsafe_code,
+    reason = "the wakers of a task are `Sync`, and they hold the scheduler of its `!Send` future"
+)]
 unsafe impl Sync for Scheduler {}
 
 impl Scheduler {
@@ -237,6 +245,10 @@ impl Scheduler {
     ///
     /// # Panics
     /// Panics on another thread than that of the runtime.
+    #[expect(
+        clippy::expect_used,
+        reason = "only the runtime calls this, and it is `!Send`"
+    )]
     #[inline]
     pub(crate) fn spawn(self: &Arc<Self>, future: LocalBoxFuture<'static, ()>) {
         let local = self.local().expect("a runtime stays on its thread");
@@ -282,6 +294,10 @@ impl Scheduler {
     ///
     /// # Panics
     /// Panics on another thread than that of the runtime.
+    #[expect(
+        clippy::expect_used,
+        reason = "only the runtime calls this, and it is `!Send`"
+    )]
     pub(crate) fn close(&self) {
         let local = self.local().expect("a runtime stays on its thread");
         // A future dropped here may spawn more tasks.

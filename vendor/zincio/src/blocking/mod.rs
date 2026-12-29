@@ -49,7 +49,7 @@ where
 {
     let (tx, rx) = oneshot::async_channel::<T>();
     let task: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
-        let _ = tx.send(f());
+        let _nobody_waits_for_a_canceled_task = tx.send(f());
     });
     pool.spawn(task);
 

@@ -61,7 +61,10 @@ impl Metadata {
     }
 
     /// Returns the size of the file in bytes.
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "the length is that of a file, as in `std::fs::Metadata`"
+    )]
     #[inline]
     #[must_use]
     pub fn len(&self) -> u64 {
