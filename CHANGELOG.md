@@ -636,6 +636,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OTLP over HTTP accepts a date in `Retry-After`**: when an overloaded collector answered with `Retry-After` as a date, Ferric tried again after about one second. It now waits until that time, as it did for a number of seconds. The documentation now describes [when Ferric repeats an export](/docs/configuration/observability/otlp#failed-exports).
 - **OTLP over HTTP has a size limit for requests**: Ferric now drops a batch of more than 64 MiB before compression instead of sending it, as OTLP over gRPC already did. If you see dropped logs or spans, lower `export_batch_size`.
 - **Invalid `traceparent` headers are ignored**: with `trace { trust_request }`, Ferric continued traces whose `traceparent` has the version `ff`, IDs of only zeros or uppercase letters, and so put unrelated requests into one trace. It now starts a new trace. A `traceparent` of a later version with more fields was refused, and is now read.
+- **`tracestate` and `baggage` on several lines are kept**: with `trace { trust_request }`, only the first line of these headers was passed on to backends and spans. All lines are now joined into one.
 
 #### CGI, FastCGI and SCGI
 

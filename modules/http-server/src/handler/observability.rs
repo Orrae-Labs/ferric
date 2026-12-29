@@ -375,6 +375,24 @@ pub(super) struct TraceContextPolicy {
     pub trust_request: bool,
 }
 
+/// Joins the lines of a list header into one. `None` if it is not there, or if a
+/// part of it is not visible ASCII.
+///
+/// Both `tracestate` and `baggage` can come on several lines, which are one list
+/// (W3C Trace Context, section 3.3.1.1, and W3C Baggage, section 3.1).
+fn joined_lines(headers: &http::HeaderMap, name: &str) -> Option<String> {
+    let mut lines = headers.get_all(name).iter();
+    let mut joined = lines.next()?.to_str().ok()?.to_owned();
+    for line in lines {
+        let line = line.to_str().ok()?;
+        if !joined.is_empty() && !line.is_empty() {
+            joined.push(',');
+        }
+        joined.push_str(line);
+    }
+    Some(joined)
+}
+
 #[inline]
 pub(super) fn resolve_request_trace_context(
     request: &HttpRequest,
@@ -394,20 +412,12 @@ pub(super) fn resolve_request_trace_context(
             .and_then(|tp_val| tp_val.to_str().ok())
             .and_then(trace_context::parse_traceparent)
             .map(|mut trace_context| {
-                trace_context.tracestate = request
-                    .headers()
-                    .get("tracestate")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
+                trace_context.tracestate = joined_lines(request.headers(), "tracestate");
                 trace_context
             });
 
         if let Some(mut context) = incoming {
-            context.baggage = request
-                .headers()
-                .get("baggage")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
+            context.baggage = joined_lines(request.headers(), "baggage");
 
             let parent_trace_id = context.trace_id;
             let parent_span_id = context.span_id;
@@ -440,11 +450,7 @@ pub(super) fn resolve_request_trace_context(
         context.tracestate =
             trace_context::format_sampling_tracestate(sampling_probability.unwrap_or(1.0));
         if trust_request {
-            context.baggage = request
-                .headers()
-                .get("baggage")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
+            context.baggage = joined_lines(request.headers(), "baggage");
         }
         return (Some(context), None);
     }
@@ -693,6 +699,37 @@ mod tests {
             context.expect("trace context").tracestate.as_deref(),
             Some("vendor=abc")
         );
+    }
+
+    // Requirement: a trusted `tracestate` or `baggage` on several lines is one list in their order
+    // (W3C Trace Context, section 3.3.1.1).
+    #[test]
+    fn all_lines_of_the_trace_headers_are_kept() {
+        for (lines, joined) in [
+            (&["a=1"][..], Some("a=1")),
+            (&["a=1", "b=2,c=3", "d=4"], Some("a=1,b=2,c=3,d=4")),
+            (&["", "a=1", ""], Some("a=1")),
+            (&[], None),
+        ] {
+            let mut headers = vec![(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )];
+            for &line in lines {
+                headers.extend([("tracestate", line), ("baggage", line)]);
+            }
+            let policy = TraceContextPolicy {
+                generate: true,
+                default_sampled: true,
+                sampling_probability: None,
+                trust_request: true,
+            };
+            let request = trace_context_request(&headers);
+            let (context, _) = resolve_request_trace_context(&request, policy, true);
+            let context = context.unwrap();
+            assert_eq!(context.tracestate.as_deref(), joined);
+            assert_eq!(context.baggage.as_deref(), joined);
+        }
     }
 
     #[test]
