@@ -6,10 +6,10 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rasn::prelude::*;
-use rasn_ocsp::{BasicOcspResponse, SingleResponse};
+use rasn_ocsp::{BasicOcspResponse, CertStatus, SingleResponse};
 use rasn_pkix::Certificate;
 
-use crate::crypto::hash_oid;
+use crate::crypto::CertIdHash;
 use crate::der::extract_tbs_bytes;
 
 #[derive(AsnType, Decode)]
@@ -232,54 +232,65 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
     Err(last_error)
 }
 
-/// Verify that the `SingleResponse` matches the leaf and issuer certs.
-///
-/// This includes checking the issuer name and key hashes, and the serial number. This
-/// is important to prevent replay attacks where an attacker could use a valid OCSP response
-/// for a different certificate. Returns the `nextUpdate` of the response.
+/// A `SingleResponse` for the requested certificate that is current.
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn verify_single_res(
-    single_res: &SingleResponse,
+pub(crate) struct CurrentStatus {
+    pub(crate) cert_status: CertStatus,
+    pub(crate) this_update: SystemTime,
+    pub(crate) next_update: SystemTime,
+}
+
+/// Finds the status of the leaf certificate among `responses`. A responder may
+/// add entries for other certificates, and one entry per `CertID` hash (RFC 9919
+/// section 3.2.1), so the entry with the requested `hash` is preferred and
+/// entries for other certificates are ignored.
+///
+/// # Errors
+///
+/// Fails when no entry is for the leaf certificate, which would allow the
+/// replay of a response for another one, or when its entry is not current.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn find_current_status(
+    responses: &[SingleResponse],
     leaf_cert: &Certificate,
     issuer_cert: &Certificate,
+    hash: CertIdHash,
     now: SystemTime,
-) -> Result<SystemTime> {
-    if single_res.cert_id.issuer_name_hash.as_ref()
-        != hash_oid(
-            rasn::der::encode(&issuer_cert.tbs_certificate.subject)?,
-            &single_res.cert_id.hash_algorithm.algorithm,
-        )?
-    {
-        return Err(anyhow::anyhow!(
-            "Issuer name hash mismatch in OCSP response"
-        ));
-    }
+) -> Result<CurrentStatus> {
+    let issuer_name = rasn::der::encode(&issuer_cert.tbs_certificate.subject)?;
+    let issuer_key = issuer_cert
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .as_raw_slice();
+    let entry_hashed_with = |hash: CertIdHash| {
+        let name_hash = hash.digest(&issuer_name);
+        let key_hash = hash.digest(issuer_key);
+        responses.iter().find(|entry| {
+            let cert_id = &entry.cert_id;
+            *cert_id.hash_algorithm.algorithm == *hash.oid()
+                && *cert_id.issuer_name_hash == *name_hash
+                && *cert_id.issuer_key_hash == *key_hash
+                && cert_id.serial_number == leaf_cert.tbs_certificate.serial_number
+        })
+    };
+    let entry = std::iter::once(hash)
+        .chain(CertIdHash::ALL.iter().copied())
+        .find_map(entry_hashed_with)
+        .ok_or_else(|| anyhow::anyhow!("OCSP response has no status for the certificate"))?;
 
-    if single_res.cert_id.issuer_key_hash.as_ref()
-        != hash_oid(
-            issuer_cert
-                .tbs_certificate
-                .subject_public_key_info
-                .subject_public_key
-                .as_raw_slice(),
-            &single_res.cert_id.hash_algorithm.algorithm,
-        )?
-    {
-        return Err(anyhow::anyhow!("Issuer key hash mismatch in OCSP response"));
-    }
-
-    if single_res.cert_id.serial_number != leaf_cert.tbs_certificate.serial_number {
-        return Err(anyhow::anyhow!("Serial number mismatch in OCSP response"));
-    }
-
-    check_current(
-        &single_res.this_update,
-        single_res.next_update.as_ref(),
-        now,
-    )
+    Ok(CurrentStatus {
+        next_update: check_current(&entry.this_update, entry.next_update.as_ref(), now)?,
+        this_update: SystemTime::from(entry.this_update),
+        cert_status: entry.cert_status.clone(),
+    })
 }
 
 /// How far `thisUpdate` may lie ahead of the local clock, to allow for

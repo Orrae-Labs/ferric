@@ -117,7 +117,7 @@ pub(crate) async fn background_ocsp_task(
                         host,
                         duration,
                         refresh_at,
-                        cert_status.as_ref(),
+                        &cert_status,
                     );
                     cache.write().insert(key.clone(), Some(response_der));
                     Phase::Due(refresh_at)
@@ -198,12 +198,12 @@ fn report_fetch_success(
     host: String,
     duration: f64,
     refresh_at: SystemTime,
-    cert_status: Option<&rasn_ocsp::CertStatus>,
+    cert_status: &rasn_ocsp::CertStatus,
 ) {
     let cert_status_str = match cert_status {
-        Some(rasn_ocsp::CertStatus::Good) => "good",
-        Some(rasn_ocsp::CertStatus::Revoked(_)) => "revoked",
-        Some(rasn_ocsp::CertStatus::Unknown(())) | None => "unknown",
+        rasn_ocsp::CertStatus::Good => "good",
+        rasn_ocsp::CertStatus::Revoked(_) => "revoked",
+        rasn_ocsp::CertStatus::Unknown(()) => "unknown",
     };
     let ident = cert::cert_identifier(cert);
     // Saturates for a next-update time past year 292 billion, which no real

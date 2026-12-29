@@ -37,6 +37,12 @@ hex = "0.4"
 chrono = "0.4.44"
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 
+[dev-dependencies]
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+] }
+
 [features]
 fips = ["aws-lc-rs/fips", "rustls/fips", "ferric-tls/fips"]
 

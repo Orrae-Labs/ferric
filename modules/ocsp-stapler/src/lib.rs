@@ -16,6 +16,12 @@ mod crypto;
 mod der;
 mod fetch;
 mod telemetry;
+#[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod test_pki;
 mod verify;
 
 use ferric_core::loader::ModuleLoader;

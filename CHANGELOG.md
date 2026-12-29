@@ -620,6 +620,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTPS setup failure is an error**: when the OCSP client could not set up HTTPS, Ferron logged it at INFO without the cause and stapling stopped. It is now logged at ERROR with the cause and says that OCSP stapling is disabled.
 - **`ocsp { enabled false }` turns stapling off**: Ferron accepted it but kept stapling on. It now has the same effect as `ocsp false`. An unknown directive in an `ocsp` block gives a warning, and a value of `enabled` other than `true` or `false` is an error.
 - **Responses without an expiry time are not stapled**: Ferric stapled an OCSP response that has no `nextUpdate`, however old it was. It now refuses such a response with "OCSP response has no nextUpdate" in the log (RFC 9919 section 5).
+- **The response has to be for the certificate**: Ferric stapled a signed response that names no certificate at all, and refused one that has an entry for another certificate next to the right one. It now uses the entry for its certificate, ignores the others, and refuses a response without such an entry (RFC 6960 section 3.2).
 
 #### Automatic TLS
 

@@ -2041,6 +2041,7 @@ dependencies = [
  "rasn",
  "rasn-ocsp",
  "rasn-pkix",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
  "tokio",

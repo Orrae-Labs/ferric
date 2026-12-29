@@ -1,0 +1,157 @@
+//! A CA with two leaf certificates that signs OCSP responses for tests.
+
+use std::time::{Duration, SystemTime};
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+use chrono::{DateTime, Utc};
+use rasn::types::{BitString, GeneralizedTime, Integer, OctetString, Oid};
+use rasn_ocsp::{
+    BasicOcspResponse, CertId, CertStatus, OcspResponse, OcspResponseStatus, ResponderId,
+    ResponseBytes, ResponseData, SingleResponse,
+};
+use rasn_pkix::{AlgorithmIdentifier, Certificate};
+
+use crate::crypto::CertIdHash;
+
+const ECDSA_WITH_SHA256: &Oid = rasn::oid!("1.2.840.10045.4.3.2");
+const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
+
+pub(crate) struct TestPki {
+    issuer_key: rcgen::KeyPair,
+    pub(crate) issuer: Certificate,
+    pub(crate) leaf: Certificate,
+    pub(crate) other_leaf: Certificate,
+}
+
+/// One `SingleResponse` to put into a response.
+#[derive(Clone)]
+pub(crate) struct Entry<'a> {
+    pub(crate) certificate: &'a Certificate,
+    pub(crate) hash: CertIdHash,
+    pub(crate) status: CertStatus,
+    /// How long before the current time `thisUpdate` is.
+    pub(crate) age: Duration,
+    /// The time from `thisUpdate` to `nextUpdate`.
+    pub(crate) valid_for: Duration,
+}
+
+impl<'a> Entry<'a> {
+    pub(crate) fn good(certificate: &'a Certificate) -> Self {
+        Self {
+            certificate,
+            hash: CertIdHash::Sha256,
+            status: CertStatus::Good,
+            age: Duration::ZERO,
+            valid_for: Duration::from_secs(3600),
+        }
+    }
+}
+
+fn algorithm(oid: &Oid) -> AlgorithmIdentifier {
+    AlgorithmIdentifier {
+        algorithm: oid.to_owned(),
+        parameters: None,
+    }
+}
+
+fn generalized(time: SystemTime) -> GeneralizedTime {
+    DateTime::<Utc>::from(time).fixed_offset()
+}
+
+impl TestPki {
+    pub(crate) fn new() -> Self {
+        let issuer_key = rcgen::KeyPair::generate().unwrap();
+        let mut issuer_params = rcgen::CertificateParams::default();
+        issuer_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let issuer_der = issuer_params.self_signed(&issuer_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&issuer_params, &issuer_key);
+        let [leaf, other_leaf] = ["leaf.example", "other.example"].map(|name| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let certificate = rcgen::CertificateParams::new(vec![name.to_string()])
+                .unwrap()
+                .signed_by(&key, &issuer)
+                .unwrap();
+            rasn::der::decode(certificate.der()).unwrap()
+        });
+        Self {
+            issuer: rasn::der::decode(issuer_der.der()).unwrap(),
+            leaf,
+            other_leaf,
+            issuer_key,
+        }
+    }
+
+    /// A successful `OCSPResponse` with `entries`, signed by the CA.
+    pub(crate) fn response(&self, entries: &[Entry<'_>], now: SystemTime) -> Vec<u8> {
+        self.response_signed_by(&self.issuer_key, None, entries, now)
+    }
+
+    /// Like [`Self::response`], signed with `signer_key` and with
+    /// `signer_certificate` in the `certs` field.
+    pub(crate) fn response_signed_by(
+        &self,
+        signer_key: &rcgen::KeyPair,
+        signer_certificate: Option<Certificate>,
+        entries: &[Entry<'_>],
+        now: SystemTime,
+    ) -> Vec<u8> {
+        let tbs_response_data = ResponseData {
+            version: Integer::from(0),
+            responder_id: ResponderId::ByKey(OctetString::from(vec![0; 20])),
+            produced_at: generalized(now),
+            responses: entries
+                .iter()
+                .map(|entry| self.single_response(entry, now))
+                .collect(),
+            response_extensions: None,
+        };
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let signature =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, signer_key.serialized_der())
+                .unwrap()
+                .sign(&random, &rasn::der::encode(&tbs_response_data).unwrap())
+                .unwrap();
+        let basic_response = BasicOcspResponse {
+            tbs_response_data,
+            signature_algorithm: algorithm(ECDSA_WITH_SHA256),
+            signature: BitString::from_slice(signature.as_ref()),
+            certs: signer_certificate.map(|certificate| vec![certificate]),
+        };
+        rasn::der::encode(&OcspResponse {
+            status: OcspResponseStatus::Successful,
+            bytes: Some(ResponseBytes {
+                r#type: ID_PKIX_OCSP_BASIC.to_owned(),
+                response: OctetString::from(rasn::der::encode(&basic_response).unwrap()),
+            }),
+        })
+        .unwrap()
+    }
+
+    fn single_response(&self, entry: &Entry<'_>, now: SystemTime) -> SingleResponse {
+        let issuer = &self.issuer.tbs_certificate;
+        let this_update = now - entry.age;
+        SingleResponse {
+            cert_id: CertId {
+                hash_algorithm: algorithm(entry.hash.oid()),
+                issuer_name_hash: entry
+                    .hash
+                    .digest(&rasn::der::encode(&issuer.subject).unwrap())
+                    .into(),
+                issuer_key_hash: entry
+                    .hash
+                    .digest(
+                        issuer
+                            .subject_public_key_info
+                            .subject_public_key
+                            .as_raw_slice(),
+                    )
+                    .into(),
+                serial_number: entry.certificate.tbs_certificate.serial_number.clone(),
+            },
+            cert_status: entry.status.clone(),
+            this_update: generalized(this_update),
+            next_update: Some(generalized(this_update + entry.valid_for)),
+            single_extensions: None,
+        }
+    }
+}

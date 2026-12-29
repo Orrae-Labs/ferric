@@ -1,7 +1,6 @@
 //! Cryptographic hashing helpers for OCSP.
 
-use anyhow::{Result, anyhow};
-use rasn::types::{ObjectIdentifier, Oid};
+use rasn::types::Oid;
 
 /// Hash algorithm of an OCSP `CertID`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +17,7 @@ pub(crate) enum CertIdHash {
 }
 
 impl CertIdHash {
-    const ALL: &[Self] = &[
+    pub(crate) const ALL: &[Self] = &[
         #[cfg(not(feature = "fips"))]
         Self::Sha1,
         Self::Sha256,
@@ -27,7 +26,7 @@ impl CertIdHash {
     ];
 
     /// Each arm also checks at compile time that `ALL` lists its variant, so
-    /// `from_oid` resolves every variant.
+    /// a search over `ALL` tries every variant.
     pub(crate) const fn oid(self) -> &'static Oid {
         match self {
             #[cfg(not(feature = "fips"))]
@@ -71,10 +70,6 @@ impl CertIdHash {
         }
     }
 
-    fn from_oid(oid: &ObjectIdentifier) -> Option<Self> {
-        Self::ALL.iter().copied().find(|hash| hash.oid() == oid)
-    }
-
     pub(crate) fn digest(self, data: &[u8]) -> Vec<u8> {
         aws_lc_rs::digest::digest(self.algorithm(), data)
             .as_ref()
@@ -82,30 +77,9 @@ impl CertIdHash {
     }
 }
 
-/// # Errors
-///
-/// Fails when `oid` is not SHA-1, SHA-256, SHA-384 or SHA-512. With the
-/// `fips` feature, SHA-1 is unsupported too.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn hash_oid(data: impl AsRef<[u8]>, oid: &ObjectIdentifier) -> Result<Vec<u8>> {
-    CertIdHash::from_oid(oid)
-        .map(|hash| hash.digest(data.as_ref()))
-        .ok_or_else(|| anyhow!("Unsupported hash algorithm OID in OCSP response: {oid}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::CertIdHash;
-
-    #[test]
-    fn from_oid_finds_every_variant_by_its_oid() {
-        for hash in CertIdHash::ALL {
-            assert_eq!(CertIdHash::from_oid(&hash.oid().to_owned()), Some(*hash));
-        }
-    }
 
     #[cfg(not(feature = "fips"))]
     #[test]
@@ -116,9 +90,8 @@ mod tests {
     #[cfg(feature = "fips")]
     #[test]
     fn sha1_oid_is_unsupported_under_fips() {
-        let sha1 =
-            rasn::types::Oid::ISO_IDENTIFIED_ORGANISATION_OIW_SECSIG_ALGORITHM_SHA1.to_owned();
-        assert_eq!(CertIdHash::from_oid(&sha1), None);
+        let sha1 = rasn::types::Oid::ISO_IDENTIFIED_ORGANISATION_OIW_SECSIG_ALGORITHM_SHA1;
+        assert!(CertIdHash::ALL.iter().all(|hash| hash.oid() != sha1));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use rasn_pkix::AlgorithmIdentifier;
 use rustls_pki_types::CertificateDer;
 
 use crate::crypto::CertIdHash;
+use crate::verify::CurrentStatus;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -66,11 +67,12 @@ pub(crate) enum FetchOutcome {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
+#[derive(Debug)]
 pub(crate) struct StapledResponse {
     pub(crate) response_der: Vec<u8>,
-    /// When to fetch a fresh response, ahead of the earliest `nextUpdate`.
+    /// When to fetch a fresh response, ahead of the `nextUpdate`.
     pub(crate) refresh_at: SystemTime,
-    pub(crate) cert_status: Option<rasn_ocsp::CertStatus>,
+    pub(crate) cert_status: rasn_ocsp::CertStatus,
 }
 
 #[derive(Debug)]
@@ -241,8 +243,25 @@ async fn fetch_ocsp_response_inner(
         .await
         .map_err(FetchError::ReadBody)?
         .to_bytes();
-    let response_der = body_bytes.to_vec();
 
+    accept_response(
+        body_bytes.to_vec(),
+        &leaf_cert,
+        &issuer_cert,
+        hash,
+        SystemTime::now(),
+    )
+    .map(FetchOutcome::Stapled)
+}
+
+/// Decodes and verifies the response to a request with a `hash` `CertID`.
+fn accept_response(
+    response_der: Vec<u8>,
+    leaf_cert: &rasn_pkix::Certificate,
+    issuer_cert: &rasn_pkix::Certificate,
+    hash: CertIdHash,
+    now: SystemTime,
+) -> Result<StapledResponse, FetchError> {
     let response: OcspResponse =
         rasn::der::decode(&response_der).map_err(FetchError::DecodeResponse)?;
 
@@ -262,33 +281,36 @@ async fn fetch_ocsp_response_inner(
     crate::verify::verify_ocsp_signature_with_certs_field(
         &response_bytes.response,
         &basic_response,
-        &issuer_cert,
+        issuer_cert,
     )
     .map_err(FetchError::Verify)?;
 
-    // Compute next_update across all single responses.
-    let mut min_next_update: Option<SystemTime> = None;
-    let mut cert_status = None;
-    let now = SystemTime::now();
-    for single_res in basic_response.tbs_response_data.responses {
-        let mut nu = crate::verify::verify_single_res(&single_res, &leaf_cert, &issuer_cert, now)
-            .map_err(FetchError::Verify)?;
-        let this_update = SystemTime::from(single_res.this_update);
-        let validity = nu.duration_since(this_update).unwrap_or_default();
-        let margin = validity / 4 + Duration::from_secs(random_range(0..=300));
-        // Refresh a bit before expiry to avoid serving a stale response.
-        nu = nu.checked_sub(margin).unwrap_or(nu);
-        min_next_update = Some(min_next_update.map_or(nu, |min| nu.min(min)));
-        cert_status = Some(single_res.cert_status);
-    }
-
-    let refresh_at =
-        min_next_update.unwrap_or_else(|| SystemTime::now() + Duration::from_secs(300));
-    Ok(FetchOutcome::Stapled(StapledResponse {
-        response_der,
-        refresh_at,
+    let CurrentStatus {
         cert_status,
-    }))
+        this_update,
+        next_update,
+    } = crate::verify::find_current_status(
+        &basic_response.tbs_response_data.responses,
+        leaf_cert,
+        issuer_cert,
+        hash,
+        now,
+    )
+    .map_err(FetchError::Verify)?;
+
+    Ok(StapledResponse {
+        response_der,
+        refresh_at: refresh_time(this_update, next_update),
+        cert_status,
+    })
+}
+
+/// When to refresh a response: a quarter of its validity and up to 300 seconds
+/// before `next_update`.
+fn refresh_time(this_update: SystemTime, next_update: SystemTime) -> SystemTime {
+    let validity = next_update.duration_since(this_update).unwrap_or_default();
+    let margin = validity / 4 + Duration::from_secs(random_range(0..=300));
+    next_update.checked_sub(margin).unwrap_or(next_update)
 }
 
 fn extract_ocsp_url(cert: &rasn_pkix::Certificate) -> Option<String> {
@@ -361,6 +383,75 @@ fn create_ocsp_request(
     };
 
     rasn::der::encode(&req)
+}
+
+#[cfg(test)]
+mod acceptance_tests {
+    use std::time::{Duration, SystemTime};
+
+    use rasn_ocsp::CertStatus;
+
+    use super::{FetchError, StapledResponse, accept_response};
+    use crate::crypto::CertIdHash;
+    use crate::test_pki::{Entry, TestPki};
+
+    fn accept(
+        pki: &TestPki,
+        entries: &[Entry<'_>],
+        now: SystemTime,
+    ) -> Result<StapledResponse, FetchError> {
+        accept_response(
+            pki.response(entries, now),
+            &pki.leaf,
+            &pki.issuer,
+            CertIdHash::Sha256,
+            now,
+        )
+    }
+
+    // Requirement (RFC 6960 section 3.2, RFC 9919 section 3.2.1): the response
+    // has to be for the requested certificate, and a responder may add entries
+    // for other certificates and other CertID hashes.
+    #[test]
+    fn the_entry_of_the_requested_certificate_counts() {
+        let pki = TestPki::new();
+        let now = SystemTime::now();
+        let leaf = Entry::good(&pki.leaf);
+        let other = Entry {
+            // Outdated, which must not matter for our certificate.
+            valid_for: Duration::ZERO,
+            age: Duration::from_secs(7200),
+            status: CertStatus::Unknown(()),
+            ..Entry::good(&pki.other_leaf)
+        };
+        let leaf_sha384 = Entry {
+            hash: CertIdHash::Sha384,
+            ..leaf.clone()
+        };
+
+        for entries in [
+            vec![leaf.clone()],
+            vec![other.clone(), leaf.clone()],
+            vec![leaf_sha384.clone()],
+        ] {
+            let accepted = accept(&pki, &entries, now).unwrap();
+            assert_eq!(accepted.cert_status, CertStatus::Good);
+        }
+        for entries in [vec![], vec![other]] {
+            assert_eq!(
+                accept(&pki, &entries, now).unwrap_err().to_string(),
+                "OCSP response has no status for the certificate"
+            );
+        }
+
+        // The entry with the CertID hash of the request is preferred.
+        let unknown_sha384 = Entry {
+            status: CertStatus::Unknown(()),
+            ..leaf_sha384
+        };
+        let accepted = accept(&pki, &[unknown_sha384, leaf], now).unwrap();
+        assert_eq!(accepted.cert_status, CertStatus::Good);
+    }
 }
 
 #[cfg(test)]
