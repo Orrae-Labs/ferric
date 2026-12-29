@@ -35,8 +35,7 @@ impl ObservabilityAlias {
     /// | `error_log <path> { ... }` | `provider file; error_log <path>; ...`    |
     /// | `console_log { ... }`      | `provider console; ...`                   |
     ///
-    /// A nested directive replaces a derived one of the same name, except in
-    /// `error_log`, where the derived one wins.
+    /// Validation refuses a nested directive with the name of a derived one.
     fn to_block(
         self,
         directive: &ServerConfigurationDirectiveEntry,
@@ -74,18 +73,16 @@ impl ObservabilityAlias {
                 .map(|value| (name.to_string(), entry(value.clone())))
         };
 
-        let directives = match self {
-            Self::Log => std::iter::once(provider("file"))
-                .chain(path("access_log"))
-                .chain(nested)
-                .collect(),
-            Self::ErrorLog => nested
-                .into_iter()
-                .chain([provider("file")])
-                .chain(path("error_log"))
-                .collect(),
-            Self::ConsoleLog => std::iter::once(provider("console")).chain(nested).collect(),
+        let (provider, path) = match self {
+            Self::Log => (provider("file"), path("access_log")),
+            Self::ErrorLog => (provider("file"), path("error_log")),
+            Self::ConsoleLog => (provider("console"), None),
         };
+        let directives = nested
+            .into_iter()
+            .chain(std::iter::once(provider))
+            .chain(path)
+            .collect();
         Some(ServerConfigurationBlock {
             directives: Arc::new(directives),
             matchers: FxHashMap::default(),

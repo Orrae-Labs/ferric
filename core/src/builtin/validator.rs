@@ -240,21 +240,7 @@ fn validate_observability_directives(
         args(1) => [ServerConfigurationValue::Boolean(_, _)]
         | args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)],
         {
-            let mut block = log.clone();
-            let mut directives = (*block.directives).clone();
-            directives.insert("provider".to_string(), vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String("file".to_string(), None)],
-                children: None,
-                span: None,
-            }]);
-            // Placeholder log file name...
-            directives.insert("access_log".to_string(), vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String("placeholder.log".to_string(), None)],
-                children: None,
-                span: None,
-            }]);
-            block.directives = std::sync::Arc::new(directives);
-            validate_scoped_block(&block, ctx, "provider", "observability", None)?;
+            validate_observability_alias(log, ctx, "log", &[("provider", "file"), ("access_log", "placeholder.log")])?;
     });
 
     // Alias: error_log /path/to/error.log { ... } -> observability { provider file; error_log /path/to/error.log; ... }
@@ -262,41 +248,45 @@ fn validate_observability_directives(
         args(1) => [ServerConfigurationValue::Boolean(_, _)]
         | args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)],
         {
-            let mut block = error_log.clone();
-            let mut directives = (*block.directives).clone();
-            directives.insert("provider".to_string(), vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String("file".to_string(), None)],
-                children: None,
-                span: None,
-            }]);
-            // Placeholder log file name...
-            directives.insert("error_log".to_string(), vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String("placeholder.log".to_string(), None)],
-                children: None,
-                span: None,
-            }]);
-            block.directives = std::sync::Arc::new(directives);
-            validate_scoped_block(&block, ctx, "provider", "observability", None)?;
+            validate_observability_alias(error_log, ctx, "error_log", &[("provider", "file"), ("error_log", "placeholder.log")])?;
     });
 
     // Alias: console_log { ... } -> observability { provider console; ... }
     validate_directive!(config, ctx.used_directives, console_log, optional
         args(1) => [ServerConfigurationValue::Boolean(_, _)],
         {
-            let mut block = console_log.clone();
-            let mut directives = (*block.directives).clone();
-            directives.insert("provider".to_string(), vec![ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String("console".to_string(), None)],
-                children: None,
-                span: None,
-            }]);
-            block.directives = std::sync::Arc::new(directives);
-            validate_scoped_block(&block, ctx, "provider", "observability", None)?;
+            validate_observability_alias(console_log, ctx, "console_log", &[("provider", "console")])?;
     });
 
     add_log_rotation_best_practice_diagnostics(config, ctx);
 
     Ok(())
+}
+
+/// Validates the block of a directive that stands for an `observability` block with the `derived`
+/// directives. They have the value that `alias` itself gives them, so the block cannot set them.
+fn validate_observability_alias(
+    block: &ServerConfigurationBlock,
+    ctx: &mut crate::config::validator::ConfigurationValidatorContext,
+    alias: &str,
+    derived: &[(&str, &str)],
+) -> Result<(), ConfigurationValidationError> {
+    let mut block = block.clone();
+    let directives = std::sync::Arc::make_mut(&mut block.directives);
+    for (name, value) in derived {
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String((*value).to_string(), None)],
+            children: None,
+            span: None,
+        };
+        if let Some(nested) = directives.insert((*name).to_string(), vec![entry]) {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid directive '{alias}': `{name}` is not allowed in its block, because `{alias}` sets it; use an `observability` block instead"
+            ))
+            .with_span(nested.first().and_then(entry_span)));
+        }
+    }
+    validate_scoped_block(&block, ctx, "provider", "observability", None)
 }
 
 fn add_log_rotation_best_practice_diagnostics(
@@ -505,5 +495,37 @@ mod tests {
             let error = validate(listens).unwrap_err();
             assert!(error.contains("at least one address"), "{error}");
         }
+    }
+
+    // Requirement: docs/configuration/observability/logging.md: `log` and `error_log` write to the
+    // file they name, and `console_log` to the console. Their blocks cannot change that.
+    #[test]
+    fn a_log_directive_refuses_another_target_in_its_block() {
+        let validate = |alias: &str, args: &[&str], nested: &str| {
+            let nested = block(nested, vec![entry(&["console"], None)]);
+            let config = block(alias, vec![entry(args, Some(nested))]);
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: true,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            validate_observability_directives(&config, &mut ctx).unwrap_err()
+        };
+        for (alias, args, nested) in [
+            ("log", &["a.log"][..], "provider"),
+            ("log", &["a.log"], "access_log"),
+            ("error_log", &["a.log"], "provider"),
+            ("error_log", &["a.log"], "error_log"),
+            ("console_log", &[], "provider"),
+        ] {
+            let error = validate(alias, args, nested).to_string();
+            let expected = format!("`{nested}` is not allowed in its block");
+            assert!(error.contains(&expected), "{error}");
+        }
+        // This one fails only later, since no module is loaded here.
+        let error = validate("log", &["a.log"], "format").to_string();
+        assert!(!error.contains("not allowed"), "{error}");
     }
 }
