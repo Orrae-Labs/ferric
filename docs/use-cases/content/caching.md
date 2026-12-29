@@ -165,7 +165,7 @@ example.com {
 
 ## Stale-if-error
 
-Stale-if-error serves a stale cached response when revalidation returns a 5xx error. The backend sets the window:
+Stale-if-error serves a stale cached response when revalidation of a `GET` or `HEAD` request returns a `500`, `502`, `503` or `504` error. The backend sets the window:
 
 ```http
 Cache-Control: public, max-age=60, stale-if-error=3600

@@ -64,7 +64,7 @@ The host `cache { ... }` block enables caching for that host or `location` and t
 | `ignore`                           | `<string> [<string> ...]` | Response headers removed from the stored copy.          | none                |
 | `ignore_request_cache_control`     | `[<bool>]`                | Ignore request cache control in favor of the policy.    | `false`             |
 | `enable_stale_while_revalidate`    | `[<bool>]`                | Revalidate expired entries synchronously.               | `true`              |
-| `enable_stale_if_error`            | `[<bool>]`                | Serve stale entries when the upstream returns 5xx.      | `true`              |
+| `enable_stale_if_error`            | `[<bool>]`                | Serve stale entries when the upstream fails.            | `true`              |
 | `coalesce_timeout`                 | `<int>` (seconds)         | Wait time for a request coalesced onto an in-flight fetch. | `5`              |
 | `purge_propagation`                | block                     | Propagate purges to other instances.                    | disabled            |
 | `zone`                             | `<string>`                | Named cache zone to join.                               | implicit per-host   |
@@ -424,7 +424,7 @@ Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even i
 
 ### Stale-if-error
 
-When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferric can serve the stale copy when revalidation fails with a 5xx error. This applies only to `GET` and `HEAD` requests: when a `POST` or another write fails, the client always gets the error.
+When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferric can serve the stale copy when revalidation fails with a `500`, `502`, `503` or `504` error. Other errors, such as `501`, go to the client. This applies only to `GET` and `HEAD` requests: when a `POST` or another write fails, the client always gets the error.
 
 ```http
 Cache-Control: public, max-age=300, stale-if-error=3600
@@ -433,9 +433,9 @@ Cache-Control: public, max-age=300, stale-if-error=3600
 This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry.
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
-2. Ferric contacts the upstream and gets a 5xx status code.
+2. Ferric contacts the upstream and gets one of these status codes.
 3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferric serves it with a `Cache-Status` header containing `detail=stale-if-error`.
-4. If no stale entry exists or the window has passed, Ferric returns the 5xx error to the client.
+4. If no stale entry exists or the window has passed, Ferric returns the error to the client.
 
 This keeps previously cached content available during transient backend failures.
 

@@ -21,7 +21,7 @@ use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
 use ferric_http::HttpContext;
-use http::{HeaderMap, Method, header};
+use http::{HeaderMap, Method, StatusCode, header};
 use rustc_hash::FxHashMap;
 use typemap_rev::TypeMapKey;
 
@@ -68,10 +68,13 @@ impl RequestState {
     }
 
     /// Whether a stored response may answer the request when the upstream
-    /// fails. Only `GET` responses are stored, and they answer only `GET` and
-    /// `HEAD`: a failed write must be reported as failed (RFC 9111 section 4).
-    fn may_use_stale_on_error(&self) -> bool {
-        self.config.enable_stale_if_error
+    /// answers with `status`. Only the statuses that RFC 5861 section 4 calls
+    /// an error count. Only `GET` responses are stored, and they answer only
+    /// `GET` and `HEAD`: a failed write must be reported as failed (RFC 9111
+    /// section 4).
+    fn may_use_stale_on_error(&self, status: StatusCode) -> bool {
+        matches!(status.as_u16(), 500 | 502 | 503 | 504)
+            && self.config.enable_stale_if_error
             && !self.request_policy.reason.excludes_cache()
             && matches!(self.method, Method::GET | Method::HEAD)
             && !self.request_headers.contains_key(header::UPGRADE)

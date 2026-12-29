@@ -755,10 +755,7 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     }
 
-    if response.status().is_server_error()
-        && state.may_use_stale_on_error()
-        && serve_stale_if_error(ctx, &state)
-    {
+    if state.may_use_stale_on_error(response.status()) && serve_stale_if_error(ctx, &state) {
         return Ok(());
     }
 

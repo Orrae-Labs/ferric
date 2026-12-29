@@ -2375,3 +2375,38 @@ fn stale_if_error_answers_only_get_and_head() {
         });
     }
 }
+
+// Requirement: RFC 5861 section 4: "an error is any situation that would result
+// in a 500, 502, 503, or 504 HTTP response status code being returned."
+#[test]
+fn stale_if_error_covers_only_the_statuses_of_rfc_5861() {
+    for (status, may_use_stored) in [
+        (500, true),
+        (501, false),
+        (502, true),
+        (503, true),
+        (504, true),
+        (505, false),
+        (507, false),
+        (511, false),
+        (404, false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=300, stale-if-error=60")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+            let status = http::StatusCode::from_u16(status).unwrap();
+            let failed = upstream_response(status, &[], "failed");
+            let (_, answered, _) = exchange(&stage, &mut ctx, failed).await;
+            let expected = if may_use_stored {
+                http::StatusCode::OK
+            } else {
+                status
+            };
+            assert_eq!(answered, expected);
+        });
+    }
+}
