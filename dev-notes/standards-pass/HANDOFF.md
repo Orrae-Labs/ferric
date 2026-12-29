@@ -18,6 +18,8 @@ The fork was called Ferron until 2026-12-29. The names in this section are the n
 | Batch 3: http-static (part 2), http-cache, http-basicauth, http-server, http-compression, http-canary | 14 | 110 | pushed together with the security fixes below |
 | Batch 4: http-proxy, observability, ferric-http, ferric-tls, compression-dictionary, kdl2ferric, precompress, http-server (`client_auth` code and config helpers) | 15 | 125 | pushed together with the security fixes its review led to |
 | Batch 5: the e2e test crate | 11 | 107, with the corrections of its review | pushed together with the third round of fixes |
+| Batch 6: `cegla*`, `ferricconf`, and the files that were in no unit | 5 | 54 | a6a72909 |
+| Batch 7: tests that were in no unit | 3 | 14, with the corrections of its review | pushed together with HTTP/3 on reload |
 
 Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-features`, and the `x86_64-pc-windows-gnu` target), `cargo test --workspace`, `cargo doc` with `-D warnings`, `cargo shear`, fuzz clippy, the doctest crate, `rumdl`, `npx aislop scan`, and the e2e suite.
 
@@ -36,19 +38,12 @@ Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc
 
 ## Remaining units
 
-All units in [units.json](units.json) are done. Third-party crates that the fork brings in have to meet the full standard as well. `vendor/zincio-http`, `vendor/zincio`, `vendor/cegla*` and `vendor/ferricconf` are in the workspace and had a security review. `zincio-http` and `zincio` also use the lint table of the workspace, without findings. The standards audit of `cegla*` and `ferricconf` is still to do.
+Every Rust file in the repository has had the pass, including the crates that the fork brought in (`vendor/zincio-http`, `vendor/zincio`, `vendor/cegla*`, `vendor/ferricconf`) and the tests. [units.json](units.json) lists the units of batches 1 to 5 only. Every protocol also had an audit against the latest version of its specification.
 
-After that, every protocol gets an audit against the latest version of its specification (rfc-editor.org, IANA, W3C, NIST), looked up at that time.
+What is left:
 
-These files are in no unit yet, or were added after their unit was done:
-
-- `bin/tests/mtls/*.rs`, `e2e/tests/proxy/mtls.rs`, `fuzz/fuzz_targets/common/http_request.rs`
-- `modules/http-server/src/server/client_auth_tests.rs`, `modules/http-server/src/handler/tests.rs`
-- `core/src/config/macros/tests.rs`, `core/src/config/secret.rs`, `core/src/listeners.rs`
-- `modules/config-ferricconf/src/error.rs`, `modules/http-canary/src/keyword.rs`, `modules/http-cgi/src/{output_timeout,process}.rs`, `modules/http-ratelimit/src/backends/test_redis.rs`, `modules/http-static/src/stages/reply.rs`
-- `modules/metrics-process/src/collection.rs` and `collection/*.rs`, `modules/observability-logfile/src/path.rs`, `modules/observability-otlp/src/transport/signal.rs`, `modules/tls-http/src/tests.rs`, `utils/passwd/tests/stdin.rs`
-- `bin/tests/mtls/cgi.rs`, `bin/tests/mtls/cut_uploads.rs`, `bin/tests/mtls/multiplex.rs`, `bin/tests/stage_order.rs`, `fuzz/fuzz_targets/fuzz_ferricconf.rs`, `modules/http-cgi/src/process_group.rs`, `modules/http-fcgi/src/stages/socket_tests.rs`, `modules/http-scgi/src/socket_tests.rs`, `modules/http-server/src/config/replaced_settings.rs`, `types/http/src/backend.rs`, `utils/fmt/src/tree.rs`
-- `types/http/src/connection.rs`, `modules/http-proxy/src/upstream/unused.rs`, `utils/kdl2ferric/src/{access,client_certificates,host_tls}.rs`
+- BUGS.md has not been checked against the fixes since batch 5. Many of its entries may be fixed.
+- New code has to meet the standards when it is written.
 
 ## How a batch runs
 
@@ -95,4 +90,3 @@ The fixer prompt in standards-wf.js already carries these. They are the mistakes
 
 1. Which of the remaining bugs in BUGS.md to fix, and in what order.
 2. The `redesign` findings that the fixers skipped (per-configuration caches that the Stage API cannot hold, global statics with no owner, typed error classes across crates). They are listed in the workflow results, not in BUGS.md; most need a change to the Stage or loader API first.
-3. Whether the proxy `limit` should count per server instead of per worker thread.
