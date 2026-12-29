@@ -721,9 +721,15 @@ fn allows_keep_alive<B>(request: &Request<B>) -> bool {
 }
 
 /// Whether an upgrade that the handler has prepared can start with this response. Another part of the
-/// server can have refused the `CONNECT` after that (RFC 9110 section 9.3.6).
+/// server can have replaced the response after that. A client takes only a 2xx for the start of the
+/// tunnel of a `CONNECT` (RFC 9110 section 9.3.6), and only a 101 for that of another protocol
+/// (RFC 9110 section 7.8).
 fn allows_upgrade(method: &Method, status: StatusCode) -> bool {
-    *method != Method::CONNECT || status.is_success()
+    if *method == Method::CONNECT {
+        status.is_success()
+    } else {
+        status == StatusCode::SWITCHING_PROTOCOLS
+    }
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {

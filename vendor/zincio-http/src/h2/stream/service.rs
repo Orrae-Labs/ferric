@@ -416,10 +416,12 @@ where
             // HTTP/2 upgrades use 200 OK, not 101 Switching Protocols
             parts.status = StatusCode::OK;
         }
+        // Another part of the server can have replaced the response after the handler has taken the
+        // offer, and only a 2xx opens a tunnel (RFC 9110 section 9.3.6).
         let offer = exchange
             .tunnel_offer
             .take()
-            .filter(|offer| offer.accepted.load(Ordering::Relaxed));
+            .filter(|offer| parts.status.is_success() && offer.accepted.load(Ordering::Relaxed));
         let head_only = offer.is_none() && (exchange.is_head || is_without_content(parts.status));
         let end_stream = head_only || (body.is_end_stream() && !is_connect);
         // Other headers wait for the first frame of the body.

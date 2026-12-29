@@ -417,3 +417,62 @@ async fn nothing_after_an_accepted_connect_is_a_request() {
         assert!(response.ends_with(end), "{response}");
     }
 }
+
+/// Sends a request for an upgrade with another request behind it. The handler prepares the upgrade
+/// and answers with `status`. Returns what the client got.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn upgrade(status: u16) -> String {
+    LocalSet::new()
+        .run_until(async {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let connection = Http1::new(server, options()).handle(move |mut request| {
+                let mut response = Response::builder().status(200);
+                if request.uri().path() == "/upgrade" {
+                    let tunnel = prepare_upgrade(&mut request).unwrap();
+                    tokio::task::spawn_local(async move {
+                        if let Some(mut tunnel) = tunnel.await {
+                            tunnel.write_all(b"tunnel").await.unwrap();
+                            tunnel.shutdown().await.unwrap();
+                        }
+                    });
+                    response = response.status(status).header("upgrade", "echo");
+                }
+                let response = response.body(Full::new(Bytes::from_static(b"page")));
+                async move { Ok::<_, Infallible>(response.unwrap()) }
+            });
+            let connection_task = tokio::task::spawn_local(connection);
+            client
+                .write_all(
+                    b"GET /upgrade HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n\
+                      GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let response = read_all(&mut client).await;
+            within(connection_task).await.unwrap().unwrap();
+            response
+        })
+        .await
+}
+
+// Requirement: RFC 9110 section 7.8. Only a 101 switches the protocol, also when the handler has
+// prepared the switch before another part of the server replaced its response.
+#[tokio::test]
+async fn an_upgrade_starts_only_with_a_101() {
+    for status in [200, 204, 403, 426, 502] {
+        let responses = upgrade(status).await;
+        assert!(
+            responses.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{responses}"
+        );
+        assert!(!responses.contains("tunnel"), "{responses}");
+        assert_eq!(responses.matches("HTTP/1.1 ").count(), 2, "{responses}");
+        assert!(responses.ends_with("\r\n\r\npage"), "{responses}");
+    }
+    let response = upgrade(101).await;
+    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    assert!(response.ends_with("\r\n\r\ntunnel"), "{response}");
+}

@@ -450,3 +450,67 @@ fn a_tunnel_delivers_everything_before_its_end() {
             });
     }
 }
+
+/// Sends a CONNECT to a handler that takes the tunnel and answers with `status`. Returns the status
+/// and the content that the client got.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn take_tunnel_and_answer(status: StatusCode) -> (StatusCode, Vec<u8>) {
+    let (client_io, server_io) = tokio::io::duplex(1 << 16);
+    let _server = zincio::spawn(Http2::new(server_io, Http2Options::default()).handle(
+        move |mut request: Request<Incoming>| {
+            let upgrade = zincio_http::prepare_upgrade(&mut request).unwrap();
+            zincio::spawn_detached(async move {
+                if let Some(mut tunnel) = upgrade.await {
+                    tunnel.write_all(b"tunnel").await.unwrap();
+                    tunnel.shutdown().await.unwrap();
+                }
+            });
+            let page = if status.is_success() { "" } else { "page" };
+            let body = http_body_util::Full::new(Bytes::from_static(page.as_bytes()));
+            std::future::ready(Response::builder().status(status).body(body))
+        },
+    ));
+    let (client, connection) = h2::client::handshake(client_io).await.unwrap();
+    zincio::spawn_detached(async move {
+        let _ended = connection.await;
+    });
+    let mut client = client.ready().await.unwrap();
+    let request = Request::builder()
+        .method(Method::CONNECT)
+        .uri("example.com:443")
+        .body(())
+        .unwrap();
+    let (response, _up) = client.send_request(request, false).unwrap();
+    let response = response.await.unwrap();
+    let status = response.status();
+    let mut down = response.into_body();
+    let mut content = Vec::new();
+    while let Some(chunk) = down.data().await {
+        content.extend_from_slice(&chunk.unwrap());
+    }
+    (status, content)
+}
+
+// Requirement: RFC 9110 section 9.3.6. Only a 2xx starts the tunnel, also when the handler has
+// taken it before another part of the server replaced its response.
+#[test]
+fn a_refused_connect_has_no_tunnel() {
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (status, content) in [
+                (StatusCode::FORBIDDEN, &b"page"[..]),
+                (StatusCode::BAD_GATEWAY, b"page"),
+                (StatusCode::OK, b"tunnel"),
+            ] {
+                let answer =
+                    zincio::time::timeout(Duration::from_secs(5), take_tunnel_and_answer(status));
+                assert_eq!(answer.await.unwrap(), (status, content.to_vec()));
+            }
+        });
+}

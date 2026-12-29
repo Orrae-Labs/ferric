@@ -873,7 +873,10 @@ where
             .await
             .map_err(ResponseError::Write)?;
 
+        // Another part of the server can have replaced the response after the handler has taken the
+        // offer, and only a 2xx opens a tunnel (RFC 9110 section 9.3.6).
         if let Some(offer) = tunnel_offer
+            && status.is_success()
             && offer.accepted.load(Ordering::Relaxed)
         {
             let (upgraded, tunnel) =

@@ -1635,3 +1635,34 @@ async fn frames_without_an_effect_are_limited() {
     })
     .await;
 }
+
+// Requirement: RFC 9110 section 9.3.6. Only a 2xx starts the tunnel, also when the handler has
+// taken it before another part of the server replaced its response.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_connect_has_no_tunnel() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |mut request| {
+            let upgrade = prepare_upgrade(&mut request).expect("a CONNECT can be upgraded");
+            zincio::spawn(async move {
+                if let Some(mut tunnel) = upgrade.await {
+                    tunnel.write_all(b"tunnel").await.unwrap();
+                    tunnel.shutdown().await.unwrap();
+                }
+            });
+            Box::pin(async {
+                let mut response = respond("page")?;
+                *response.status_mut() = http::StatusCode::FORBIDDEN;
+                Ok(response)
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (_send, reply) = pair.open(&CONNECT).await;
+        assert_eq!(
+            reply.read().await.unwrap(),
+            ("403".into(), b"page".to_vec())
+        );
+        pair.stop().await;
+    })
+    .await;
+}
