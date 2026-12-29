@@ -12,6 +12,8 @@ pub enum RequestRejection {
     Timeout,
     /// The request head is not valid HTTP, or is too large.
     Malformed,
+    /// The request target is longer than what the server reads.
+    TargetTooLong,
     /// It is not clear which host the request is for.
     Host(HostError),
     /// It is not clear where the request ends.
@@ -26,6 +28,8 @@ impl RequestRejection {
         match self {
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
             Self::Malformed | Self::Host(_) => StatusCode::BAD_REQUEST,
+            // RFC 9112 section 3
+            Self::TargetTooLong => StatusCode::URI_TOO_LONG,
             Self::Framing(error) => error.status(),
         }
     }
@@ -36,6 +40,7 @@ impl fmt::Display for RequestRejection {
         match self {
             Self::Timeout => f.write_str("the request head did not arrive in time"),
             Self::Malformed => f.write_str("the request head is malformed"),
+            Self::TargetTooLong => f.write_str("the request target is too long"),
             Self::Host(error) => error.fmt(f),
             Self::Framing(error) => error.fmt(f),
         }

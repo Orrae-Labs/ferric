@@ -237,7 +237,7 @@ The server attaches these attributes to structured error logs:
 | `server.address` | Server IP or Unix socket address, when available       |
 | `server.port`    | Server port, when available                            |
 
-`error.type` values include `bad_request`, `request_framing_error`, `timeout`, `tcp_connection_error`, `tcp_tls_handshake_error`, `tcp_stream_error`, and `quic_stream_error`.
+`error.type` values include `bad_request`, `uri_too_long`, `request_framing_error`, `timeout`, `tcp_connection_error`, `tcp_tls_handshake_error`, `tcp_stream_error`, and `quic_stream_error`.
 
 Ferric includes `client.address` and `server.address` in:
 

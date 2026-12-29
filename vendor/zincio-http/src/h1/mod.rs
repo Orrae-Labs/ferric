@@ -276,6 +276,10 @@ where
                 searched = head.len();
             }
             if head.len() == max_size {
+                // Without a space, not even the method has ended.
+                if !has_request_line && head.contains(&b' ') {
+                    return Err(RequestError::Rejected(RequestRejection::TargetTooLong));
+                }
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "request too large",

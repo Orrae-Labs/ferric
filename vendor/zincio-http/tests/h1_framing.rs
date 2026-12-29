@@ -57,24 +57,32 @@ impl Served {
     reason = "no test sends these futures to another thread"
 )]
 async fn serve(parts: &[&str]) -> Served {
+    serve_with(Http1Options::new(), parts).await
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn serve_with(options: Http1Options, parts: &[&str]) -> Served {
     LocalSet::new()
         .run_until(async {
-            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let (mut client, server) = tokio::io::duplex(1 << 18);
             let handled = Rc::new(RefCell::new(Vec::new()));
             let handled_here = Rc::clone(&handled);
-            let options = Http1Options::new().without_timeouts();
-            let connection = Http1::new(server, options).handle(move |request| {
-                let handled = Rc::clone(&handled_here);
-                async move {
-                    let target = request.uri().to_string();
-                    let body = request.into_body().collect().await.map(|body| {
-                        let trailers = body.trailers().cloned();
-                        (body.to_bytes(), trailers)
-                    });
-                    handled.borrow_mut().push((target, body));
-                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
-                }
-            });
+            let connection =
+                Http1::new(server, options.without_timeouts()).handle(move |request| {
+                    let handled = Rc::clone(&handled_here);
+                    async move {
+                        let target = request.uri().to_string();
+                        let body = request.into_body().collect().await.map(|body| {
+                            let trailers = body.trailers().cloned();
+                            (body.to_bytes(), trailers)
+                        });
+                        handled.borrow_mut().push((target, body));
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                    }
+                });
             let connection_task = tokio::task::spawn_local(connection);
             for part in parts {
                 // The server may have closed the connection already.
@@ -419,4 +427,43 @@ async fn a_large_chunk_waits_for_the_handler() {
             }
         })
         .await;
+}
+
+// Requirement: RFC 9112 section 3. A target that is longer than what the server reads gets a 414,
+// and other parts of a head that are too large do not.
+#[tokio::test]
+async fn a_target_that_is_too_long_has_its_own_status() {
+    const HEAD_LIMIT: usize = 1 << 14;
+    const URI_LIMIT: usize = 65534;
+    let long = "a".repeat(HEAD_LIMIT);
+    for (max_header_size, request, status) in [
+        (
+            HEAD_LIMIT,
+            format!("GET /{long} HTTP/1.1\r\nHost: a\r\n\r\n"),
+            "414",
+        ),
+        (HEAD_LIMIT, format!("GET /{long}"), "414"),
+        (HEAD_LIMIT, long.clone(), "400"),
+        (
+            HEAD_LIMIT,
+            format!("GET / HTTP/1.1\r\nHost: a\r\nx-long: {long}\r\n\r\n"),
+            "400",
+        ),
+        (
+            1 << 17,
+            format!("GET /{} HTTP/1.1\r\nHost: a\r\n\r\n", "a".repeat(URI_LIMIT)),
+            "414",
+        ),
+    ] {
+        let options = Http1Options::new().max_header_size(max_header_size);
+        let served = serve_with(options, &[&request]).await;
+        assert_refused(&served, status, &request[..20]);
+    }
+    let request = format!(
+        "GET /{} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+        "a".repeat(URI_LIMIT - 1)
+    );
+    let options = Http1Options::new().max_header_size(1 << 17);
+    let served = serve_with(options, &[&request]).await;
+    assert_eq!(served.statuses(), ["200"]);
 }

@@ -27,6 +27,7 @@ const fn error_type(rejection: RequestRejection) -> &'static str {
     match rejection {
         RequestRejection::Timeout => "timeout",
         RequestRejection::Malformed | RequestRejection::Host(_) => "bad_request",
+        RequestRejection::TargetTooLong => "uri_too_long",
         RequestRejection::Framing(_) => "request_framing_error",
     }
 }
@@ -35,6 +36,7 @@ fn description(rejection: RequestRejection) -> Cow<'static, str> {
     match rejection {
         RequestRejection::Timeout => Cow::Borrowed("request timed out"),
         RequestRejection::Malformed => Cow::Borrowed("bad request"),
+        RequestRejection::TargetTooLong => Cow::Borrowed("request target too long"),
         RequestRejection::Host(error) => Cow::Owned(format!("bad request: {error}")),
         RequestRejection::Framing(error) => Cow::Owned(format!("Invalid request framing: {error}")),
     }

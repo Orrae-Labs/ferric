@@ -30,6 +30,8 @@ use crate::{
     },
 };
 
+/// The longest request target that [`Uri`] can hold.
+const MAX_TARGET_LENGTH: usize = u16::MAX as usize - 1;
 /// How long the line before the data of a chunk may be.
 const MAX_CHUNK_LINE_LENGTH: usize = 1024;
 /// How many digits the size of a chunk may have, with zeros at its start.
@@ -473,6 +475,9 @@ where
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
             }
             if let Some(path) = req.path {
+                if path.len() > MAX_TARGET_LENGTH {
+                    return Err(RequestError::Rejected(RequestRejection::TargetTooLong));
+                }
                 *request.uri_mut() =
                     Uri::from_str(path).map_err(|e| std::io::Error::other(e.to_string()))?;
             }
