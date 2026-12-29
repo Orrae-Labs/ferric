@@ -576,6 +576,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A refused `CONNECT` closes an HTTP/1.x connection**: when Ferric refused a `CONNECT`, for example with `403`, `407` or `501`, it kept the connection and took what followed for the next request. A client can already have sent data for the tunnel by then. Ferric now sends `Connection: close` with every response to a `CONNECT` that does not open a tunnel, whichever directive it comes from, and ignores the rest. A client that has to authenticate must open a new connection.
 - **Status lines without a reason phrase are complete**: for a status that has no standard name, such as `299` or `599`, the HTTP/1.x status line ended right after the number. HTTP requires a space there, and a strict client could refuse the response. Ferric now sends it.
 - **A URL that is too long gets `414`**: over HTTP/1.x, a request whose URL did not fit into the 16 KiB for the headers got `400 Bad Request`. It now gets `414 URI Too Long`, and the error log names it `uri_too_long`.
+- **`Expect` with several values is understood**: a client can send `Expect: 100-continue` together with another expectation. Over HTTP/1.1, Ferric then missed it, and a client that waits for `100 Continue` did not send its body. Ferric now finds it anywhere in the list.
 
 #### HTTP basic authentication
 

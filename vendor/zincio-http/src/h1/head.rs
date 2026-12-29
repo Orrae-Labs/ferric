@@ -223,8 +223,15 @@ pub(super) fn has_connection_option(headers: &HeaderMap, option: &str) -> bool {
     headers
         .get_all(header::CONNECTION)
         .iter()
-        .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
-        .any(|value| value.trim_ascii().eq_ignore_ascii_case(option.as_bytes()))
+        .any(|value| has_list_member(value.as_bytes(), option))
+}
+
+/// Whether the list in a field value has `member` (RFC 9110 section 5.6.1). Commas in quoted strings
+/// separate too, so this is only for a `member` that is harmless to find in one.
+pub(super) fn has_list_member(value: &[u8], member: &str) -> bool {
+    value
+        .split(|&byte| byte == b',')
+        .any(|value| value.trim_ascii().eq_ignore_ascii_case(member.as_bytes()))
 }
 
 /// Whether `value` is `uri-host [ ":" port ]`. It may be empty (RFC 9110 section 7.2).

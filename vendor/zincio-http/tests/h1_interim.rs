@@ -80,6 +80,19 @@ async fn exchange<F: Future<Output = Answer> + 'static>(
     wait_for: &str,
     handler: impl Fn(Request<Incoming>) -> F + 'static,
 ) -> String {
+    exchange_with("100-continue", wait_for, handler).await
+}
+
+/// Does the same as [`exchange`] with another value of the `Expect` header.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn exchange_with<F: Future<Output = Answer> + 'static>(
+    expect: &str,
+    wait_for: &str,
+    handler: impl Fn(Request<Incoming>) -> F + 'static,
+) -> String {
     let (mut client, stream) = tokio::io::duplex(1 << 16);
     let server = Slow {
         stream,
@@ -93,16 +106,16 @@ async fn exchange<F: Future<Output = Answer> + 'static>(
     let client = async {
         client
             .write_all(
-                b"POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 4\r\n\
-                  Expect: 100-continue\r\n\r\n",
+                format!(
+                    "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 4\r\n\
+                     Expect: {expect}\r\n\r\n"
+                )
+                .as_bytes(),
             )
             .await
             .unwrap();
         let mut got = Vec::new();
-        while !got
-            .windows(wait_for.len())
-            .any(|part| part == wait_for.as_bytes())
-        {
+        while !String::from_utf8_lossy(&got).contains(wait_for) {
             assert_ne!(client.read_buf(&mut got).await.unwrap(), 0);
         }
         client.write_all(b"body").await.unwrap();
@@ -180,4 +193,34 @@ async fn a_response_that_needs_the_body_comes_after_continue() {
              5\r\nstart\r\n4\r\nbody\r\n0\r\n\r\n"
         )
     );
+}
+
+// Requirement: RFC 9110 section 10.1.1. `Expect` is a list, and `100-continue` can be any member.
+#[tokio::test]
+async fn the_expectation_can_be_one_of_several() {
+    for expect in [
+        "100-continue",
+        "100-Continue, x-other",
+        "x-other=1 ,\t100-continue",
+    ] {
+        let text = exchange_with(expect, "HTTP/1.1 ", |request| async {
+            done(request.into_body().collect().await?.to_bytes())
+        })
+        .await;
+        assert!(
+            text.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"),
+            "{expect:?}: {text}"
+        );
+        assert!(text.ends_with("\r\n\r\nbody"), "{expect:?}: {text}");
+    }
+    for expect in ["x-other", "100-continued", "x-100-continue"] {
+        let text = exchange_with(expect, "", |request| async {
+            done(request.into_body().collect().await?.to_bytes())
+        })
+        .await;
+        assert!(
+            text.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{expect:?}: {text}"
+        );
+    }
 }

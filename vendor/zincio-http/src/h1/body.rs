@@ -23,7 +23,7 @@ use crate::{
     h1::{
         Http1,
         head::{
-            BodyLength, RequestError, body_length, check_host, find_end_of_fields,
+            BodyLength, RequestError, body_length, check_host, find_end_of_fields, has_list_member,
             is_allowed_trailer,
         },
         io::{fill_buf, write_100_continue},
@@ -461,7 +461,7 @@ where
                 && req.version != Some(0)
                 && req.headers.iter().any(|h| {
                     h.name.eq_ignore_ascii_case("expect")
-                        && h.value.eq_ignore_ascii_case(b"100-continue")
+                        && has_list_member(h.value, "100-continue")
                 });
             let send_continue_body = is_100_continue.then(|| Arc::new(ContinueSignal::default()));
 
