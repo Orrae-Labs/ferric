@@ -36,27 +36,50 @@ pub(super) type SharedChild = Arc<Mutex<std::process::Child>>;
 type StatusSender = oneshot::Sender<io::Result<ExitStatus>>;
 pub(super) type StatusReceiver = oneshot::AsyncReceiver<io::Result<ExitStatus>>;
 
+/// A child that has to be reaped.
+///
+/// The drop reports the status if the child has exited. Otherwise, a thread looks after the child,
+/// for example if the runtime goes before it.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type ZombieReaperMessage = (SharedChild, Option<StatusSender>);
+pub(crate) struct UnreapedChild {
+    child: SharedChild,
+    sender: Option<StatusSender>,
+}
 
-/// Reports the status of a child that has exited, and returns the message if it still runs.
-fn report_if_exited((child, sender): ZombieReaperMessage) -> Option<ZombieReaperMessage> {
-    let result = child.lock().try_wait().transpose();
-    let Some(result) = result else {
-        return Some((child, sender));
-    };
-    if let Some(sender) = sender {
-        let _nobody_may_wait_any_more = sender.send(result);
+impl UnreapedChild {
+    /// Reaps the child if it has exited.
+    fn try_status(&self) -> Option<io::Result<ExitStatus>> {
+        self.child.lock().try_wait().transpose()
     }
-    None
+
+    fn has_exited(&self) -> bool {
+        self.try_status().is_some()
+    }
+}
+
+impl Drop for UnreapedChild {
+    fn drop(&mut self) {
+        let status = self.try_status();
+        let sender = self.sender.take();
+        if let Some(status) = status {
+            if let Some(sender) = sender {
+                let _nobody_may_wait_any_more = sender.send(status);
+            }
+        } else {
+            let _it_is_kept_without_a_thread = watch(Self {
+                child: Arc::clone(&self.child),
+                sender,
+            });
+        }
+    }
 }
 
 /// Children that a thread looks after, because nothing tells about their end.
 struct Watched {
-    children: Vec<ZombieReaperMessage>,
+    children: Vec<UnreapedChild>,
     has_thread: bool,
 }
 
@@ -78,15 +101,15 @@ impl Watched {
 /// Looks after a child on a thread, which needs no descriptor. All children share it.
 ///
 /// Returns `false` if the thread cannot start. The child is then kept for the next call.
-fn watch(message: ZombieReaperMessage) -> bool {
+fn watch(child: UnreapedChild) -> bool {
     let mut watched = WATCHED.lock();
-    watched.children.push(message);
+    watched.children.push(child);
     watched.start_thread()
 }
 
 /// Looks after a child on a thread, or in a task until the thread can start.
-fn watch_in_runtime(message: ZombieReaperMessage) {
-    if !watch(message) {
+fn watch_in_runtime(child: UnreapedChild) {
+    if !child.has_exited() && !watch(child) {
         crate::spawn_detached(async {
             loop {
                 pause_task().await;
@@ -130,10 +153,17 @@ async fn pause_task() {
 
 /// Reaps the children that have exited.
 fn check_watched() {
-    // A report can run any code, so this holds no lock then.
-    let children = std::mem::take(&mut WATCHED.lock().children);
-    let running: Vec<_> = children.into_iter().filter_map(report_if_exited).collect();
-    WATCHED.lock().children.extend(running);
+    let exited: Vec<_> = WATCHED
+        .lock()
+        .children
+        .extract_if(.., |watched| {
+            // An owner without a runtime keeps the lock until the child exits.
+            let child = watched.child.try_lock();
+            child.is_some_and(|mut child| !matches!(child.try_wait(), Ok(None)))
+        })
+        .collect();
+    // The report can run any code, so this holds no lock any more.
+    drop(exited);
 }
 
 fn watch_children() {
@@ -181,7 +211,10 @@ pub(super) async fn zombie_wait(
             };
             let (sender, receiver) = oneshot::async_channel();
             reaper_send
-                .try_send((Arc::clone(child), Some(sender)))
+                .try_send(UnreapedChild {
+                    child: Arc::clone(child),
+                    sender: Some(sender),
+                })
                 .map_err(|_| io::Error::other("the runtime is shutting down"))?;
             requested.insert(receiver)
         };
@@ -197,17 +230,17 @@ pub(super) async fn zombie_wait(
 /// Reaps a child process on drop, waiting asynchronously if possible.
 #[inline]
 pub(super) fn zombie_reap_on_drop(child: SharedChild) {
-    let Some(message) = report_if_exited((child, None)) else {
-        return;
+    let child = UnreapedChild {
+        child,
+        sender: None,
     };
+    if child.has_exited() {
+        return;
+    }
     if let Poll::Ready(Some(reaper_send)) =
         Box::pin(current_zombie_reaper()).poll_unpin(&mut Context::from_waker(Waker::noop()))
     {
-        if let Err(refused) = reaper_send.try_send(message) {
-            let _it_is_kept_without_a_thread = watch(refused.into_inner());
-        }
-    } else {
-        let _it_is_kept_without_a_thread = watch(message);
+        let _a_thread_watches_a_refused_child = reaper_send.try_send(child);
     }
 }
 
@@ -216,7 +249,7 @@ pub(super) fn zombie_reap_on_drop(child: SharedChild) {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<ZombieReaperMessage> {
+pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<UnreapedChild> {
     let (tx, rx) = async_channel::unbounded();
     crate::spawn(zombie_reaper_fn(rx));
     tx
@@ -312,31 +345,29 @@ unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out
 
 #[inline]
 #[cfg(windows)]
-async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    while let Ok(message) = rx.recv().await {
-        let Some(message) = report_if_exited(message) else {
+async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
+    while let Ok(child) = rx.recv().await {
+        if child.has_exited() {
             continue;
-        };
+        }
 
         let (exited, has_exited) = oneshot::async_channel();
-        let Some(wait) = RegisteredWait::new(&message.0, exited) else {
-            watch_in_runtime(message);
+        let Some(wait) = RegisteredWait::new(&child.child, exited) else {
+            watch_in_runtime(child);
             continue;
         };
         // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
             let _the_callback_always_sends = has_exited.await;
             drop(wait);
-            if let Some(message) = report_if_exited(message) {
-                watch_in_runtime(message);
-            }
+            watch_in_runtime(child);
         });
     }
 }
 
 #[inline]
 #[cfg(unix)]
-async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
+async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
     // On Linux, prefer the pidfd-based reaper (no signals needed, works with
     // both mio/epoll and io_uring drivers).  Fall back to the generic Unix
     // implementation if pidfd_open is unavailable (kernel < 5.3).
@@ -414,22 +445,20 @@ async fn wait_with_pidfd(child: &SharedChild) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[inline]
-async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    while let Ok(message) = rx.recv().await {
+async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<UnreapedChild>) {
+    while let Ok(child) = rx.recv().await {
         // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
-            let _the_child_is_watched_after_a_failure = wait_with_pidfd(&message.0).await;
+            let _the_child_is_watched_after_a_failure = wait_with_pidfd(&child.child).await;
             // There may be no descriptor left for the pidfd.
-            if let Some(message) = report_if_exited(message) {
-                watch_in_runtime(message);
-            }
+            watch_in_runtime(child);
         });
     }
 }
 
 #[inline]
 #[cfg(all(unix, feature = "signal"))]
-async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
+async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<UnreapedChild>) {
     use futures_util::future::{select, Either};
 
     use crate::signal::{Signal, SignalKind};
@@ -438,10 +467,12 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
         let mut running = Vec::new();
         loop {
             match select(Box::pin(rx.recv()), Box::pin(signal.recv())).await {
-                Either::Left((Ok(message), _)) => running.extend(report_if_exited(message)),
-                Either::Right((Ok(()), _)) => {
-                    running = running.into_iter().filter_map(report_if_exited).collect();
+                Either::Left((Ok(child), _)) => {
+                    if !child.has_exited() {
+                        running.push(child);
+                    }
                 }
+                Either::Right((Ok(()), _)) => running.retain(|child| !child.has_exited()),
                 Either::Left((Err(_), _)) => return,
                 Either::Right((Err(_), _)) => break,
             }
@@ -449,17 +480,15 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
         running.into_iter().for_each(watch_in_runtime);
     }
     // No signal tells about the end of a child.
-    while let Ok(message) = rx.recv().await {
-        watch_in_runtime(message);
+    while let Ok(child) = rx.recv().await {
+        watch_in_runtime(child);
     }
 }
 
 #[inline]
 #[cfg(all(unix, not(feature = "signal")))]
-async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    while let Ok(message) = rx.recv().await {
-        if let Some(message) = report_if_exited(message) {
-            watch_in_runtime(message);
-        }
+async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<UnreapedChild>) {
+    while let Ok(child) = rx.recv().await {
+        watch_in_runtime(child);
     }
 }

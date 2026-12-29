@@ -21,7 +21,7 @@
 
 mod reaper;
 
-pub(crate) use reaper::{start_zombie_reaper, ZombieReaperMessage};
+pub(crate) use reaper::{start_zombie_reaper, UnreapedChild};
 use reaper::{SharedChild, StatusReceiver};
 
 use std::ffi::OsStr;
@@ -992,6 +992,19 @@ mod tests {
         }
     }
 
+    /// Lets the other tasks run once.
+    async fn yield_once() {
+        let mut has_yielded = false;
+        std::future::poll_fn(|cx| {
+            if std::mem::replace(&mut has_yielded, true) {
+                return std::task::Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
     /// Starts a program that exits with 7 once its input ends.
     fn spawn_until_end_of_input() -> (super::Child, super::ChildStdin) {
         let mut command = if cfg!(windows) {
@@ -1082,20 +1095,62 @@ mod tests {
             let (mut child, stdin) = spawn_until_end_of_input();
             crate::spawn(async move { child.wait().await });
             for _ in 0..10 {
-                let mut has_yielded = false;
-                std::future::poll_fn(|cx| {
-                    if std::mem::replace(&mut has_yielded, true) {
-                        return std::task::Poll::Ready(());
-                    }
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                })
-                .await;
+                yield_once().await;
             }
             stdin
         });
         drop(runtime);
         drop(stdin);
+    }
+
+    // Requirement: a child leaves no zombie if it exits after its runtime has gone, with each
+    // driver. It was dropped or waited for, and the reaper has got it before that or not.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_child_that_outlives_its_runtime_is_reaped() {
+        use std::time::{Duration, Instant};
+
+        for (new_driver, polls) in [
+            (AnyDriver::new_mio as fn() -> io::Result<AnyDriver>, 1),
+            (AnyDriver::new_mio, 10),
+            (AnyDriver::new_uring, 1),
+            (AnyDriver::new_uring, 10),
+        ] {
+            let runtime = Runtime::new(new_driver().expect("driver should initialize"));
+            let children = runtime.block_on(async move {
+                // Starts the reaper.
+                assert!(Command::new("true")
+                    .spawn()
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap()
+                    .success());
+                let (dropped, dropped_stdin) = spawn_until_end_of_input();
+                let (mut waited, waited_stdin) = spawn_until_end_of_input();
+                let ids = [dropped.id(), waited.id()];
+                drop(dropped);
+                crate::spawn(async move { waited.wait().await });
+                for _ in 0..polls {
+                    yield_once().await;
+                }
+                (ids, [dropped_stdin, waited_stdin])
+            });
+            drop(runtime);
+            let (ids, inputs) = children;
+            drop(inputs);
+            let start = Instant::now();
+            for id in ids {
+                while std::path::Path::new(&format!("/proc/{id}")).exists() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "a zombie is left after {polls} polls"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 
     #[cfg_attr(miri, ignore)]

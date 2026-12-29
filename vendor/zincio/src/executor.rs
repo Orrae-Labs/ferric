@@ -39,7 +39,7 @@ use crate::blocking::DefaultBlockingThreadPool;
 use crate::blocking::{BlockingThreadPool, SpawnBlockingError};
 use crate::driver::AnyDriver;
 #[cfg(feature = "process")]
-use crate::process::{start_zombie_reaper, ZombieReaperMessage};
+use crate::process::{start_zombie_reaper, UnreapedChild};
 use crate::task::{Message, Scheduler};
 #[cfg(feature = "time")]
 use crate::timer::Timer;
@@ -323,7 +323,7 @@ pub(crate) fn current_timer() -> Option<Rc<Timer>> {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<ZombieReaperMessage>> {
+pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<UnreapedChild>> {
     let runtime = CURRENT_RUNTIME.with_borrow(Clone::clone)?;
     let option = runtime
         .zombie_reaper
@@ -432,7 +432,7 @@ pub(crate) struct RuntimeInner {
     #[cfg(feature = "time")]
     timer: Option<Rc<Timer>>,
     #[cfg(feature = "process")]
-    zombie_reaper: RefCell<Option<async_channel::Sender<ZombieReaperMessage>>>,
+    zombie_reaper: RefCell<Option<async_channel::Sender<UnreapedChild>>>,
 }
 
 /// The async runtime that drives futures to completion.
