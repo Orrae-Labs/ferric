@@ -34,3 +34,9 @@ pub use ast::{
 pub use error::{ParseError, ParseErrorKind};
 pub use lexer::{Gap, Lexer, Span, Token, TokenKind};
 pub use parser::MAX_BLOCK_DEPTH;
+
+/// Whether a directive takes the place of others from a file or snippet. It ends at the end of
+/// its line, so that a global block can follow, which is not a part of it.
+fn is_include_name(name: &str) -> bool {
+    matches!(name, "include" | "use")
+}

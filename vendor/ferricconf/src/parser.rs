@@ -2,13 +2,15 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::str::FromStr;
 
 use crate::ast::{
     Block, Config, Directive, HostBlock, HostLabels, HostPattern, MatchBlock, MatcherExpression,
     Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::error::{ParseError, ParseErrorKind};
-use crate::lexer::{Gap, Span, Token, TokenKind};
+use crate::is_include_name;
+use crate::lexer::{Gap, Lexer, Span, Token, TokenKind};
 
 /// How deep blocks can be nested.
 ///
@@ -28,11 +30,20 @@ struct StatementList {
     blank_lines_before: HashMap<usize, usize>,
 }
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct Parser {
+impl FromStr for Config {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut lexer = Lexer::new(text);
+        let mut tokens = Vec::new();
+        while let Some(token) = lexer.next_token()? {
+            tokens.push(token);
+        }
+        Parser::new(tokens, lexer.position()).parse_config()
+    }
+}
+
+struct Parser {
     tokens: std::vec::IntoIter<Token>,
     /// Stands for all tokens after the last one.
     end: Token,
@@ -45,7 +56,7 @@ pub(crate) struct Parser {
 
 impl Parser {
     /// `end` is the position after the last token.
-    pub(crate) fn new(tokens: Vec<Token>, end: Span) -> Self {
+    fn new(tokens: Vec<Token>, end: Span) -> Self {
         Self {
             tokens: tokens.into_iter(),
             end: Token {
@@ -60,7 +71,7 @@ impl Parser {
         }
     }
 
-    pub(crate) fn parse_config(mut self) -> Result<Config, ParseError> {
+    fn parse_config(mut self) -> Result<Config, ParseError> {
         let list = self.parse_statements(TokenKind::Eof)?;
         Ok(Config {
             statements: list.statements,
@@ -717,16 +728,6 @@ fn missing_comma(statement: &Statement) -> Option<ParseError> {
         }
         .at(directive.span)
     })
-}
-
-/// Whether a directive takes the place of others from a file or snippet. It ends at the end of
-/// its line, so that a global block can follow, which is not a part of it.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn is_include_name(name: &str) -> bool {
-    matches!(name, "include" | "use")
 }
 
 const fn is_comment(token: &Token) -> bool {

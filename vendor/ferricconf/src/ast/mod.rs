@@ -4,11 +4,9 @@ mod display;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::str::FromStr;
 
-use crate::error::ParseError;
-use crate::lexer::{Lexer, Span};
-use crate::parser::{Parser, is_include_name};
+use crate::is_include_name;
+use crate::lexer::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -18,19 +16,6 @@ pub struct Config {
     /// How many blank lines are before a statement, by its index. Statements without any are
     /// not in here.
     pub blank_lines_before: HashMap<usize, usize>,
-}
-
-impl FromStr for Config {
-    type Err = ParseError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut lexer = Lexer::new(text);
-        let mut tokens = Vec::new();
-        while let Some(token) = lexer.next_token()? {
-            tokens.push(token);
-        }
-        Parser::new(tokens, lexer.position()).parse_config()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
