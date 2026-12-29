@@ -47,6 +47,7 @@ fn test_context(path: &str) -> HttpContext {
     ctx.configuration = LayeredConfiguration::default();
     ctx.configuration_id = Some(SITE);
     ctx.hostname = Some("example.com".to_string());
+    ctx.matched_host.clone_from(&ctx.hostname);
     ctx.encrypted = true;
     ctx.local_address = Some("127.0.0.1:443".parse::<SocketAddr>().unwrap());
     ctx.listener_port = Some(443);
@@ -1032,10 +1033,10 @@ fn config_cache_is_keyed_per_configuration_and_cleared_on_reload() {
         Arc::new(std::sync::OnceLock::new()),
     );
     let mut ctx_a = test_context("/a");
-    ctx_a.hostname = Some("a.example.com".to_string());
+    ctx_a.matched_host = Some("a.example.com".to_string());
     ctx_a.configuration = layered_config(1024);
     let mut ctx_b = test_context("/b");
-    ctx_b.hostname = Some("b.example.com".to_string());
+    ctx_b.matched_host = Some("b.example.com".to_string());
     ctx_b.configuration = layered_config(2048);
 
     let config_a = stage.get_config(&ctx_a);

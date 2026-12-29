@@ -273,7 +273,7 @@ pub(super) async fn run_forward(
         return Ok(StageOutcome::Continue);
     }
 
-    let zone_id = resolve_zone_id(ctx.hostname.as_deref(), &config, &ctx.configuration);
+    let zone_id = resolve_zone_id(ctx.matched_host.as_deref(), &config, &ctx.configuration);
     let store = stage.get_or_create_zone(&zone_id, &ctx.configuration).await;
 
     let Some(request) = ForwardRequest::read(ctx, &config) else {

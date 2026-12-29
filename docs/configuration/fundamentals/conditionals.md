@@ -141,7 +141,7 @@ The HTTP resolver exposes these variables in `match` blocks and interpolation (`
 | `request.version`           | HTTP version string (for example `HTTP/1.1`)                                              |
 | `request.header.<name>`     | Request header value                                                                      |
 | `request.cookie.<name>`     | URL-decoded HTTP cookie value, if present                                                 |
-| `request.host`              | Resolved request hostname                                                                 |
+| `request.host`              | Host that the request names, in lowercase and without the port                            |
 | `request.scheme`            | `http` or `https`                                                                         |
 | `request.path_info`         | Extra path info after a script match (for example `/test` in `/index.php/test`), or empty |
 | `server.ip`                 | Local listener IP address                                                                 |

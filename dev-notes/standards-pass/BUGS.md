@@ -597,7 +597,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - An upstream URL with an uppercase scheme (`HTTPS://`) answers 502.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
 - A request waits up to 15 s for a DNS server that does not answer, if no earlier records are known.
-- `request.host` is the name of the matched block, so it is empty for `*`.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - A reload that changes the options of two `unix` listeners whose paths differ only in the last character (`/run/web1`, `/run/web2`) is refused, because both use the same temporary name (`temporary_path` in `modules/http-server/src/server/unix.rs`).

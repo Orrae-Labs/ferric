@@ -339,6 +339,23 @@ impl TestServer {
         (response.status().as_u16(), seen_paths)
     }
 
+    /// The page for `/` on `host`.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
+    )]
+    async fn error_page(&self, host: &str) -> String {
+        let request = http::Request::get("/")
+            .header(http::header::HOST, host)
+            .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
+            .unwrap();
+        let response = self
+            .respond(request, &ConnectionSecurity::Cleartext, None)
+            .await;
+        let page = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8_lossy(&page).into_owned()
+    }
+
     #[expect(
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
@@ -352,6 +369,12 @@ impl TestServer {
     where
         B: http_body::Body<Data = Bytes, Error = std::io::Error> + Send + Unpin + 'static,
     {
+        let hostname = request.headers().get(http::header::HOST);
+        let hostname = Some(
+            hostname
+                .map_or("localhost", |host| host.to_str().unwrap())
+                .to_owned(),
+        );
         let (request, upload) = Upload::watch(request);
         request_handler(
             request,
@@ -363,7 +386,7 @@ impl TestServer {
                 local_address: Some("127.0.0.1:80".parse().unwrap()),
                 remote_address: Some("127.0.0.1:12345".parse().unwrap()),
                 unix_socket_path: None,
-                hostname: Some("localhost".to_string()),
+                hostname,
                 security,
                 before_tls_pipeline: &self.before_tls_pipeline,
                 http3_alt_svc: false,
@@ -450,6 +473,26 @@ async fn error_blocks_apply_after_the_request_is_used_up() {
     }
 }
 
+// Requirement: `request.host` is the host that the request names, not the name
+// of the block that answers.
+#[tokio::test(flavor = "current_thread")]
+async fn the_request_host_is_the_one_that_the_client_names() {
+    let server = TestServer::new(
+        "*:80 {
+            admin_email \"<{{request.host}}>\"
+            test_status 500
+        }
+        *.example.com:80 {
+            admin_email \"<{{request.host}}>\"
+            test_status 500
+        }",
+    );
+    for host in ["a.example.com", "other.example"] {
+        let page = server.error_page(host).await;
+        assert!(page.contains(&format!("&lt;{host}&gt;")), "{host}: {page}");
+    }
+}
+
 // Requirement: `admin_email` supports interpolation, also of request variables.
 #[tokio::test(flavor = "current_thread")]
 async fn the_admin_email_can_have_request_variables() {
@@ -459,15 +502,7 @@ async fn the_admin_email_can_have_request_variables() {
             test_status 500
         }",
     );
-    let request = http::Request::get("/")
-        .header(http::header::HOST, "a.example")
-        .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-        .unwrap();
-    let response = server
-        .respond(request, &ConnectionSecurity::Cleartext, None)
-        .await;
-    let page = response.into_body().collect().await.unwrap().to_bytes();
-    let page = String::from_utf8_lossy(&page);
+    let page = server.error_page("a.example").await;
     assert!(page.contains("admin@a.example"), "{page}");
 }
 

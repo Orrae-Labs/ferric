@@ -33,7 +33,7 @@ Ferric applies the `header` directives of outer blocks first and those of inner 
 | `{{remote.port}}`    | Client port.                       |
 | `{{server.ip}}`      | Listening IP address.              |
 | `{{server.port}}`    | Listening port.                    |
-| `{{request.host}}`   | Matched hostname.                  |
+| `{{request.host}}`   | Host that the request names.       |
 | `{{request.scheme}}` | `http` or `https`.                 |
 | `{{env.NAME}}`       | Environment variable `NAME`.       |
 

@@ -101,14 +101,21 @@ example.com {
 }
 ```
 
-`request.host` comes from the TLS/SNI matcher, not from the client, so it is safe to interpolate:
+`request.host` is the host that the request names. It is safe only in a block for one name, because Ferric then uses the block only for requests to that name:
 
 ```ferric
 example.com {
-    # Safe: Ferric resolves request.host via its TLS/SNI matcher, not user-controlled
+    # Safe: request.host is always example.com here
+    proxy "http://{{request.host}}:8080"
+}
+
+* {
+    # DANGEROUS: the client can name any host
     proxy "http://{{request.host}}:8080"
 }
 ```
+
+In a block such as `*.example.com`, the client can name every host in that domain. In a block for an IP address, it can name any host.
 
 Ferric preserves the incoming `Host` header by default. To set it explicitly, for example after other header rules, use the raw header variable:
 
@@ -120,13 +127,13 @@ example.com {
 }
 ```
 
-`request.header.host` is the raw client header. It is unsafe in upstream URLs (SSRF), but correct when a shared-hosting backend distinguishes domains by `Host`. Use `request.host`, the Ferric matched server name, when you need the server-controlled value.
+`request.header.host` is the raw client header. It is unsafe in upstream URLs (SSRF), but correct when a shared-hosting backend distinguishes domains by `Host`. `request.host` is the same name in lowercase and without the port.
 
 ### Apache and Host-based virtual hosts
 
 Multiple domains can share one Apache backend IP, with Apache selecting the vhost by `Host`:
 
-- Keep the wire `Host` header intact (default). Do not normalize it to `request.host`, or distinct domains behind a wildcard or catch-all collapse into one vhost.
+- Keep the wire `Host` header intact (default).
 - Isolate circuit breakers per domain. Use a separate `proxy {}` block or a distinct `upstream` URL per vhost. The breaker belongs to the upstream URL or IP and its settings, not to `Host`, so one bare `http://192.0.2.10/` shared by several domains with the same settings trips as one breaker.
 - Set `idle_timeout` at or below Apache `KeepAliveTimeout`, often `5s`.
 - Point `active_check.uri` at a real per-vhost path. The default probe can hit the Apache default vhost instead of your domain.

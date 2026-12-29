@@ -1379,7 +1379,7 @@ async fn request_handler_inner(
 
     ctx.configuration = resolution.configuration.clone();
     ctx.configuration_id = Some(resolution.configuration_id);
-    ctx.hostname = (!resolution.location_path.hostname_segments.is_empty())
+    ctx.matched_host = (!resolution.location_path.hostname_segments.is_empty())
         .then_some(resolution.location_path.hostname_segments.join("."));
 
     // Route template for observability, built from the configured `location` block

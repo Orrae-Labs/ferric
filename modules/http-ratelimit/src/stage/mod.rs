@@ -242,7 +242,7 @@ impl RateLimitEngine {
         // Resolve zone and backend once per request. `rate_limit_backend` blocks are
         // inherited like other directives: host/location without its own
         // block inherits the global one; absent means in-memory.
-        let zone_id = resolve_zone_id(&ctx.configuration, ctx.hostname.as_deref());
+        let zone_id = resolve_zone_id(&ctx.configuration, ctx.matched_host.as_deref());
         let backend_config = parse_backend_config(&ctx.configuration);
         let backend_label = backend_config.label();
 

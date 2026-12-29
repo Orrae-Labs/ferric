@@ -228,9 +228,6 @@ pub fn whole_path_info(uri: &http::Uri) -> String {
 
 /// `SERVER_NAME` (RFC 3875 section 4.1.14): the host that the client asked for, without the
 /// port, or the address it connected to when the request has no usable `Host` header.
-///
-/// `HttpContext::hostname` is not used, because it holds the pattern of the host block, such
-/// as `*.example.com`.
 #[must_use]
 pub fn server_name(ctx: &HttpContext, headers: &HeaderMap) -> Option<String> {
     headers

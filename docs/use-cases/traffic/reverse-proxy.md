@@ -380,7 +380,7 @@ example.com {
 }
 ```
 
-Safe: `request.host` from the Ferric host matcher:
+Safe: `request.host` in a block for one name, because it can only be that name. In a `*` or `*.example.com` block, or one for an IP address, the client chooses it:
 
 ```ferric
 example.com {

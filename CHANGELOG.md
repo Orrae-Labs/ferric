@@ -647,6 +647,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Alt-Svc` for HTTP/3**: a host without `h3` in its `protocols` no longer advertises HTTP/3 because another host on the port has it. When an upstream server sends several `Alt-Svc` lines, their other alternatives are kept.
 - **Weights in `in` conditions**: an item of a header such as `Accept-Encoding` with an invalid weight, such as `q=2` or `q=inf`, no longer counts as accepted.
 - **Request variables in `admin_email`**: they were missing from the address on error pages. They now resolve.
+- **`request.host`**: it was the name of the host block, so `*.example.com` for a wildcard and empty for `*`. It is now the host that the request names. In an upstream URL, use it only in a block for one name: in a `*` or wildcard block, the client chooses it.
 
 #### HTTP basic authentication
 

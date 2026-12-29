@@ -93,8 +93,13 @@ pub struct HttpContext {
     pub configuration: LayeredConfiguration,
     /// Which blocks `configuration` comes from. `None` before they are matched.
     pub configuration_id: Option<ConfigurationId>,
-    /// The matched hostname, if any.
+    /// The host that the request names, in lowercase and without a port. The
+    /// name in the TLS handshake if it names none.
     pub hostname: Option<String>,
+    /// The name of the host block that `configuration` comes from, such as
+    /// `*.example.com`. Unlike `hostname`, a client cannot choose it freely, so
+    /// it can name state that Ferric keeps. `None` for a block without a name.
+    pub matched_host: Option<String>,
     /// Custom variables set by modules (accessible via `resolve_variable`).
     pub variables: FxHashMap<String, String>,
     /// The HTTP status code from a previous error page, if any.
