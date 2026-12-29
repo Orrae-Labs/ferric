@@ -203,6 +203,35 @@ fn the_edge_presents_its_certificate_over_http2() {
     }
 }
 
+// Requirement: the probes of a backend whose URL depends on the request use the
+// client certificate of its requests. The scheme of a URL has no case (RFC 3986
+// section 3.1).
+#[test]
+fn a_backend_that_requests_choose_is_probed_with_the_client_certificate() {
+    let lab = Lab::new();
+    let (backend_port, _backend) = lab.backend(ECHO);
+    let start = |expected: &str| {
+        let check =
+            format!("active_check {{\ninterval \"0.1s\"\nbody_match \"cn=<{expected}>\"\n}}");
+        lab.edge(&upstream(
+            &format!("HTTPS://{{{{request.host}}}}:{backend_port}"),
+            &lab.ca,
+            &lab.ca.client("edge"),
+            &check,
+        ))
+    };
+    let (port, _edge) = start("other");
+    assert_ok(&get(port, "localhost", &[]), "cn=<edge>");
+    wait_until("the probes find another name", || {
+        get(port, "localhost", &[]).status == 503
+    });
+    let (port, _edge) = start("edge");
+    for _ in 0..10 {
+        assert_ok(&get(port, "localhost", &[]), "cn=<edge>");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_backend_accepts_every_common_key_type() {
     let lab = Lab::new();
@@ -1316,10 +1345,23 @@ fn an_upstream_with_a_certificate_is_never_used_without_tls() {
         "cn=<edge>",
     );
 
-    let url = format!("127.0.0.1:{plain_port}");
-    let config = edge_config(free_port(), &upstream(&url, &lab.ca, &edge, ""));
-    let log = Ferric::refused(lab.path(), "without-scheme", &config);
-    assert!(log.contains("`https://` URL"), "{log}");
+    for (name, scheme, reason) in [
+        (
+            "cleartext",
+            "http://",
+            "needs an upstream with an `https://` URL",
+        ),
+        (
+            "without-scheme",
+            "",
+            "has to start with `http://` or `https://`",
+        ),
+    ] {
+        let url = format!("{scheme}127.0.0.1:{plain_port}");
+        let config = edge_config(free_port(), &upstream(&url, &lab.ca, &edge, ""));
+        let log = Ferric::refused(lab.path(), name, &config);
+        assert!(log.contains(reason), "{log}");
+    }
 }
 
 /// A visitor with a certificate from one CA, an edge that authenticates it,
