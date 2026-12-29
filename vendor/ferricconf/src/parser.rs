@@ -142,7 +142,7 @@ impl Parser {
 
             let is_top_level = end == TokenKind::Eof;
             let mut statement = self.parse_statement(is_top_level, &mut list.statements)?;
-            if matches!(statement, Statement::HostBlock(_))
+            if is_host_block(&statement)
                 && let Some(error) = possible_host
             {
                 return Err(error);
@@ -274,12 +274,29 @@ impl Parser {
 
     fn parse_operator(&mut self) -> Result<Operator, ParseError> {
         let token = self.take();
-        if let TokenKind::Operator(operator) = token.kind {
-            Ok(operator)
-        } else if token.kind == TokenKind::StringBare && token.lexeme == "in" {
-            Ok(Operator::In)
-        } else {
-            Err(ParseErrorKind::ExpectedOperator { found: token.kind }.at(token.span))
+        match token.kind {
+            TokenKind::Operator(operator) => Ok(operator),
+            TokenKind::StringBare if token.lexeme == "in" => Ok(Operator::In),
+            TokenKind::Identifier
+            | TokenKind::Number
+            | TokenKind::StringQuoted
+            | TokenKind::StringRaw
+            | TokenKind::StringBare
+            | TokenKind::Boolean
+            | TokenKind::LBrace
+            | TokenKind::RBrace
+            | TokenKind::LBracket
+            | TokenKind::RBracket
+            | TokenKind::Semicolon
+            | TokenKind::Match
+            | TokenKind::Snippet
+            | TokenKind::InterpStart
+            | TokenKind::InterpEnd
+            | TokenKind::Comment
+            | TokenKind::TrailingComment
+            | TokenKind::Eof => {
+                Err(ParseErrorKind::ExpectedOperator { found: token.kind }.at(token.span))
+            }
         }
     }
 
@@ -416,7 +433,7 @@ impl Parser {
     /// Reads the name of a variable and the `}}` after it.
     fn parse_variable(&mut self) -> Result<Vec<String>, ParseError> {
         let first = self.take();
-        if !matches!(first.kind, TokenKind::Identifier | TokenKind::StringBare) {
+        if !can_start_variable(first.kind) {
             return Err(ParseErrorKind::ExpectedVariableName { found: first.kind }.at(first.span));
         }
         let mut name = first.lexeme;
@@ -673,11 +690,27 @@ fn set_trailing_comment(statement: &mut Statement, comment: String) {
     }
 }
 
+const fn is_host_block(statement: &Statement) -> bool {
+    match statement {
+        Statement::HostBlock(_) => true,
+        Statement::Directive(_)
+        | Statement::MatchBlock(_)
+        | Statement::GlobalBlock(_)
+        | Statement::SnippetBlock(_)
+        | Statement::Comment(..) => false,
+    }
+}
+
 /// The error for a directive before a host block, if it could be a host of this block: it has
 /// no value and no block, as in `localhost` on the line before `example.com {`.
 fn missing_comma(statement: &Statement) -> Option<ParseError> {
-    let Statement::Directive(directive) = statement else {
-        return None;
+    let directive = match statement {
+        Statement::Directive(directive) => directive,
+        Statement::HostBlock(_)
+        | Statement::MatchBlock(_)
+        | Statement::GlobalBlock(_)
+        | Statement::SnippetBlock(_)
+        | Statement::Comment(..) => return None,
     };
     let has_only_name = directive.args.is_empty() && directive.block.is_none();
     has_only_name.then(|| {
@@ -699,7 +732,7 @@ pub(crate) fn is_include_name(name: &str) -> bool {
 }
 
 const fn is_comment(token: &Token) -> bool {
-    matches!(token.kind, TokenKind::Comment | TokenKind::TrailingComment)
+    token.kind.is_comment()
 }
 
 /// Whether the token is of `kind` and belongs to the one before it, with neither whitespace
@@ -728,27 +761,74 @@ fn fraction_digits(token: &Token) -> Option<&str> {
 }
 
 const fn can_start_value(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::StringBare
-            | TokenKind::StringQuoted
-            | TokenKind::StringRaw
-            | TokenKind::Number
-            | TokenKind::Boolean
-            | TokenKind::InterpStart
-            | TokenKind::LBracket
-    )
+    match kind {
+        TokenKind::Number
+        | TokenKind::StringQuoted
+        | TokenKind::StringRaw
+        | TokenKind::StringBare
+        | TokenKind::Boolean
+        | TokenKind::LBracket
+        | TokenKind::InterpStart => true,
+        TokenKind::Identifier
+        | TokenKind::LBrace
+        | TokenKind::RBrace
+        | TokenKind::RBracket
+        | TokenKind::Semicolon
+        | TokenKind::Operator(_)
+        | TokenKind::Match
+        | TokenKind::Snippet
+        | TokenKind::InterpEnd
+        | TokenKind::Comment
+        | TokenKind::TrailingComment
+        | TokenKind::Eof => false,
+    }
+}
+
+const fn can_start_variable(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind::Identifier | TokenKind::StringBare => true,
+        TokenKind::Number
+        | TokenKind::StringQuoted
+        | TokenKind::StringRaw
+        | TokenKind::Boolean
+        | TokenKind::LBrace
+        | TokenKind::RBrace
+        | TokenKind::LBracket
+        | TokenKind::RBracket
+        | TokenKind::Semicolon
+        | TokenKind::Operator(_)
+        | TokenKind::Match
+        | TokenKind::Snippet
+        | TokenKind::InterpStart
+        | TokenKind::InterpEnd
+        | TokenKind::Comment
+        | TokenKind::TrailingComment
+        | TokenKind::Eof => false,
+    }
 }
 
 const fn can_start_host(kind: TokenKind) -> bool {
-    matches!(
-        kind,
+    match kind {
         TokenKind::Identifier
-            | TokenKind::Number
-            | TokenKind::StringBare
-            | TokenKind::Boolean
-            | TokenKind::LBracket
-    )
+        | TokenKind::Number
+        | TokenKind::StringBare
+        | TokenKind::Boolean
+        | TokenKind::LBracket => true,
+        TokenKind::StringQuoted
+        | TokenKind::StringRaw
+        | TokenKind::LBrace
+        | TokenKind::RBrace
+        | TokenKind::RBracket
+        | TokenKind::Semicolon
+        | TokenKind::Operator(_)
+        | TokenKind::Match
+        | TokenKind::Snippet
+        | TokenKind::InterpStart
+        | TokenKind::InterpEnd
+        | TokenKind::Comment
+        | TokenKind::TrailingComment
+        | TokenKind::Eof => false,
+    }
 }
 
 fn split_path(text: &str) -> impl Iterator<Item = String> {

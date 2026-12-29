@@ -36,6 +36,31 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    pub(crate) const fn is_comment(self) -> bool {
+        match self {
+            Self::Comment | Self::TrailingComment => true,
+            Self::Identifier
+            | Self::Number
+            | Self::StringQuoted
+            | Self::StringRaw
+            | Self::StringBare
+            | Self::Boolean
+            | Self::LBrace
+            | Self::RBrace
+            | Self::LBracket
+            | Self::RBracket
+            | Self::Semicolon
+            | Self::Operator(_)
+            | Self::Match
+            | Self::Snippet
+            | Self::InterpStart
+            | Self::InterpEnd
+            | Self::Eof => false,
+        }
+    }
+}
+
 /// A position in a file. Both numbers start at 1.
 #[derive(Copy, Debug, Clone)]
 pub struct Span {
@@ -179,7 +204,7 @@ impl<'a> Lexer<'a> {
             } else {
                 self.read_token(first, &gap)?
             };
-            let is_comment = matches!(kind, TokenKind::Comment | TokenKind::TrailingComment);
+            let is_comment = kind.is_comment();
             if !is_comment {
                 self.previous = Some(kind);
                 self.previous_line = span.line;

@@ -54,16 +54,29 @@ impl Statement {
         &self,
         following: impl IntoIterator<Item = &'a Self>,
     ) -> bool {
-        let Self::Directive(directive) = self else {
-            return false;
+        let directive = match self {
+            Self::Directive(directive) => directive,
+            Self::HostBlock(_)
+            | Self::MatchBlock(_)
+            | Self::GlobalBlock(_)
+            | Self::SnippetBlock(_)
+            | Self::Comment(..) => return false,
         };
-        let mut following = following.into_iter().peekable();
-        let is_before_global_block = matches!(following.peek(), Some(Self::GlobalBlock(_)))
-            && !is_include_name(&directive.name);
-        let mut next = following.skip_while(|statement| matches!(statement, Self::Comment(..)));
-        directive.block.is_none()
-            && (is_before_global_block && directive.trailing_comment.is_none()
-                || directive.args.is_empty() && matches!(next.next(), Some(Self::HostBlock(_))))
+        if directive.block.is_some() {
+            return false;
+        }
+        let mut has_comment_behind = directive.trailing_comment.is_some();
+        for statement in following {
+            match statement {
+                Self::Comment(..) => has_comment_behind = true,
+                Self::GlobalBlock(_) => {
+                    return !has_comment_behind && !is_include_name(&directive.name);
+                }
+                Self::HostBlock(_) => return directive.args.is_empty(),
+                Self::Directive(_) | Self::MatchBlock(_) | Self::SnippetBlock(_) => return false,
+            }
+        }
+        false
     }
 
     fn trailing_comment(&self) -> Option<&str> {
