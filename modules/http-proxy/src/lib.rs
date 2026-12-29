@@ -7,6 +7,7 @@ mod health_check;
 mod metrics;
 mod per_config;
 mod proxy;
+mod recent;
 mod runtime_handle;
 mod send_net_io;
 mod send_request;

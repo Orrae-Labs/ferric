@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::{fmt, io};
 
@@ -17,6 +16,7 @@ use parking_lot::RwLock;
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
+use crate::recent::RecentCache;
 use crate::types::upstream::{CaBundle, MtlsCredentials};
 
 /// The files in use, replaced as a whole on each configuration load.
@@ -24,9 +24,6 @@ use crate::types::upstream::{CaBundle, MtlsCredentials};
 // a load could own it, but then requests of the previous load would keep using
 // their old files after a reload.
 static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
-
-/// How many files of each kind are kept whose paths depend on the request.
-const MAX_RECENT_FILES: usize = 1024;
 
 /// Why the certificate files of an upstream cannot be used.
 #[derive(Debug)]
@@ -119,58 +116,26 @@ pub(crate) struct TlsFiles {
 struct FileCache<K, V> {
     /// The files that the configuration names. They stay until the next load.
     fixed: HashMap<K, Arc<V>>,
-    /// The most recently used of the files that only a request names. A client
-    /// can spell one path in many ways, so their number has a limit.
-    recent: HashMap<K, RecentFile<V>>,
-    /// Counts the uses of `recent`.
-    uses: AtomicU64,
-}
-
-struct RecentFile<V> {
-    file: Arc<V>,
-    /// The value of [`FileCache::uses`] at the last use.
-    last_use: AtomicU64,
+    /// The files that only a request names. A client can spell one path in many
+    /// ways, so their number has a limit.
+    recent: RecentCache<K, V>,
 }
 
 impl<K, V> Default for FileCache<K, V> {
     fn default() -> Self {
         Self {
             fixed: HashMap::new(),
-            recent: HashMap::new(),
-            uses: AtomicU64::new(0),
+            recent: RecentCache::default(),
         }
     }
 }
 
 impl<K: Eq + Hash + Clone, V> FileCache<K, V> {
     fn get(&self, key: &K) -> Option<Arc<V>> {
-        if let Some(file) = self.fixed.get(key) {
-            return Some(Arc::clone(file));
-        }
-        let recent = self.recent.get(key)?;
-        recent.last_use.store(self.next_use(), Ordering::Relaxed);
-        Some(Arc::clone(&recent.file))
-    }
-
-    /// Keeps a file that a request named, in place of the least recently used
-    /// one if there are too many.
-    fn remember(&mut self, key: K, file: Arc<V>) {
-        if self.recent.len() >= MAX_RECENT_FILES
-            && !self.recent.contains_key(&key)
-            && let Some(unused) = self
-                .recent
-                .iter()
-                .min_by_key(|(_, recent)| recent.last_use.load(Ordering::Relaxed))
-                .map(|(key, _)| key.clone())
-        {
-            self.recent.remove(&unused);
-        }
-        let last_use = AtomicU64::new(self.next_use());
-        self.recent.insert(key, RecentFile { file, last_use });
-    }
-
-    fn next_use(&self) -> u64 {
-        self.uses.fetch_add(1, Ordering::Relaxed)
+        self.fixed
+            .get(key)
+            .map(Arc::clone)
+            .or_else(|| self.recent.get(key))
     }
 }
 
@@ -316,7 +281,10 @@ fn client_credentials_from(
     let mut files = files.write();
     // After a reload, the files on disk can be newer than what was read.
     if files.generation == generation {
-        files.credentials.remember(paths, Arc::clone(&credentials));
+        files
+            .credentials
+            .recent
+            .remember(paths, Arc::clone(&credentials));
     }
     drop(files);
     Ok(Some(credentials))
@@ -371,7 +339,7 @@ fn ca_bundle_from(
     let mut files = files.write();
     // After a reload, the file on disk can be newer than what was read.
     if files.generation == generation {
-        files.ca_bundles.remember(path, Arc::clone(&bundle));
+        files.ca_bundles.recent.remember(path, Arc::clone(&bundle));
     }
     drop(files);
     Ok(Some(bundle))
@@ -483,6 +451,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::recent::MAX_RECENT;
 
     struct Files {
         dir: tempfile::TempDir,
@@ -776,11 +745,11 @@ mod tests {
         };
 
         let in_use = request("app".to_owned()).unwrap();
-        for depth in 1..=MAX_RECENT_FILES + 10 {
+        for depth in 1..=MAX_RECENT + 10 {
             request(format!("{}app", "./".repeat(depth))).unwrap();
             assert_eq!(request("app".to_owned()).unwrap(), in_use);
         }
-        assert_eq!(loaded.read().credentials.recent.len(), MAX_RECENT_FILES);
+        assert_eq!(loaded.read().credentials.recent.len(), MAX_RECENT);
 
         for name in ["app.crt", "app.key", "fixed.crt", "fixed.key"] {
             std::fs::remove_file(files.path(name)).unwrap();
@@ -840,7 +809,7 @@ mod tests {
             request.join().unwrap();
         });
         let in_use = in_use.into_inner();
-        assert!(in_use.credentials.recent.is_empty());
-        assert!(in_use.ca_bundles.recent.is_empty());
+        assert_eq!(in_use.credentials.recent.len(), 0);
+        assert_eq!(in_use.ca_bundles.recent.len(), 0);
     }
 }
