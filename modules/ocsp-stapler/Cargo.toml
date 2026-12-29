@@ -22,6 +22,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
     "http2",
 ] }
 http-body-util = "0.1"
+futures-util = "0.3"
 rasn = "0.30"
 rasn-ocsp = "0.30"
 rasn-pkix = "0.30"
@@ -45,7 +46,7 @@ rcgen = { version = "0.14.1", default-features = false, features = [
     "crypto",
     "aws_lc_rs",
 ] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "test-util"] }
 
 [features]
 fips = ["aws-lc-rs/fips", "rustls/fips", "ferric-tls/fips"]

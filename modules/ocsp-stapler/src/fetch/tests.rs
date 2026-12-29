@@ -12,7 +12,7 @@ use rustls_pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    FetchError, FetchOutcome, OcspHttpClient, StapledResponse, accept_response,
+    FetchError, FetchOutcome, MAX_RESPONSE_LEN, OcspHttpClient, StapledResponse, accept_response,
     fetch_ocsp_response, get_url,
 };
 use crate::crypto::CertIdHash;
@@ -181,6 +181,19 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> ReceivedRequest {
     }
 }
 
+fn http_client() -> OcspHttpClient {
+    let tls_config = ferric_tls::builder::client_config_builder()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls_config)
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Client::builder(TokioExecutor::new()).build::<_, Full<Bytes>>(connector)
+}
+
 /// Fetches a response from a responder that behaves like `answer`, and
 /// returns the outcome with the requests that it got.
 async fn fetch(answer: Box<Answer>) -> (Result<StapledResponse, String>, Vec<ReceivedRequest>) {
@@ -207,17 +220,7 @@ async fn fetch(answer: Box<Answer>) -> (Result<StapledResponse, String>, Vec<Rec
         }
     });
 
-    let tls_config = ferric_tls::builder::client_config_builder()
-        .unwrap()
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
-    let connector = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config)
-        .https_or_http()
-        .enable_http1()
-        .build();
-    let client: OcspHttpClient =
-        Client::builder(TokioExecutor::new()).build::<_, Full<Bytes>>(connector);
+    let client = http_client();
     let chain = [&pki.leaf, &pki.issuer]
         .map(|certificate| CertificateDer::from(rasn::der::encode(certificate).unwrap()));
     let outcome = fetch_ocsp_response(&client, &chain).await;
@@ -382,4 +385,63 @@ async fn other_failures_do_not_lead_to_sha1() {
         );
         assert_eq!(hashes(&requests), [CertIdHash::Sha256]);
     }
+}
+
+/// Fetches a response from a responder that sends `start` after a request, then
+/// `repeated` every second. Returns the error.
+async fn fetch_from_slow_responder(start: &'static str, repeated: &'static [u8]) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/ocsp", listener.local_addr().unwrap());
+    let pki = TestPki::with_responder(&url);
+    let responder = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_request(&mut stream).await;
+        stream.write_all(start.as_bytes()).await.unwrap();
+        // Fails once the client has given up.
+        while stream.write_all(repeated).await.is_ok() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let chain = [&pki.leaf, &pki.issuer]
+        .map(|certificate| CertificateDer::from(rasn::der::encode(certificate).unwrap()));
+    // The time is paused, so a fetch without a limit of its own ends here.
+    let outcome = tokio::time::timeout(
+        Duration::from_hours(1),
+        fetch_ocsp_response(&http_client(), &chain),
+    )
+    .await
+    .unwrap();
+    responder.abort();
+    outcome.err().unwrap().to_string()
+}
+
+// Requirement: a fetch ends after 15 seconds, whether the responder sends
+// nothing or always a little more.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_has_a_time_limit() {
+    for (start, repeated) in [
+        ("", b"".as_slice()),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 60000\r\n\r\n", b"x"),
+    ] {
+        assert_eq!(
+            fetch_from_slow_responder(start, repeated).await,
+            "OCSP responder did not complete its response within 15 seconds"
+        );
+    }
+}
+
+// Requirement: a response has at most 64 KiB, and a longer one is not asked for
+// again. The content does not matter, so a response at the limit fails later.
+#[tokio::test]
+async fn a_response_has_a_length_limit() {
+    let (outcome, requests) = fetch(Box::new(|_, _| (200, vec![0; MAX_RESPONSE_LEN + 1]))).await;
+    assert_eq!(
+        outcome.unwrap_err(),
+        "OCSP response is longer than 65536 bytes"
+    );
+    assert_eq!(methods(&requests), ["GET"]);
+
+    let (outcome, _) = fetch(Box::new(|_, _| (200, vec![0; MAX_RESPONSE_LEN]))).await;
+    let error = outcome.unwrap_err();
+    assert!(error.starts_with("Failed to decode"), "{error}");
 }

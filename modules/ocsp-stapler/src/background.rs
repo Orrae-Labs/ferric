@@ -7,25 +7,27 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ferric_observability::{
     CompositeEventSink, LogAttributeValue, LogLevel, Measurement, MetricAttributeValue,
     MetricValue, UnsignedOrFloat,
 };
 use ferric_ocsp::{CachedResponse, OcspCache, OcspHostMap};
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use rustls_pki_types::CertificateDer;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::cert;
 use crate::fetch::{
     FetchError, FetchOutcome, OcspHttpClient, StapledResponse, build_https_connector,
-    fetch_ocsp_response,
+    fetch_ocsp_response, responder_authority,
 };
 use crate::telemetry::{emit_log, emit_metric};
 
@@ -33,6 +35,10 @@ use crate::telemetry::{emit_log, emit_metric};
 const LOG_TARGET: &str = "ferric-ocsp-stapler";
 
 const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many fetches one responder gets at the same time. Each responder has its
+/// own limit, so that a slow one does not delay the fetches from others.
+const MAX_FETCHES_PER_RESPONDER: usize = 4;
 
 /// Resolve the metric label for a cert key, falling back to a global scope.
 fn host_for_key(host_map: &OcspHostMap, key: &[u8]) -> String {
@@ -56,6 +62,8 @@ pub(crate) async fn background_ocsp_task(
 ) {
     let event_sink = &*event_sink;
     let mut tracked_certs: HashMap<Vec<u8>, TrackedCert> = HashMap::new();
+    let mut responders = HashMap::new();
+    let mut fetches = FuturesUnordered::new();
 
     // The connector depends only on the build and the system roots, so a
     // failure here does not go away on retry.
@@ -80,64 +88,31 @@ pub(crate) async fn background_ocsp_task(
         Client::builder(TokioExecutor::new()).build::<_, Full<Bytes>>(https_connector);
 
     loop {
-        let received_certified_key = tokio::select! {
-            () = cancel_token.cancelled() => {
-                return;
-            }
-            () = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => None,
-            res = receiver.recv() => match res {
-                Some(chain) => Some(chain),
+        tokio::select! {
+            () = cancel_token.cancelled() => return,
+            () = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => {}
+            message = receiver.recv() => match message {
+                Some(chain) => {
+                    register_chain(event_sink, chain, &mut tracked_certs, &mut responders);
+                }
                 None => return, // channel closed
             },
-        };
-
-        if let Some(chain) = received_certified_key {
-            register_chain(event_sink, chain, &mut tracked_certs);
+            Some(fetch) = fetches.next() => {
+                finish_fetch(event_sink, fetch, &mut tracked_certs, &cache, &host_map);
+            }
         }
 
         let now = SystemTime::now();
         for (key, tracked_cert) in &mut tracked_certs {
-            if !tracked_cert.phase.is_due(now) {
-                continue;
+            if tracked_cert.phase.is_due(now) {
+                tracked_cert.phase = Phase::Fetching;
+                fetches.push(fetch(
+                    client.clone(),
+                    key.clone(),
+                    tracked_cert.chain.clone(),
+                    tracked_cert.responder.clone(),
+                ));
             }
-            let cert = &tracked_cert.chain;
-            let start = std::time::Instant::now();
-            let fetch_result = fetch_ocsp_response(&client, cert).await;
-            let duration = start.elapsed().as_secs_f64();
-            let host = host_for_key(&host_map, key);
-            tracked_cert.phase = match fetch_result {
-                Ok(FetchOutcome::Stapled(StapledResponse {
-                    response_der,
-                    next_update,
-                    refresh_at,
-                    cert_status,
-                })) => {
-                    report_fetch_success(
-                        event_sink,
-                        cert,
-                        host,
-                        duration,
-                        next_update,
-                        &cert_status,
-                    );
-                    cache.write().insert(
-                        key.clone(),
-                        Some(CachedResponse::new(response_der, next_update)),
-                    );
-                    Phase::Due(refresh_at)
-                }
-                Ok(FetchOutcome::NotApplicable) => {
-                    report_fetch_skipped(event_sink, cert, host);
-                    cache.write().insert(key.clone(), None);
-                    Phase::NotApplicable
-                }
-                Err(e) => {
-                    report_fetch_error(event_sink, cert, host, duration, &e);
-                    // Retry later with randomness to avoid refresh storms
-                    let jitter = rand::random_range(100..=500);
-                    Phase::Due(now + Duration::from_secs(jitter))
-                }
-            };
         }
 
         let now = SystemTime::now();
@@ -151,14 +126,91 @@ pub(crate) async fn background_ocsp_task(
     }
 }
 
+struct FinishedFetch {
+    /// The certificate leaf bytes.
+    key: Vec<u8>,
+    /// How long the fetch took, in seconds.
+    duration: f64,
+    result: Result<FetchOutcome, FetchError>,
+}
+
+/// Fetches the response for `chain` when its `responder` has a free place.
+async fn fetch(
+    client: OcspHttpClient,
+    key: Vec<u8>,
+    chain: Vec<CertificateDer<'static>>,
+    responder: Option<Arc<Semaphore>>,
+) -> FinishedFetch {
+    let _permit = match &responder {
+        // It fails only for a closed semaphore, and nothing closes this one.
+        Some(responder) => responder.acquire().await.ok(),
+        None => None,
+    };
+    let start = Instant::now();
+    let result = fetch_ocsp_response(&client, &chain).await;
+    FinishedFetch {
+        key,
+        duration: start.elapsed().as_secs_f64(),
+        result,
+    }
+}
+
+/// Caches and reports the result of a fetch, and schedules the next one.
+fn finish_fetch(
+    event_sink: &CompositeEventSink,
+    fetch: FinishedFetch,
+    tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
+    cache: &OcspCache,
+    host_map: &OcspHostMap,
+) {
+    let FinishedFetch {
+        key,
+        duration,
+        result,
+    } = fetch;
+    let Some(tracked_cert) = tracked_certs.get_mut(&key) else {
+        return;
+    };
+    let cert = &tracked_cert.chain;
+    let host = host_for_key(host_map, &key);
+    tracked_cert.phase = match result {
+        Ok(FetchOutcome::Stapled(StapledResponse {
+            response_der,
+            next_update,
+            refresh_at,
+            cert_status,
+        })) => {
+            report_fetch_success(event_sink, cert, host, duration, next_update, &cert_status);
+            cache
+                .write()
+                .insert(key, Some(CachedResponse::new(response_der, next_update)));
+            Phase::Due(refresh_at)
+        }
+        Ok(FetchOutcome::NotApplicable) => {
+            report_fetch_skipped(event_sink, cert, host);
+            cache.write().insert(key, None);
+            Phase::NotApplicable
+        }
+        Err(error) => {
+            report_fetch_error(event_sink, cert, host, duration, &error);
+            // Retry later with randomness to avoid refresh storms
+            let jitter = rand::random_range(100..=500);
+            Phase::Due(SystemTime::now() + Duration::from_secs(jitter))
+        }
+    };
+}
+
 struct TrackedCert {
     chain: Vec<CertificateDer<'static>>,
+    /// Limits the fetches from the responder of the certificate, if it names one.
+    responder: Option<Arc<Semaphore>>,
     phase: Phase,
 }
 
 enum Phase {
     /// Fetch once this time has passed.
     Due(SystemTime),
+    Fetching,
     /// The chain has no OCSP responder to ask, so it is never fetched again.
     NotApplicable,
 }
@@ -167,7 +219,7 @@ impl Phase {
     fn is_due(&self, now: SystemTime) -> bool {
         match self {
             Self::Due(due_at) => *due_at <= now,
-            Self::NotApplicable => false,
+            Self::Fetching | Self::NotApplicable => false,
         }
     }
 }
@@ -178,6 +230,7 @@ fn register_chain(
     event_sink: &CompositeEventSink,
     chain: Vec<CertificateDer<'static>>,
     tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
+    responders: &mut HashMap<String, Arc<Semaphore>>,
 ) {
     let Some(leaf) = chain.first() else {
         return;
@@ -194,9 +247,16 @@ fn register_chain(
         LOG_TARGET,
         vec![("ferric.ocsp.cert.subject", LogAttributeValue::String(ident))],
     );
+    let responder = responder_authority(&chain).map(|authority| {
+        let responder = responders
+            .entry(authority)
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_FETCHES_PER_RESPONDER)));
+        Arc::clone(responder)
+    });
     // A time in the past makes the next refresh check fetch it.
     slot.insert(TrackedCert {
         chain,
+        responder,
         phase: Phase::Due(SystemTime::now() - Duration::from_secs(1)),
     });
 }
@@ -385,4 +445,74 @@ fn emit_cache_gauges(
         Some("Number of certificates with valid OCSP stapling"),
         vec![],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::CertIdHash;
+    use crate::test_pki::{Entry, TestPki};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn leaf_and_issuer(pki: &TestPki) -> Vec<CertificateDer<'static>> {
+        [&pki.leaf, &pki.issuer]
+            .map(|certificate| CertificateDer::from(rasn::der::encode(certificate).unwrap()))
+            .to_vec()
+    }
+
+    // Requirement: a responder that never answers does not delay the responses
+    // for certificates of other responders, also when it has more certificates
+    // than one responder gets fetches.
+    #[tokio::test]
+    async fn a_hanging_responder_does_not_delay_others() {
+        // The system accepts connections for it, but nothing answers them.
+        let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let working = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let [hanging_url, working_url] = [&hanging, &working]
+            .map(|listener| format!("http://{}", listener.local_addr().unwrap()));
+
+        let pki = TestPki::with_responder(&working_url);
+        let chain = leaf_and_issuer(&pki);
+        let responder = tokio::spawn(async move {
+            let (mut stream, _) = working.accept().await.unwrap();
+            assert_ne!(stream.read(&mut [0; 4096]).await.unwrap(), 0);
+            let entry = Entry {
+                hash: CertIdHash::Sha256,
+                ..Entry::good(&pki.leaf)
+            };
+            let body = pki.response(&[entry], SystemTime::now());
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+        });
+
+        let (sender, receiver) = mpsc::unbounded_channel();
+        for _ in 0..=MAX_FETCHES_PER_RESPONDER {
+            let pki = TestPki::with_responder(&hanging_url);
+            sender.send(leaf_and_issuer(&pki)).unwrap();
+        }
+        let key = chain.first().unwrap().to_vec();
+        sender.send(chain).unwrap();
+
+        let cache = OcspCache::default();
+        let task = tokio::spawn(background_ocsp_task(
+            receiver,
+            Arc::clone(&cache),
+            OcspHostMap::default(),
+            CancellationToken::new(),
+            Arc::new(CompositeEventSink::new(Vec::new())),
+        ));
+        // Shorter than the timeout of a single fetch.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cache.read().contains_key(&key) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(cache.read().get(&key).unwrap().is_some());
+        assert_eq!(cache.read().len(), 1);
+        task.abort();
+        responder.await.unwrap();
+    }
 }

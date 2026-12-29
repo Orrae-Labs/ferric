@@ -37,6 +37,8 @@ When a TLS provider loads or obtains a certificate, Ferric reads the OCSP respon
 
 Ferric identifies the certificate to the responder with SHA-256 (RFC 9919). It asks again with SHA-1 when the responder does not know the certificate that way, except in FIPS builds. Requests use HTTP `GET`, so that caches can answer them, and `POST` when the URL would be longer than 255 characters or the responder refuses `GET`.
 
+A fetch may take 15 seconds in total, and a response may have up to 64 KiB. Ferric runs at most four fetches at a time for each responder, so a responder that is slow or does not answer does not delay the responses from others.
+
 > [!warning]
 > A certificate with the OCSP Must-Staple extension (TLS Feature `status_request`, RFC 7633) requires a stapled response. Clients that enforce Must-Staple reject connections without one. Keep stapling enabled for these certificates; Ferric logs a warning when it loads one with stapling off. These clients also reject connections until the first response has been fetched, and when the responder stays unreachable until the last response has expired.
 

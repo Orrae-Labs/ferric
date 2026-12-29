@@ -2037,6 +2037,7 @@ dependencies = [
  "ferric-observability",
  "ferric-ocsp",
  "ferric-tls",
+ "futures-util",
  "hex",
  "http-body-util",
  "hyper",

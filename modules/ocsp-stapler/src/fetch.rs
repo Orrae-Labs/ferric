@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::Request;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
@@ -96,7 +96,11 @@ pub(crate) enum FetchError {
         status: hyper::StatusCode,
         url: String,
     },
-    ReadBody(hyper::Error),
+    ReadBody(Box<dyn std::error::Error + Send + Sync>),
+    /// The body is longer than [`MAX_RESPONSE_LEN`].
+    ResponseTooLong,
+    /// The fetch took longer than [`FETCH_TIMEOUT`].
+    Timeout,
     DecodeResponse(DecodeError),
     ResponderStatus(OcspResponseStatus),
     NoResponseBytes,
@@ -126,6 +130,8 @@ impl FetchError {
             | Self::BuildRequest { .. }
             | Self::Transport(_)
             | Self::ReadBody(_)
+            | Self::ResponseTooLong
+            | Self::Timeout
             | Self::ResponderStatus(
                 OcspResponseStatus::Successful
                 | OcspResponseStatus::TryLater
@@ -157,6 +163,8 @@ impl FetchError {
             | Self::BuildRequest { .. }
             | Self::Transport(_)
             | Self::ReadBody(_)
+            | Self::ResponseTooLong
+            | Self::Timeout
             | Self::ResponderStatus(
                 OcspResponseStatus::Successful
                 | OcspResponseStatus::InternalError
@@ -187,6 +195,14 @@ impl std::fmt::Display for FetchError {
                 write!(f, "OCSP request failed with status {status} for URL: {url}")
             }
             Self::ReadBody(error) => write!(f, "{error}"),
+            Self::ResponseTooLong => {
+                write!(f, "OCSP response is longer than {MAX_RESPONSE_LEN} bytes")
+            }
+            Self::Timeout => write!(
+                f,
+                "OCSP responder did not complete its response within {} seconds",
+                FETCH_TIMEOUT.as_secs()
+            ),
             Self::DecodeResponse(error) => write!(f, "Failed to decode OCSP response: {error}"),
             Self::ResponderStatus(status) => write!(
                 f,
@@ -217,6 +233,8 @@ impl std::error::Error for FetchError {
             Self::ReadBody(error) => error.source(),
             Self::Verify(error) => error.source(),
             Self::HttpStatus { .. }
+            | Self::ResponseTooLong
+            | Self::Timeout
             | Self::ResponderStatus(_)
             | Self::NoResponseBytes
             | Self::UnsupportedResponseType
@@ -225,6 +243,13 @@ impl std::error::Error for FetchError {
     }
 }
 
+/// Limit for everything that one fetch does: connections, TLS handshakes, and
+/// the requests with their responses, also when it asks more than once.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Limit for a response, of which common ones have a few kilobytes.
+const MAX_RESPONSE_LEN: usize = 64 * 1024;
+
 const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
 
 #[expect(
@@ -232,6 +257,26 @@ const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn fetch_ocsp_response(
+    client: &OcspHttpClient,
+    chain: &[CertificateDer<'_>],
+) -> Result<FetchOutcome, FetchError> {
+    tokio::time::timeout(FETCH_TIMEOUT, fetch_without_deadline(client, chain))
+        .await
+        .unwrap_or(Err(FetchError::Timeout))
+}
+
+/// The host and port of the responder that a certificate names.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn responder_authority(chain: &[CertificateDer<'_>]) -> Option<String> {
+    let certificate = rasn::der::decode::<rasn_pkix::Certificate>(chain.first()?).ok()?;
+    let url = extract_ocsp_url(&certificate)?.parse::<hyper::Uri>().ok()?;
+    Some(url.authority()?.as_str().to_ascii_lowercase())
+}
+
+async fn fetch_without_deadline(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
 ) -> Result<FetchOutcome, FetchError> {
@@ -323,10 +368,16 @@ impl OcspQuery<'_> {
                 url: self.url.clone(),
             });
         }
-        let response_der = response
+        let response_der = Limited::new(response, MAX_RESPONSE_LEN)
             .collect()
             .await
-            .map_err(FetchError::ReadBody)?
+            .map_err(|error| {
+                if error.is::<LengthLimitError>() {
+                    FetchError::ResponseTooLong
+                } else {
+                    FetchError::ReadBody(error)
+                }
+            })?
             .to_bytes()
             .to_vec();
 
