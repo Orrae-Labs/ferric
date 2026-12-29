@@ -236,7 +236,13 @@ async fn handle_connect(
     request: Request<HttpBody>,
     config: &ForwardProxyConfig,
 ) -> ForwardProxyResult {
-    let Some(connect_address) = request.uri().authority().map(ToString::to_string) else {
+    // There is no default port (RFC 9110 section 9.3.6).
+    let Some((host, port)) = request
+        .uri()
+        .host()
+        .zip(request.uri().port_u16())
+        .filter(|&(host, port)| !host.is_empty() && port != 0)
+    else {
         respond_error(
             ctx,
             ForwardProxyMode::Tunnel,
@@ -247,10 +253,14 @@ async fn handle_connect(
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
 
-    let (host, port) = parse_host_port(&connect_address, 443);
+    let connect_address = format!("{host}:{port}");
+    let host = host
+        .strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(host);
 
     let Some(socket_addrs) =
-        check_acl_and_resolve(ctx, ForwardProxyMode::Tunnel, &host, port, config).await
+        check_acl_and_resolve(ctx, ForwardProxyMode::Tunnel, host, port, config).await
     else {
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
@@ -713,32 +723,6 @@ fn empty_response(status: StatusCode) -> Response<HttpBody> {
     response
 }
 
-// FIXME: a port that does not parse as `u16` (for example `host:99999`) falls back to
-// `default_port` instead of rejecting the CONNECT request with 400.
-fn parse_host_port(addr: &str, default_port: u16) -> (String, u16) {
-    // Handle IPv6: [::1]:8080 or [::1]
-    if addr.starts_with('[')
-        && let Some(close_bracket) = addr.find(']')
-    {
-        let host = &addr[1..close_bracket];
-        let rest = &addr[close_bracket + 1..];
-        let port = rest.strip_prefix(':').map_or(default_port, |rest| {
-            rest.parse::<u16>().unwrap_or(default_port)
-        });
-        return (host.to_string(), port);
-    }
-
-    // IPv4 or hostname: host:port or host
-    addr.rfind(':').map_or_else(
-        || (addr.to_string(), default_port),
-        |colon_pos| {
-            let host = &addr[..colon_pos];
-            let port = addr[colon_pos + 1..].parse::<u16>().unwrap_or(default_port);
-            (host.to_string(), port)
-        },
-    )
-}
-
 /// Resolves `host` and checks every address against the deny list.
 ///
 /// Returns `Ok(None)` when the DNS runtime is unavailable or the name has no addresses.
@@ -1030,27 +1014,6 @@ fn emit_forward_proxy_metric_to_events(
 mod tests {
     use super::*;
     use crate::config::UpstreamHttpVersion;
-
-    #[test]
-    fn host_port_splits_names_and_ip_literals() {
-        assert_eq!(
-            parse_host_port("example.com:8443", 443),
-            ("example.com".to_string(), 8443)
-        );
-        assert_eq!(
-            parse_host_port("example.com", 443),
-            ("example.com".to_string(), 443)
-        );
-        assert_eq!(
-            parse_host_port("192.0.2.1:80", 443),
-            ("192.0.2.1".to_string(), 80)
-        );
-        assert_eq!(
-            parse_host_port("[::1]:8080", 443),
-            ("::1".to_string(), 8080)
-        );
-        assert_eq!(parse_host_port("[::1]", 443), ("::1".to_string(), 443));
-    }
 
     // Requirement: an address without an answer leaves time for the next one, and a target without
     // any answer fails with a timeout when the time is over.

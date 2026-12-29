@@ -53,7 +53,7 @@ fn configuration_with_tunnel_timeout(
         .collect();
     let forward_proxy = ServerConfigurationDirectiveEntry {
         children: Some(block([
-            ("allow_domains", entry(text("127.0.0.1"))),
+            ("allow_domains", entry(text("*"))),
             ("allow_ports", entry(ports)),
             ("deny_ips", entry(text("192.0.2.1"))),
             ("tunnel_timeout", entry(text(tunnel_timeout))),
@@ -243,6 +243,29 @@ fn a_request_that_is_given_up_waited_for_the_target() {
             let ended = zincio::time::timeout(limit, ForwardProxyStage.run(&mut ctx)).await;
             assert_eq!(ended.is_err(), waited);
             assert_eq!(ctx.waits_for_backend, waited);
+        }
+    });
+}
+
+// Requirement: a CONNECT with an empty or invalid port is rejected, and there is no default port (RFC
+// 9110 section 9.3.6).
+#[test]
+fn a_connect_needs_a_valid_port() {
+    run(async {
+        for (target, status) in [
+            ("127.0.0.1", "400"),
+            ("127.0.0.1:", "400"),
+            ("127.0.0.1:0", "400"),
+            ("127.0.0.1:65536", "400"),
+            ("[::1]", "400"),
+            ("192.0.2.1:443", "403"),
+            ("[::ffff:192.0.2.1]:443", "403"),
+        ] {
+            let mut client = connection(configuration(&[0, 443]));
+            let request = format!("CONNECT {target} HTTP/1.1\r\nhost: {target}\r\n\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let head = read_head(&mut client).await;
+            assert_eq!(head.split(' ').nth(1), Some(status), "{target}");
         }
     });
 }

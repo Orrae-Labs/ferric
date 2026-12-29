@@ -12,7 +12,7 @@ use http::header::InvalidHeaderValue;
 pub(crate) enum ForwardProxyError {
     /// CONNECT method is disabled in configuration.
     ConnectDisabled,
-    /// CONNECT request is malformed (missing authority).
+    /// CONNECT request without a host or a valid port.
     BadConnectRequest,
     /// Destination port denied by ACL.
     PortDenied { port: u16 },
@@ -77,7 +77,7 @@ impl fmt::Display for ForwardProxyError {
                 write!(f, "CONNECT method is disabled for forward proxy")
             }
             Self::BadConnectRequest => {
-                write!(f, "CONNECT request missing authority")
+                write!(f, "CONNECT request without a host or a valid port")
             }
             Self::PortDenied { port } => {
                 write!(f, "port {port} denied by ACL")

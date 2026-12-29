@@ -90,6 +90,8 @@ When a client sends an HTTP CONNECT request, Ferric:
 3. Returns `200 Connection Established` to the client.
 4. Forwards raw TCP data in both directions between client and target.
 
+The client has to name the port of the target. A `CONNECT` without a valid port, such as `CONNECT example.com`, gets `400`.
+
 If the connection fails, the client gets `502`. If the target does not answer within 10 seconds, it gets `504`. If the name of the target has several addresses, Ferric tries them one after the other within that time.
 
 When the client or the target ends its side of the tunnel, Ferric passes that on, and the other side can still send. Ferric closes both connections once both sides have ended, or after `tunnel_timeout` without a byte in either direction. Once one side has ended, 60 seconds without a byte are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`.
