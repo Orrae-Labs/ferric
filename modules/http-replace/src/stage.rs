@@ -13,7 +13,10 @@ use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
 use ferric_http::{HttpContext, HttpResponse};
 use ferric_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
-use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LAST_MODIFIED};
+use http::StatusCode;
+use http::header::{
+    ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, IF_RANGE, LAST_MODIFIED, RANGE,
+};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
@@ -51,6 +54,8 @@ struct OutcomeMetric {
 #[derive(Clone, Copy)]
 enum SkipReason {
     NoCustomResponse,
+    /// A 206, which no request forwarded by this stage asks for.
+    PartialContent,
     Compressed,
     MimeType,
 }
@@ -68,6 +73,10 @@ impl ReplaceOutcome {
             Self::Applied => Some(OutcomeMetric {
                 name: "ferric.replace.replacements_applied",
                 description: "Responses successfully modified.",
+            }),
+            Self::Skipped(SkipReason::PartialContent) => Some(OutcomeMetric {
+                name: "ferric.replace.refused_partial",
+                description: "Partial responses refused because no range was requested.",
             }),
             Self::Skipped(SkipReason::Compressed) => Some(OutcomeMetric {
                 name: "ferric.replace.skipped_compressed",
@@ -87,6 +96,7 @@ impl ReplaceOutcome {
     const fn skip_reason(self) -> Option<&'static str> {
         match self {
             Self::Applied | Self::Skipped(SkipReason::NoCustomResponse) => None,
+            Self::Skipped(SkipReason::PartialContent) => Some("partial_content"),
             Self::Skipped(SkipReason::Compressed) => Some("compressed"),
             Self::Skipped(SkipReason::MimeType) => Some("mime_type"),
         }
@@ -123,7 +133,7 @@ impl HttpReplaceStage {
     }
 
     fn replace_response(ctx: &mut HttpContext, config: ReplaceConfig) -> ReplaceOutcome {
-        let response = match ctx.res.take() {
+        let mut response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
             Some(other @ (HttpResponse::BuiltinError(..) | HttpResponse::Abort)) => {
                 ctx.res = Some(other);
@@ -131,6 +141,19 @@ impl HttpReplaceStage {
             }
             None => return ReplaceOutcome::Skipped(SkipReason::NoCustomResponse),
         };
+
+        // A string cut by the range would not be found, and the parts of a
+        // `multipart/byteranges` body, or a 206 without `Content-Type`, would
+        // not match the MIME filter.
+        if response.status() == StatusCode::PARTIAL_CONTENT {
+            ctx.res = Some(HttpResponse::BuiltinError(
+                StatusCode::BAD_GATEWAY.as_u16(),
+                None,
+            ));
+            return ReplaceOutcome::Skipped(SkipReason::PartialContent);
+        }
+
+        response.headers_mut().remove(ACCEPT_RANGES);
 
         if response.headers().contains_key(CONTENT_ENCODING) {
             ctx.res = Some(HttpResponse::Custom(response));
@@ -205,7 +228,12 @@ impl Stage<HttpContext> for HttpReplaceStage {
         vec![
             // Run after compression to avoid corrupting compressed data
             StageConstraint::After("dynamic_compression".to_string()),
+            // Run before every stage that produces content, because each of them serves ranges
+            // from the request that this stage takes them out of. `scgi`, `fcgi_pass` and
+            // `cgi_inject` run after `forward_proxy`.
             StageConstraint::Before("cache".to_string()),
+            StageConstraint::Before("forward_proxy".to_string()),
+            StageConstraint::Before("reverse_proxy".to_string()),
         ]
     }
 
@@ -223,6 +251,15 @@ impl Stage<HttpContext> for HttpReplaceStage {
         let Some(config) = ReplaceConfig::from_http_context(ctx) else {
             return Ok(StageOutcome::Continue);
         };
+
+        // A range counts bytes of the content before replacement, and cuts
+        // strings that would be replaced. The later stages (cache, static
+        // files, proxy) get a request for the whole content (RFC 9110 section
+        // 14.2 lets a server ignore `Range`).
+        if let Some(request) = ctx.req.as_mut() {
+            request.headers_mut().remove(RANGE);
+            request.headers_mut().remove(IF_RANGE);
+        }
 
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
@@ -642,5 +679,91 @@ mod tests {
             ctx.res,
             Some(HttpResponse::BuiltinError(404, None))
         ));
+    }
+
+    // Requirement: text that `replace` hides cannot be read through a range. The stages that
+    // produce the content run after this one, so none of them sees `Range` or `If-Range` (RFC 9110
+    // section 14.2: a server may ignore `Range`).
+    #[tokio::test]
+    async fn the_content_stages_get_no_range() {
+        let mut configured = make_context(None, replace_directives());
+        // Control: without a `replace` rule the request stays as it is.
+        let mut unconfigured = make_context(None, FxHashMap::default());
+        for ctx in [&mut configured, &mut unconfigured] {
+            let headers = ctx.req.as_mut().unwrap().headers_mut();
+            headers.append(RANGE, http::HeaderValue::from_static("bytes=0-1"));
+            headers.append(RANGE, http::HeaderValue::from_static("bytes=5-9"));
+            headers.append(IF_RANGE, http::HeaderValue::from_static("\"v1\""));
+            headers.append("x-other", http::HeaderValue::from_static("1"));
+            HttpReplaceStage::new().run(ctx).await.unwrap();
+        }
+        let headers = configured.req.as_ref().unwrap().headers();
+        assert!(!headers.contains_key(RANGE));
+        assert!(!headers.contains_key(IF_RANGE));
+        assert!(headers.contains_key("x-other"));
+        let headers = unconfigured.req.as_ref().unwrap().headers();
+        assert_eq!(headers.get_all(RANGE).iter().count(), 2);
+        assert!(headers.contains_key(IF_RANGE));
+    }
+
+    // Requirement: a 206 that a backend sends although no range was requested is not passed on. A
+    // `multipart/byteranges` body and a 206 without `Content-Type` (RFC 9110 section 15.3.7) hide
+    // the type that the filter needs, so they are refused as well.
+    #[tokio::test]
+    async fn an_unrequested_partial_response_is_refused() {
+        for content_type in [
+            Some("text/html"),
+            Some("multipart/byteranges; boundary=x"),
+            None,
+        ] {
+            let mut response = make_response_with_body("ol", content_type, None);
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            let mut ctx = context_with_state(Some(HttpResponse::Custom(response)));
+            HttpReplaceStage::new().run_inverse(&mut ctx).await.unwrap();
+            assert!(
+                matches!(ctx.res, Some(HttpResponse::BuiltinError(502, None))),
+                "{content_type:?}"
+            );
+            assert_eq!(
+                ctx.get_span_attributes().get("ferric.replace.skip_reason"),
+                Some(&TraceAttributeValue::StaticStr("partial_content"))
+            );
+        }
+    }
+
+    // Requirement: ranges are not served here, so no response offers them (RFC 9110 section 14.3),
+    // whether its body is replaced or not.
+    #[tokio::test]
+    async fn no_response_offers_ranges() {
+        for content_type in ["text/html", "video/mp4"] {
+            let mut response = make_response_with_body("old", Some(content_type), None);
+            response
+                .headers_mut()
+                .insert(ACCEPT_RANGES, http::HeaderValue::from_static("bytes"));
+            let mut ctx = context_with_state(Some(HttpResponse::Custom(response)));
+            HttpReplaceStage::new().run_inverse(&mut ctx).await.unwrap();
+            let Some(HttpResponse::Custom(response)) = ctx.res else {
+                panic!("no custom response for {content_type}");
+            };
+            assert!(
+                !response.headers().contains_key(ACCEPT_RANGES),
+                "{content_type}"
+            );
+        }
+    }
+
+    // Requirement: the stage takes `Range` out before any stage that serves ranges.
+    #[test]
+    fn the_stage_runs_before_the_content_stages() {
+        let constraints = HttpReplaceStage::new().constraints();
+        for content_stage in ["cache", "forward_proxy", "reverse_proxy"] {
+            assert!(
+                constraints.iter().any(|constraint| matches!(
+                    constraint,
+                    StageConstraint::Before(name) if name == content_stage
+                )),
+                "{content_stage}"
+            );
+        }
     }
 }

@@ -69,6 +69,14 @@ example.com {
 
 A bare `replace_last_modified` sets it to `true` and keeps the header.
 
+## Range requests
+
+Where `replace` applies, Ferric does not serve ranges. It removes `Range` and `If-Range` from the request and `Accept-Ranges` from the response, so the client gets the whole replaced content. A range counts the bytes of the original content, and a range that cuts through a search string would return parts of the original text.
+
+This covers every response in the scope of `replace`, also those that `replace_filter_types` leaves unchanged, because Ferric knows the type only after the range is served. To keep ranges for large files such as videos, set `replace` in a `location` that does not contain them.
+
+If a backend sends `206 Partial Content` although no range was requested, Ferric answers `502 Bad Gateway`.
+
 ## HTTP compression interaction
 
 Replacement needs uncompressed data. When a response has a `Content-Encoding` header, the body is already compressed. Ferric skips the replacement to avoid corrupting the data.
@@ -103,6 +111,7 @@ The replace stage runs after dynamic compression, so the body is not compressed,
 | `ferric.replace.replacements_applied` | Counter | none       | Responses modified by replacement rules.                            |
 | `ferric.replace.skipped_compressed`   | Counter | none       | Responses skipped because of a `Content-Encoding` header.           |
 | `ferric.replace.skipped_mime`         | Counter | none       | Responses skipped because the MIME type did not match.              |
+| `ferric.replace.refused_partial`      | Counter | none       | `206` responses refused because no range was requested.             |
 
 ### Trace spans
 
@@ -111,4 +120,4 @@ The replacement stage sets these attributes on its `ferric.stage.http_replace` s
 | Attribute                    | Type   | Description                                                                                                  |
 | ---------------------------- | ------ | ------------------------------------------------------------------------------------------------------------ |
 | `ferric.replace.applied`     | bool   | Whether Ferric applied the replacement.                                                                      |
-| `ferric.replace.skip_reason` | string | Why Ferric skipped the replacement, such as `compressed_body` or `unsupported_mime`.                         |
+| `ferric.replace.skip_reason` | string | Why Ferric skipped the replacement, such as `compressed_body`, `unsupported_mime` or `partial_content`.                         |

@@ -43,5 +43,17 @@ async fn test_string_replacement() {
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "Hello, Ferric!");
 
+    // Requirement: a range cannot show the text that `replace` hides.
+    let response = client
+        .get(format!("http://localhost:{port}/test.txt"))
+        .header("Range", "bytes=0-9")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert!(!response.headers().contains_key("accept-ranges"));
+    assert_eq!(response.text().await.unwrap(), "Hello, Ferric!");
+
     container.stop().await.unwrap();
 }
