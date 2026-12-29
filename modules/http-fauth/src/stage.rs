@@ -227,7 +227,7 @@ impl ForwardedAuthenticationStage {
             http::header::HeaderValue::from_str(original_request.method().as_str())?,
         );
 
-        ferric_http::cgi::remove_connection_headers(headers);
+        ferric_http::connection::remove_connection_headers(headers);
         headers.insert(
             http::header::CONNECTION,
             http::header::HeaderValue::from_static("keep-alive"),

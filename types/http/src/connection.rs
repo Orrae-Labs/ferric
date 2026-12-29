@@ -45,6 +45,25 @@ pub fn remove_connection_fields(headers: &mut HeaderMap) {
     }
 }
 
+/// Removes the header fields that are only for the connection a message came on.
+///
+/// Call this for a message that goes on to another program or connection, before Ferric adds
+/// fields of its own. [`remove_connection_fields`] has to come first, because this removes
+/// `Connection`, which names further fields.
+pub fn remove_connection_headers(headers: &mut HeaderMap) {
+    for name in [
+        header::CONNECTION,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
+        header::TE,
+        header::TRAILER,
+        header::TRANSFER_ENCODING,
+        header::UPGRADE,
+    ] {
+        headers.remove(name);
+    }
+}
+
 /// Removes the header fields that say how the body is sent.
 ///
 /// Call this for a request that is sent on without its body. Otherwise the

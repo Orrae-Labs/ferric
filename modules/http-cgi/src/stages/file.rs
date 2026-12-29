@@ -80,7 +80,7 @@ impl Stage<HttpFileContext> for CgiStage {
         else {
             return Ok(StageOutcome::Stop);
         };
-        ferric_http::cgi::remove_connection_headers(request.headers_mut());
+        ferric_http::connection::remove_connection_headers(request.headers_mut());
         ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
