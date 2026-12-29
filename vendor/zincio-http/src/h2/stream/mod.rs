@@ -522,7 +522,7 @@ pub(crate) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest
     for &byte in value {
         result = result
             .checked_mul(10)
-            .and_then(|n| n.checked_add((byte - b'0') as u64))
+            .and_then(|n| n.checked_add(u64::from(byte - b'0')))
             .ok_or(MalformedRequest)?;
     }
     Ok(result)

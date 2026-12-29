@@ -346,7 +346,7 @@ where
             streams: FxHashMap::default(),
             // RFC 9113 Section 6.9.1: connection send window starts at
             // 65535; the peer's WINDOW_UPDATEs raise it.
-            conn_window: DEFAULT_CONNECTION_WINDOW_SIZE as i64,
+            conn_window: i64::from(DEFAULT_CONNECTION_WINDOW_SIZE),
             queued: ConnectionQueue::default(),
             credits: Arc::new(Credits::new(
                 DEFAULT_CONNECTION_WINDOW_SIZE,

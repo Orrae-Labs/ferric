@@ -614,12 +614,12 @@ where
                     // Each setting applies to all open streams at the
                     // moment it is processed (RFC 9113 Section 6.9.2);
                     // a window beyond 2^31-1 is a connection error.
-                    let delta = setting.value as i64 - self.peer.initial_window_size as i64;
+                    let delta = i64::from(setting.value) - i64::from(self.peer.initial_window_size);
                     self.peer.initial_window_size = setting.value;
                     let mut overflow = false;
                     for entry in self.streams.values_mut() {
                         entry.send_window += delta;
-                        overflow |= entry.send_window > i32::MAX as i64;
+                        overflow |= entry.send_window > i64::from(i32::MAX);
                     }
                     if overflow {
                         self.goaway(Reason::FlowControlError, b"initial window overflow");
@@ -804,9 +804,9 @@ where
         if increment == 0 {
             return;
         }
-        let inc = increment as i64;
+        let inc = i64::from(increment);
         if stream_id == 0 {
-            if self.conn_window > i32::MAX as i64 - inc {
+            if self.conn_window > i64::from(i32::MAX) - inc {
                 self.goaway(Reason::FlowControlError, b"connection window overflow");
                 return;
             }
@@ -822,7 +822,7 @@ where
                 }
                 return;
             };
-            if entry.send_window > i32::MAX as i64 - inc {
+            if entry.send_window > i64::from(i32::MAX) - inc {
                 self.stream_error(stream_id, Reason::FlowControlError);
                 return;
             }
