@@ -90,9 +90,12 @@ impl ConnResetState {
     }
 
     /// Counts a stream that ended before its response started, whose handler
-    /// may have run for nothing. Later cancellations are ordinary.
-    fn count_unanswered_reset(&mut self) {
-        Self::count(&mut self.unanswered_resets, &mut self.close_code);
+    /// may have run for nothing. Later cancellations are ordinary. The end of a
+    /// request can show in its body and in its response, and counts once.
+    fn count_unanswered_reset(&mut self, stream: &mut RequestStream) {
+        if stream.take_unanswered() {
+            Self::count(&mut self.unanswered_resets, &mut self.close_code);
+        }
     }
 
     /// Closes the connection when there were too many.
@@ -243,9 +246,13 @@ fn fail_request_body(
         state.close_code = Some(code);
     } else if error.is_malformed_request() {
         state.count_local_reset();
-        if !stream.response_started() {
-            state.count_unanswered_reset();
-        }
+        state.count_unanswered_reset(stream);
+    } else if error.is_stream_scoped() {
+        state.count_unanswered_reset(stream);
+    }
+    if state.close_code.is_some() {
+        // The handler may go on for long.
+        stream.wake_driver();
     }
 }
 
@@ -538,7 +545,8 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             // stream that never reached the handler.
             if err.is_stream_scoped() {
                 report(stream_error_callback.as_ref(), stream_id, &err);
-                conn_state.lock().count_unanswered_reset();
+                let mut stream = stream.lock();
+                conn_state.lock().count_unanswered_reset(&mut stream);
                 return;
             }
             // The request can be answered without its headers (RFC 9114
@@ -624,8 +632,9 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
         Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
         Err(error) => {
             report(stream_error_callback.as_ref(), stream_id, &error);
-            if matches!(error, Interruption::Cancelled(_)) && !stream.lock().response_started() {
-                conn_state.lock().count_unanswered_reset();
+            if matches!(error, Interruption::Cancelled(_)) {
+                let mut stream = stream.lock();
+                conn_state.lock().count_unanswered_reset(&mut stream);
             }
             cancel(&stream).await;
         }

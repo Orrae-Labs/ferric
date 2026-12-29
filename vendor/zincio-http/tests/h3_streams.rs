@@ -1193,6 +1193,76 @@ async fn cancelled_requests_are_limited() {
     .await;
 }
 
+// Requirement: a client that only resets an unfinished request body cancels the
+// request as well (RFC 9114 Section 4.1.1). It counts before the response has
+// started, and once, also if the client stops the response too.
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_with_a_reset_body_are_limited() {
+    within(async {
+        for (path, count, is_closed) in [
+            ("/started", 30, false),
+            ("/wait", 8, false),
+            ("/wait", 30, true),
+        ] {
+            let (progress_tx, progress) = kanal::unbounded_async();
+            let options = Http3Options::new().max_pending_accept_reset_streams(Some(10));
+            let pair = Pair::new(options, move |request| {
+                let progress_tx = progress_tx.clone();
+                Box::pin(async move {
+                    let path = request.uri().path().to_owned();
+                    if path == "/" {
+                        return respond("ok");
+                    }
+                    zincio::spawn_detached(async move {
+                        let mut body = request.into_body();
+                        while let Some(frame) = body.frame().await {
+                            progress_tx.try_send(frame.is_ok()).unwrap();
+                        }
+                    });
+                    if path == "/wait" {
+                        return std::future::pending().await;
+                    }
+                    let frames = futures_util::stream::pending();
+                    Ok(Response::new(
+                        http_body_util::StreamBody::new(frames).boxed(),
+                    ))
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let mut requests = Vec::new();
+            for _ in 0..count {
+                let fields = [POST[0], GET[1], GET[2], (":path", path)];
+                let (mut send, mut reply) = pair.open(&fields).await;
+                send.write_all(&data(b"a")).await.unwrap();
+                if path == "/started" {
+                    assert_eq!(reply.status().await.unwrap(), "200");
+                }
+                // A reset that overtakes the headers would hide the request.
+                assert!(progress.recv().await.unwrap());
+                requests.push((send, reply));
+            }
+            for (send, _) in &mut requests {
+                let _closed = send.reset(0x010cu32.into());
+            }
+            if is_closed {
+                assert_eq!(pair.close_code().await, 0x0107);
+                continue;
+            }
+            for _ in 0..count {
+                assert!(!progress.recv().await.unwrap());
+            }
+            for (_, reply) in &mut requests {
+                let _closed = reply.recv.stop(0x010cu32.into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(pair.get().await.0, "200", "{path}");
+            pair.stop().await;
+        }
+    })
+    .await;
+}
+
 // Requirement: rare malformed requests never use up a connection, but a flood
 // of them does (RFC 9114 Sections 4.1.2 and 10.5).
 #[tokio::test(flavor = "multi_thread")]

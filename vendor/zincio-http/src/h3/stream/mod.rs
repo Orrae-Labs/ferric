@@ -347,6 +347,9 @@ pub(crate) struct RequestStream {
     /// The request is a CONNECT, so only DATA frames may follow.
     tunnel: bool,
 
+    /// [`take_unanswered`](Self::take_unanswered) was called.
+    counted: bool,
+
     // Send state.
     sent_headers: bool,
     sent_trailers: bool,
@@ -383,6 +386,7 @@ impl RequestStream {
             recv_finished: false,
             content_left: None,
             tunnel: false,
+            counted: false,
             sent_headers: false,
             sent_trailers: false,
             sent_fin: false,
@@ -439,10 +443,7 @@ impl RequestStream {
             StreamError::Frame
             | StreamError::ExcessiveLoad
             | StreamError::FrameUnexpected
-            | StreamError::Qpack(_) => {
-                self.shared.wake_driver();
-                Some(error.h3_code())
-            }
+            | StreamError::Qpack(_) => Some(error.h3_code()),
             StreamError::Transport(_) | StreamError::HeadersTooBig { .. } => None,
         }
     }
@@ -787,9 +788,15 @@ impl RequestStream {
         self.stream.poll_stopped(cx).map_err(StreamError::Transport)
     }
 
-    /// The final response head was written.
-    pub(crate) const fn response_started(&self) -> bool {
-        self.sent_headers
+    /// Whether the request has no final response head yet. True only once, so
+    /// that a request which ends without one counts once.
+    pub(crate) const fn take_unanswered(&mut self) -> bool {
+        !std::mem::replace(&mut self.counted, true) && !self.sent_headers
+    }
+
+    /// Wakes the driver of the connection, which closes it for a recorded error.
+    pub(crate) fn wake_driver(&self) {
+        self.shared.wake_driver();
     }
 
     /// While a write waits for the peer: how much the transport has taken so far.
