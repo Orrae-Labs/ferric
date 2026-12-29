@@ -479,8 +479,15 @@ fn forward_proxies_stay_closed_after_a_migration() {
     let kdl = format!(
         "*:PORT {{\n{open}\nforward_proxy_auth users=\"alice\" realm=\"Proxy\"\nALICE\nBOB\n}}\n"
     );
-    let refused = [(through_proxy, None, 401), (through_proxy, BOB, 401)];
-    let warnings = check_requests(&lab, &kdl, &refused);
+    let alice = ALICE.map(|login| format!("Proxy-{login}"));
+    let bob = BOB.map(|login| format!("Proxy-{login}"));
+    let requests = [
+        (through_proxy, None, 407),
+        (through_proxy, bob.as_deref(), 407),
+        // The login is right, and the default `deny_ips` has the address.
+        (through_proxy, alice.as_deref(), 403),
+    ];
+    let warnings = check_requests(&lab, &kdl, &requests);
     assert!(
         warnings[0].starts_with("`forward_proxy_auth users=\"alice\"` became `basic_auth`"),
         "{warnings:?}"
