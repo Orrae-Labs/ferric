@@ -44,7 +44,7 @@ impl WaitPidOp {
 
     /// Opens a pidfd, which is close-on-exec, with the `pidfd_open` syscall (Linux 5.3+).
     #[inline]
-    fn open_pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
+    pub(crate) fn open_pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
         // SAFETY: `pidfd_open` takes a process ID and flags, and no pointer.
         let result = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
         if result < 0 {

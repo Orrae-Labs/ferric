@@ -27,11 +27,9 @@ use std::ffi::OsStr;
 #[cfg(unix)]
 use std::future::poll_fn;
 use std::io::{self, Read, Write};
-use std::sync::Arc;
 
 #[cfg(unix)]
 use mio::Interest;
-use parking_lot::Mutex;
 
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
@@ -88,23 +86,21 @@ fn blocking_pool_io_error() -> io::Error {
 #[cfg(unix)]
 #[inline]
 fn make_child_io(descriptor: BorrowedFd<'_>, interest: Interest) -> ChildIo {
-    if let Some(driver) = current_driver() {
-        match InnerRawHandle::new_with_driver_and_mode(
-            &driver,
-            descriptor.as_raw_fd(),
-            interest,
-            RegistrationMode::Completion,
-        ) {
-            Ok(handle) => {
-                let _open_descriptors_take_their_flags =
-                    set_nonblocking(descriptor, !handle.uses_completion());
-                ChildIo::Async(handle)
-            }
-            Err(_) => ChildIo::Blocking,
-        }
-    } else {
-        ChildIo::Blocking
-    }
+    current_driver()
+        .and_then(|driver| {
+            InnerRawHandle::new_with_driver_and_mode(
+                &driver,
+                descriptor.as_raw_fd(),
+                interest,
+                RegistrationMode::Completion,
+            )
+            .ok()
+        })
+        .map_or(ChildIo::Blocking, |handle| {
+            let _open_descriptors_take_their_flags =
+                set_nonblocking(descriptor, !handle.uses_completion());
+            ChildIo::Async(handle)
+        })
 }
 
 /// Async-aware child process stdin stream.
@@ -120,7 +116,10 @@ fn make_child_io(descriptor: BorrowedFd<'_>, interest: Interest) -> ChildIo {
 /// ```
 pub struct ChildStdin {
     /// Declared first: the registration ends before the descriptor is closed.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the pipes of a child always block on Windows")
+    )]
     io: ChildIo,
     inner: Option<std::process::ChildStdin>,
 }
@@ -139,7 +138,10 @@ pub struct ChildStdin {
 /// ```
 pub struct ChildStdout {
     /// Declared first: the registration ends before the descriptor is closed.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the pipes of a child always block on Windows")
+    )]
     io: ChildIo,
     inner: Option<std::process::ChildStdout>,
 }
@@ -158,7 +160,10 @@ pub struct ChildStdout {
 /// ```
 pub struct ChildStderr {
     /// Declared first: the registration ends before the descriptor is closed.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "the pipes of a child always block on Windows")
+    )]
     io: ChildIo,
     inner: Option<std::process::ChildStderr>,
 }
@@ -166,6 +171,13 @@ pub struct ChildStderr {
 impl ChildStdin {
     /// Create a new `ChildStdin` from a standard library `ChildStdin`.
     #[inline]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "it registers the descriptor on Unix"
+        )
+    )]
     pub(crate) fn from_std(inner: std::process::ChildStdin) -> Self {
         #[cfg(unix)]
         let io = make_child_io(inner.as_fd(), Interest::WRITABLE);
@@ -185,6 +197,10 @@ impl ChildStdin {
     /// Panics if the child stdin has already been consumed.
     #[inline]
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic, after an operation that was dropped and took the value along"
+    )]
     pub fn into_std(self) -> std::process::ChildStdin {
         self.inner.expect("child stdin is already taken")
     }
@@ -193,6 +209,13 @@ impl ChildStdin {
 impl ChildStdout {
     /// Create a new `ChildStdout` from a standard library `ChildStdout`.
     #[inline]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "it registers the descriptor on Unix"
+        )
+    )]
     pub(crate) fn from_std(inner: std::process::ChildStdout) -> Self {
         #[cfg(unix)]
         let io = make_child_io(inner.as_fd(), Interest::READABLE);
@@ -212,6 +235,10 @@ impl ChildStdout {
     /// Panics if the child stdout has already been consumed.
     #[inline]
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic, after an operation that was dropped and took the value along"
+    )]
     pub fn into_std(self) -> std::process::ChildStdout {
         self.inner.expect("child stdout is already taken")
     }
@@ -220,6 +247,13 @@ impl ChildStdout {
 impl ChildStderr {
     /// Create a new `ChildStderr` from a standard library `ChildStderr`.
     #[inline]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "it registers the descriptor on Unix"
+        )
+    )]
     pub(crate) fn from_std(inner: std::process::ChildStderr) -> Self {
         #[cfg(unix)]
         let io = make_child_io(inner.as_fd(), Interest::READABLE);
@@ -239,6 +273,10 @@ impl ChildStderr {
     /// Panics if the child stderr has already been consumed.
     #[inline]
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic, after an operation that was dropped and took the value along"
+    )]
     pub fn into_std(self) -> std::process::ChildStderr {
         self.inner.expect("child stderr is already taken")
     }
@@ -394,6 +432,10 @@ impl AsyncRead for ChildStderr {
 #[cfg(unix)]
 impl AsRawFd for ChildStdin {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_fd(&self) -> RawFd {
         self.inner
             .as_ref()
@@ -413,6 +455,10 @@ impl IntoRawFd for ChildStdin {
 #[cfg(unix)]
 impl AsRawFd for ChildStdout {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_fd(&self) -> RawFd {
         self.inner
             .as_ref()
@@ -432,6 +478,10 @@ impl IntoRawFd for ChildStdout {
 #[cfg(unix)]
 impl AsRawFd for ChildStderr {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_fd(&self) -> RawFd {
         self.inner
             .as_ref()
@@ -451,6 +501,10 @@ impl IntoRawFd for ChildStderr {
 #[cfg(windows)]
 impl AsRawHandle for ChildStdin {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_handle(&self) -> RawHandle {
         self.inner
             .as_ref()
@@ -470,6 +524,10 @@ impl IntoRawHandle for ChildStdin {
 #[cfg(windows)]
 impl AsRawHandle for ChildStdout {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_handle(&self) -> RawHandle {
         self.inner
             .as_ref()
@@ -489,6 +547,10 @@ impl IntoRawHandle for ChildStdout {
 #[cfg(windows)]
 impl AsRawHandle for ChildStderr {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a dropped operation took the stream along, and the trait has no error to return"
+    )]
     fn as_raw_handle(&self) -> RawHandle {
         self.inner
             .as_ref()
@@ -627,6 +689,11 @@ impl Drop for Child {
 ///     .await?;
 /// println!("exit status: {}", status);
 /// ```
+///
+/// # Panics
+///
+/// A `status` or `output` that is dropped before it ends takes the command with it. The methods
+/// that configure the command panic after this.
 pub struct Command {
     inner: Option<std::process::Command>,
 }
@@ -641,6 +708,10 @@ impl Command {
     }
 
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic: the methods of the builder return no error"
+    )]
     const fn inner_mut(&mut self) -> &mut std::process::Command {
         self.inner.as_mut().expect("command has been consumed")
     }
@@ -752,34 +823,17 @@ impl Command {
     ///
     /// Returns an error if the process cannot be spawned or its status cannot
     /// be retrieved.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the blocking pool is unavailable when offloading the operation.
     #[inline]
     pub async fn status(&mut self) -> io::Result<ExitStatus> {
-        if current_driver().is_some() {
-            let inner = self.inner.take().ok_or_else(command_consumed_error)?;
-            let shared = Arc::new(Mutex::new(Some(inner)));
-            let shared_clone = shared.clone();
-            let result = crate::spawn_blocking(move || {
-                let mut cmd = shared_clone.lock().take().expect("command is none");
-                let status = cmd.status();
-                (status, cmd)
-            })
-            .await;
-
-            if let Ok((status, cmd)) = result {
-                self.inner = Some(cmd);
-                status
-            } else {
-                let cmd = shared.lock().take().expect("command is none");
-                self.inner = Some(cmd);
-                Err(blocking_pool_io_error())
-            }
-        } else {
-            self.inner_mut().status()
+        if current_driver().is_none() {
+            let command = self.inner.as_mut().ok_or_else(command_consumed_error)?;
+            return command.status();
         }
+        let command = self.inner.take().ok_or_else(command_consumed_error)?;
+        let (result, command) =
+            crate::io::run_blocking_with_state(command, std::process::Command::status).await;
+        self.inner = Some(command);
+        result.map_err(|_| blocking_pool_io_error()).flatten()
     }
 
     /// Run the process to completion and return its output.
@@ -790,34 +844,17 @@ impl Command {
     ///
     /// Returns an error if the process cannot be spawned or its output cannot
     /// be retrieved.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the blocking pool is unavailable when offloading the operation.
     #[inline]
     pub async fn output(&mut self) -> io::Result<Output> {
-        if current_driver().is_some() {
-            let inner = self.inner.take().ok_or_else(command_consumed_error)?;
-            let shared = Arc::new(Mutex::new(Some(inner)));
-            let shared_clone = shared.clone();
-            let result = crate::spawn_blocking(move || {
-                let mut cmd = shared_clone.lock().take().expect("command is none");
-                let output = cmd.output();
-                (output, cmd)
-            })
-            .await;
-
-            if let Ok((output, cmd)) = result {
-                self.inner = Some(cmd);
-                output
-            } else {
-                let cmd = shared.lock().take().expect("command is none");
-                self.inner = Some(cmd);
-                Err(blocking_pool_io_error())
-            }
-        } else {
-            self.inner_mut().output()
+        if current_driver().is_none() {
+            let command = self.inner.as_mut().ok_or_else(command_consumed_error)?;
+            return command.output();
         }
+        let command = self.inner.take().ok_or_else(command_consumed_error)?;
+        let (result, command) =
+            crate::io::run_blocking_with_state(command, std::process::Command::output).await;
+        self.inner = Some(command);
+        result.map_err(|_| blocking_pool_io_error()).flatten()
     }
 
     /// Get a mutable reference to the underlying `std::process::Command`.
@@ -833,6 +870,10 @@ impl Command {
     /// Panics if the command has already been consumed.
     #[inline]
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic, after an operation that was dropped and took the value along"
+    )]
     pub fn into_std(mut self) -> std::process::Command {
         self.inner.take().expect("command has been consumed")
     }

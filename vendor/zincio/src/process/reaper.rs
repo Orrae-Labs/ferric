@@ -1,4 +1,4 @@
-use std::io::{self};
+use std::io;
 use std::process::ExitStatus;
 use std::task::{Context, Poll, Waker};
 
@@ -11,20 +11,44 @@ use std::os::windows::io::AsRawHandle;
 
 use crate::current_zombie_reaper;
 
-pub(crate) type ZombieReaperMessage = (
-    std::process::Child,
-    Option<oneshot::Sender<std::io::Result<ExitStatus>>>,
-);
+/// Gets the exit status of a child.
+type StatusSender = oneshot::Sender<io::Result<ExitStatus>>;
+
+pub(crate) type ZombieReaperMessage = (std::process::Child, Option<StatusSender>);
+
+fn report(sender: Option<StatusSender>, result: io::Result<ExitStatus>) {
+    if let Some(sender) = sender {
+        let _nobody_may_wait_any_more = sender.send(result);
+    }
+}
+
+/// Reports the status of a child that has exited, and returns the message if it still runs.
+#[cfg(any(windows, target_os = "linux", feature = "signal"))]
+fn report_if_exited((mut child, sender): ZombieReaperMessage) -> Option<ZombieReaperMessage> {
+    match child.try_wait() {
+        Ok(None) => return Some((child, sender)),
+        Ok(Some(status)) => report(sender, Ok(status)),
+        Err(error) => report(sender, Err(error)),
+    }
+    None
+}
+
+/// Waits for `child` on a thread of its own, which needs no descriptor.
+#[cfg(any(target_os = "linux", all(unix, feature = "signal")))]
+fn wait_on_thread((mut child, sender): ZombieReaperMessage) {
+    let _the_waiting_task_sees_a_dropped_sender =
+        std::thread::Builder::new().spawn(move || report(sender, child.wait()));
+}
 
 /// Waits on a child process asynchronously using a zombie reaper.
 #[inline]
 pub(crate) async fn zombie_wait(mut child: std::process::Child) -> io::Result<ExitStatus> {
     if let Some(reaper_send) = current_zombie_reaper().await {
-        let (sender, recver) = oneshot::async_channel();
-        let _ = reaper_send.send((child, Some(sender))).await;
-        recver
+        let (sender, receiver) = oneshot::async_channel();
+        let _the_receiver_sees_a_dropped_sender = reaper_send.send((child, Some(sender))).await;
+        receiver
             .await
-            .map_err(|_| std::io::Error::other("zombie reaper error"))?
+            .map_err(|_| io::Error::other("zombie reaper error"))?
     } else {
         child.wait()
     }
@@ -39,11 +63,10 @@ pub(crate) fn zombie_reap_on_drop(mut child: std::process::Child) {
     if let Poll::Ready(Some(reaper_send)) =
         Box::pin(current_zombie_reaper()).poll_unpin(&mut Context::from_waker(Waker::noop()))
     {
-        let (sender, _) = oneshot::async_channel();
-        let _ = reaper_send.try_send((child, Some(sender)));
+        let _a_reaper_that_is_gone_reaps_nothing = reaper_send.try_send((child, None));
     } else {
         std::thread::spawn(move || {
-            let _ = child.wait();
+            let _nobody_wants_the_status = child.wait();
         });
     }
 }
@@ -58,22 +81,24 @@ pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<ZombieReaperM
 #[cfg(windows)]
 struct WaitContext {
     child: std::process::Child,
-    sender: Option<oneshot::Sender<std::io::Result<ExitStatus>>>,
+    sender: Option<StatusSender>,
     wait_handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
-// SAFETY: `wait_handle` isn't used after the callback returns, so it's safe to send across threads.
+// SAFETY: `wait_handle` is the only field that is not `Send`, and nothing reads it: Windows only
+// needs a place for it.
 #[cfg(windows)]
 unsafe impl Send for WaitContext {}
 
+/// # Safety
+///
+/// `ctx` must come from `Box::into_raw` of a box with a [`WaitContext`], which this call takes.
 #[cfg(windows)]
 unsafe extern "system" fn wait_callback(ctx: *mut std::ffi::c_void, _timed_out: bool) {
-    let mut ctx = Box::from_raw(ctx.cast::<WaitContext>());
-    let result = ctx.child.wait();
-    if let Some(sender) = ctx.sender.take() {
-        let _ = sender.send(result);
-    }
-    // WT_EXECUTEONLYONCE unregisters the wait after this callback returns.
+    let WaitContext {
+        mut child, sender, ..
+    } = *Box::from_raw(ctx.cast::<WaitContext>());
+    report(sender, child.wait());
 }
 
 #[inline]
@@ -83,32 +108,23 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
         RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
     };
 
-    while let Ok((mut child, sender)) = rx.recv().await {
-        // Fast path: child may already have exited.
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(sender) = sender {
-                    let _ = sender.send(Ok(status));
-                }
-                continue;
-            }
-            Ok(None) => {}
-            Err(err) => {
-                if let Some(sender) = sender {
-                    let _ = sender.send(Err(err));
-                }
-                continue;
-            }
-        }
+    while let Ok(message) = rx.recv().await {
+        let Some((child, sender)) = report_if_exited(message) else {
+            continue;
+        };
 
-        let ctx = Box::new(WaitContext {
+        let process_handle = child.as_raw_handle();
+        let ctx_ptr = Box::into_raw(Box::new(WaitContext {
             child,
             sender,
             wait_handle: INVALID_HANDLE_VALUE,
-        });
-        let process_handle = ctx.child.as_raw_handle();
-        let ctx_ptr = Box::into_raw(ctx);
+        }));
 
+        // FIXME: the callback frees the context, also while this call may still have to store the
+        // handle in it. Nothing passes the handle to `UnregisterWait` either, which Windows asks
+        // for even with `WT_EXECUTEONLYONCE`.
+        // SAFETY: the context has the process handle, which stays open until the callback has
+        // waited for the process, and it goes to the callback, which runs once.
         let ok = unsafe {
             RegisterWaitForSingleObject(
                 &raw mut (*ctx_ptr).wait_handle,
@@ -121,14 +137,9 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
         };
 
         if ok == 0 {
-            // Fall back to a dedicated thread if registration fails.
+            // SAFETY: the callback is not registered, so the context is still that of this function.
             let mut ctx = unsafe { Box::from_raw(ctx_ptr) };
-            std::thread::spawn(move || {
-                let result = ctx.child.wait();
-                if let Some(sender) = ctx.sender.take() {
-                    let _ = sender.send(result);
-                }
-            });
+            std::thread::spawn(move || report(ctx.sender.take(), ctx.child.wait()));
         }
     }
 }
@@ -153,21 +164,9 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
 #[cfg(target_os = "linux")]
 #[inline]
 fn pidfd_available() -> bool {
-    // Try opening a pidfd for our own PID, it will succeed on 5.3+ and fail
-    // with ENOSYS on older kernels.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0 as libc::c_uint) };
-    if fd >= 0 {
-        unsafe {
-            libc::close(i32::try_from(fd).expect("fd fits in i32"));
-        }
-        true
-    } else {
-        let err = io::Error::last_os_error();
-        // ENOSYS means syscall not available.
-        //
-        // Anything else means it is, but it failed for another reason.
-        err.raw_os_error() != Some(libc::ENOSYS)
-    }
+    // Any other error means that the call is there, but failed for another reason.
+    crate::op::WaitPidOp::open_pidfd(std::process::id().cast_signed())
+        .map_or_else(|error| error.raw_os_error() != Some(libc::ENOSYS), |_| true)
 }
 
 /// Convert a raw `waitpid` status into a `std::process::ExitStatus`.
@@ -178,21 +177,6 @@ fn exit_status_from_raw(raw: i32) -> ExitStatus {
     ExitStatus::from_raw(raw)
 }
 
-/// Waits for `child` on a thread of its own, which needs no descriptor.
-#[cfg(target_os = "linux")]
-fn wait_on_thread(
-    mut child: std::process::Child,
-    sender: Option<oneshot::Sender<io::Result<ExitStatus>>>,
-) {
-    // If there is no thread either, `sender` is dropped, which the waiting task sees as an error.
-    let _ = std::thread::Builder::new().spawn(move || {
-        let status = child.wait();
-        if let Some(sender) = sender {
-            let _ = sender.send(status);
-        }
-    });
-}
-
 #[cfg(target_os = "linux")]
 #[inline]
 async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMessage>) {
@@ -200,53 +184,26 @@ async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMe
 
     use crate::op::{Op, WaitPidOp};
 
-    loop {
-        let msg = rx.recv().await;
-        let Ok((mut child, sender)) = msg else {
-            // Channel closed, runtime is shutting down.
-            break;
+    while let Ok(message) = rx.recv().await {
+        let Some((child, sender)) = report_if_exited(message) else {
+            continue;
         };
 
-        // Fast path: child may already have exited.
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(sender) = sender {
-                    let _ = sender.send(Ok(status));
-                }
-                continue;
-            }
-            Ok(None) => {}
-            Err(err) => {
-                if let Some(sender) = sender {
-                    let _ = sender.send(Err(err));
-                }
-                continue;
-            }
-        }
-
-        let pid = child.id();
-
-        // Spawn a lightweight task per child that waits on the pidfd.
-        // This lets us handle many children concurrently without blocking
-        // the reaper loop.
+        // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
-            let mut op = WaitPidOp::new(pid);
+            let mut op = WaitPidOp::new(child.id());
             let result = poll_fn(|cx| {
-                // The WaitPidOp uses poll-based I/O internally (pidfd registered
-                // in Poll mode), so we always go through poll_poll regardless of
-                // whether the driver supports completions.
-                op.poll(cx, &crate::executor::current_driver().expect("no driver"))
+                let Some(driver) = crate::executor::current_driver() else {
+                    return Poll::Ready(Err(io::Error::other("the runtime is gone")));
+                };
+                op.poll(cx, &driver)
             })
             .await;
 
             match result {
-                Ok(status) => {
-                    if let Some(sender) = sender {
-                        let _ = sender.send(Ok(exit_status_from_raw(status)));
-                    }
-                }
+                Ok(status) => report(sender, Ok(exit_status_from_raw(status))),
                 // There may be no descriptor left for the pidfd.
-                Err(_) => wait_on_thread(child, sender),
+                Err(_) => wait_on_thread((child, sender)),
             }
         });
     }
@@ -255,54 +212,24 @@ async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMe
 #[inline]
 #[cfg(all(unix, feature = "signal"))]
 async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    use futures_util::future::Either;
+    use futures_util::future::{select, Either};
 
-    let mut signal = crate::signal::Signal::new(crate::signal::SignalKind::child())
-        .expect("cannot create signal handler for zombie reaper");
-    let mut processes = Vec::new();
+    use crate::signal::{Signal, SignalKind};
+
+    let Ok(mut signal) = Signal::new(SignalKind::child()) else {
+        while let Ok(message) = rx.recv().await {
+            wait_on_thread(message);
+        }
+        return;
+    };
+    let mut running = Vec::new();
     loop {
-        let select = futures_util::future::select(Box::pin(rx.recv()), Box::pin(signal.recv()));
-        match select.await {
-            Either::Left((process, _)) => {
-                let Ok(mut process) = process else {
-                    break;
-                };
-                let try_wait = process.0.try_wait();
-                match try_wait {
-                    Ok(Some(exit_code)) => {
-                        if let Some(sender) = process.1 {
-                            let _ = sender.send(Ok(exit_code));
-                        }
-                    }
-                    Ok(None) => processes.push(process),
-                    Err(err) => {
-                        if let Some(sender) = process.1 {
-                            let _ = sender.send(Err(err));
-                        }
-                    }
-                }
+        match select(Box::pin(rx.recv()), Box::pin(signal.recv())).await {
+            Either::Left((Ok(message), _)) => running.extend(report_if_exited(message)),
+            Either::Right((Ok(()), _)) => {
+                running = running.into_iter().filter_map(report_if_exited).collect();
             }
-            Either::Right((signal, _)) => {
-                if signal.is_err() {
-                    break;
-                }
-                for mut process in processes.split_off(0) {
-                    let try_wait = process.0.try_wait();
-                    match try_wait {
-                        Ok(Some(exit_code)) => {
-                            if let Some(sender) = process.1 {
-                                let _ = sender.send(Ok(exit_code));
-                            }
-                        }
-                        Ok(None) => processes.push(process),
-                        Err(err) => {
-                            if let Some(sender) = process.1 {
-                                let _ = sender.send(Err(err));
-                            }
-                        }
-                    }
-                }
-            }
+            Either::Left((Err(_), _)) | Either::Right((Err(_), _)) => break,
         }
     }
 }
@@ -310,15 +237,9 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
 #[inline]
 #[cfg(all(unix, not(feature = "signal")))]
 async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    while let Ok(mut msg) = rx.recv().await {
-        crate::spawn(async move {
-            crate::spawn_blocking(move || {
-                let result = msg.0.wait();
-                if let Some(sender) = msg.1 {
-                    let _ = sender.send(result);
-                }
-            })
-            .await
-        });
+    while let Ok((mut child, sender)) = rx.recv().await {
+        crate::spawn(
+            async move { crate::spawn_blocking(move || report(sender, child.wait())).await },
+        );
     }
 }
