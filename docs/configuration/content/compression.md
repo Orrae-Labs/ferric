@@ -20,7 +20,7 @@ Ferric uses a fixed preference order, not the order in the client header:
 Accept-Encoding: gzip, br, zstd
 ```
 
-For this header Ferric selects Zstandard, even though the client listed gzip first. Weights come before this order: with `br;q=0.5, gzip` Ferric selects gzip, and it never uses an algorithm that the client refuses with `q=0`. If the header is missing or lists no supported algorithm, Ferric sends the response uncompressed (`identity`).
+For this header Ferric selects Zstandard, even though the client listed gzip first. Weights come before this order: with `br;q=0.5, gzip` Ferric selects gzip, and it never uses an algorithm that the client refuses with `q=0`. `x-gzip` counts as gzip (RFC 9110 section 8.4.1.3). If the header is missing or lists no supported algorithm, Ferric sends the response uncompressed (`identity`).
 
 ## Configuration
 

@@ -13,7 +13,8 @@ use super::q_value::weighted_values;
 ///
 /// All lines of the field count as one list (RFC 9110 section 5.3), names are
 /// case-insensitive (section 8.4.1), and `*` stands for every coding that the
-/// list does not name (section 12.5.3). A coding that is neither named nor
+/// list does not name (section 12.5.3). `x-gzip` is another name of `gzip`
+/// (section 8.4.1.3). A coding that is neither named nor
 /// covered by `*` is left out, also `identity`, which the client then still
 /// accepts: it is the choice when the result is empty.
 #[must_use]
@@ -32,7 +33,7 @@ pub fn accepted_codings<T>(
     let weight_of = |name: &str| {
         listed
             .iter()
-            .filter(|element| element.value.eq_ignore_ascii_case(name))
+            .filter(|element| names_coding(element.value, name))
             .map(|element| element.weight)
             .max()
     };
@@ -44,6 +45,11 @@ pub fn accepted_codings<T>(
         .collect();
     accepted.sort_by_key(|(weight, _)| Reverse(*weight));
     accepted.into_iter().map(|(_, coding)| coding).collect()
+}
+
+fn names_coding(element: &str, coding: &str) -> bool {
+    element.eq_ignore_ascii_case(coding)
+        || (coding == "gzip" && element.eq_ignore_ascii_case("x-gzip"))
 }
 
 #[cfg(test)]
@@ -88,6 +94,21 @@ mod tests {
             ("identity, gzip;q=0.5", &["identity", "gzip"]),
             ("lzma", &[]),
             ("", &[]),
+        ] {
+            assert_eq!(accepted(&[field.as_bytes()]), expected, "{field}");
+        }
+    }
+
+    // Requirement: `x-gzip` is equivalent to `gzip` (RFC 9110 section 8.4.1.3),
+    // with its weight and next to `*`. No other coding has such a name.
+    #[test]
+    fn x_gzip_is_gzip() {
+        for (field, expected) in [
+            ("x-gzip", &["gzip"][..]),
+            ("X-GZip;q=0.5, br;q=0.2", &["gzip", "br"]),
+            ("x-gzip;q=0", &[]),
+            ("x-gzip;q=0, *", &["br", "identity"]),
+            ("x-br", &[]),
         ] {
             assert_eq!(accepted(&[field.as_bytes()]), expected, "{field}");
         }
