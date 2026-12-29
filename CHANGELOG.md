@@ -421,6 +421,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Breaking: `allow_domains` rejects patterns that match nothing**: `*example.com` allowed only `example.com`, and patterns such as `api.*.com` or `example.com:443` allowed nothing. They are now configuration errors. Write `*.example.com` for the domains below `example.com`, and `example.com` for itself.
 - **Failed requests are counted and logged by what failed**: `ferric.forward_proxy.requests` has `error.type` for every failed request, and its result is the same. A resolved address that `deny_ips` denies counts as `dns_denied_ip` instead of `acl_denied`. A tunnel counts once, when it opens, instead of again at its end. A lookup that could not run gets `503` instead of `403`. Failures of a name lookup are logged once, with the name in `dns.name`, and failures of a request to the target have its address in `upstream.address`.
 - **Error pages for targets that fail**: if the target broke off before it answered, the client got a `502` without content. It now gets the error page, like for a target that cannot be reached.
+- **The content of `GET` and `HEAD` requests reaches the target**: if a client sent content in chunks, or over HTTP/2 without a `Content-Length`, the target got the request without it.
+- **`http_version "1.0"` no longer drops content**: a request with content and no `Content-Length`, which HTTP/1.0 cannot carry, reached the target without the content. It now gets `411 Length Required`.
 
 #### Forwarded authentication
 

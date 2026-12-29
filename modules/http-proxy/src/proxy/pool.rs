@@ -26,8 +26,8 @@ use crate::send_net_io::SendTcpStreamPoll;
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
     BodyTrackingState, ContentLengthTrackingBody, OpenStream, PoolReturnInfo, ProxyBody,
-    SendRequestWrapper, TrackedBody, TruncatedTracker, announce_unusual_body, empty_body,
-    http1_handshake, http2_handshake,
+    SendRequestWrapper, TrackedBody, TruncatedTracker, announce_body, empty_body, http1_handshake,
+    http2_handshake,
 };
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
@@ -802,7 +802,7 @@ async fn send_via_wrapper(
     let is_head = request.method() == http::Method::HEAD;
 
     if !extended_connect {
-        announce_unusual_body(&mut request).await;
+        announce_body(&mut request).await;
         pass_interim_responses_on(&mut request);
     }
     let start = Instant::now();

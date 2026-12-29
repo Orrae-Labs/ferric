@@ -111,7 +111,7 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI. An `OPTIONS` request for a URI without a path, such as `http://example.com`, becomes `OPTIONS *`. This only applies to HTTP/1.x clients: Ferric answers an `OPTIONS` request for `*` over HTTP/2 or HTTP/3 itself.
 4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
 5. Adds itself to `Via`, after the proxies that are already in it, such as `Via: 1.1 ferric` (RFC 9110 section 7.6.3). The version is that of the message that Ferric received.
-6. Forwards the request over HTTP/1.1.
+6. Forwards the request, with its content, over HTTP/1.1, or HTTP/1.0 with `http_version "1.0"`. HTTP/1.0 needs the length of the content, so a request that has content without a `Content-Length` then gets `411`.
 7. Returns the upstream response to the client, without its hop-by-hop headers, and with Ferric in `Via`. `Upgrade` stays in a `426` response. Because Ferric does not forward an `Upgrade` of the client, a target that answers `101` gives `502`.
 
 If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
@@ -178,7 +178,7 @@ Each request counts once. For a tunnel, that is when it opens. The results are:
 - `backend_error`: a response with a status of 400 or more from the target.
 - `tunnel_established`: a `CONNECT` with `200`.
 - `max_forwards`: an `OPTIONS` or `TRACE` request that Ferric answers itself, because its `Max-Forwards` is `0`.
-- For a request that failed, the kind of the error, as in `error.type`: `acl_denied` (port or domain), `dns_denied_ip`, `dns_unresolved`, `dns_unavailable`, `connect_disabled`, `bad_request`, `unsupported_scheme`, `backend_connect_error`, `handshake_failed`, `send_request_failed` or `upgrade_failed`.
+- For a request that failed, the kind of the error, as in `error.type`: `acl_denied` (port or domain), `dns_denied_ip`, `dns_unresolved`, `dns_unavailable`, `connect_disabled`, `bad_request`, `length_required`, `unsupported_scheme`, `backend_connect_error`, `handshake_failed`, `send_request_failed` or `upgrade_failed`.
 
 A tunnel that breaks after it opened is only in the logs.
 
@@ -207,6 +207,7 @@ A tunnel that breaks after it opened is only in the logs.
 | Forward proxy: resolved IP denied         | WARN  | `dns.name` (string): hostname, `error.type` (string)                                             |
 | Forward proxy: CONNECT disabled           | WARN  | `error.type` (string)                                                                             |
 | Forward proxy: bad CONNECT request        | WARN  | `error.type` (string)                                                                             |
+| Forward proxy: body without a length      | WARN  | `error.type` (string)                                                                             |
 | Forward proxy: unsupported scheme         | WARN  | `url.scheme` (string): the unsupported scheme, `error.type` (string)                             |
 | Forward proxy: missing host               | WARN  | `error.type` (string)                                                                             |
 

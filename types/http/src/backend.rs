@@ -1,12 +1,18 @@
-//! Limits on what a response of an HTTP backend takes in memory while its client
-//! does not read it.
+//! What proxies need for the messages of HTTP backends: limits on what a response
+//! takes in memory while its client does not read it, interim responses, and the
+//! bodies that `hyper` would leave out.
 
 use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use bytes::Bytes;
 use ferric_core::cast::u32_to_usize;
-use http::{HeaderMap, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use http_body_util::BodyExt as _;
+use http_body_util::combinators::UnsyncBoxBody;
+use hyper::body::{Body as _, Frame};
 use hyper::client::conn::http2;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, Take};
 use zincio_hyper::ZincioExecutor;
@@ -65,6 +71,87 @@ pub fn on_interim_response<B>(
         remove_response_connection_fields(status, &mut headers);
         relay(status, headers);
     });
+}
+
+/// How long the first part of a body may take before a proxy takes it that there is one.
+/// The same as in the reverse proxy of Go.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(200);
+
+type BodyFrame = io::Result<Frame<Bytes>>;
+
+/// A body whose first frame has been read already.
+struct PeekedBody {
+    first: Option<BodyFrame>,
+    rest: UnsyncBoxBody<Bytes, io::Error>,
+}
+
+impl hyper::body::Body for PeekedBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<BodyFrame>> {
+        if let Some(first) = self.first.take() {
+            return Poll::Ready(Some(first));
+        }
+        Pin::new(&mut self.rest).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none() && self.rest.is_end_stream()
+    }
+}
+
+/// Whether the client sends content in `body`, and the body to send on. Without an
+/// answer in time, it may.
+///
+/// Over HTTP/2 and HTTP/3, the end of a request can come after its header fields.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+pub async fn peek_content(
+    mut body: UnsyncBoxBody<Bytes, io::Error>,
+) -> (bool, UnsyncBoxBody<Bytes, io::Error>) {
+    if body.is_end_stream() {
+        return (false, body);
+    }
+    match zincio::time::timeout(FIRST_FRAME_TIMEOUT, body.frame()).await {
+        Ok(None) => {
+            let empty = http_body_util::Empty::new().map_err(|never| match never {});
+            (false, empty.boxed_unsync())
+        }
+        Ok(first) => (true, PeekedBody { first, rest: body }.boxed_unsync()),
+        Err(_) => (true, body),
+    }
+}
+
+/// Makes `hyper` send the body of a `GET` or `HEAD` request without a declared
+/// length to an HTTP/1.1 backend, which it would leave out. Returns the body to send.
+///
+/// Backends that expect no body there should not get an empty one, so this waits
+/// a moment for the end.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+pub async fn announce_unusual_body(
+    method: &Method,
+    headers: &mut HeaderMap,
+    body: UnsyncBoxBody<Bytes, io::Error>,
+) -> UnsyncBoxBody<Bytes, io::Error> {
+    let is_announced = headers.contains_key(header::CONTENT_LENGTH)
+        || headers.contains_key(header::TRANSFER_ENCODING);
+    if is_announced || !matches!(*method, Method::GET | Method::HEAD) {
+        return body;
+    }
+    let (has_content, body) = peek_content(body).await;
+    if has_content {
+        headers.insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+    }
+    body
 }
 
 /// An HTTP/1 connection to a backend that gives `hyper` at most 64 KiB at once.

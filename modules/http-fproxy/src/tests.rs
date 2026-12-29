@@ -38,12 +38,20 @@ fn block<'a>(
 
 /// A `forward_proxy` that allows targets on this machine with one of `ports`.
 fn configuration(ports: &[u16]) -> Arc<ServerConfigurationBlock> {
-    configuration_with_tunnel_timeout(ports, "1h")
+    configuration_with(ports, "tunnel_timeout", "1h")
 }
 
 fn configuration_with_tunnel_timeout(
     ports: &[u16],
     tunnel_timeout: &str,
+) -> Arc<ServerConfigurationBlock> {
+    configuration_with(ports, "tunnel_timeout", tunnel_timeout)
+}
+
+fn configuration_with(
+    ports: &[u16],
+    directive: &str,
+    value: &str,
 ) -> Arc<ServerConfigurationBlock> {
     let entry = |args| ServerConfigurationDirectiveEntry {
         args,
@@ -59,7 +67,7 @@ fn configuration_with_tunnel_timeout(
             ("allow_domains", entry(text("*"))),
             ("allow_ports", entry(ports)),
             ("deny_ips", entry(text("192.0.2.1"))),
-            ("tunnel_timeout", entry(text(tunnel_timeout))),
+            (directive, entry(text(value))),
         ])),
         ..ServerConfigurationDirectiveEntry::default()
     };
@@ -647,6 +655,79 @@ fn a_request_that_may_not_go_on_is_counted() {
                 ),
             ];
             assert_eq!(counted, [("ferric.forward_proxy.requests", attributes)]);
+        }
+    });
+}
+
+// Requirement: the content of a request reaches the target with its framing, whatever the method (RFC
+// 9110 section 9.3.1, RFC 9112 section 6). HTTP/1.0 has no framing for content without a length, so
+// that such a request gets 411 (RFC 9110 section 15.5.12).
+#[test]
+fn the_content_of_a_request_reaches_the_target() {
+    const CHUNKED: &str = "transfer-encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
+    const NO_CONTENT: &str = "transfer-encoding: chunked\r\n\r\n0\r\n\r\n";
+    let (seen, requests) = std::sync::mpsc::channel();
+    let address = target(move |mut stream| {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut request = Vec::new();
+        // The proxy waits for the response.
+        let error = stream.read_to_end(&mut request).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        seen.send(String::from_utf8(request).unwrap()).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .unwrap();
+    });
+    run(async move {
+        for (method, version, body, status, sent) in [
+            ("GET", "1.1", CHUNKED, "204", Some(CHUNKED)),
+            ("HEAD", "1.1", CHUNKED, "204", Some(CHUNKED)),
+            ("POST", "1.1", CHUNKED, "204", Some(CHUNKED)),
+            ("GET", "1.1", NO_CONTENT, "204", Some("\r\n\r\n")),
+            ("GET", "1.1", "\r\n", "204", Some("\r\n\r\n")),
+            (
+                "GET",
+                "1.1",
+                "content-length: 2\r\n\r\nhi",
+                "204",
+                Some("content-length: 2\r\n\r\nhi"),
+            ),
+            (
+                "GET",
+                "1.0",
+                "content-length: 2\r\n\r\nhi",
+                "204",
+                Some("content-length: 2\r\n\r\nhi"),
+            ),
+            ("GET", "1.0", NO_CONTENT, "204", Some("\r\n\r\n")),
+            ("GET", "1.0", CHUNKED, "411", None),
+            ("POST", "1.0", CHUNKED, "411", None),
+        ] {
+            let request = format!(
+                "{method} http://{address}/ HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\n\
+                 {body}"
+            );
+            let configuration = configuration_with(&[address.port()], "http_version", version);
+            let mut client = connection(configuration);
+            client.write_all(request.as_bytes()).await.unwrap();
+            let head = read_head(&mut client).await;
+            assert_eq!(head.split(' ').nth(1), Some(status), "{request}");
+            let received = requests.try_recv().ok();
+            assert_eq!(received.is_some(), sent.is_some(), "{request}");
+            if let (Some(received), Some(sent)) = (received, sent) {
+                assert!(
+                    received.starts_with(&format!("{method} / HTTP/{version}\r\n")),
+                    "{received}"
+                );
+                let has_framing = received.contains("content-length: ")
+                    || received.contains("transfer-encoding: ");
+                assert_eq!(has_framing, sent.contains(':'), "{received}");
+                let content = received.split_once("\r\n\r\n").unwrap().1;
+                let sent_content = sent.split_once("\r\n\r\n").unwrap().1;
+                assert_eq!(content, sent_content, "{request}");
+            }
         }
     });
 }

@@ -24,6 +24,8 @@ pub(crate) enum ForwardProxyError {
     UnsupportedScheme(String),
     /// Missing host in request URI.
     MissingHost,
+    /// A body without a declared length, for a target that gets HTTP/1.0.
+    LengthRequired,
     /// The name has no addresses, or the lookup failed.
     DnsUnresolved {
         host: String,
@@ -96,6 +98,9 @@ impl fmt::Display for ForwardProxyError {
                 write!(f, "unsupported scheme '{scheme}'")
             }
             Self::MissingHost => write!(f, "missing host in request URI"),
+            Self::LengthRequired => {
+                write!(f, "HTTP/1.0 cannot carry a body without a declared length")
+            }
             Self::DnsUnresolved { host, error: None } => {
                 write!(f, "can't resolve {host}: it has no addresses")
             }
@@ -152,6 +157,7 @@ impl ForwardProxyError {
             Self::BadConnectRequest | Self::MissingHost => "bad_request",
             Self::PortDenied { .. } | Self::DomainDenied { .. } => "acl_denied",
             Self::UnsupportedScheme(_) => "unsupported_scheme",
+            Self::LengthRequired => "length_required",
             Self::DnsUnresolved { .. } => "dns_unresolved",
             Self::DnsUnavailable { .. } => "dns_unavailable",
             Self::DnsDeniedIp { .. } => "dns_denied_ip",
@@ -181,6 +187,7 @@ impl ForwardProxyError {
             Self::DomainDenied { .. } => "Forward proxy: domain denied by ACL",
             Self::UnsupportedScheme(_) => "Forward proxy: unsupported scheme",
             Self::MissingHost => "Forward proxy: missing host",
+            Self::LengthRequired => "Forward proxy: body without a length",
             Self::DnsUnresolved { .. } => "Forward proxy: DNS resolution failed",
             Self::DnsUnavailable { .. } => "Forward proxy: DNS runtime unavailable",
             Self::DnsDeniedIp { .. } => "Forward proxy: resolved IP denied",
@@ -212,6 +219,7 @@ impl ForwardProxyError {
             Self::BadConnectRequest | Self::UnsupportedScheme(_) | Self::MissingHost => {
                 StatusCode::BAD_REQUEST
             }
+            Self::LengthRequired => StatusCode::LENGTH_REQUIRED,
             Self::DnsUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::ConnectError {
                 kind: ConnectErrorKind::Connect(error),
@@ -243,6 +251,7 @@ impl ForwardProxyError {
             | Self::DomainDenied { .. }
             | Self::UnsupportedScheme(_)
             | Self::MissingHost
+            | Self::LengthRequired
             | Self::DnsUnresolved { .. }
             | Self::DnsUnavailable { .. }
             | Self::DnsDeniedIp { .. }
@@ -274,7 +283,10 @@ impl ForwardProxyError {
             | Self::DnsDeniedIp { host, .. } => ("dns.name", host),
             Self::ConnectError { target, .. } => ("forward_proxy.target", target),
             Self::ForwardError { address, .. } => ("upstream.address", address),
-            Self::ConnectDisabled | Self::BadConnectRequest | Self::MissingHost => return None,
+            Self::ConnectDisabled
+            | Self::BadConnectRequest
+            | Self::MissingHost
+            | Self::LengthRequired => return None,
         };
         Some((name, LogAttributeValue::String(value.clone())))
     }

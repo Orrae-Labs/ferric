@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ferric_http::HttpContext;
-use ferric_http::backend::{BoundedReads, on_interim_response};
+use ferric_http::backend::{
+    BoundedReads, announce_unusual_body, on_interim_response, peek_content,
+};
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::forwarding::{NextHop, add_via, count_down_max_forwards};
@@ -23,7 +25,9 @@ use zincio::net::{PollTcpStream, TcpStream};
 use zincio_http::ServerWideOptions;
 use zincio_hyper::ZincioIo;
 
-use crate::config::{ForwardProxyConfig, domain_matches, ip_denied, port_allowed};
+use crate::config::{
+    ForwardProxyConfig, UpstreamHttpVersion, domain_matches, ip_denied, port_allowed,
+};
 use crate::error::{ConnectErrorKind, ForwardErrorKind, ForwardProxyError};
 
 const LOG_TARGET: &str = "ferric-http-fproxy";
@@ -474,6 +478,34 @@ fn strip_proxy_credentials(headers: &mut http::HeaderMap, accepted: Option<&Head
     }
 }
 
+/// Gives a request framing for its content in the version of the target, and returns the content.
+///
+/// # Errors
+///
+/// Returns an error when that version has no framing for it.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+async fn announce_content(
+    version: UpstreamHttpVersion,
+    parts: &mut http::request::Parts,
+    body: HttpBody,
+) -> Result<HttpBody, ForwardProxyError> {
+    match version {
+        UpstreamHttpVersion::Http11 => {
+            Ok(announce_unusual_body(&parts.method, &mut parts.headers, body).await)
+        }
+        UpstreamHttpVersion::Http10 if parts.headers.contains_key(header::CONTENT_LENGTH) => {
+            Ok(body)
+        }
+        UpstreamHttpVersion::Http10 => match peek_content(body).await {
+            (false, body) => Ok(body),
+            (true, _) => Err(ForwardProxyError::LengthRequired),
+        },
+    }
+}
+
 /// Handle an HTTP forwarding request (absolute URI in HTTP/1.x).
 #[expect(
     clippy::future_not_send,
@@ -529,6 +561,16 @@ async fn handle_http_forward(
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
+    rewrite_for_backend(&mut parts, host_field, config);
+    strip_proxy_credentials(&mut parts.headers, ctx.get::<AcceptedCredentials>());
+    let body = match announce_content(config.http_version, &mut parts, body).await {
+        Ok(body) => body,
+        Err(error) => {
+            respond_error(ctx, ForwardProxyMode::Forward, &error);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+        }
+    };
+
     let stream = match connect_to_target(ctx, &addr, &socket_addrs).await {
         Ok(stream) => stream,
         Err(error) => {
@@ -540,9 +582,6 @@ async fn handle_http_forward(
             return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
         }
     };
-
-    rewrite_for_backend(&mut parts, host_field, config);
-    strip_proxy_credentials(&mut parts.headers, ctx.get::<AcceptedCredentials>());
 
     let mut proxy_request = Request::from_parts(parts, body);
     if let Some(client) = zincio_http::interim_responses(&proxy_request) {
