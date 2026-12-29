@@ -240,6 +240,7 @@ mod tests {
 
     /// A runtime dropped with a task still waiting on a stream drops the task, and with
     /// it the stream: the peer sees its end.
+    #[cfg(feature = "time")]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn a_dropped_runtime_closes_the_streams_its_tasks_held() {

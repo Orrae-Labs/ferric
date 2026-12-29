@@ -17,7 +17,7 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::net::{Shutdown, SocketAddr, ToSocketAddrs};
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawSocket, FromRawSocket};
 
@@ -36,9 +36,7 @@ fn new_socket(
     address: SocketAddr,
 ) -> Result<(std::net::TcpStream, AddressStorage, AddressLen), io::Error> {
     let (domain, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
-    let socket_fd = crate::net::new_stream_socket(domain)?;
-    let stream =
-        unsafe { std::net::TcpStream::from_raw_fd(std::os::fd::IntoRawFd::into_raw_fd(socket_fd)) };
+    let stream = crate::net::new_stream_socket(domain)?.into();
     Ok((stream, raw_addr, raw_addr_len))
 }
 

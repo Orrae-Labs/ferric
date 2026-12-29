@@ -16,7 +16,7 @@ use std::future::poll_fn;
 use std::io;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream as StdUnixStream};
 use std::path::Path;
@@ -97,8 +97,7 @@ fn new_socket(
     path: &Path,
 ) -> Result<(StdUnixStream, libc::sockaddr_un, libc::socklen_t), io::Error> {
     let (raw_addr, raw_addr_len) = socket_addr_to_raw(path)?;
-    let socket_fd = crate::net::new_stream_socket(libc::AF_UNIX)?;
-    let stream = unsafe { StdUnixStream::from_raw_fd(socket_fd) };
+    let stream = crate::net::new_stream_socket(libc::AF_UNIX)?.into();
     Ok((stream, raw_addr, raw_addr_len))
 }
 

@@ -3,7 +3,9 @@ use std::ffi::c_void;
 use std::io;
 use std::net::SocketAddr;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(windows)]
+use std::os::windows::io::{FromRawSocket, OwnedSocket, RawSocket};
 #[cfg(windows)]
 use std::ptr;
 use std::rc::Rc;
@@ -23,31 +25,18 @@ use windows_sys::Win32::{
 use crate::driver::AnyDriver;
 #[cfg(windows)]
 use crate::driver::LateResult;
-use crate::fd_inner::{InnerRawHandle, RawOsHandle};
+use crate::fd_inner::InnerRawHandle;
+#[cfg(windows)]
+use crate::fd_inner::RawOsHandle;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 #[cfg(target_os = "linux")]
 use crate::op::late_accept::LateAcceptWaiter;
 use crate::op::Op;
+#[cfg(unix)]
+use crate::sys::set_cloexec;
 #[cfg(windows)]
 use crate::sys::AddressStorage;
 use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
-
-#[cfg(unix)]
-fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
-    // set FD_CLOEXEC on file descriptor flags
-    let fdflags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if fdflags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    if fdflags & libc::FD_CLOEXEC == 0 {
-        let result = unsafe { libc::fcntl(fd, libc::F_SETFD, fdflags | libc::FD_CLOEXEC) };
-        if result == -1 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-
-    Ok(())
-}
 
 #[cfg(windows)]
 fn load_accept_ex(socket: SOCKET) -> Result<WinSock::LPFN_ACCEPTEX, io::Error> {
@@ -192,6 +181,11 @@ const ACCEPTEX_ADDR_LEN: usize = std::mem::size_of::<AddressStorage>() + 16;
 #[cfg(windows)]
 const ACCEPTEX_OUTPUT_BUFFER_LEN: usize = ACCEPTEX_ADDR_LEN;
 
+#[cfg(unix)]
+type AcceptedSocket = OwnedFd;
+#[cfg(windows)]
+type AcceptedSocket = OwnedSocket;
+
 pub(crate) struct AcceptOp<'a> {
     handle: &'a InnerRawHandle,
     #[cfg(windows)]
@@ -237,7 +231,7 @@ fn accept_poll_unix(
     handle: &InnerRawHandle,
     driver: &AnyDriver,
     cx: &mut Context<'_>,
-) -> Poll<io::Result<(RawOsHandle, SocketAddr)>> {
+) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     #[cfg(syscall_accept4)]
     let accepted_fd = unsafe {
         libc::accept4(
@@ -265,7 +259,7 @@ fn accept_poll_unix(
 
     // `accept4` has set close-on-exec and non-blocking already.
     #[cfg(not(syscall_accept4))]
-    set_cloexec(socket.as_raw_fd())?;
+    set_cloexec(socket.as_fd())?;
 
     Poll::Ready(with_peer_address(socket))
 }
@@ -275,7 +269,7 @@ fn accept_poll_windows(
     handle: &InnerRawHandle,
     driver: &AnyDriver,
     cx: &mut Context<'_>,
-) -> Poll<io::Result<(RawOsHandle, SocketAddr)>> {
+) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     let RawOsHandle::Socket(listener_socket) = handle.handle else {
         return Poll::Ready(Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -319,14 +313,13 @@ fn accept_poll_windows(
         }
     };
 
-    Poll::Ready(Ok((
-        RawOsHandle::Socket(accepted_socket as std::os::windows::io::RawSocket),
-        address,
-    )))
+    // SAFETY: `accept` has returned this socket, and nothing else has it.
+    let socket = unsafe { OwnedSocket::from_raw_socket(accepted_socket as RawSocket) };
+    Poll::Ready(Ok((socket, address)))
 }
 
 impl Op for AcceptOp<'_> {
-    type Output = (RawOsHandle, SocketAddr);
+    type Output = (AcceptedSocket, SocketAddr);
 
     #[cfg(any(unix, windows))]
     #[inline]
@@ -473,11 +466,11 @@ impl Op for AcceptOp<'_> {
 
 #[cfg(unix)]
 #[inline]
-fn poll_completion_unix(result: i32) -> Poll<io::Result<(RawOsHandle, SocketAddr)>> {
+fn poll_completion_unix(result: i32) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     // SAFETY: the completion of the accept has just returned this descriptor, and
     // nothing else has it.
     let socket = unsafe { OwnedFd::from_raw_fd(result) };
-    set_cloexec(socket.as_raw_fd())?;
+    set_cloexec(socket.as_fd())?;
 
     Poll::Ready(with_peer_address(socket))
 }
@@ -487,7 +480,7 @@ fn poll_completion_unix(result: i32) -> Poll<io::Result<(RawOsHandle, SocketAddr
 /// This fails if the client has already reset the connection. The socket is
 /// closed then: nobody else knows its descriptor.
 #[cfg(unix)]
-fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
+fn with_peer_address(socket: OwnedFd) -> io::Result<(AcceptedSocket, SocketAddr)> {
     let mut peer = empty_address();
     let mut peer_len = ADDRESS_STORAGE_LEN;
     // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
@@ -503,7 +496,7 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
     }
 
     let address = socket_addr_from_raw(&peer)?;
-    Ok((socket.into_raw_fd(), address))
+    Ok((socket, address))
 }
 
 #[cfg(windows)]
@@ -511,7 +504,7 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
 fn poll_completion_windows(
     op: &mut AcceptOp<'_>,
     _result: i32,
-) -> Poll<io::Result<(RawOsHandle, SocketAddr)>> {
+) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     let RawOsHandle::Socket(listener_socket) = op.handle.handle else {
         return Poll::Ready(Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -584,7 +577,9 @@ fn poll_completion_windows(
         }
     };
 
-    Poll::Ready(Ok((RawOsHandle::Socket(accept_socket as _), address)))
+    // SAFETY: the operation has opened this socket, and has just given it up.
+    let socket = unsafe { OwnedSocket::from_raw_socket(accept_socket as RawSocket) };
+    Poll::Ready(Ok((socket, address)))
 }
 
 impl SubmitOp for AcceptOp<'_> {

@@ -13,7 +13,7 @@
 use std::future::poll_fn;
 use std::io;
 use std::mem::ManuallyDrop;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{
     SocketAddr, UnixListener as StdUnixListener, UnixStream as StdUnixStream,
 };
@@ -105,8 +105,8 @@ impl UnixListener {
     #[inline]
     pub async fn accept(&self) -> Result<(UnixStream, SocketAddr), io::Error> {
         let mut op = AcceptUnixOp::new(&self.handle);
-        let raw = poll_fn(move |cx| self.handle.poll_op(cx, &mut op)).await?;
-        let std_stream = unsafe { StdUnixStream::from_raw_fd(raw) };
+        let socket = poll_fn(move |cx| self.handle.poll_op(cx, &mut op)).await?;
+        let std_stream = StdUnixStream::from(socket);
         let address = std_stream.peer_addr()?;
         let stream = UnixStream::from_std(std_stream)?;
         Ok((stream, address))

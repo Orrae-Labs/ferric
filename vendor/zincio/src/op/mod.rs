@@ -178,6 +178,7 @@ pub(crate) trait Op {
 #[cfg(all(test, target_os = "linux"))]
 mod vectored_uring_tests {
     use std::future::poll_fn;
+    use std::os::fd::{AsFd, AsRawFd};
 
     use mio::Interest;
 
@@ -193,20 +194,14 @@ mod vectored_uring_tests {
         let runtime = crate::executor::Runtime::new(driver);
 
         runtime.block_on(async {
-            let mut fds: [libc::c_int; 2] = [0, 0];
-            #[cfg(syscall_pipe2)]
-            let res =
-                unsafe { libc::pipe2(fds.as_mut_ptr().cast::<libc::c_int>(), libc::O_NONBLOCK) };
-            #[cfg(not(syscall_pipe2))]
-            let res = unsafe { libc::pipe(fds.as_mut_ptr() as *mut libc::c_int) };
-            assert_eq!(res, 0, "pipe() failed");
+            let (reader, writer) = std::io::pipe().expect("failed to open a pipe");
+            for end in [reader.as_fd(), writer.as_fd()] {
+                crate::sys::set_nonblocking(end, true).expect("failed to set O_NONBLOCK");
+            }
 
-            let rfd = fds[0];
-            let wfd = fds[1];
-
-            let rhandle = InnerRawHandle::new(rfd, Interest::READABLE)
+            let rhandle = InnerRawHandle::new(reader.as_raw_fd(), Interest::READABLE)
                 .expect("failed to create reader InnerRawHandle");
-            let whandle = InnerRawHandle::new(wfd, Interest::WRITABLE)
+            let whandle = InnerRawHandle::new(writer.as_raw_fd(), Interest::WRITABLE)
                 .expect("failed to create writer InnerRawHandle");
 
             let a = b"hello ";
@@ -246,12 +241,6 @@ mod vectored_uring_tests {
                 expected[..received.len()],
                 "received bytes don't match expected prefix"
             );
-
-            // Close fds to avoid leaking
-            unsafe {
-                let _ = libc::close(rfd);
-                let _ = libc::close(wfd);
-            }
         });
     }
 }

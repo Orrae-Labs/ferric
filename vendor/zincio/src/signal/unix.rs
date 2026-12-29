@@ -11,7 +11,7 @@
 
 use std::future::Future;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsFd, IntoRawFd, RawFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,6 +21,8 @@ use futures_util::future::poll_fn;
 use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
+
+use crate::sys::set_nonblocking;
 
 /// Unix signal kind wrapper.
 ///
@@ -371,26 +373,8 @@ fn dispatch_loop(read_fd: RawFd, registry: &Arc<Registry>) {
     let mut pending = Vec::with_capacity(4);
     loop {
         let n = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
-        if n == 0 {
+        if n <= 0 {
             continue;
-        }
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            match err.kind() {
-                io::ErrorKind::WouldBlock => {
-                    // Sleep until the signal handler writes to the pipe.
-                    let mut ready = libc::pollfd {
-                        fd: read_fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: `ready` is a valid `pollfd` for the one entry
-                    // passed, and `read_fd` stays open for this loop.
-                    unsafe { libc::poll(&raw mut ready, 1, -1) };
-                    continue;
-                }
-                _ => continue,
-            }
         }
 
         let n = usize::try_from(n).expect("signal count fits in usize");
@@ -459,63 +443,12 @@ unsafe fn restore_handler(signum: libc::c_int, prev: &libc::sigaction) -> io::Re
     Ok(())
 }
 
+/// Opens the pipe between the signal handler and the dispatch thread. The handler interrupts any
+/// code of the process, so its end must not block.
 fn create_pipe() -> io::Result<(RawFd, RawFd)> {
-    let mut fds = [0; 2];
-    #[cfg(syscall_pipe2)]
-    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-    #[cfg(not(syscall_pipe2))]
-    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
-    if rc == -1 {
-        return Err(io::Error::last_os_error());
-    }
-
-    // On non-Linux, set close-on-exec and non-blocking manually.
-    #[cfg(not(syscall_pipe2))]
-    {
-        if let Err(err) = set_cloexec(fds[0]).and_then(|_| set_cloexec(fds[1])) {
-            unsafe {
-                let _ = libc::close(fds[0]);
-                let _ = libc::close(fds[1]);
-            }
-            return Err(err);
-        }
-
-        if let Err(err) = set_nonblock(fds[1]) {
-            unsafe {
-                let _ = libc::close(fds[0]);
-                let _ = libc::close(fds[1]);
-            }
-            return Err(err);
-        }
-    }
-
-    Ok((fds[0], fds[1]))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn set_cloexec(fd: RawFd) -> io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let rc = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
-    if rc == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn set_nonblock(fd: RawFd) -> io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    if rc == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    let (read, write) = io::pipe()?;
+    set_nonblocking(write.as_fd(), true)?;
+    Ok((read.into_raw_fd(), write.into_raw_fd()))
 }
 
 #[cfg(test)]

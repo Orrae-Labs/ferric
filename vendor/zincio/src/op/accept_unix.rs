@@ -1,5 +1,5 @@
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
@@ -11,23 +11,7 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 #[cfg(target_os = "linux")]
 use crate::op::late_accept::LateAcceptWaiter;
 use crate::op::Op;
-
-#[inline]
-fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
-    // set FD_CLOEXEC on file descriptor flags
-    let fdflags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if fdflags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    if fdflags & libc::FD_CLOEXEC == 0 {
-        let result = unsafe { libc::fcntl(fd, libc::F_SETFD, fdflags | libc::FD_CLOEXEC) };
-        if result == -1 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-
-    Ok(())
-}
+use crate::sys::set_cloexec;
 
 pub(crate) struct AcceptUnixOp<'a> {
     handle: &'a InnerRawHandle,
@@ -49,7 +33,7 @@ impl<'a> AcceptUnixOp<'a> {
 }
 
 impl Op for AcceptUnixOp<'_> {
-    type Output = RawFd;
+    type Output = OwnedFd;
 
     #[inline]
     fn poll_poll(
@@ -91,9 +75,9 @@ impl Op for AcceptUnixOp<'_> {
         let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
         // `accept4` has set close-on-exec already.
         #[cfg(not(syscall_accept4))]
-        set_cloexec(socket.as_raw_fd())?;
+        set_cloexec(socket.as_fd())?;
 
-        Poll::Ready(Ok(socket.into_raw_fd()))
+        Poll::Ready(Ok(socket))
     }
 
     #[inline]
@@ -104,7 +88,7 @@ impl Op for AcceptUnixOp<'_> {
     ) -> Poll<io::Result<Self::Output>> {
         #[cfg(target_os = "linux")]
         if let Some(socket) = self.late.take(cx) {
-            return Poll::Ready(Ok(socket.into_raw_fd()));
+            return Poll::Ready(Ok(socket));
         }
         let result = ready!(poll_submitted(self, cx, driver))?;
 
@@ -115,9 +99,9 @@ impl Op for AcceptUnixOp<'_> {
         // SAFETY: the completion of the accept has just returned this descriptor,
         // and nothing else has it.
         let socket = unsafe { OwnedFd::from_raw_fd(result) };
-        set_cloexec(socket.as_raw_fd())?;
+        set_cloexec(socket.as_fd())?;
 
-        Poll::Ready(Ok(socket.into_raw_fd()))
+        Poll::Ready(Ok(socket))
     }
 
     #[cfg(target_os = "linux")]

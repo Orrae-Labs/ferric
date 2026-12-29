@@ -2,9 +2,9 @@
 
 #[cfg(target_os = "linux")]
 use std::mem::ManuallyDrop;
-use std::os::fd::{AsRawFd, BorrowedFd};
 #[cfg(target_os = "linux")]
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd};
 
 #[cfg(target_os = "linux")]
 use mio::Interest;
@@ -12,6 +12,8 @@ use mio::Interest;
 #[cfg(target_os = "linux")]
 use crate::fd_inner::InnerRawHandle;
 use crate::io::AsInnerRawHandle;
+#[cfg(target_os = "linux")]
+use crate::sys::set_nonblocking;
 
 #[cfg(target_os = "linux")]
 use super::splice::splice;
@@ -24,16 +26,10 @@ async fn sendfile_exact_completion<'a, 'b>(
 ) -> Result<u64, std::io::Error> {
     // splice() requires at least one of the file descriptors to be a pipe.
     // Therefore, we need to create a pipe and use it as the destination.
-    let mut fds: [RawFd; 2] = [0; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        // pipe2 failed, can't continue
-        return Err(std::io::Error::last_os_error());
-    }
-    let pipe_reader = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let pipe_writer = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    let (pipe_reader, pipe_writer) = std::io::pipe()?;
 
     // We only need to poll the pipe writer for writability.
-    let pipe_writer_handle = WriteOwnedFd::new(pipe_writer)?;
+    let pipe_writer_handle = WriteOwnedFd::new(pipe_writer.into())?;
 
     let mut total_from_file = 0;
     let mut total_to_socket = 0;
@@ -143,11 +139,7 @@ impl WriteOwnedFd {
         let handle =
             ManuallyDrop::new(InnerRawHandle::new(writer.as_raw_fd(), Interest::WRITABLE)?);
         if !handle.uses_completion() {
-            // Set the pipe write side to non-blocking mode.
-            let flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
-            if flags != -1 {
-                unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
-            }
+            let _open_descriptors_take_their_flags = set_nonblocking(writer.as_fd(), true);
         }
         Ok(Self {
             _writer: writer,

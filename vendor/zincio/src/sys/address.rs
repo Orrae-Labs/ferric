@@ -36,7 +36,8 @@ union RawAddress {
     ipv6: Ipv6,
 }
 
-const fn address_len<T>() -> AddressLen {
+/// The size of an argument, in the type that the calls for sockets take it in.
+pub(crate) const fn address_len<T>() -> AddressLen {
     const { assert!(size_of::<T>() <= size_of::<AddressStorage>()) };
     size_of::<T>() as AddressLen
 }

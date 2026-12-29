@@ -24,7 +24,7 @@ use std::future::poll_fn;
 use std::io::{self, IoSlice};
 use std::mem::ManuallyDrop;
 use std::os::fd::OwnedFd;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -36,35 +36,12 @@ use crate::io::{
     IoVectoredBufTemporaryPoll,
 };
 use crate::op::{ReadOp, ReadvOp, WriteOp, WritevOp};
+use crate::sys::set_nonblocking;
 use crate::{
     driver::RegistrationMode,
     fd_inner::InnerRawHandle,
     io::{AsyncRead, AsyncWrite},
 };
-
-fn pipe_inner() -> std::io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds: [RawFd; 2] = [-1; 2];
-    // SAFETY: `fds` has room for the two descriptors.
-    #[cfg(syscall_pipe2)]
-    let result = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
-    // SAFETY: `fds` has room for the two descriptors.
-    #[cfg(not(syscall_pipe2))]
-    let result = unsafe { libc::pipe(fds.as_mut_ptr()) };
-    if result == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the call above has opened both descriptors, and nothing else owns them.
-    let ends = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    #[cfg(not(syscall_pipe2))]
-    for end in &ends {
-        // SAFETY: the descriptor is open, and `F_SETFD` takes no pointer.
-        if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    let [read, write] = ends;
-    Ok((read, write))
-}
 
 /// Create a new async-aware pipe.
 ///
@@ -73,10 +50,10 @@ fn pipe_inner() -> std::io::Result<(OwnedFd, OwnedFd)> {
 /// # Errors
 /// Returns an error if the underlying pipe creation or registration fails.
 pub fn pipe() -> std::io::Result<(Pipe, Pipe)> {
-    let (read, write) = pipe_inner()?;
+    let (read, write) = std::io::pipe()?;
     Ok((
-        Pipe::from_std_with_mode(read, RegistrationMode::Completion)?,
-        Pipe::from_std_with_mode(write, RegistrationMode::Completion)?,
+        Pipe::from_std_with_mode(read.into(), RegistrationMode::Completion)?,
+        Pipe::from_std_with_mode(write.into(), RegistrationMode::Completion)?,
     ))
 }
 
@@ -104,14 +81,8 @@ impl Pipe {
             Interest::READABLE | Interest::WRITABLE,
             mode,
         )?);
-        let flags = unsafe { libc::fcntl(inner.as_raw_fd(), libc::F_GETFL) };
-        if flags != -1 {
-            let mut new_flags = flags | libc::O_NONBLOCK;
-            if handle.uses_completion() {
-                new_flags &= !libc::O_NONBLOCK;
-            }
-            unsafe { libc::fcntl(inner.as_raw_fd(), libc::F_SETFL, new_flags) };
-        }
+        let _open_descriptors_take_their_flags =
+            set_nonblocking(inner.as_fd(), !handle.uses_completion());
         Ok(Self { inner, handle })
     }
 
@@ -123,14 +94,8 @@ impl Pipe {
     pub fn into_poll(self) -> Result<PollPipe, io::Error> {
         let mut stream = self;
         stream.handle.rebind_mode(RegistrationMode::Poll)?;
-        let flags = unsafe { libc::fcntl(stream.inner.as_raw_fd(), libc::F_GETFL) };
-        if flags != -1 {
-            let mut new_flags = flags | libc::O_NONBLOCK;
-            if stream.handle.uses_completion() {
-                new_flags &= !libc::O_NONBLOCK;
-            }
-            unsafe { libc::fcntl(stream.inner.as_raw_fd(), libc::F_SETFL, new_flags) };
-        }
+        let _open_descriptors_take_their_flags =
+            set_nonblocking(stream.inner.as_fd(), !stream.handle.uses_completion());
         Ok(PollPipe { stream })
     }
 }
@@ -151,14 +116,8 @@ impl PollPipe {
     pub fn into_completion(self) -> Result<Pipe, io::Error> {
         let mut stream = self.stream;
         stream.handle.rebind_mode(RegistrationMode::Completion)?;
-        let flags = unsafe { libc::fcntl(stream.inner.as_raw_fd(), libc::F_GETFL) };
-        if flags != -1 {
-            let mut new_flags = flags | libc::O_NONBLOCK;
-            if stream.handle.uses_completion() {
-                new_flags &= !libc::O_NONBLOCK;
-            }
-            unsafe { libc::fcntl(stream.inner.as_raw_fd(), libc::F_SETFL, new_flags) };
-        }
+        let _open_descriptors_take_their_flags =
+            set_nonblocking(stream.inner.as_fd(), !stream.handle.uses_completion());
         Ok(stream)
     }
 }

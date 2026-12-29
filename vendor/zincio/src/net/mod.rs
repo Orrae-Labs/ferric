@@ -56,10 +56,15 @@ pub use udp::*;
 #[cfg(unix)]
 pub use unix::*;
 
+#[cfg(all(unix, not(syscall_accept4)))]
+use std::os::fd::AsFd;
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd};
+
 /// Opens a stream socket that is closed on `exec`, as accepted sockets are: a child
 /// process must not inherit it, or the peer sees no close while the child lives.
 #[cfg(unix)]
-fn new_stream_socket(domain: libc::c_int) -> Result<libc::c_int, std::io::Error> {
+fn new_stream_socket(domain: libc::c_int) -> Result<OwnedFd, std::io::Error> {
     // `SOCK_CLOEXEC` came with `accept4`: the systems without `accept4` do not take the flag
     // in `socket` either, so they set `FD_CLOEXEC` afterwards, as `accept` does there.
     #[cfg(syscall_accept4)]
@@ -69,14 +74,12 @@ fn new_stream_socket(domain: libc::c_int) -> Result<libc::c_int, std::io::Error>
     if socket_fd == -1 {
         return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: `socket` has just returned this descriptor, and nothing else has it.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket_fd) };
     // Without `SOCK_CLOEXEC`, a child started between `socket` and `fcntl` still inherits it.
     #[cfg(not(syscall_accept4))]
-    if unsafe { libc::fcntl(socket_fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        let error = std::io::Error::last_os_error();
-        unsafe { libc::close(socket_fd) };
-        return Err(error);
-    }
-    Ok(socket_fd)
+    crate::sys::set_cloexec(socket.as_fd())?;
+    Ok(socket)
 }
 
 #[cfg(target_os = "linux")]

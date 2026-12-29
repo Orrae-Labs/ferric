@@ -35,7 +35,7 @@ use parking_lot::Mutex;
 
 use std::mem::ManuallyDrop;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle};
 
@@ -47,6 +47,8 @@ use crate::fd_inner::InnerRawHandle;
 use crate::io::{iobuf_to_slice, iobufmut_to_slice, AsyncRead, AsyncWrite, IoBuf, IoBufMut};
 #[cfg(unix)]
 use crate::op::{ReadOp, WriteOp};
+#[cfg(unix)]
+use crate::sys::set_nonblocking;
 
 pub use std::process::{ExitStatus, Output, Stdio};
 
@@ -86,38 +88,18 @@ fn blocking_pool_io_error() -> io::Error {
 
 #[cfg(unix)]
 #[inline]
-fn configure_nonblocking(fd: RawFd, uses_completion: bool) {
-    // On Linux, pipe2() already sets O_NONBLOCK at creation time, so
-    // we only need to adjust flags when the mode doesn't match.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 {
-        return;
-    }
-
-    let mut new_flags = flags | libc::O_NONBLOCK;
-    if uses_completion {
-        new_flags &= !libc::O_NONBLOCK;
-    }
-    if new_flags != flags {
-        unsafe {
-            libc::fcntl(fd, libc::F_SETFL, new_flags);
-        }
-    }
-}
-
-#[cfg(unix)]
-#[inline]
-fn make_child_io(fd: RawFd, interest: Interest) -> ChildIo {
+fn make_child_io(descriptor: BorrowedFd<'_>, interest: Interest) -> ChildIo {
     if let Some(driver) = current_driver() {
         match InnerRawHandle::new_with_driver_and_mode(
             &driver,
-            fd,
+            descriptor.as_raw_fd(),
             interest,
             RegistrationMode::Completion,
         ) {
             Ok(handle) => {
                 let handle = ManuallyDrop::new(handle);
-                configure_nonblocking(fd, handle.uses_completion());
+                let _open_descriptors_take_their_flags =
+                    set_nonblocking(descriptor, !handle.uses_completion());
                 ChildIo::Async(handle)
             }
             Err(_) => ChildIo::Blocking,
@@ -185,7 +167,7 @@ impl ChildStdin {
     #[inline]
     pub(crate) fn from_std(inner: std::process::ChildStdin) -> Self {
         #[cfg(unix)]
-        let io = make_child_io(inner.as_raw_fd(), Interest::WRITABLE);
+        let io = make_child_io(inner.as_fd(), Interest::WRITABLE);
         #[cfg(windows)]
         let io = ChildIo::Blocking;
 
@@ -233,7 +215,7 @@ impl ChildStdout {
     #[inline]
     pub(crate) fn from_std(inner: std::process::ChildStdout) -> Self {
         #[cfg(unix)]
-        let io = make_child_io(inner.as_raw_fd(), Interest::READABLE);
+        let io = make_child_io(inner.as_fd(), Interest::READABLE);
         #[cfg(windows)]
         let io = ChildIo::Blocking;
 
@@ -281,7 +263,7 @@ impl ChildStderr {
     #[inline]
     pub(crate) fn from_std(inner: std::process::ChildStderr) -> Self {
         #[cfg(unix)]
-        let io = make_child_io(inner.as_raw_fd(), Interest::READABLE);
+        let io = make_child_io(inner.as_fd(), Interest::READABLE);
         #[cfg(windows)]
         let io = ChildIo::Blocking;
 
