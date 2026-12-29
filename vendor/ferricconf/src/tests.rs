@@ -848,36 +848,6 @@ fn a_host_with_a_protocol_has_it_first_in_its_text() {
 }
 
 #[test]
-fn the_source_of_a_literal_is_its_text() {
-    let input = "directive \"hello world\"";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    if let Value::String(s, _) = &d.args[0] {
-        let sp = StringPart::Literal(s.clone());
-        assert_eq!(sp.to_unescaped_source(), "hello world");
-    } else {
-        panic!("Expected string value");
-    }
-}
-
-#[test]
-fn the_source_of_a_variable_has_braces() {
-    let input = "directive \"{{app.root}}\"";
-    let config = Config::from_str(input).expect("parse");
-    let d = config.find_directives("directive")[0];
-    if let Value::InterpolatedString(parts, _) = &d.args[0] {
-        if let StringPart::Expression(ref v) = parts[0] {
-            let sp = StringPart::Expression(v.clone());
-            assert_eq!(sp.to_unescaped_source(), "{{app.root}}");
-        } else {
-            panic!("Expected expression part");
-        }
-    } else {
-        panic!("Expected interpolated string value");
-    }
-}
-
-#[test]
 fn the_text_of_a_wildcard_is_an_asterisk() {
     let input = "* {}";
     let config = Config::from_str(input).expect("parse");
@@ -2961,17 +2931,17 @@ fn a_block_on_the_line_after_a_directive_is_refused() {
 #[test]
 fn the_name_of_a_variable_has_no_whitespace() {
     for (text, name) in [
-        ("a {{ env.HOME }}", "{{env.HOME}}"),
-        ("a {{env.x/y.z}}", "{{env.x/y.z}}"),
-        (r#"a "{{x\"y}}""#, "{{x\"y}}"),
-        (r#"a "{{x} }}""#, "{{x}}}"),
+        ("a {{ env.HOME }}", "env.HOME"),
+        ("a {{env.x/y.z}}", "env.x/y.z"),
+        (r#"a "{{x\"y}}""#, "x\"y"),
+        (r#"a "{{x} }}""#, "x}"),
     ] {
         let config = Config::from_str(text).unwrap();
         let value = &config.find_directives("a")[0].args[0];
-        let [part @ StringPart::Expression(path)] = value.as_interpolated_string().unwrap() else {
+        let [StringPart::Expression(path)] = value.as_interpolated_string().unwrap() else {
             panic!("no variable in {text}");
         };
-        assert_eq!(part.to_unescaped_source(), name);
+        assert_eq!(path.join("."), name);
         assert_eq!(path.len(), name.split('.').count(), "{path:?}");
         let read_back = Config::from_str(&config.to_string()).unwrap();
         assert_equal_except_layout(&config, &read_back, text);

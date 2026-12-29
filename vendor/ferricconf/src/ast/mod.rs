@@ -185,16 +185,6 @@ pub enum StringPart {
     Expression(Vec<String>),
 }
 
-impl StringPart {
-    #[must_use]
-    pub fn to_unescaped_source(&self) -> String {
-        match self {
-            Self::Literal(text) => text.clone(),
-            Self::Expression(path) => format!("{{{{{}}}}}", path.join(".")),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostLabels {
     /// A name, split at its dots. The first label can be `*`.
@@ -205,8 +195,7 @@ pub enum HostLabels {
 }
 
 impl HostLabels {
-    #[must_use]
-    pub fn to_text_without_brackets(&self) -> String {
+    pub(crate) fn to_text_without_brackets(&self) -> String {
         match self {
             Self::Hostname(labels) => labels.join("."),
             Self::IpAddr(ip) => ip.to_string(),
