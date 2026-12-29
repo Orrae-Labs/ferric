@@ -39,8 +39,5 @@ tempfile = "3.27.0"
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32.0", features = ["fs"] }
 
-[package.metadata.cargo-shear]
-ignored = ["flate2"]
-
 [lints]
 workspace = true
