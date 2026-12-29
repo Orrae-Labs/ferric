@@ -327,10 +327,33 @@ fn stream_window_update_overflow_is_stream_error() {
         )));
 }
 
+/// The last stream of each GOAWAY in `decoded`, which all have `NO_ERROR`.
+fn announced_last_streams(decoded: &[Frame]) -> Vec<u32> {
+    decoded
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::GoAway {
+                last_stream_id,
+                error_code,
+                ..
+            } => {
+                assert_eq!(*error_code, Reason::NoError.code(), "{decoded:?}");
+                Some(*last_stream_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The last stream of a GOAWAY that refuses none (RFC 9113 Section 6.8).
+const NO_LAST_STREAM: u32 = 0x7fff_ffff;
+
+// Requirement: a graceful shutdown begins with a GOAWAY that refuses no stream
+// and a PING. The answer to the PING ends the time for new streams, and one
+// more GOAWAY names the last (RFC 9113 Section 6.8). This test expected two
+// equal GOAWAY frames.
 #[test]
-fn graceful_shutdown_queues_goaway() {
-    // Cancelling the shutdown token sends GOAWAY (NO_ERROR) and the
-    // connection drains in-flight streams before the final GOAWAY.
+fn a_graceful_shutdown_announces_itself_before_it_names_the_last_stream() {
     zincio::RuntimeBuilder::new()
         .enable_timer(true)
         .build()
@@ -338,19 +361,91 @@ fn graceful_shutdown_queues_goaway() {
         .block_on(async {
             let (_client, server) = tokio::io::duplex(1 << 16);
             let mut conn = Connection::new(server, Some(Duration::from_secs(5)));
+            conn.highest_stream_id = 3;
+            // An answer to nothing.
+            conn.drain_after_shutdown();
+            assert_eq!(conn.out, []);
             conn.begin_graceful_shutdown();
-            assert!(conn.graceful);
-            conn.finish_graceful_shutdown();
-            let decoded = decode_frames(&conn.out);
-            let codes: Vec<u32> = decoded
-                .iter()
-                .filter_map(|f| match f {
-                    Frame::GoAway { error_code, .. } => Some(*error_code),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(codes, vec![Reason::NoError.code(), Reason::NoError.code()]);
+            conn.begin_graceful_shutdown();
+            let decoded = decode_frames(&std::mem::take(&mut conn.out));
+            assert!(
+                matches!(
+                    decoded[..],
+                    [Frame::GoAway { .. }, Frame::Ping { ack: false, .. }]
+                ),
+                "{decoded:?}"
+            );
+            assert_eq!(announced_last_streams(&decoded), [NO_LAST_STREAM]);
+            assert!(!conn.opens_no_streams());
+            conn.highest_stream_id = 5;
+            conn.drain_after_shutdown();
+            conn.drain_after_shutdown();
+            assert!(conn.opens_no_streams());
+            assert_eq!(announced_last_streams(&decode_frames(&conn.out)), [5]);
         });
+}
+
+// Requirement: the time for new streams has an end, also for a client that never
+// answers the PING, whether the shutdown or the idle timeout began it. A client
+// that closes the connection instead causes no error.
+#[test]
+fn a_shutdown_ends_without_an_answer_to_its_ping() {
+    for (idle_timeout, closes) in [
+        (None, false),
+        (None, true),
+        (Some(Duration::from_millis(20)), false),
+        (Some(Duration::from_millis(20)), true),
+    ] {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (mut client, server) = tokio::io::duplex(1 << 16);
+                let token = CancellationToken::new();
+                if idle_timeout.is_none() {
+                    token.cancel();
+                }
+                let server = zincio::spawn(
+                    Connection::new(server, Some(Duration::from_secs(5)))
+                        .with_shutdown(token)
+                        .handle(
+                            Arc::new(|_| {
+                                std::future::pending::<Result<Response<Incoming>, std::io::Error>>()
+                            }),
+                            ConnectionOptions {
+                                idle_timeout,
+                                ..Default::default()
+                            },
+                        ),
+                );
+                let opening = [CLIENT_PREFACE, &client_script(|_, _| {})].concat();
+                tokio::io::AsyncWriteExt::write_all(&mut client, &opening)
+                    .await
+                    .unwrap();
+                if closes {
+                    zincio::time::sleep(Duration::from_millis(100)).await;
+                } else {
+                    let mut reply = Vec::new();
+                    zincio::time::timeout(
+                        Duration::from_secs(5),
+                        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut reply),
+                    )
+                    .await
+                    .expect("the server closes")
+                    .unwrap();
+                    assert_eq!(
+                        announced_last_streams(&decode_frames(&reply)),
+                        [NO_LAST_STREAM, 0]
+                    );
+                }
+                drop(client);
+                zincio::time::timeout(Duration::from_secs(5), server)
+                    .await
+                    .expect("the connection ends")
+                    .expect("without an error");
+            });
+    }
 }
 
 /// A header block carrying only `:method`: decodes fine but fails
@@ -1132,7 +1227,7 @@ fn a_field_block_that_never_ends_closes_the_connection() {
     }
 }
 
-/// Opens stream 1, waits for the GOAWAY of a graceful shutdown, then sends
+/// Opens stream 1, waits for the first GOAWAY of a graceful shutdown, then sends
 /// `after`. Returns the frames that follow and the trailers of stream 1.
 fn run_during_shutdown(after: &[u8]) -> (Vec<Frame>, Option<http::HeaderMap>) {
     let opening = [
@@ -1161,7 +1256,9 @@ fn run_during_shutdown(after: &[u8]) -> (Vec<Frame>, Option<http::HeaderMap>) {
                             async move {
                                 let body =
                                     http_body_util::BodyExt::collect(request.into_body()).await?;
-                                *trailers.lock() = body.trailers().cloned();
+                                if let Some(received) = body.trailers() {
+                                    *trailers.lock() = Some(received.clone());
+                                }
                                 Ok::<_, std::io::Error>(Response::new(Incoming::Empty))
                             }
                         }),
@@ -1192,6 +1289,32 @@ fn run_during_shutdown(after: &[u8]) -> (Vec<Frame>, Option<http::HeaderMap>) {
     (decode_frames(&reply), trailers)
 }
 
+// Requirement: a stream that crosses the first GOAWAY is served. Those after the
+// answer to the PING of the shutdown are not (RFC 9113 Section 6.8).
+#[test]
+fn streams_that_cross_a_shutdown_are_served() {
+    let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
+    let mut after = Vec::new();
+    // The answer to another PING.
+    writer.write_ping_ack(&mut after, &[0; 8]);
+    writer.write_headers(&mut after, 3, true, true, None, &get_block(&[]));
+    writer.write_ping_ack(&mut after, &SHUTDOWN_PING);
+    writer.write_headers(&mut after, 5, true, true, None, &get_block(&[]));
+    writer.write_headers(&mut after, 1, true, true, None, PROBE_LITERAL);
+
+    let (decoded, _) = run_during_shutdown(&after);
+    let mut answered: Vec<u32> = decoded
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Headers { stream_id, .. } => Some(*stream_id),
+            _ => None,
+        })
+        .collect();
+    answered.sort_unstable();
+    assert_eq!(answered, [1, 3], "{decoded:?}");
+    assert_eq!(announced_last_streams(&decoded), [NO_LAST_STREAM, 3]);
+}
+
 #[test]
 fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
     // RFC 9113 Section 6.8: frames on streams above the last id of our GOAWAY
@@ -1199,6 +1322,7 @@ fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
     // decoder. The trailers of stream 1 refer to the entry that stream 3 added.
     let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
     let mut after = Vec::new();
+    writer.write_ping_ack(&mut after, &SHUTDOWN_PING);
     writer.write_headers(&mut after, 3, false, true, None, &get_block(PROBE_LITERAL));
     writer.write_data(&mut after, 3, false, b"late");
     writer.write_window_update(&mut after, 3, 10);
@@ -1208,18 +1332,7 @@ fn streams_opened_during_a_shutdown_are_decoded_and_ignored() {
     let (decoded, trailers) = run_during_shutdown(&after);
     let trailers = trailers.unwrap_or_else(|| panic!("no trailers: {decoded:?}"));
     assert_eq!(trailers.get("x-probe").unwrap(), "yes");
-    assert_eq!(
-        goaway_code(&decoded),
-        Some(Reason::NoError.code()),
-        "{decoded:?}"
-    );
-    assert!(
-        decoded.iter().all(|frame| !matches!(
-            frame,
-            Frame::GoAway { last_stream_id, .. } if *last_stream_id != 1
-        )),
-        "{decoded:?}"
-    );
+    assert_eq!(announced_last_streams(&decoded), [NO_LAST_STREAM, 1]);
 }
 
 #[test]
@@ -1229,6 +1342,7 @@ fn uploads_that_cross_a_shutdown_do_not_end_the_connection() {
     // accepted, and is answered after more than one window of ignored DATA.
     let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
     let mut after = Vec::new();
+    writer.write_ping_ack(&mut after, &SHUTDOWN_PING);
     let payload = vec![b'x'; DEFAULT_MAX_FRAME_SIZE];
     for id in (3..).step_by(2).take(40) {
         writer.write_headers(&mut after, id, false, true, None, &get_block(&[]));
@@ -1479,7 +1593,8 @@ fn the_table_for_our_fields_stays_at_4096_octets() {
     }
 }
 
-/// Sends `opening`, then a PING every 20 ms for 400 ms. Returns whether the
+/// Sends `opening`, then a PING every 20 ms for 400 ms, and the answer to that of
+/// a shutdown. Returns whether the
 /// server closed the connection, and its frames.
 fn run_with_pings(opening: &[u8], idle_timeout: Option<Duration>) -> (bool, Vec<Frame>) {
     let opening = [CLIENT_PREFACE, opening].concat();
@@ -1509,7 +1624,9 @@ fn run_with_pings(opening: &[u8], idle_timeout: Option<Duration>) -> (bool, Vec<
                         return;
                     }
                     out.clear();
-                    FrameWriter::new(DEFAULT_MAX_FRAME_SIZE).write_ping(&mut out, &[0; 8]);
+                    let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
+                    writer.write_ping(&mut out, &[0; 8]);
+                    writer.write_ping_ack(&mut out, &SHUTDOWN_PING);
                     zincio::time::sleep(Duration::from_millis(20)).await;
                 }
                 std::future::pending::<()>().await;

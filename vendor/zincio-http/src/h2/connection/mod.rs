@@ -60,6 +60,12 @@ pub(super) const DEFAULT_STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30
 /// by one such part.
 const STALL_CHECKS: u32 = 10;
 
+/// How long the client has to answer the PING of a graceful shutdown. A request
+/// that takes longer to arrive is not served.
+const SHUTDOWN_PING_TIMEOUT: Duration = Duration::from_secs(1);
+/// The payload of that PING, which tells its answer from others.
+const SHUTDOWN_PING: [u8; 8] = *b"shutdown";
+
 /// How long a closing connection reads on for the peer's close ([`Connection::linger`]).
 const LINGER: Duration = Duration::from_secs(2);
 use super::stream::recv::{Credits, body_channel, octets};
@@ -212,15 +218,27 @@ enum ClientPreface {
     Complete,
 }
 
+/// How far the graceful shutdown of a connection is (RFC 9113 Section 6.8).
+enum GracefulShutdown {
+    NotStarted,
+    /// The client knows that it should open no more streams. Those that it had
+    /// opened before it knew are still served, until its answer to our PING
+    /// shows that all of them are here, or the time for that is over.
+    Announced {
+        ping_timeout: zincio::time::Sleep,
+    },
+    /// The client knows the last stream that is served. The connection closes
+    /// once the open ones are done.
+    Draining {
+        last_stream: u32,
+    },
+}
+
 /// An HTTP/2 server connection.
 ///
 /// `Io` must be a raw transport: the preface is read byte-exact, so
 /// any buffering layer between the socket and this type breaks the
 /// initial read.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is a fact about one end of the connection, and they change independently"
-)]
 pub struct Connection<Io> {
     io: Io,
     decoder: FrameDecoder,
@@ -296,16 +314,10 @@ pub struct Connection<Io> {
     highest_stream_id: u32,
     /// A connection error is pending; the loop stops after flushing.
     closing: bool,
-    /// Graceful shutdown is in progress: the first GOAWAY is sent and we
-    /// only drain already-open streams until they finish or the drain
-    /// window elapses (RFC 9113 Section 6.8).
-    graceful: bool,
+    graceful_shutdown: GracefulShutdown,
     /// The peer sent GOAWAY: it opens no more streams, and the connection
     /// closes once the ones it has are done (RFC 9113 Section 6.8).
     peer_goaway: bool,
-    /// Last stream id advertised in the graceful-shutdown GOAWAY; peers
-    /// must not open streams beyond it.
-    graceful_last_stream: u32,
     /// Optional token that triggers graceful shutdown when cancelled.
     shutdown: Option<CancellationToken>,
     /// Shared `Date` header value, refreshed periodically for the
@@ -385,9 +397,8 @@ where
             outbound_msgs: Vec::new(),
             highest_stream_id: 0,
             closing: false,
-            graceful: false,
+            graceful_shutdown: GracefulShutdown::NotStarted,
             peer_goaway: false,
-            graceful_last_stream: 0,
             shutdown: None,
             date_cache: Arc::new(DateCache::default()),
             frame_buffer: Vec::new(),
@@ -399,9 +410,9 @@ where
     }
 
     /// Arms a [`CancellationToken`] that triggers a graceful shutdown
-    /// when cancelled: the connection sends GOAWAY, stops opening new
-    /// streams, drains in-flight responses, then closes (RFC 9113
-    /// Section 6.8).
+    /// when cancelled: the connection sends GOAWAY, serves the requests that
+    /// were on their way for one round trip, one second at most, drains
+    /// in-flight responses, then closes (RFC 9113 Section 6.8).
     #[inline]
     #[must_use]
     pub fn with_shutdown(mut self, token: CancellationToken) -> Self {
@@ -514,7 +525,10 @@ where
         ResBE: std::error::Error + 'static,
         ResE: std::error::Error + 'static,
     {
-        let result = self.serve(request_fn, options).await;
+        let result = match self.serve(request_fn, options).await {
+            Err(error) if self.is_shutdown_of_unused(&error) => Ok(()),
+            result => result,
+        };
         self.report_unreported();
         result
     }
@@ -552,6 +566,15 @@ where
         self.exchange_frames(&request_fn).await
     }
 
+    /// Whether `error` only says that the client has closed a connection without
+    /// requests, as the GOAWAY of a graceful shutdown asks it to.
+    fn is_shutdown_of_unused(&self, error: &std::io::Error) -> bool {
+        self.streams.is_empty()
+            && !self.closing
+            && !matches!(self.graceful_shutdown, GracefulShutdown::NotStarted)
+            && is_disconnect(error.kind())
+    }
+
     /// Reads and writes frames until the connection has to end, and ends it.
     async fn exchange_frames<F, Fut, ResB, ResBE, ResE>(
         &mut self,
@@ -578,7 +601,11 @@ where
         let mut close = false;
         let mut idle_timer = None;
         let mut stall_timer = None;
-        while !close && !((self.graceful || self.peer_goaway) && self.streams.is_empty()) {
+        while !(close || (self.opens_no_streams() && self.streams.is_empty())) {
+            let ping_timeout = match &mut self.graceful_shutdown {
+                GracefulShutdown::Announced { ping_timeout } => Some(ping_timeout),
+                GracefulShutdown::NotStarted | GracefulShutdown::Draining { .. } => None,
+            };
             let mut wake_recv = pin!(wake_rx.recv().fuse());
             let mut read = pin!(tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).fuse());
             // Stack-pinned on purpose: boxing this future heap-allocated
@@ -586,12 +613,13 @@ where
             let mut shutdown_fut = pin!(cancelled(self.shutdown.clone()).fuse());
             // Runs while no stream is open. PING and other frames don't stop
             // it, so a client can't hold a connection that it doesn't use.
-            if !self.streams.is_empty() {
+            if !self.streams.is_empty() || ping_timeout.is_some() {
                 idle_timer = None;
             } else if idle_timer.is_none() {
                 idle_timer = self.opts.idle_timeout.map(zincio::time::sleep);
             }
             let mut idle = Elapsed(idle_timer.as_mut()).fuse();
+            let mut ping_timed_out = Elapsed(ping_timeout).fuse();
             // Stays armed between requests, which is cheaper than a new one for
             // each of them.
             if stall_timer.is_none() && !self.streams.is_empty() {
@@ -660,9 +688,15 @@ where
                     self.flush().await?;
                 }
                 () = idle => {
+                    // A request may be on its way.
                     self.begin_graceful_shutdown();
                     self.flush().await?;
-                    break;
+                }
+                () = ping_timed_out => {
+                    self.drain_after_shutdown();
+                    // As for the shutdown above: a wake may be lost.
+                    self.drain_outbound();
+                    self.flush().await?;
                 }
             }
         }
@@ -672,14 +706,11 @@ where
     /// Writes what is left to say. Fails with the first protocol error of the
     /// connection, if there was one.
     async fn finish(&mut self) -> std::io::Result<()> {
-        if self.graceful {
-            self.finish_graceful_shutdown();
-        }
         self.flush().await?;
         if let Some(error) = self.first_error.take() {
             return Err(error);
         }
-        if self.peer_goaway || self.graceful {
+        if self.opens_no_streams() {
             self.linger().await;
         }
         Ok(())
@@ -838,10 +869,17 @@ where
                 } => {
                     self.writer.write_ping_ack(&mut self.out, &payload);
                 }
-                Frame::Ping { ack: true, .. } => {}
+                Frame::Ping { ack: true, payload } => {
+                    if payload == SHUTDOWN_PING {
+                        self.drain_after_shutdown();
+                    }
+                }
                 // Read on: what came with it is answered, and the streams it
                 // leaves run to their end.
-                Frame::GoAway { .. } => self.peer_goaway = true,
+                Frame::GoAway { .. } => {
+                    self.peer_goaway = true;
+                    self.drain_after_shutdown();
+                }
                 Frame::Headers {
                     stream_id,
                     end_stream,

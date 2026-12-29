@@ -3,10 +3,11 @@ use std::time::Instant;
 use super::{
     Arc, AtomicBool, Body, Bytes, CancellationToken, ClosedStream, ConnBody, Connection,
     ConnectionOptions, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, EarlyHints,
-    FIELD_BLOCK_ROOM, FieldBlock, Future, H2Body, HpackError, HpackHeader, IGNORED_PER_REQUEST,
-    Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest, Pin, Poll, Reason,
-    Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg,
-    ToConnection, body_channel, e2io, octets, sanitize_response,
+    FIELD_BLOCK_ROOM, FieldBlock, Future, GracefulShutdown, H2Body, HpackError, HpackHeader,
+    IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest,
+    Pin, Poll, Reason, Request, Response, SHUTDOWN_PING, SHUTDOWN_PING_TIMEOUT, STALL_CHECKS,
+    SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg, ToConnection, body_channel, e2io,
+    octets, sanitize_response,
 };
 use crate::content::complete_content_length;
 use crate::h2::stream::{
@@ -17,6 +18,9 @@ use smallvec::SmallVec;
 /// Why a connection ends with `COMPRESSION_ERROR` although the block may be
 /// valid: it is not kept, so it cannot be decoded (RFC 9113 Section 4.3).
 const FIELD_BLOCK_TOO_LARGE: &[u8] = b"field block too large";
+
+/// The highest stream id there can be (RFC 9113 Section 5.1.1).
+const MAX_STREAM_ID: u32 = (1 << 31) - 1;
 
 /// The largest table for the fields we send, whatever the peer allows: it takes
 /// memory of this endpoint (RFC 7541 Section 4.2). Also the size that the peer
@@ -172,9 +176,9 @@ where
         } else {
             ClosedStream::PeerMaySend
         };
-        if self.graceful {
-            // Opened before our GOAWAY arrived, which tells the peer that the
-            // stream was not processed (RFC 9113 Section 6.8).
+        if matches!(self.graceful_shutdown, GracefulShutdown::Draining { .. }) {
+            // Above the last stream of our GOAWAY, which tells the peer that
+            // this one was not processed (RFC 9113 Section 6.8).
             self.mark_closed(stream_id, closed);
             return;
         }
@@ -628,47 +632,54 @@ where
         }
         self.closing = true;
         // The id must not grow after a graceful GOAWAY (RFC 9113 Section 6.8).
-        let last_stream = if self.graceful {
-            self.graceful_last_stream
-        } else {
-            self.highest_stream_id
+        let last_stream = match self.graceful_shutdown {
+            GracefulShutdown::Draining { last_stream } => last_stream,
+            GracefulShutdown::NotStarted | GracefulShutdown::Announced { .. } => {
+                self.highest_stream_id
+            }
         };
         self.writer
             .write_goaway(&mut self.out, last_stream, reason.code(), debug);
     }
 
-    /// Begins a graceful shutdown (RFC 9113 Section 6.8): advertises the
-    /// last stream id we will process and stops accepting new streams.
-    /// The drain phase (`finish_graceful_shutdown`) closes the connection
-    /// once in-flight streams finish or the drain window elapses.
+    /// Whether no more streams open on this connection, because of the GOAWAY
+    /// of either end.
     #[inline]
-    pub(in crate::h2) fn begin_graceful_shutdown(&mut self) {
-        if self.graceful || self.closing {
-            return;
-        }
-        self.shutdown = None;
-        self.graceful = true;
-        self.graceful_last_stream = self.highest_stream_id;
-        self.writer.write_goaway(
-            &mut self.out,
-            self.graceful_last_stream,
-            Reason::NoError.code(),
-            b"graceful shutdown",
-        );
+    pub(super) const fn opens_no_streams(&self) -> bool {
+        self.peer_goaway || matches!(self.graceful_shutdown, GracefulShutdown::Draining { .. })
     }
 
-    /// Sends the final GOAWAY that closes the connection. Called when the
-    /// graceful drain completes (all streams finished) or its window
-    /// elapses; the caller flushes.
+    /// Begins a graceful shutdown: tells the client to open no more streams, and
+    /// sends a PING, whose answer comes after the streams that crossed it (RFC
+    /// 9113 Section 6.8).
     #[inline]
-    pub(in crate::h2) fn finish_graceful_shutdown(&mut self) {
-        // An error already queued a GOAWAY; don't overwrite it.
-        if self.closing {
+    pub(in crate::h2) fn begin_graceful_shutdown(&mut self) {
+        self.shutdown = None;
+        if self.closing || !matches!(self.graceful_shutdown, GracefulShutdown::NotStarted) {
             return;
         }
+        self.graceful_shutdown = GracefulShutdown::Announced {
+            ping_timeout: zincio::time::sleep(SHUTDOWN_PING_TIMEOUT),
+        };
+        self.write_shutdown_goaway(MAX_STREAM_ID);
+        self.writer.write_ping(&mut self.out, &SHUTDOWN_PING);
+    }
+
+    /// Ends the time in which an announced shutdown serves new streams, and
+    /// tells the client the last one that is served.
+    pub(super) fn drain_after_shutdown(&mut self) {
+        if !matches!(self.graceful_shutdown, GracefulShutdown::Announced { .. }) {
+            return;
+        }
+        let last_stream = self.highest_stream_id;
+        self.graceful_shutdown = GracefulShutdown::Draining { last_stream };
+        self.write_shutdown_goaway(last_stream);
+    }
+
+    fn write_shutdown_goaway(&mut self, last_stream: u32) {
         self.writer.write_goaway(
             &mut self.out,
-            self.graceful_last_stream,
+            last_stream,
             Reason::NoError.code(),
             b"graceful shutdown",
         );

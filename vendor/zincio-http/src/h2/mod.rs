@@ -123,8 +123,9 @@ where
 
     /// Attaches a [`CancellationToken`] for graceful shutdown.
     ///
-    /// When the token is cancelled, the handler sends HTTP/2 graceful shutdown
-    /// signals (GOAWAY), stops accepting new streams, and exits cleanly.
+    /// When the token is cancelled, the handler tells the client with GOAWAY to
+    /// open no more streams. It still serves the ones that were on their way, for
+    /// one round trip and one second at most, and exits once all are done.
     #[inline]
     #[must_use]
     pub fn graceful_shutdown_token(mut self, token: CancellationToken) -> Self {

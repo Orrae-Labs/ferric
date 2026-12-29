@@ -572,6 +572,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Headers in the middle of an HTTP/2 tunnel are refused**: when a client sent trailers on a tunnel, such as a WebSocket connection, Ferric stopped reading from the client, which got no error. A tunnel carries only data, so Ferric now resets it with a protocol error. Other requests on the connection go on.
 - **HTTP/2 header values cannot have spaces around them**: a client could send a header or trailer whose value began or ended with a space or a tab. Ferric passed it on as it was, so a matcher in the configuration saw another value than a backend that removes the spaces. HTTP/2 does not allow such values, and Ferric now resets the request.
 - **`204` and `304` responses have no body over HTTP/2 and HTTP/3**: when a CGI script or a `status` with a `body` gave one of these responses a body, Ferric sent it, although such a response never has one. Ferric now leaves it out, as it already did over HTTP/1.1, and removes the `Content-Length` of a `204`.
+- **HTTP/2 requests that cross a reload or shutdown are served**: Ferric ignored every request that an HTTP/2 client had sent before it learned that the connection ends, and the client had to send it again. Ferric now first announces the end and serves what arrives in the time of one round trip, one second at most. Then it tells the client which request is the last. The same holds when an idle connection is closed.
 
 #### HTTP basic authentication
 
