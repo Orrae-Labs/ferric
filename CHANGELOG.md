@@ -683,6 +683,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`log`, `error_log` and `console_log` refuse a `provider`**: `log a.log { provider console }` wrote to the console instead of the file, while `error_log` ignored a `provider` in its block. Both, and a second path in the block, are now configuration errors. Use an `observability` block to choose the provider.
 - **Baggage values that are not UTF-8 are kept**: a promoted W3C Baggage value with such bytes was left out. The bytes now become the replacement character (U+FFFD), as the specification asks.
 - **Each backend warns about dropped events**: `Observability event dropped` was logged once in the life of the process, so a second backend that lost events, or one that lost them after a reload, was not in the log. Each backend now logs its first lost event after every start and reload.
+- **OTLP settings that cannot work are configuration errors**: a misspelled `protocol`, an endpoint that is not an `http` or `https` URL, an `authorization` with control characters, and an `export_interval` or `read_interval` of zero passed validation, and the signal was then not exported.
+- **Repeated `baggage` and `signals` directives of `provider otlp` are errors**: all but the last one were ignored.
 
 #### CGI, FastCGI and SCGI
 

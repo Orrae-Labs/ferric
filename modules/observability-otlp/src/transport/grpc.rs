@@ -42,12 +42,11 @@ impl<S: Signal> GrpcSignal<S> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the endpoint is not a valid URI, the TLS client
-    /// configuration cannot be built, or `authorization` is not a valid ASCII
+    /// Returns an error when the TLS client configuration cannot be built, or `authorization` is not a valid ASCII
     /// metadata value.
     #[inline]
     pub(super) fn new(
-        endpoint: &str,
+        endpoint: http::Uri,
         no_verify: bool,
         authorization: Option<&str>,
         compression: RequestCompression,
@@ -434,7 +433,7 @@ mod tests {
         };
         let addr = spawn_grpc_server(service).await;
         let signal = GrpcSignal::<TracesSignal>::new(
-            &format!("http://{addr}"),
+            format!("http://{addr}").parse().unwrap(),
             false,
             Some("Bearer token"),
             RequestCompression::Identity,

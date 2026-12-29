@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use http::{HeaderValue, StatusCode};
+use http::{HeaderValue, StatusCode, Uri};
 use http_body_util::Full;
 use prost::Message;
 
@@ -89,7 +89,7 @@ const RETRYABLE_STATUSES: [StatusCode; 5] = [
 /// `Content-Type: application/x-protobuf` or `application/json`.
 pub(super) struct HttpSignal<S: Signal> {
     client: HyperOtelClient,
-    endpoint: String,
+    endpoint: Uri,
     encoding: HttpEncoding,
     compression: RequestCompression,
     authorization: Option<HeaderValue>,
@@ -105,7 +105,7 @@ impl<S: Signal> HttpSignal<S> {
     /// `authorization` is not a valid header value.
     #[inline]
     pub(super) fn new(
-        endpoint: String,
+        endpoint: Uri,
         encoding: HttpEncoding,
         no_verify: bool,
         authorization: Option<&str>,
@@ -164,23 +164,15 @@ impl<S: Signal> HttpSignal<S> {
     /// the response, and decodes the response body on HTTP 200.
     #[inline]
     async fn single_attempt(&self, body: &Bytes) -> ExportResult {
-        let mut request = match hyper::Request::builder()
-            .method(http::Method::POST)
-            .uri(&self.endpoint)
-            .header(http::header::CONTENT_TYPE, self.encoding.content_type())
-            .header(http::header::ACCEPT, self.encoding.content_type())
-            .header(http::header::USER_AGENT, USER_AGENT)
-            .body(Full::new(body.clone()))
-        {
-            Ok(request) => request,
-            Err(err) => {
-                return ExportResult::Failure(ExportFailure::Permanent(
-                    FailureReason::InvalidRequest {
-                        detail: err.to_string(),
-                    },
-                ));
-            }
-        };
+        let mut request = hyper::Request::new(Full::new(body.clone()));
+        *request.method_mut() = http::Method::POST;
+        *request.uri_mut() = self.endpoint.clone();
+        let content_type = HeaderValue::from_static(self.encoding.content_type());
+        let user_agent = HeaderValue::from_static(USER_AGENT);
+        let headers = request.headers_mut();
+        headers.insert(http::header::CONTENT_TYPE, content_type.clone());
+        headers.insert(http::header::ACCEPT, content_type);
+        headers.insert(http::header::USER_AGENT, user_agent);
         match self.compression {
             RequestCompression::Identity => {}
             RequestCompression::Gzip => {
@@ -414,7 +406,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             Some("Bearer token"),
@@ -467,7 +459,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,
@@ -516,7 +508,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Json,
             false,
             None,
@@ -554,7 +546,7 @@ mod tests {
     #[tokio::test]
     async fn http_json_invalid_enum_returns_encoding_failure() {
         let signal = HttpSignal::<TracesSignal>::new(
-            "http://127.0.0.1:1/v1/traces".to_string(),
+            Uri::from_static("http://127.0.0.1:1/v1/traces"),
             HttpEncoding::Json,
             false,
             None,
@@ -592,7 +584,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,
@@ -629,7 +621,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,
@@ -700,7 +692,7 @@ mod tests {
             };
             let addr = spawn_http_server(Arc::new(handler)).await;
             let signal = HttpSignal::<TracesSignal>::new(
-                format!("http://{addr}/v1/traces"),
+                format!("http://{addr}/v1/traces").parse().unwrap(),
                 HttpEncoding::Protobuf,
                 false,
                 None,
@@ -729,7 +721,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,
@@ -768,7 +760,7 @@ mod tests {
             };
             let addr = spawn_http_server(Arc::new(handler)).await;
             let signal = HttpSignal::<TracesSignal>::new(
-                format!("http://{addr}/v1/traces"),
+                format!("http://{addr}/v1/traces").parse().unwrap(),
                 encoding,
                 false,
                 None,
@@ -800,7 +792,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,
@@ -837,7 +829,7 @@ mod tests {
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
-            format!("http://{addr}/v1/traces"),
+            format!("http://{addr}/v1/traces").parse().unwrap(),
             HttpEncoding::Protobuf,
             false,
             None,

@@ -3,8 +3,7 @@ use std::time::Duration;
 
 use ferric_core::cast::{f64_to_u64_saturating, u64_to_f64};
 
-use crate::config::OtlpBackendConfig;
-use crate::config::SignalConfig;
+use crate::config::{OtlpBackendConfig, Protocol, SignalConfig};
 use crate::proto::opentelemetry::proto::collector::{
     logs::v1::{ExportLogsServiceRequest, ExportLogsServiceResponse},
     metrics::v1::{ExportMetricsServiceRequest, ExportMetricsServiceResponse},
@@ -77,8 +76,6 @@ pub(crate) enum FailureReason {
     RequestTooLarge,
     /// The request could not be encoded.
     Encode { detail: String },
-    /// The HTTP request could not be built.
-    InvalidRequest { detail: String },
     /// No response arrived, or its body could not be read.
     Transport(TransportFailure),
     /// The response body exceeded `MAX_RESPONSE_SIZE`.
@@ -259,9 +256,8 @@ impl OtlpTransport {
     ///
     /// # Errors
     ///
-    /// Returns an error when a signal names an unsupported protocol, or when
-    /// its gRPC channel or HTTP client cannot be built (for example an invalid
-    /// endpoint URI, authorization header, or TLS setup).
+    /// Returns an error when a gRPC channel or HTTP client cannot be built (for
+    /// example with an invalid authorization header or TLS setup).
     #[inline]
     pub(crate) fn from_config(
         config: &OtlpBackendConfig,
@@ -336,28 +332,27 @@ fn build_signal<S: Signal>(
     } else {
         RequestCompression::Identity
     };
-    let transport = match sig.protocol.as_str() {
-        "grpc" => SignalTransport::Grpc(GrpcSignal::new(
-            &sig.endpoint,
+    let transport = match sig.protocol {
+        Protocol::Grpc => SignalTransport::Grpc(GrpcSignal::new(
+            sig.endpoint.clone(),
             no_verify,
             authorization,
             compression,
         )?),
-        "http/protobuf" => SignalTransport::Http(Box::new(HttpSignal::new(
+        Protocol::HttpProtobuf => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
             HttpEncoding::Protobuf,
             no_verify,
             authorization,
             compression,
         )?)),
-        "http/json" => SignalTransport::Http(Box::new(HttpSignal::new(
+        Protocol::HttpJson => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
             HttpEncoding::Json,
             no_verify,
             authorization,
             compression,
         )?)),
-        other => return Err(format!("unsupported OTLP protocol: {other}").into()),
     };
     Ok(Some(transport))
 }

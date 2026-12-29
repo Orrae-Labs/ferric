@@ -25,7 +25,7 @@ example.com {
 
 ### Signals
 
-Each signal has its own endpoint. When you omit a signal, it is disabled for that host.
+Each signal has its own endpoint, an `http` or `https` URL. When you omit a signal, it is disabled for that host.
 
 | Directive | Arguments    | Purpose              | Default  |
 | --------- | ------------ | -------------------- | -------- |
@@ -60,7 +60,7 @@ The `metrics` sub-block supports collection tuning:
 | `exemplars`         | `[bool]`     | Attach the last sampled measurement per series as an exemplar.                                   | `true`  |
 | `native_histograms` | `[bool]`     | Aggregate histograms with the exponential layout. Set to `false` for explicit bucket boundaries. | `true`  |
 
-Durations accept a number in seconds, a float in seconds, or a quoted string such as `"10s"`, `"5m"`, or `"1h"`.
+Durations accept a number in seconds, a float in seconds, or a quoted string such as `"10s"`, `"5m"`, or `"1h"`. They must be more than zero.
 
 Example with per-signal tuning:
 
@@ -124,7 +124,7 @@ The `baggage` sub-directive promotes W3C Baggage keys into telemetry attributes 
 }
 ```
 
-Each `key` entry configures one baggage key:
+An `otlp` block can have one `baggage` block. Each `key` entry configures one baggage key:
 
 | Directive      | Arguments           | Description                                                                                     | Default                 |
 | -------------- | ------------------- | ----------------------------------------------------------------------------------------------- | ----------------------- |

@@ -1,9 +1,80 @@
+use std::fmt;
 use std::num::NonZeroUsize;
-use std::str::FromStr;
 use std::time::Duration;
+
+use http::Uri;
 
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
+
+/// The transports of the OTLP specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Protocol {
+    Grpc,
+    HttpProtobuf,
+    HttpJson,
+}
+
+impl Protocol {
+    /// The protocol with this name in the configuration.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "grpc" => Some(Self::Grpc),
+            "http/protobuf" => Some(Self::HttpProtobuf),
+            "http/json" => Some(Self::HttpJson),
+            _ => None,
+        }
+    }
+
+    /// The protocol of an endpoint without a `protocol` directive.
+    fn default_for(endpoint: &Uri) -> Self {
+        if endpoint.port_u16() == Some(4317) {
+            Self::Grpc
+        } else {
+            Self::HttpProtobuf
+        }
+    }
+}
+
+/// An endpoint that is not an `http` or `https` URL.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InvalidEndpoint;
+
+impl fmt::Display for InvalidEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("must be an `http` or `https` URL with a host")
+    }
+}
+
+impl std::error::Error for InvalidEndpoint {}
+
+/// Reads the endpoint of a signal.
+///
+/// # Errors
+///
+/// Returns an error if the text is not an `http` or `https` URL with a host.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_endpoint(endpoint: &str) -> Result<Uri, InvalidEndpoint> {
+    let uri: Uri = endpoint.parse().map_err(|_| InvalidEndpoint)?;
+    let is_http = matches!(uri.scheme_str(), Some("http" | "https"));
+    let has_host = uri.host().is_some_and(|host| !host.is_empty());
+    if is_http && has_host {
+        Ok(uri)
+    } else {
+        Err(InvalidEndpoint)
+    }
+}
 
 /// Per-host configuration for a single OTLP signal (logs, metrics, or traces)
 #[expect(
@@ -11,8 +82,8 @@ use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct SignalConfig {
-    pub endpoint: String,
-    pub protocol: String,
+    pub endpoint: Uri,
+    pub protocol: Protocol,
     pub authorization: Option<String>,
     /// Batch flush interval override for logs/traces (`export_interval`).
     pub export_interval: Option<Duration>,
@@ -83,19 +154,14 @@ impl SignalConfig {
     fn parse_config(parent: &ServerConfigurationBlock, signal_directive: &str) -> Option<Self> {
         let entries = parent.directives.get(signal_directive)?;
         let entry = entries.last()?;
-        let endpoint = entry.args.first().and_then(|v| v.as_str())?.to_string();
-
-        let default_protocol =
-            if hyper::Uri::from_str(&endpoint).is_ok_and(|uri| uri.port_u16() == Some(4317)) {
-                "grpc"
-            } else {
-                "http/protobuf"
-            };
+        // Validation refuses a missing or invalid endpoint.
+        let endpoint = parse_endpoint(entry.args.first()?.as_str()?).ok()?;
+        let default_protocol = Protocol::default_for(&endpoint);
 
         let Some(children) = entry.children.as_ref() else {
             return Some(Self {
                 endpoint,
-                protocol: default_protocol.to_string(),
+                protocol: default_protocol,
                 authorization: None,
                 export_interval: None,
                 export_batch_size: None,
@@ -109,8 +175,8 @@ impl SignalConfig {
         let protocol = children
             .get_value("protocol")
             .and_then(|v| v.as_str())
-            .unwrap_or(default_protocol)
-            .to_string();
+            .and_then(Protocol::from_name)
+            .unwrap_or(default_protocol);
 
         let authorization = children
             .get_value("authorization")

@@ -1109,11 +1109,11 @@ type ConfigChange = fn(&mut crate::config::OtlpBackendConfig);
 
 #[test]
 fn cache_key_distinguishes_tls_verification() {
-    use crate::config::{OtlpBackendConfig, SignalConfig};
+    use crate::config::{OtlpBackendConfig, Protocol, SignalConfig};
 
     let signal = || SignalConfig {
-        endpoint: "https://collector:4318".to_string(),
-        protocol: "http/protobuf".to_string(),
+        endpoint: http::Uri::from_static("https://collector:4318"),
+        protocol: Protocol::HttpProtobuf,
         authorization: None,
         export_interval: None,
         export_batch_size: None,
@@ -1147,10 +1147,10 @@ fn cache_key_distinguishes_tls_verification() {
         ("metrics", |c| c.metrics = None),
         ("traces", |c| c.traces = None),
         ("logs.endpoint", |c| {
-            c.logs.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+            c.logs.as_mut().unwrap().endpoint = http::Uri::from_static("https://other:4318");
         }),
         ("logs.protocol", |c| {
-            c.logs.as_mut().unwrap().protocol = "grpc".to_string();
+            c.logs.as_mut().unwrap().protocol = Protocol::Grpc;
         }),
         ("logs.authorization", |c| {
             c.logs.as_mut().unwrap().authorization = Some("Bearer x".to_string());
@@ -1163,10 +1163,10 @@ fn cache_key_distinguishes_tls_verification() {
         }),
         ("logs.gzip", |c| c.logs.as_mut().unwrap().gzip = true),
         ("metrics.endpoint", |c| {
-            c.metrics.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+            c.metrics.as_mut().unwrap().endpoint = http::Uri::from_static("https://other:4318");
         }),
         ("metrics.protocol", |c| {
-            c.metrics.as_mut().unwrap().protocol = "grpc".to_string();
+            c.metrics.as_mut().unwrap().protocol = Protocol::Grpc;
         }),
         ("metrics.authorization", |c| {
             c.metrics.as_mut().unwrap().authorization = Some("Bearer x".to_string());
@@ -1182,10 +1182,10 @@ fn cache_key_distinguishes_tls_verification() {
             c.metrics.as_mut().unwrap().native_histograms = Some(false);
         }),
         ("traces.endpoint", |c| {
-            c.traces.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+            c.traces.as_mut().unwrap().endpoint = http::Uri::from_static("https://other:4318");
         }),
         ("traces.protocol", |c| {
-            c.traces.as_mut().unwrap().protocol = "grpc".to_string();
+            c.traces.as_mut().unwrap().protocol = Protocol::Grpc;
         }),
         ("traces.authorization", |c| {
             c.traces.as_mut().unwrap().authorization = Some("Bearer x".to_string());

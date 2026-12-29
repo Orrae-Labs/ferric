@@ -477,7 +477,7 @@ fn batch_config(signal: &SignalConfig) -> BatchConfig {
 fn config_cache_key(config: &OtlpBackendConfig) -> String {
     let logs_key = config.logs.as_ref().map_or_default(|s| {
         format!(
-            "{}|{}|{}|{:?}|{:?}|{}",
+            "{}|{:?}|{}|{:?}|{:?}|{}",
             s.endpoint,
             s.protocol,
             s.authorization.as_deref().unwrap_or(""),
@@ -488,7 +488,7 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
     });
     let metrics_key = config.metrics.as_ref().map_or_default(|s| {
         format!(
-            "{}|{}|{}|{:?}|{}|{:?}|{:?}",
+            "{}|{:?}|{}|{:?}|{}|{:?}|{:?}",
             s.endpoint,
             s.protocol,
             s.authorization.as_deref().unwrap_or(""),
@@ -500,7 +500,7 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
     });
     let traces_key = config.traces.as_ref().map_or_default(|s| {
         format!(
-            "{}|{}|{}|{:?}|{:?}|{}",
+            "{}|{:?}|{}|{:?}|{:?}|{}",
             s.endpoint,
             s.protocol,
             s.authorization.as_deref().unwrap_or(""),

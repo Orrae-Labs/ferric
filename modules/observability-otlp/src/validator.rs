@@ -1,9 +1,14 @@
-use ferric_core::config::ServerConfigurationValue;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
+    validate_single_entry,
+};
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use ferric_core::{validate_directive, validate_nested};
 use ferric_observability::baggage::BaggageKeyPromotion;
+
+use crate::config::{Protocol, parse_endpoint};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -19,6 +24,8 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
         validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         validate_signal_directives(config, validator_ctx)?;
+        validate_directive!(config, validator_ctx.used_directives, authorization, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
+        validate_authorization(config)?;
 
         validate_directive!(config, validator_ctx.used_directives, service_name, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         if !validator_ctx.used_directives.contains("service_name") {
@@ -57,6 +64,7 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
             );
         }
 
+        validate_single_entry(config, "baggage")?;
         if let Some(baggage_entries) = config.directives.get("baggage") {
             validator_ctx.used_directives.insert("baggage".to_string());
             for baggage_entry in baggage_entries {
@@ -68,6 +76,69 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
 
         Ok(())
     }
+}
+
+/// Refuses values of a signal that no exporter can use.
+fn validate_signal(
+    signal: &str,
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    let endpoint = entry.args.first().and_then(|value| value.as_str());
+    if let Err(error) = parse_endpoint(endpoint.unwrap_or_default()) {
+        return Err(ConfigurationValidationError::from(format!(
+            "Invalid `{signal}` endpoint - {error}"
+        ))
+        .with_span(entry_span(entry)));
+    }
+    let Some(settings) = &entry.children else {
+        return Ok(());
+    };
+    validate_authorization(settings)?;
+    let entries = |name| settings.directives.get(name).into_iter().flatten();
+    for protocol in entries("protocol") {
+        let name = protocol.get_value().and_then(|value| value.as_str());
+        if name.and_then(Protocol::from_name).is_none() {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `protocol` of `{signal}` - must be `grpc`, `http/protobuf` or `http/json`"
+            ))
+            .with_span(entry_span(protocol)));
+        }
+    }
+    for name in ["export_interval", "read_interval"] {
+        for interval in entries(name) {
+            let duration = interval
+                .get_value()
+                .and_then(ServerConfigurationValue::as_duration);
+            if duration.is_none_or(|duration| duration.is_zero()) {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `{name}` of `{signal}` - must be a duration of more than zero"
+                ))
+                .with_span(entry_span(interval)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an `authorization` that cannot be sent in a header.
+fn validate_authorization(
+    settings: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in settings
+        .directives
+        .get("authorization")
+        .into_iter()
+        .flatten()
+    {
+        let value = entry.get_value().and_then(|value| value.as_str());
+        if value.is_none_or(|value| http::HeaderValue::from_str(value).is_err()) {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `authorization` - must be text without control characters".to_string(),
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
 }
 
 /// Validate the `logs`, `metrics` and `traces` signal blocks.
@@ -126,6 +197,12 @@ fn validate_signal_directives(
         ferric_core::check_unused_subdirectives!(traces, sub, &mut validator_ctx.diagnostics, validator_ctx.scope.clone());
     });
 
+    for signal in ["logs", "metrics", "traces"] {
+        for entry in config.directives.get(signal).into_iter().flatten() {
+            validate_signal(signal, entry)?;
+        }
+    }
+
     Ok(())
 }
 
@@ -158,6 +235,7 @@ fn validate_baggage_block(
 
                 validate_nested!(children, used(sub), attribute, optional args(1) => [ServerConfigurationValue::String(_, _)]);
 
+                validate_single_entry(children, "signals")?;
                 if let Some(signal_entries) = children.directives.get("signals") {
                     sub.insert("signals".to_string());
                     for signal_entry in signal_entries {
@@ -229,10 +307,8 @@ fn validate_baggage_block(
 mod tests {
     use std::sync::Arc;
 
-    use ferric_core::config::validator::ConfigurationValidatorContext;
-    use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-
     use super::*;
+    use ferric_core::config::validator::ConfigurationValidatorContext;
 
     fn block(
         directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
@@ -291,6 +367,92 @@ mod tests {
     #[test]
     fn a_positive_batch_size_passes() {
         assert_eq!(validate_signal("traces", 1), Ok(()));
+    }
+
+    fn text(value: &str) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+    }
+
+    // Requirement: a signal that could never be exported is a configuration error.
+    #[test]
+    fn a_signal_needs_a_usable_endpoint_and_protocol() {
+        let validate = |endpoint: &str, setting: (&str, &str)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                children: Some(block(vec![(setting.0, text(setting.1))])),
+                ..text(endpoint)
+            };
+            super::validate_signal("logs", &entry).map_err(|error| error.to_string())
+        };
+        let url = "https://collector:4318/v1/logs";
+        for setting in [
+            ("protocol", "grpc"),
+            ("protocol", "http/protobuf"),
+            ("protocol", "http/json"),
+            ("export_interval", "10s"),
+            ("authorization", "Bearer token"),
+        ] {
+            assert_eq!(validate(url, setting), Ok(()), "{setting:?}");
+        }
+        for setting in [
+            ("protocol", "http"),
+            ("export_interval", "0s"),
+            ("export_interval", "soon"),
+            ("read_interval", "0s"),
+            ("authorization", "Bearer\nX: y"),
+        ] {
+            let error = validate(url, setting).unwrap_err();
+            assert!(error.contains(setting.0), "{error}");
+        }
+        for endpoint in [
+            "",
+            "collector:4318",
+            "/v1/logs",
+            "ftp://collector",
+            "http://",
+        ] {
+            let error = validate(endpoint, ("protocol", "grpc")).unwrap_err();
+            assert!(error.contains("endpoint"), "{endpoint}: {error}");
+        }
+    }
+
+    // Requirement: no block or list of signals replaces another one without an error.
+    #[test]
+    fn repeated_signals_and_baggage_are_refused() {
+        let context = || ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: true,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        let repeated = |name: &str, entry: &ServerConfigurationDirectiveEntry, count| {
+            ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((name.to_owned(), vec![entry.clone(); count])).collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            }
+        };
+        for (count, is_valid) in [(1, true), (2, false)] {
+            let key = ServerConfigurationDirectiveEntry {
+                children: Some(repeated("signals", &text("logs"), count)),
+                ..text("tenant")
+            };
+            let result = validate_baggage_block(&block(vec![("key", key)]), &mut context());
+            assert_eq!(result.is_ok(), is_valid, "signals, {count}");
+
+            let baggage = ServerConfigurationDirectiveEntry {
+                children: Some(ServerConfigurationBlock::default()),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let config = repeated("baggage", &baggage, count);
+            let result =
+                OtlpObservabilityConfigurationValidator.validate_block(&config, &mut context());
+            assert_eq!(result.is_ok(), is_valid, "baggage, {count}");
+        }
     }
 
     #[test]

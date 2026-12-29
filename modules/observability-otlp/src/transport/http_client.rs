@@ -211,17 +211,14 @@ impl HyperOtelClient {
 ///
 /// # Errors
 ///
-/// Returns an error when the TLS configuration cannot be built or `endpoint` is
-/// not a valid URI.
+/// Returns an error when the TLS configuration cannot be built.
 #[inline]
 pub(super) fn build_tonic_channel(
-    endpoint: &str,
+    endpoint: http::Uri,
     no_verify: bool,
 ) -> Result<tonic::transport::Channel, Box<dyn std::error::Error + Send + Sync>> {
-    use hyper::Uri;
     use tonic::transport::Endpoint;
 
     let https = build_https_connector(no_verify)?;
-    let uri: Uri = endpoint.parse()?;
-    Ok(Endpoint::from(uri).connect_with_connector_lazy(https))
+    Ok(Endpoint::from(endpoint).connect_with_connector_lazy(https))
 }
