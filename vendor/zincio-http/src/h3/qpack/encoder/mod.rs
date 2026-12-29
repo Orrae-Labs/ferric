@@ -474,7 +474,7 @@ impl Encoder {
                 block,
                 idx as u64,
                 4,
-                LITERAL_NAME_REF | 0x10 | (u8::from(sensitive) << 4),
+                LITERAL_NAME_REF | 0x10 | (u8::from(sensitive) << 5),
             );
         } else {
             // `001 N` + H + 3-bit name length.

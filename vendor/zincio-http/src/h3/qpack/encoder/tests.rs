@@ -258,14 +258,25 @@ fn huffman_used_when_shorter() {
     assert_eq!(dec, b"www.example.com/aaaaaaaaaaaaaaaaaaaaaaaaa");
 }
 
+// Requirement: a field that must not enter a table on later hops has the N bit:
+// 0x20 with a name reference (RFC 9204 Section 4.5.4) and 0x10 with a literal
+// name (Section 4.5.6). No other field has it.
 #[test]
 fn sensitive_never_indexed() {
     let mut enc = Encoder::new(220, false);
-    let out = enc.encode_section(0, &[hdr("authorization", "Bearer xyz")]);
-    // No encoder stream instruction: the field is never stored.
-    assert!(out.encoder_stream.is_empty());
-    // Literal with Literal Name, N=1: the N bit (0x10) is set.
-    assert_ne!(out.block.as_ref()[2] & 0x10, 0);
+    for (name, representation) in [
+        // Names 84 and 5 of the static table, and one that it does not have.
+        ("authorization", &[0x7f, 0x45][..]),
+        ("cookie", &[0x75]),
+        ("proxy-authorization", b"\x37\x0cproxy-authorization"),
+        ("user-agent", &[0x5f, 0x50]),
+    ] {
+        let out = enc.encode_section(0, &[hdr(name, "secret")]);
+        // No encoder stream instruction: the field is never stored.
+        assert!(out.encoder_stream.is_empty());
+        let expected = [&[0, 0], representation, b"\x06secret"].concat();
+        assert_eq!(hex(&out.block), hex(&expected), "{name}");
+    }
     assert_eq!(enc.dynamic.len(), 0);
 }
 
