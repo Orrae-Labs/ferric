@@ -70,6 +70,8 @@ pub(crate) enum FetchOutcome {
 #[derive(Debug)]
 pub(crate) struct StapledResponse {
     pub(crate) response_der: Vec<u8>,
+    /// After this time the response is stale.
+    pub(crate) next_update: SystemTime,
     /// When to fetch a fresh response, ahead of the `nextUpdate`.
     pub(crate) refresh_at: SystemTime,
     pub(crate) cert_status: rasn_ocsp::CertStatus,
@@ -300,6 +302,7 @@ fn accept_response(
 
     Ok(StapledResponse {
         response_der,
+        next_update,
         refresh_at: refresh_time(this_update, next_update),
         cert_status,
     })
@@ -436,6 +439,9 @@ mod acceptance_tests {
         ] {
             let accepted = accept(&pki, &entries, now).unwrap();
             assert_eq!(accepted.cert_status, CertStatus::Good);
+            // GeneralizedTime has whole seconds.
+            let lifetime = accepted.next_update.duration_since(now).unwrap();
+            assert!((3599..=3600).contains(&lifetime.as_secs()), "{lifetime:?}");
         }
         for entries in [vec![], vec![other]] {
             assert_eq!(

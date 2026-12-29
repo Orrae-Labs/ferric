@@ -13,7 +13,7 @@ use ferric_observability::{
     CompositeEventSink, LogAttributeValue, LogLevel, Measurement, MetricAttributeValue,
     MetricValue, UnsignedOrFloat,
 };
-use ferric_ocsp::{OcspCache, OcspHostMap};
+use ferric_ocsp::{CachedResponse, OcspCache, OcspHostMap};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
@@ -108,6 +108,7 @@ pub(crate) async fn background_ocsp_task(
             tracked_cert.phase = match fetch_result {
                 Ok(FetchOutcome::Stapled(StapledResponse {
                     response_der,
+                    next_update,
                     refresh_at,
                     cert_status,
                 })) => {
@@ -116,10 +117,13 @@ pub(crate) async fn background_ocsp_task(
                         cert,
                         host,
                         duration,
-                        refresh_at,
+                        next_update,
                         &cert_status,
                     );
-                    cache.write().insert(key.clone(), Some(response_der));
+                    cache.write().insert(
+                        key.clone(),
+                        Some(CachedResponse::new(response_der, next_update)),
+                    );
                     Phase::Due(refresh_at)
                 }
                 Ok(FetchOutcome::NotApplicable) => {
@@ -136,7 +140,13 @@ pub(crate) async fn background_ocsp_task(
             };
         }
 
-        let stapled_count = cache.read().iter().filter(|(_, v)| v.is_some()).count();
+        let now = SystemTime::now();
+        let stapled_count = cache
+            .read()
+            .values()
+            .flatten()
+            .filter(|response| response.current_at(now).is_some())
+            .count();
         emit_cache_gauges(event_sink, tracked_certs.len(), stapled_count);
     }
 }
@@ -197,7 +207,7 @@ fn report_fetch_success(
     cert: &[CertificateDer<'static>],
     host: String,
     duration: f64,
-    refresh_at: SystemTime,
+    next_update: SystemTime,
     cert_status: &rasn_ocsp::CertStatus,
 ) {
     let cert_status_str = match cert_status {
@@ -209,7 +219,7 @@ fn report_fetch_success(
     // Saturates for a next-update time past year 292 billion, which no real
     // OCSP response carries.
     let next_update_ts = i64::try_from(
-        refresh_at
+        next_update
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
@@ -221,7 +231,7 @@ fn report_fetch_success(
         .map_or_default(|san| format!(" ({san})"));
     let message = format!(
         "OCSP response cached for {ident}{primary_san_formatted}, valid until {}",
-        chrono::DateTime::<chrono::Utc>::from(refresh_at).format("%Y-%m-%d %H:%M:%S")
+        chrono::DateTime::<chrono::Utc>::from(next_update).format("%Y-%m-%d %H:%M:%S")
     );
 
     let mut log_attributes = vec![

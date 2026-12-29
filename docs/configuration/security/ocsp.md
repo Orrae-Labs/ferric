@@ -33,7 +33,7 @@ example.com {
 }
 ```
 
-At startup, Ferric reads the OCSP responder URL from the certificate's Authority Information Access (AIA) extension, fetches a response, caches it, and staples it during handshakes. It refreshes responses before they expire. If the certificate has no OCSP URL, Ferric skips stapling for that certificate without an error. A response without an expiry time (`nextUpdate`) is refused.
+At startup, Ferric reads the OCSP responder URL from the certificate's Authority Information Access (AIA) extension, fetches a response, caches it, and staples it during handshakes. It refreshes responses before they expire. When it cannot get a new response in time, it staples nothing after the old one has expired. If the certificate has no OCSP URL, Ferric skips stapling for that certificate without an error. A response without an expiry time (`nextUpdate`) is refused.
 
 > [!warning]
 > A certificate with the OCSP Must-Staple extension (TLS Feature `status_request`, RFC 7633) requires a stapled response. Clients that enforce Must-Staple reject connections without one. Keep stapling enabled for these certificates. Ferric fetches the response at startup, so no extra setting is needed.

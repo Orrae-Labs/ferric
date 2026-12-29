@@ -29,6 +29,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ferric_observability::{
     CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, UnsignedOrFloat,
@@ -40,10 +41,34 @@ use rustls::sign::CertifiedKey;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Maps certificate leaf bytes to the stapled OCSP response DER. `None` marks
+/// An OCSP response that may be stapled until its `nextUpdate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedResponse {
+    response_der: Vec<u8>,
+    next_update: SystemTime,
+}
+
+impl CachedResponse {
+    #[must_use]
+    pub const fn new(response_der: Vec<u8>, next_update: SystemTime) -> Self {
+        Self {
+            response_der,
+            next_update,
+        }
+    }
+
+    /// The response DER, or `None` when `nextUpdate` is before `now`. TLS
+    /// clients reject such a response as stale (RFC 9919 section 5).
+    #[must_use]
+    pub fn current_at(&self, now: SystemTime) -> Option<&[u8]> {
+        (now <= self.next_update).then_some(self.response_der.as_slice())
+    }
+}
+
+/// Maps certificate leaf bytes to the OCSP response to staple. `None` marks
 /// a certificate that has no usable OCSP responder, so `OcspStapler` does not
 /// queue it for another fetch.
-pub type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<Vec<u8>>>>>;
+pub type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<CachedResponse>>>>;
 
 /// Maps certificate leaf bytes to hostname for per-host OCSP metrics.
 pub type OcspHostMap = Arc<RwLock<HashMap<Vec<u8>, String>>>;
@@ -174,7 +199,7 @@ impl OcspServiceHandle {
 ///
 /// On the first `resolve()` call for a given certificate, the original key is
 /// returned and a fetch is triggered in the background. Subsequent calls
-/// return the key with the stapled OCSP response attached.
+/// return the key with the OCSP response attached while it is current.
 pub struct OcspStapler {
     inner: Arc<dyn ResolvesServerCert>,
     cache: OcspCache,
@@ -200,31 +225,32 @@ impl OcspStapler {
             host_map: handle.host_map.clone(),
         }
     }
-}
 
-impl ResolvesServerCert for OcspStapler {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let mut original_key = self.inner.resolve(client_hello)?;
+    /// Attaches the cached OCSP response for `original_key` if it is current at
+    /// `now`, and queues a fetch for a certificate that is not in the cache.
+    fn staple(&self, mut original_key: Arc<CertifiedKey>, now: SystemTime) -> Arc<CertifiedKey> {
         let Some(leaf) = original_key.cert.first() else {
-            return Some(original_key);
+            return original_key;
         };
         let leaf_bytes: &[u8] = leaf.as_ref();
 
         // parking_lot::RwLock is safe to call from any thread (including
         // zincio primary threads).
         let cached = self.cache.read();
-        let ocsp = match cached.get(leaf_bytes) {
-            Some(Some(ocsp)) => ocsp.clone(),
-            // Entry exists but has no OCSP yet, return original without re-triggering
-            Some(None) => return Some(original_key),
-            None => {
-                drop(cached);
-                // A send fails only after the background task has stopped.
-                let _service_stopped = self.sender.send(original_key.cert.clone());
-                return Some(original_key);
-            }
+        let Some(entry) = cached.get(leaf_bytes) else {
+            drop(cached);
+            // A send fails only after the background task has stopped.
+            let _service_stopped = self.sender.send(original_key.cert.clone());
+            return original_key;
         };
+        let ocsp = entry
+            .as_ref()
+            .and_then(|response| response.current_at(now))
+            .map(<[u8]>::to_vec);
         drop(cached);
+        let Some(ocsp) = ocsp else {
+            return original_key;
+        };
 
         if let Some(event_sink) = get_or_init_global().event_sink.read().as_ref() {
             let host = self
@@ -243,13 +269,106 @@ impl ResolvesServerCert for OcspStapler {
             }));
         }
 
-        if let Some(original_key_mut) = Arc::get_mut(&mut original_key) {
-            original_key_mut.ocsp = Some(ocsp);
-        } else {
-            let mut stapled_key = (*original_key).clone();
-            stapled_key.ocsp = Some(ocsp);
-            original_key = Arc::new(stapled_key);
+        Arc::make_mut(&mut original_key).ocsp = Some(ocsp);
+        original_key
+    }
+}
+
+impl ResolvesServerCert for OcspStapler {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let original_key = self.inner.resolve(client_hello)?;
+        Some(self.staple(original_key, SystemTime::now()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rustls::sign::{Signer, SigningKey};
+    use rustls::{SignatureAlgorithm, SignatureScheme};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct UnusedKey;
+
+    impl SigningKey for UnusedKey {
+        fn choose_scheme(&self, _offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            None
         }
-        Some(original_key)
+
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::ECDSA
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoCertificate;
+
+    impl ResolvesServerCert for NoCertificate {
+        fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            None
+        }
+    }
+
+    fn certified_key(leaf: &[u8]) -> Arc<CertifiedKey> {
+        Arc::new(CertifiedKey::new(
+            vec![CertificateDer::from(leaf.to_vec())],
+            Arc::new(UnusedKey),
+        ))
+    }
+
+    fn handle(
+        cache: HashMap<Vec<u8>, Option<CachedResponse>>,
+    ) -> (
+        OcspServiceHandle,
+        mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
+    ) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let handle = OcspServiceHandle {
+            sender,
+            cache: Arc::new(RwLock::new(cache)),
+            host_map: OcspHostMap::default(),
+        };
+        (handle, receiver)
+    }
+
+    // Requirement (RFC 9919 section 5): a response is stale once the current
+    // time is later than its nextUpdate, so it is stapled up to that time and
+    // not after it, also when no fresh response could be fetched.
+    #[test]
+    fn a_response_is_stapled_until_its_next_update() {
+        let next_update = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let response = CachedResponse::new(b"response".to_vec(), next_update);
+        let (handle, mut receiver) = handle(HashMap::from([(b"leaf".to_vec(), Some(response))]));
+        let stapler = OcspStapler::new(Arc::new(NoCertificate), &handle);
+
+        for (now, stapled) in [
+            (next_update, Some(b"response".to_vec())),
+            (next_update + Duration::from_secs(1), None),
+        ] {
+            assert_eq!(stapler.staple(certified_key(b"leaf"), now).ocsp, stapled);
+        }
+        // The background task already refreshes this certificate.
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_an_unknown_certificate_is_queued() {
+        let (handle, mut receiver) = handle(HashMap::from([(b"no responder".to_vec(), None)]));
+        let stapler = OcspStapler::new(Arc::new(NoCertificate), &handle);
+        let now = SystemTime::UNIX_EPOCH;
+
+        assert_eq!(
+            stapler.staple(certified_key(b"no responder"), now).ocsp,
+            None
+        );
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(stapler.staple(certified_key(b"new"), now).ocsp, None);
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            [CertificateDer::from(b"new".to_vec())]
+        );
     }
 }
