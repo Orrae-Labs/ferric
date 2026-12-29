@@ -251,3 +251,19 @@ fn the_sent_last_modified_date_matches_the_file() {
         }
     }
 }
+
+// Requirement: `Last-Modified` is never later than the response (RFC 9110
+// section 8.8.2.1), and a file from before 1970 is served.
+#[test]
+fn a_file_time_outside_1970_to_now_is_served() {
+    let site = Site::new(&[]);
+    let sent_date = || {
+        let served = site.request("GET", &[]);
+        assert_eq!(served.status, 200);
+        httpdate::parse_http_date(served.header(header::LAST_MODIFIED).unwrap()).unwrap()
+    };
+    site.set_modified(SystemTime::now() + Duration::from_secs(3600));
+    assert!(sent_date() <= SystemTime::now());
+    site.set_modified(SystemTime::UNIX_EPOCH - Duration::from_secs(3600));
+    assert_eq!(sent_date(), SystemTime::UNIX_EPOCH);
+}
