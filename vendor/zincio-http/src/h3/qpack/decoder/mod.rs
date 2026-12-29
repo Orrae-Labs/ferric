@@ -13,9 +13,9 @@
 //!
 //! The decoder emits decoder stream instructions (Section 4.4): a Section
 //! Acknowledgment for every decoded field section with a positive Required
-//! Insert Count (Section 2.2.2.1), a Stream Cancellation for abandoned or
-//! timed-out blocked streams (Section 2.2.2.2), and coalesced Insert Count
-//! Increment instructions (Section 2.2.2.3).
+//! Insert Count (Section 2.2.2.1), a Stream Cancellation for abandoned
+//! streams (Section 2.2.2.2), and coalesced Insert Count Increment
+//! instructions (Section 2.2.2.3).
 //!
 //! Validation is strict: malformed instructions are `QPACK_ENCODER_STREAM_
 //! ERROR`, malformed field sections are `QPACK_DECOMPRESSION_FAILED`, a
@@ -83,7 +83,6 @@ struct BlockedSection {
     stream_id: u64,
     buf: Bytes,
     ric: u64,
-    since: u64,
 }
 
 /// QPACK decoder: dynamic table mirror and field section decoder.
@@ -106,7 +105,9 @@ pub struct Decoder {
     ///
     /// Invariant: `known_received <= inserted`.
     known_received: u64,
-    /// Blocked field sections, in arrival order.
+    /// Blocked field sections, in arrival order. A section stays until it can
+    /// be decoded or its stream is cancelled, so whoever reads the stream has
+    /// to bound that time.
     blocked: VecDeque<BlockedSection>,
     /// Number of blocked sections per stream. Kept separately so admission
     /// does not rescan every buffered section (or allocate a temporary list)
@@ -121,9 +122,8 @@ pub struct Decoder {
     /// decoded, so a section buffered as blocked is charged when it is
     /// unblocked. Entries are dropped when the stream finishes, is reset,
     /// or is abandoned ([`Decoder::stream_finished`],
-    /// [`Decoder::stream_cancelled`], [`Decoder::expire_blocked`]); QUIC
-    /// stream IDs are never reused, so a stale entry could not affect
-    /// another stream anyway.
+    /// [`Decoder::stream_cancelled`]); QUIC stream IDs are never reused, so a
+    /// stale entry could not affect another stream anyway.
     section_size_by_stream: FxHashMap<u64, usize>,
     /// The maximum number of streams that may be blocked at once,
     /// `SETTINGS_QPACK_BLOCKED_STREAMS` (RFC 9204 Section 5).
@@ -496,10 +496,8 @@ impl Decoder {
     /// buffered as blocked (it is returned by a later
     /// [`Decoder::feed_encoder_stream`] call).
     ///
-    /// `now` is the caller's monotonic clock (any unit); it is recorded for
-    /// [`Decoder::expire_blocked`]. Sections that cannot be processed in
-    /// order are never decoded early: a section on a stream with buffered
-    /// blocked sections joins the queue even when it could be decoded
+    /// Sections that cannot be processed in order are never decoded early: a
+    /// section on a stream with buffered blocked sections joins the queue even when it could be decoded
     /// already (RFC 9204 Section 2.2.1 requires in-order processing).
     ///
     /// # Errors
@@ -511,7 +509,6 @@ impl Decoder {
         &mut self,
         buf: &[u8],
         stream_id: u64,
-        now: u64,
     ) -> Result<Option<Vec<(Bytes, Bytes)>>, QpackError> {
         let (ric, _, _) = self.read_prefix(buf)?;
         let stream_blocked = self.stream_has_blocked(stream_id);
@@ -523,7 +520,6 @@ impl Decoder {
                 stream_id,
                 buf: Bytes::copy_from_slice(buf),
                 ric,
-                since: now,
             });
             self.add_blocked_section(stream_id);
             return Ok(None);
@@ -570,36 +566,6 @@ impl Decoder {
         integer::encode(&mut instruction, stream_id, 6, STREAM_CANCELLATION);
         self.decoder_stream.extend_from_slice(&instruction);
         Bytes::from_owner(instruction)
-    }
-
-    /// Drops blocked sections older than `max_age` in the caller's clock
-    /// units, queueing one Stream Cancellation per affected stream. Returns
-    /// the instructions.
-    #[inline]
-    pub fn expire_blocked(&mut self, now: u64, max_age: u64) -> Bytes {
-        let mut instructions = Vec::new();
-        let mut cancelled = Vec::with_capacity(self.blocked.len() / 2);
-        for blocked in &self.blocked {
-            if now.saturating_sub(blocked.since) > max_age
-                && !cancelled.contains(&blocked.stream_id)
-            {
-                cancelled.push(blocked.stream_id);
-                integer::encode(&mut instructions, blocked.stream_id, 6, STREAM_CANCELLATION);
-            }
-        }
-        if !cancelled.is_empty() {
-            // Cancelling a stream abandons every queued section on it, not
-            // merely the one whose timer fired. Keep the queue and its
-            // per-stream accounting in lockstep.
-            self.blocked
-                .retain(|blocked| !cancelled.contains(&blocked.stream_id));
-            for id in &cancelled {
-                self.blocked_by_stream.remove(id);
-                self.section_size_by_stream.remove(id);
-            }
-        }
-        self.decoder_stream.extend_from_slice(&instructions);
-        Bytes::from(instructions)
     }
 
     /// Decodes a field section whose Required Insert Count has been reached

@@ -190,7 +190,6 @@ struct Fixture {
     decoder_stream: quinn::SendStream,
     /// The server's QPACK encoder stream (type 0x02), fed to `decoder`.
     server_encoder: Option<quinn::RecvStream>,
-    started_at: std::time::Instant,
 }
 
 impl Fixture {
@@ -237,7 +236,6 @@ impl Fixture {
             encoder_stream,
             decoder_stream,
             server_encoder: None,
-            started_at: std::time::Instant::now(),
         }
     }
 
@@ -268,17 +266,11 @@ impl Fixture {
         send.write_all(&buf).await.expect("write data");
     }
 
-    /// The clock of the decoder.
-    fn now(&self) -> u64 {
-        u64::try_from(self.started_at.elapsed().as_nanos()).expect("a short test")
-    }
-
     /// Decodes a response HEADERS block. The server is advertised a QPACK
     /// table capacity of 0, so blocks decode statelessly.
     fn decode(&mut self, block: &Bytes, stream_id: u64) -> Vec<(Bytes, Bytes)> {
-        let now = self.now();
         self.decoder
-            .decode_block(block, stream_id, now)
+            .decode_block(block, stream_id)
             .expect("decode response headers")
             .expect("blocked without a dynamic table")
     }
@@ -341,10 +333,9 @@ impl Fixture {
     /// decoder, pumping the server's encoder stream until the block
     /// unblocks. This mirrors Chromium's blocked-decoding flow.
     async fn decode_dynamic(&mut self, block: &[u8], stream_id: u64) -> Vec<(Bytes, Bytes)> {
-        let now = self.now();
         if let Some(headers) = self
             .decoder
-            .decode_block(block, stream_id, now)
+            .decode_block(block, stream_id)
             .expect("decode response headers")
         {
             // A real client acknowledges decoded field sections on its

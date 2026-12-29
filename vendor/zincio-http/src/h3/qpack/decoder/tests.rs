@@ -20,9 +20,7 @@ fn vector_b1_static_name_ref() {
     // reference. The decoder advertised capacity 0, so the dynamic table
     // is unused and nothing is acknowledged.
     let mut dec = Decoder::new(0, 8);
-    let headers = dec
-        .decode_block(b"\x00\x00\x51\x0b/index.html", 0, 0)
-        .unwrap();
+    let headers = dec.decode_block(b"\x00\x00\x51\x0b/index.html", 0).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr(":path", "/index.html")][..]));
     assert!(dec.take_decoder_stream().is_empty());
     assert_eq!(dec.known_received(), 0);
@@ -45,7 +43,7 @@ fn chromium_style_capacity_round_trip() {
     let s1 = enc.encode_section(0, &response);
     // Reference-before-data: the section arrives first, blocks, then the
     // encoder stream unblocks it.
-    assert!(dec.decode_block(&s1.block, 0, 0).unwrap().is_none());
+    assert!(dec.decode_block(&s1.block, 0).unwrap().is_none());
     let unblocked = dec.feed_encoder_stream(&s1.encoder_stream).unwrap();
     assert_eq!(unblocked.len(), 1);
     assert_eq!(unblocked[0].headers.as_deref(), Ok(response.as_slice()));
@@ -57,7 +55,7 @@ fn chromium_style_capacity_round_trip() {
     );
     let unblocked2 = dec.feed_encoder_stream(&s2.encoder_stream).unwrap();
     assert_eq!(unblocked2, []);
-    let out2 = dec.decode_block(&s2.block, 1, 0).unwrap().expect("decodes");
+    let out2 = dec.decode_block(&s2.block, 1).unwrap().expect("decodes");
     assert_eq!(
         out2,
         &[hdr(":status", "200"), hdr("x-custom-header", "hello-world")][..]
@@ -83,7 +81,7 @@ fn vector_b2_round_trip() {
     assert_eq!(hex(&dec.take_decoder_stream()), "02");
     assert_eq!(dec.known_received(), 2);
 
-    let headers = dec.decode_block(b"\x03\x81\x10\x11", 5, 0).unwrap();
+    let headers = dec.decode_block(b"\x03\x81\x10\x11", 5).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(
@@ -121,7 +119,7 @@ fn vector_b4_round_trip() {
 
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
-    let headers = dec.decode_block(b"\x05\x00\x80", 1, 0).unwrap();
+    let headers = dec.decode_block(b"\x05\x00\x80", 1).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(&[hdr(":authority", "www.example.com")][..])
@@ -142,7 +140,7 @@ fn relative_ref_round_trip() {
 
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
-    let headers = dec.decode_block(&block, 2, 0).unwrap();
+    let headers = dec.decode_block(&block, 2).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(&[hdr(":path", "/sample/path")][..])
@@ -166,7 +164,7 @@ fn huffman_round_trip() {
 
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
-    let headers = dec.decode_block(&block, 2, 0).unwrap();
+    let headers = dec.decode_block(&block, 2).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(&[hdr(":path", "www.example.com/aaaaaaaaaaaaaaaaaaaaaaaaa")][..])
@@ -183,7 +181,7 @@ fn fresh_name_inserted_then_referenced() {
 
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&out.encoder_stream).unwrap(), []);
-    let headers = dec.decode_block(&out.block, 4, 0).unwrap();
+    let headers = dec.decode_block(&out.block, 4).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(&[hdr("custom-key", "custom-value")][..])
@@ -204,7 +202,7 @@ fn blocked_then_unblocked() {
         .block;
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.decode_block(&block, 7, 100).unwrap().is_none());
+    assert!(dec.decode_block(&block, 7).unwrap().is_none());
     assert_eq!(dec.pending_blocked(), 1);
     assert!(dec.take_decoder_stream().is_empty());
 
@@ -233,9 +231,9 @@ fn blocked_stream_limit() {
         .block;
 
     let mut dec = Decoder::new(220, 1);
-    assert!(dec.decode_block(&block, 1, 0).unwrap().is_none());
+    assert!(dec.decode_block(&block, 1).unwrap().is_none());
     assert_eq!(
-        dec.decode_block(&block, 2, 0),
+        dec.decode_block(&block, 2),
         Err(QpackError::DecompressionFailed),
         "more blocked streams than SETTINGS_QPACK_BLOCKED_STREAMS"
     );
@@ -262,8 +260,8 @@ fn same_stream_sections_stay_ordered() {
     let second = enc.encode_section(0, &[hdr(":method", "GET")]).block;
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.decode_block(&first, 3, 0).unwrap().is_none());
-    assert!(dec.decode_block(&second, 3, 0).unwrap().is_none());
+    assert!(dec.decode_block(&first, 3).unwrap().is_none());
+    assert!(dec.decode_block(&second, 3).unwrap().is_none());
     assert_eq!(dec.pending_blocked(), 2);
 
     let sections = dec.feed_encoder_stream(&es).unwrap();
@@ -294,7 +292,7 @@ fn a_blocked_stream_holds_back_only_itself() {
 
     let mut dec = Decoder::new(220, 8);
     for (stream_id, block) in [(0, &needs_second), (0, &needs_first), (4, &needs_first)] {
-        assert_eq!(dec.decode_block(block, stream_id, 0), Ok(None));
+        assert_eq!(dec.decode_block(block, stream_id), Ok(None));
     }
     let ids = |sections: Vec<UnblockedSection>| -> Vec<(u64, Bytes)> {
         let id =
@@ -317,7 +315,7 @@ fn static_only_section_on_populated_table() {
     // A section with no dynamic references announces RIC 0 and decodes
     // immediately even when the decoder has received no inserts yet.
     let mut dec = Decoder::new(220, 8);
-    let headers = dec.decode_block(b"\x00\x01\xd1", 0, 0).unwrap();
+    let headers = dec.decode_block(b"\x00\x01\xd1", 0).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr(":method", "GET")][..]));
     assert!(dec.take_decoder_stream().is_empty());
 }
@@ -327,7 +325,7 @@ fn literals_with_literal_name() {
     // Literal Field Line with Literal Name, sensistive (N=1) and not.
     let mut dec = Decoder::new(0, 8);
     let headers = dec
-        .decode_block(b"\x00\x00\x23foo\x03bar\x33foo\x03baz", 0, 0)
+        .decode_block(b"\x00\x00\x23foo\x03bar\x33foo\x03baz", 0)
         .unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -346,14 +344,14 @@ fn post_base_literal_name_ref() {
 
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
-    let headers = dec.decode_block(b"\x02\x80\x00\x03bar", 1, 0).unwrap();
+    let headers = dec.decode_block(b"\x02\x80\x00\x03bar", 1).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("foo", "bar")][..]));
 }
 
 #[test]
 fn empty_section() {
     let mut dec = Decoder::new(220, 8);
-    assert_eq!(dec.decode_block(b"\x00\x00", 0, 0).unwrap(), Some(vec![]));
+    assert_eq!(dec.decode_block(b"\x00\x00", 0).unwrap(), Some(vec![]));
     assert!(dec.take_decoder_stream().is_empty());
 }
 
@@ -367,16 +365,16 @@ fn field_section_size_capped() {
     // Name "x" (1) + value of 9 octets + 32 overhead: exactly the cap.
     dec.set_max_field_section_size(42);
     assert_eq!(
-        dec.decode_block(b"\x00\x00\x21x\x0ayyyyyyyyyy", 0, 0),
+        dec.decode_block(b"\x00\x00\x21x\x0ayyyyyyyyyy", 0),
         Err(QpackError::SectionTooLarge)
     );
     // A section of exactly the cap decodes.
-    let headers = dec.decode_block(b"\x00\x00\x21x\tyyyyyyyyy", 1, 0).unwrap();
+    let headers = dec.decode_block(b"\x00\x00\x21x\tyyyyyyyyy", 1).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("x", "yyyyyyyyy")][..]));
     // Static table lines count too: content-length: 0 is 15 octets, plus
     // the 32-byte overhead.
     assert_eq!(
-        dec.decode_block(b"\x00\x00\xc4", 2, 0),
+        dec.decode_block(b"\x00\x00\xc4", 2),
         Err(QpackError::SectionTooLarge)
     );
 }
@@ -396,7 +394,7 @@ fn field_section_size_charges_the_per_field_overhead() {
         block.extend_from_slice(b"\x21a\x00");
     }
     assert_eq!(
-        dec.decode_block(&block, 0, 0),
+        dec.decode_block(&block, 0),
         Err(QpackError::SectionTooLarge)
     );
     // Two of them fit: 2 * 33 = 66.
@@ -406,7 +404,7 @@ fn field_section_size_charges_the_per_field_overhead() {
     for _ in 0..2 {
         block.extend_from_slice(b"\x21a\x00");
     }
-    let headers = dec.decode_block(&block, 1, 0).unwrap();
+    let headers = dec.decode_block(&block, 1).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("a", ""), hdr("a", "")][..]));
 }
 
@@ -425,7 +423,7 @@ fn zero_length_fields_still_charge_the_budget() {
     }
     // 4 * 32 = 128 octets of field list: over the cap.
     assert_eq!(
-        dec.decode_block(&block, 0, 0),
+        dec.decode_block(&block, 0),
         Err(QpackError::SectionTooLarge)
     );
     // Three of them fit: 3 * 32 = 96.
@@ -435,7 +433,7 @@ fn zero_length_fields_still_charge_the_budget() {
     for _ in 0..3 {
         block.extend_from_slice(b"\x20\x00");
     }
-    assert!(dec.decode_block(&block, 1, 0).unwrap().is_some());
+    assert!(dec.decode_block(&block, 1).unwrap().is_some());
 }
 
 #[test]
@@ -452,7 +450,7 @@ fn field_count_is_capped_even_without_a_size_limit() {
         block.extend_from_slice(b"\x20\x00");
     }
     assert_eq!(
-        dec.decode_block(&block, 0, 0),
+        dec.decode_block(&block, 0),
         Err(QpackError::SectionTooLarge)
     );
     // One field fewer is accepted.
@@ -462,7 +460,7 @@ fn field_count_is_capped_even_without_a_size_limit() {
     for _ in 0..MAX_FIELDS_PER_SECTION {
         block.extend_from_slice(b"\x20\x00");
     }
-    let headers = dec.decode_block(&block, 1, 0).unwrap().expect("decodes");
+    let headers = dec.decode_block(&block, 1).unwrap().expect("decodes");
     assert_eq!(headers.len(), MAX_FIELDS_PER_SECTION);
 }
 
@@ -475,7 +473,7 @@ fn field_section_size_budget_is_per_stream() {
     let mut dec = Decoder::new(220, 8);
     // :method GET (10 + 32) + :authority (10 + 32): exactly the budget.
     dec.set_max_field_section_size(84);
-    let headers = dec.decode_block(b"\x00\x01\xd1\xc0", 3, 0).unwrap();
+    let headers = dec.decode_block(b"\x00\x01\xd1\xc0", 3).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(&[hdr(":method", "GET"), hdr(":authority", "")][..])
@@ -483,11 +481,11 @@ fn field_section_size_budget_is_per_stream() {
     // A second section on the same stream, small on its own, pushes the
     // stream over the budget.
     assert_eq!(
-        dec.decode_block(b"\x00\x00\x21a\x01b", 3, 0),
+        dec.decode_block(b"\x00\x00\x21a\x01b", 3),
         Err(QpackError::SectionTooLarge)
     );
     // Another stream starts with a fresh budget.
-    let headers = dec.decode_block(b"\x00\x00\x21a\x01b", 5, 0).unwrap();
+    let headers = dec.decode_block(b"\x00\x00\x21a\x01b", 5).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("a", "b")][..]));
 }
 
@@ -496,16 +494,16 @@ fn stream_finished_releases_budget() {
     let mut dec = Decoder::new(220, 8);
     // :method GET (10 + 32): exactly the budget.
     dec.set_max_field_section_size(42);
-    assert!(dec.decode_block(b"\x00\x01\xd1", 2, 0).unwrap().is_some());
+    assert!(dec.decode_block(b"\x00\x01\xd1", 2).unwrap().is_some());
     assert_eq!(
-        dec.decode_block(b"\x00\x00\x21a\x01b", 2, 0),
+        dec.decode_block(b"\x00\x00\x21a\x01b", 2),
         Err(QpackError::SectionTooLarge)
     );
     // The HTTP/3 layer reports the stream finished (peer closed its
     // send side): the budget is released.
     dec.stream_finished(2);
     assert!(
-        dec.decode_block(b"\x00\x00\x21a\x01b", 2, 0)
+        dec.decode_block(b"\x00\x00\x21a\x01b", 2)
             .unwrap()
             .is_some()
     );
@@ -515,11 +513,11 @@ fn stream_finished_releases_budget() {
 fn stream_cancelled_releases_budget() {
     let mut dec = Decoder::new(220, 8);
     dec.set_max_field_section_size(42);
-    assert!(dec.decode_block(b"\x00\x01\xd1", 4, 0).unwrap().is_some());
+    assert!(dec.decode_block(b"\x00\x01\xd1", 4).unwrap().is_some());
     assert_eq!(hex(&dec.stream_cancelled(4)), "44");
     // The reset stream's budget is gone; sections fit again.
     assert!(
-        dec.decode_block(b"\x00\x00\x21a\x01b", 4, 0)
+        dec.decode_block(b"\x00\x00\x21a\x01b", 4)
             .unwrap()
             .is_some()
     );
@@ -542,7 +540,7 @@ fn blocked_section_size_capped_on_unblock() {
     // custom-key (10) + custom-value (12) + 32 overhead = 54.
     dec.set_max_field_section_size(53);
     // The section is buffered before its decoded size is known.
-    assert!(dec.decode_block(&block, 7, 0).unwrap().is_none());
+    assert!(dec.decode_block(&block, 7).unwrap().is_none());
     let sections = dec.feed_encoder_stream(&es).unwrap();
     assert_eq!(sections[0].headers, Err(QpackError::SectionTooLarge));
 }
@@ -563,8 +561,8 @@ fn blocked_section_charges_the_stream_budget() {
     // :method GET (42) on the stream, then a blocked 54-octet section:
     // 96 octets of field list in total.
     dec.set_max_field_section_size(95);
-    assert!(dec.decode_block(b"\x00\x01\xd1", 7, 0).unwrap().is_some());
-    assert!(dec.decode_block(&block, 7, 0).unwrap().is_none());
+    assert!(dec.decode_block(b"\x00\x01\xd1", 7).unwrap().is_some());
+    assert!(dec.decode_block(&block, 7).unwrap().is_none());
     // 42 + 54 > 95: the stream is over its budget once unblocked.
     let sections = dec.feed_encoder_stream(&es).unwrap();
     assert_eq!(sections[0].headers, Err(QpackError::SectionTooLarge));
@@ -572,7 +570,7 @@ fn blocked_section_charges_the_stream_budget() {
     // The same 54-octet section alone fits on a fresh stream.
     let mut dec = Decoder::new(220, 8);
     dec.set_max_field_section_size(95);
-    assert!(dec.decode_block(&block, 9, 0).unwrap().is_none());
+    assert!(dec.decode_block(&block, 9).unwrap().is_none());
     let sections = dec.feed_encoder_stream(&es).unwrap();
     assert_eq!(sections.len(), 1);
     assert_eq!(
@@ -613,7 +611,7 @@ fn ric_wrap_round_trip() {
     }
     assert_eq!(dec.inserted(), 15);
     assert_eq!(dec.known_received(), 15);
-    let headers = dec.decode_block(&block, 9, 0).unwrap();
+    let headers = dec.decode_block(&block, 9).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("h14", "v")][..]));
 }
 
@@ -649,36 +647,11 @@ fn stream_cancelled_drops_blocked() {
         .block;
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.decode_block(&block, 9, 0).unwrap().is_none());
+    assert!(dec.decode_block(&block, 9).unwrap().is_none());
     assert_eq!(hex(&dec.stream_cancelled(9)), "49");
     assert_eq!(dec.pending_blocked(), 0);
     // The dropped section is gone: no headers surface from the feed.
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
-}
-
-#[test]
-fn expire_blocked_emits_cancellations() {
-    let mut enc = crate::h3::qpack::encoder::Encoder::new(220, false);
-    let mut es = Vec::new();
-    es.extend_from_slice(&enc.set_capacity(220).unwrap());
-    es.extend_from_slice(&enc.insert_literal(b"custom-key", b"custom-value").unwrap());
-    let block = enc
-        .encode_section(0, &[hdr("custom-key", "custom-value")])
-        .block;
-
-    let mut dec = Decoder::new(220, 8);
-    assert!(dec.decode_block(&block, 4, 1000).unwrap().is_none());
-    assert!(dec.decode_block(&block, 6, 1200).unwrap().is_none());
-    // Not expired yet: age is exactly the maximum.
-    assert!(dec.expire_blocked(1500, 500).is_empty());
-    assert_eq!(dec.pending_blocked(), 2);
-    // Stream 4 is older (age 600) and expires; stream 6 (age 400) stays.
-    assert_eq!(hex(&dec.expire_blocked(1600, 500)), "44");
-    assert_eq!(dec.pending_blocked(), 1);
-    // Stream 6 now ages past the maximum.
-    assert_eq!(hex(&dec.expire_blocked(1701, 500)), "46");
-    assert_eq!(dec.pending_blocked(), 0);
-    drop(es);
 }
 
 #[test]
@@ -863,7 +836,7 @@ fn static_index_out_of_range() {
     // Indexed Field Line, static table, index 99: 0xff is the 6-bit
     // prefix in "all ones" form, followed by the continuation 36.
     assert_eq!(
-        dec.decode_block(b"\x00\x00\xff\x24", 0, 0),
+        dec.decode_block(b"\x00\x00\xff\x24", 0),
         Err(QpackError::DecompressionFailed)
     );
 }
@@ -873,7 +846,7 @@ fn relative_index_out_of_range() {
     // Base is 0, so no dynamic relative index is valid.
     let mut dec = Decoder::new(220, 8);
     assert_eq!(
-        dec.decode_block(b"\x00\x00\x80", 0, 0),
+        dec.decode_block(b"\x00\x00\x80", 0),
         Err(QpackError::DecompressionFailed)
     );
 }
@@ -888,7 +861,7 @@ fn post_base_beyond_table() {
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     assert_eq!(
-        dec.decode_block(b"\x02\x80\x15", 0, 0),
+        dec.decode_block(b"\x02\x80\x15", 0),
         Err(QpackError::DecompressionFailed)
     );
 }
@@ -906,13 +879,13 @@ fn ric_mismatch_rejected() {
     let mut dec = Decoder::new(220, 8);
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     assert_eq!(
-        dec.decode_block(b"\x03\x00\x81", 0, 0),
+        dec.decode_block(b"\x03\x00\x81", 0),
         Err(QpackError::DecompressionFailed)
     );
     // And the reverse: RIC 0 announced for a section that references the
     // newly inserted entry.
     assert_eq!(
-        dec.decode_block(b"\x00\x01\x80", 0, 0),
+        dec.decode_block(b"\x00\x01\x80", 0),
         Err(QpackError::DecompressionFailed)
     );
 }
@@ -938,22 +911,22 @@ fn truncated_inputs_do_not_panic() {
     // decode_block truncated inputs still error as before.
     let mut dec3 = Decoder::new(220, 8);
     assert_eq!(
-        dec3.decode_block(b"\x00\x00\x51\x0aabc", 0, 0),
+        dec3.decode_block(b"\x00\x00\x51\x0aabc", 0),
         Err(QpackError::DecompressionFailed)
     );
     // A section that ends mid-field-line.
     assert_eq!(
-        dec3.decode_block(b"\x00\x00\x80", 0, 0),
+        dec3.decode_block(b"\x00\x00\x80", 0),
         Err(QpackError::DecompressionFailed)
     );
     // A half a prefix.
     assert_eq!(
-        dec3.decode_block(b"\x00", 0, 0),
+        dec3.decode_block(b"\x00", 0),
         Err(QpackError::DecompressionFailed)
     );
     // Base underflow: Sign 1 with a delta larger than the insert count.
     assert_eq!(
-        dec3.decode_block(b"\x02\xff\x00", 0, 0),
+        dec3.decode_block(b"\x02\xff\x00", 0),
         Err(QpackError::DecompressionFailed)
     );
 }
@@ -975,7 +948,7 @@ fn multi_section_round_trip() {
 
     let mut dec = Decoder::new(300, 8);
     assert_eq!(dec.feed_encoder_stream(&first.encoder_stream).unwrap(), []);
-    let headers = dec.decode_block(&first.block, 1, 0).unwrap();
+    let headers = dec.decode_block(&first.block, 1).unwrap();
     assert_eq!(
         headers.as_deref(),
         Some(
@@ -987,11 +960,11 @@ fn multi_section_round_trip() {
     );
     assert_eq!(dec.feed_encoder_stream(&second.encoder_stream).unwrap(), []);
     assert_eq!(
-        dec.decode_block(&second.block, 1, 0).unwrap().as_deref(),
+        dec.decode_block(&second.block, 1).unwrap().as_deref(),
         Some(&[hdr("custom-key", "custom-value")][..])
     );
     assert_eq!(
-        dec.decode_block(&third.block, 1, 0).unwrap().as_deref(),
+        dec.decode_block(&third.block, 1).unwrap().as_deref(),
         Some(&[hdr(":method", "GET")][..])
     );
     // First section acked: stream 1; second too. The increment merged

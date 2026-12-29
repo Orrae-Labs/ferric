@@ -425,7 +425,7 @@ fn neqo_ici_roundtrip_repro() {
             .feed_encoder_stream(&section.encoder_stream)
             .expect("client decoder ingests inserts");
         let _ = dec
-            .decode_block(&section.block, 2, 0)
+            .decode_block(&section.block, 2)
             .expect("client decoder decodes section")
             .expect("section not blocked");
         let client_dec = dec.take_decoder_stream();
@@ -574,7 +574,7 @@ fn the_dynamic_table_is_limited() {
         decoder
             .feed_encoder_stream(&section.encoder_stream)
             .unwrap();
-        let fields = decoder.decode_block(&section.block, i * 4, 0).unwrap();
+        let fields = decoder.decode_block(&section.block, i * 4).unwrap();
         assert_eq!(fields.as_deref(), Some(&headers[..]));
         encoder
             .feed_decoder_stream(&decoder.take_decoder_stream())
@@ -607,9 +607,9 @@ fn the_blocked_stream_limit_covers_references() {
     let first = encoder.encode_section_with_ack_base(0, &headers);
     let second = encoder.encode_section_with_ack_base(4, &headers);
     // The encoder stream is late: only the first stream waits for it.
-    assert_eq!(decoder.decode_block(&first.block, 0, 0), Ok(None));
+    assert_eq!(decoder.decode_block(&first.block, 0), Ok(None));
     assert_eq!(
-        decoder.decode_block(&second.block, 4, 0),
+        decoder.decode_block(&second.block, 4),
         Ok(Some(headers.to_vec()))
     );
     // A Section Acknowledgment for stream 0.
@@ -618,7 +618,7 @@ fn the_blocked_stream_limit_covers_references() {
     assert!(third.encoder_stream.is_empty() && third.block.len() < second.block.len());
     decoder.feed_encoder_stream(&first.encoder_stream).unwrap();
     assert_eq!(
-        decoder.decode_block(&third.block, 8, 0),
+        decoder.decode_block(&third.block, 8),
         Ok(Some(headers.to_vec()))
     );
 }

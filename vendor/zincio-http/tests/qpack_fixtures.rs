@@ -183,7 +183,7 @@ fn replay_decode(path: &Path, story: &Story) {
         }
 
         match decoder
-            .decode_block(&case.wire, case.stream_id, 0)
+            .decode_block(&case.wire, case.stream_id)
             .unwrap_or_else(|e| panic!("stream {}: decode error: {e:?}", case.stream_id))
         {
             Some(headers) => {
@@ -301,7 +301,7 @@ fn replay_encode(story: &Story) {
             );
         }
         match decoder
-            .decode_block(&section.block, case.stream_id, 0)
+            .decode_block(&section.block, case.stream_id)
             .expect("our own block decodes")
         {
             Some(fields) => assert_headers(&fields, &headers),
@@ -348,7 +348,7 @@ fn corpus_blocks_some_sections() {
                 continue;
             }
             if decoder
-                .decode_block(&case.wire, case.stream_id, 0)
+                .decode_block(&case.wire, case.stream_id)
                 .unwrap()
                 .is_none()
             {

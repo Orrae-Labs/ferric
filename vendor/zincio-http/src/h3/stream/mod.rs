@@ -846,7 +846,7 @@ impl RequestStream {
     #[inline]
     fn decode_block(&self, block: &[u8]) -> Result<Option<Vec<(Bytes, Bytes)>>, StreamError> {
         let mut decoder = self.shared.decoder.lock();
-        let headers = decoder.decode_block(block, self.stream_id, now());
+        let headers = decoder.decode_block(block, self.stream_id);
         let acknowledged = decoder.has_decoder_stream();
         drop(decoder);
         if acknowledged {
@@ -1031,15 +1031,6 @@ fn take_unblocked_for(
         shared.waiters.lock().insert(stream_id, cx.waker().clone());
     }
     section
-}
-
-/// The clock the QPACK decoder records blocked sections with.
-#[inline]
-fn now() -> u64 {
-    let since_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Builds an `http::Request` from a decoded field section, enforcing the

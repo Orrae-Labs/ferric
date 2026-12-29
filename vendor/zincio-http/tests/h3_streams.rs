@@ -269,10 +269,7 @@ impl Reply {
         let Some(Frame::Headers(block)) = self.frame().await? else {
             panic!("expected a response head");
         };
-        let fields = Decoder::new(0, 0)
-            .decode_block(&block, 0, 0)
-            .unwrap()
-            .unwrap();
+        let fields = Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap();
         assert_eq!(fields[0].0, ":status");
         Ok(String::from_utf8(fields[0].1.to_vec()).unwrap())
     }
@@ -910,6 +907,44 @@ async fn a_blocked_request_goes_on_with_the_encoder_stream() {
             let (status, body) = Reply::new(recv).read().await.unwrap();
             assert_eq!((status.as_str(), &body[..]), ("200", answer.as_bytes()));
         }
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a request whose headers wait for an encoder stream that never
+// comes ends with the header read timeout, and no longer counts toward the
+// streams that may wait (RFC 9204 Section 2.1.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_request_ends_with_the_header_read_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(300);
+    within(async {
+        let options = Http3Options::new()
+            .qpack_max_table_capacity(4096)
+            .qpack_blocked_streams(1)
+            .header_read_timeout(Some(TIMEOUT));
+        let pair = Pair::new(options, |_| Box::pin(async { respond("ok") })).await;
+        let _control = pair.settings().await;
+        let mut fields: Vec<_> = GET
+            .map(|(name, value)| (Bytes::from(name), Bytes::from(value)))
+            .to_vec();
+        fields.push(("x-name".into(), "value".into()));
+        let mut decoder_stream = pair.server_uni(0x03).await;
+        // More blocked requests than allowed at once, one after the other.
+        for id in [0_u64, 4, 8] {
+            let section = Encoder::new(4096, false).encode_section(id, &fields);
+            assert!(!section.encoder_stream.is_empty());
+            let mut wire = BytesMut::new();
+            Frame::Headers(section.block).encode(&mut wire);
+            let (mut send, recv) = pair.client.open_bi().await.unwrap();
+            send.write_all(&wire).await.unwrap();
+            assert_eq!(Reply::new(recv).read().await, Err(0x010c));
+            // The Stream Cancellation shows that the section is gone.
+            let mut cancellation = [0];
+            decoder_stream.read_exact(&mut cancellation).await.unwrap();
+            assert_eq!(cancellation, [0x40 | u8::try_from(id).unwrap()]);
+        }
+        assert_eq!(pair.get().await.1, b"ok");
         pair.stop().await;
     })
     .await;
