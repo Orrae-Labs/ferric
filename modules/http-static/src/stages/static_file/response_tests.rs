@@ -207,3 +207,23 @@ fn only_get_and_head_evaluate_if_modified_since() {
         assert_eq!(served.status, status, "{method}");
     }
 }
+
+// Requirement: a false `If-Range` gives the whole file, also next to a true
+// `If-Match` (RFC 9110 section 13.1.5). Otherwise the client joins parts of
+// two versions.
+#[test]
+fn a_false_if_range_gives_the_whole_file() {
+    let site = Site::new(&[("compressed", false)]);
+    let (current, old) = (http_date(MODIFIED_SECS), http_date(MODIFIED_SECS - 60));
+    for (if_range, status) in [(&current, 206), (&old, 200)] {
+        let served = site.request(
+            "GET",
+            &[
+                ("range", "bytes=0-9"),
+                ("if-range", if_range),
+                ("if-match", "*"),
+            ],
+        );
+        assert_eq!(served.status, status, "{if_range}");
+    }
+}

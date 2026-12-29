@@ -97,6 +97,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`If-None-Match` together with `Range`**: a `GET` with `Range` whose `If-None-Match` matched got `412 Precondition Failed`. It now gets `304 Not Modified` (RFC 9110 section 13.1.2).
 - **Ranges only for `GET`**: a static file answered `HEAD` and `POST` with a `Range` header with `206 Partial Content` or `416 Range Not Satisfiable`. Only `GET` defines ranges, so both now ignore `Range` (RFC 9110 section 14.2).
 - **`If-Modified-Since` on `POST`**: a `POST` to a static file with a later `If-Modified-Since` got `304 Not Modified`. The header now counts only for `GET` and `HEAD` (RFC 9110 section 13.1.3).
+- **`If-Range` is always evaluated**: next to `If-Match` or `If-Unmodified-Since`, and with the value `*`, a static file got `206 Partial Content` although `If-Range` did not match. A client could join the range to an older version of the file. It now gets the whole file (RFC 9110 section 13.1.5).
 
 #### Dynamic compression
 

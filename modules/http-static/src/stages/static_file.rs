@@ -641,24 +641,17 @@ fn plan_range<B>(request: &http::Request<B>, rep: &Representation) -> Option<Ran
 }
 
 /// Whether a `Range` request may be served as a range under If-Range
-/// (RFC 9110 section 13.1.5). If-Range is ignored when If-Match or
-/// If-Unmodified-Since is present.
+/// (RFC 9110 section 13.1.5). Only the exact `Last-Modified` date matches:
+/// an entity tag has to be strong, and the ones of static files are weak.
 fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
     let Some(if_range) = headers.get(header::IF_RANGE) else {
         return true;
     };
-    if headers.contains_key(header::IF_MATCH) || headers.contains_key(header::IF_UNMODIFIED_SINCE) {
-        return true;
-    }
-    let Ok(if_range) = if_range.to_str() else {
-        return true;
-    };
-    // Weak `ETags` are not permitted in If-Range, and Ferric's static file
-    // serving only emits weak `ETags`, so an entity tag never matches.
-    httpdate::parse_http_date(if_range).map_or_else(
-        |_| if_range == "*",
-        |if_range_date| modified.is_none_or(|modified| modified == if_range_date),
-    )
+    let date = if_range
+        .to_str()
+        .ok()
+        .and_then(|text| httpdate::parse_http_date(text).ok());
+    date.is_some() && date == modified
 }
 
 /// Builds the response for a planned range request.
@@ -1118,30 +1111,41 @@ mod tests {
         }
     }
 
-    // Requirement (RFC 9110 section 13.1.5): a date If-Range matches only
-    // the exact modification time, `*` matches, an entity tag never
-    // matches (only weak tags are emitted), and If-Range is ignored next to
-    // If-Match or If-Unmodified-Since.
+    // Requirement (RFC 9110 section 13.1.5): a date matches only the exact
+    // modification time. An entity tag never matches, because static files
+    // have weak ones, and neither does a value that is no tag and no date,
+    // such as `*`. The other preconditions change nothing (section 13.2.2):
+    // this test once expected a match next to `If-Match` and for `*`.
     #[test]
     fn if_range_matches_dates_exactly_and_never_entity_tags() {
         let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let date = httpdate::fmt_http_date(modified);
         let later = httpdate::fmt_http_date(modified + Duration::from_secs(1));
-        let check = |if_range: &str, extra: Option<header::HeaderName>| {
+        let check = |if_range: &[u8], extra: Option<header::HeaderName>, modified| {
             let mut headers = HeaderMap::new();
-            headers.insert(header::IF_RANGE, HeaderValue::from_str(if_range).unwrap());
+            headers.insert(header::IF_RANGE, HeaderValue::from_bytes(if_range).unwrap());
             if let Some(name) = extra {
-                headers.insert(name, HeaderValue::from_static("x"));
+                headers.insert(name, HeaderValue::from_static("*"));
             }
-            if_range_matches(&headers, Some(modified))
+            if_range_matches(&headers, modified)
         };
         assert!(if_range_matches(&HeaderMap::new(), Some(modified)));
-        assert!(check(&date, None));
-        assert!(!check(&later, None));
-        assert!(check("*", None));
-        assert!(!check("\"abc\"", None));
-        assert!(check(&later, Some(header::IF_MATCH)));
-        assert!(check(&later, Some(header::IF_UNMODIFIED_SINCE)));
+        for extra in [
+            None,
+            Some(header::IF_MATCH),
+            Some(header::IF_UNMODIFIED_SINCE),
+        ] {
+            assert!(check(date.as_bytes(), extra.clone(), Some(modified)));
+            for if_range in [later.as_bytes(), b"*", b"\"abc\"", b"W/\"abc\"", b"\xe9"] {
+                assert!(
+                    !check(if_range, extra.clone(), Some(modified)),
+                    "{if_range:?} {extra:?}"
+                );
+            }
+        }
+        // Without a known modification time no date was sent to the client.
+        assert!(!check(date.as_bytes(), None, None));
+        assert!(!check(b"*", None, None));
     }
 
     #[test]
