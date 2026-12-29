@@ -31,6 +31,9 @@ const INTERRUPT_KEY: u64 = u64::MAX;
 const TIMEOUT_KEY: u64 = u64::MAX - 1;
 const CANCEL_KEY: u64 = u64::MAX - 2;
 
+/// The size of the counter that an event descriptor gives.
+const INTERRUPT_LEN: u32 = u64::BITS / 8;
+
 /// How long a driver that goes waits for the operations that it has canceled. They end at once,
 /// except for access to a file that has begun already.
 const TEARDOWN_LIMIT: Duration = Duration::from_secs(1);
@@ -135,7 +138,7 @@ pub(crate) struct UringDriver {
     /// their turn.
     early: RefCell<Vec<(u64, i32)>>,
     interrupt_eventfd: Arc<OwnedFd>,
-    interrupt_buffer: RefCell<Box<[u8; 8]>>,
+    interrupt_buffer: RefCell<Box<[u8; INTERRUPT_LEN as usize]>>,
     /// Whether the kernel can write to `interrupt_buffer`.
     is_interrupt_armed: Cell<bool>,
     /// Whether the driver is being dropped.
@@ -166,7 +169,10 @@ impl Drop for UringDriver {
         if !self.is_unused() {
             let completions = std::mem::take(&mut self.state.get_mut().completions);
             let interrupt_buffer = std::mem::take(self.interrupt_buffer.get_mut());
-            // The kernel can still write to this memory, so it must not be used for anything else.
+            #[expect(
+                clippy::mem_forget,
+                reason = "the kernel can still write to this memory"
+            )]
             std::mem::forget((completions, interrupt_buffer));
         }
     }
@@ -175,7 +181,7 @@ impl Drop for UringDriver {
 impl UringDriver {
     #[inline]
     pub(crate) fn new(entries: u32, builder: &io_uring::Builder) -> Result<Self, io::Error> {
-        // SAFETY: eventfd initialization code, which takes no pointers nor fds
+        // SAFETY: `eventfd` takes no pointers and no descriptors.
         let eventfd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if eventfd < 0 {
             return Err(io::Error::last_os_error());
@@ -203,7 +209,7 @@ impl UringDriver {
             }),
             early: RefCell::default(),
             interrupt_eventfd: Arc::new(eventfd),
-            interrupt_buffer: RefCell::new(Box::new([0; 8])),
+            interrupt_buffer: RefCell::new(Box::new([0; INTERRUPT_LEN as usize])),
             is_interrupt_armed: Cell::new(false),
             is_closing: Cell::new(false),
             ext_arg,
@@ -238,6 +244,10 @@ impl UringDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "the key was made from a token, which is a `usize`"
+    )]
     fn decode_token(key: u64) -> usize {
         usize::try_from(key >> KEY_KIND_BITS).expect("a token fits in usize")
     }
@@ -398,19 +408,20 @@ impl UringDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "without this read, no other thread could wake the runtime any more"
+    )]
     fn submit_interrupt(&self) {
-        // Submit a read operation to the eventfd to wake up the driver
         let mut buffer = self.interrupt_buffer.borrow_mut();
         let entry = opcode::Read::new(
             types::Fd(self.interrupt_eventfd.as_raw_fd()),
             buffer.as_mut_ptr(),
-            u32::try_from(buffer.len()).expect("buffer length fits in u32"),
+            INTERRUPT_LEN,
         )
         .build()
         .user_data(INTERRUPT_KEY);
 
-        // We use push_entry here. It handles submission if full.
-        // We panic if it fails because we cannot recover (we won't be able to wake up).
         if let Err(err) = self.push_entry(&entry) {
             panic!("io_uring: failed to submit interrupt task: {err}");
         }
@@ -470,6 +481,10 @@ impl Driver for UringDriver {
     type Interruptor = UringInterruptor;
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "a ring that takes no operations is broken, and `flush` returns no error"
+    )]
     fn flush(&self) {
         match self.collect_completions(false, None) {
             Ok(()) => {}
@@ -479,6 +494,10 @@ impl Driver for UringDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "a runtime whose driver cannot wait can only spin, and `wait` returns no error"
+    )]
     fn wait(&self, timeout: Option<Duration>) {
         match self.collect_completions(true, timeout) {
             Ok(()) => {}
@@ -551,7 +570,8 @@ impl Driver for UringDriver {
             for (side, is_write) in [(read, false), (write, true)] {
                 if let PollSide::Armed(_waker) = side {
                     // The other poll has to end also if this fails.
-                    result = result.and(self.cancel(Self::encode_poll_key(token, is_write)));
+                    let canceled = self.cancel(Self::encode_poll_key(token, is_write));
+                    result = result.and(canceled);
                 }
             }
         }
@@ -572,7 +592,6 @@ impl Driver for UringDriver {
     ) -> Result<(), io::Error> {
         let token = handle.token;
         let is_write = interest.is_writable();
-        let _replaced;
         let fd = {
             let mut state = self.state.borrow_mut();
             let registration = match state.registrations.get_mut(token.0) {
@@ -589,7 +608,9 @@ impl Driver for UringDriver {
                 Some(HandleRegistration::Closing(_)) | None => return Err(unregistered(token)),
             };
             if let PollSide::Armed(armed) = registration.side(is_write) {
-                _replaced = replace_waker(armed, &waker);
+                let replaced = replace_waker(armed, &waker);
+                drop(state);
+                drop(replaced);
                 return Ok(());
             }
             registration.fd
@@ -628,24 +649,36 @@ impl Driver for UringDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::unreachable,
+        reason = "another result would let the caller use memory that the kernel still writes to"
+    )]
     fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
-        let _replaced;
         let mut state = self.state.borrow_mut();
-        match &mut state.completions[token] {
-            Completion::Done(result) => {
+        match state.completions.get_mut(token) {
+            Some(Completion::Done(result)) => {
                 let result = *result;
                 state.completions.remove(token);
                 Poll::Ready(result)
             }
-            Completion::Waiting(waiting) => {
-                _replaced = replace_waker(waiting, waker);
+            Some(Completion::Waiting(waiting)) => {
+                let replaced = replace_waker(waiting, waker);
+                drop(state);
+                drop(replaced);
                 Poll::Pending
             }
-            Completion::Abandoned { .. } => unreachable!("nobody waits for a dropped operation"),
+            Some(Completion::Abandoned { .. }) | None => {
+                unreachable!("nobody waits for a dropped operation")
+            }
         }
     }
 
     #[inline]
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::panic,
+        reason = "a drop returns no error, and the kernel could use the memory of the operation for ever"
+    )]
     fn abandon_completion(&self, token: usize, late: LateResult, state: Box<dyn Any>) {
         let mut driver_state = self.state.borrow_mut();
         let completion = &mut driver_state.completions[token];

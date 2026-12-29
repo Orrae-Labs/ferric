@@ -41,7 +41,7 @@ use crate::{
 
 const INTERRUPT_KEY: usize = usize::MAX;
 const AFD_POLL_COMPLETION_KEY: usize = usize::MAX - 1;
-const IOCP_BATCH_SIZE: usize = 128;
+const IOCP_BATCH_SIZE: u32 = 128;
 
 const STATUS_PENDING: NTSTATUS = 0x0000_0103;
 const IOCTL_AFD_POLL: u32 = 0x0001_2024;
@@ -77,7 +77,7 @@ struct AfdPollInfo {
 
 impl AfdPollInfo {
     #[inline]
-    fn new(socket: SOCKET, events: u32) -> Self {
+    const fn new(socket: SOCKET, events: u32) -> Self {
         Self {
             timeout: i64::MAX,
             number_of_handles: 1,
@@ -91,7 +91,7 @@ impl AfdPollInfo {
     }
 }
 
-pub struct IocpInterruptor {
+pub(crate) struct IocpInterruptor {
     port: std::sync::Weak<OwnedHandle>,
 }
 
@@ -99,9 +99,8 @@ impl Interruptor for IocpInterruptor {
     #[inline]
     fn interrupt(&self) {
         if let Some(port) = self.port.upgrade() {
-            // SAFETY: I/O completion port is valid as long as runtime isn't shut down
-            //         (then self.port couldn't be upgraded)
-            let _ = unsafe {
+            // SAFETY: `port` keeps the completion port open during the call.
+            let _a_full_queue_wakes_the_driver_too = unsafe {
                 PostQueuedCompletionStatus(
                     port.as_raw_handle() as HANDLE,
                     0,
@@ -158,7 +157,7 @@ struct DriverState {
     poll_ops: Slab<PollOp>,
 }
 
-pub struct IocpDriver {
+pub(crate) struct IocpDriver {
     port: Arc<OwnedHandle>,
     afd: RefCell<Option<OwnedHandle>>,
     state: RefCell<DriverState>,
@@ -167,7 +166,7 @@ pub struct IocpDriver {
 impl IocpDriver {
     #[inline]
     pub(crate) fn new() -> Result<Self, io::Error> {
-        // SAFETY: code for creating IOCP, which doesn't take any pointer or handle/socket
+        // SAFETY: the call takes no pointers, and makes a new port because it gets no handle.
         let port = unsafe {
             CreateIoCompletionPort(INVALID_HANDLE_VALUE as HANDLE, ptr::null_mut(), 0, 0)
         };
@@ -176,8 +175,7 @@ impl IocpDriver {
         }
 
         Ok(Self {
-            // SAFETY: this is a just-created IOCP handle and it's valid
-            //         (invalid handle would error out earlier)
+            // SAFETY: the system has just made this handle for the caller, and nothing else has it.
             port: Arc::new(unsafe { OwnedHandle::from_raw_handle(port as RawHandle) }),
             afd: RefCell::new(None),
             state: RefCell::new(DriverState {
@@ -204,7 +202,7 @@ impl IocpDriver {
     }
 
     #[inline]
-    fn status_is_success(status: NTSTATUS) -> bool {
+    const fn status_is_success(status: NTSTATUS) -> bool {
         status >= 0
     }
 
@@ -226,7 +224,7 @@ impl IocpDriver {
     }
 
     #[inline]
-    fn raw_os_handle_to_windows_handle(handle: RawOsHandle) -> HANDLE {
+    const fn raw_os_handle_to_windows_handle(handle: RawOsHandle) -> HANDLE {
         match handle {
             RawOsHandle::Socket(socket) => socket as HANDLE,
             RawOsHandle::Handle(handle) => handle as HANDLE,
@@ -246,27 +244,31 @@ impl IocpDriver {
 
     #[inline]
     fn duration_to_timeout_ms(timeout: Option<Duration>) -> u32 {
-        match timeout {
+        timeout.map_or(u32::MAX, |timeout| {
             // Rounded up, or the runtime would spin through the last millisecond.
-            Some(timeout) => {
-                u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX)
-            }
-            None => u32::MAX,
-        }
+            u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX)
+        })
     }
 
     #[inline]
     fn completion_result_from_entry(entry: &OVERLAPPED_ENTRY) -> i32 {
         if entry.Internal == 0 {
+            // FIXME: a transfer of 2 GiB or more looks like an error.
+            #[expect(clippy::cast_possible_wrap, reason = "see the FIXME above")]
             return entry.dwNumberOfBytesTransferred as i32;
         }
 
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "the low 32 bits of `Internal` are the status"
+        )]
         let status = entry.Internal as NTSTATUS;
         -Self::ntstatus_to_os_error(status)
     }
 
     #[inline]
-    fn interest_to_afd_events(interest: Interest) -> u32 {
+    const fn interest_to_afd_events(interest: Interest) -> u32 {
         let mut events = AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE;
 
         if interest.is_readable() {
@@ -330,7 +332,8 @@ impl IocpDriver {
     fn open_afd_handle() -> Result<OwnedHandle, io::Error> {
         let device_name = format!("\\Device\\Afd\\zincio-{}", std::process::id());
         let mut device_name_utf16: Vec<u16> = device_name.encode_utf16().collect();
-        let name_len = (device_name_utf16.len() * std::mem::size_of::<u16>()) as u16;
+        let name_len =
+            u16::try_from(size_of_val(device_name_utf16.as_slice())).map_err(io::Error::other)?;
 
         let object_name = UNICODE_STRING {
             Length: name_len,
@@ -348,7 +351,7 @@ impl IocpDriver {
 
         let mut afd_handle: HANDLE = ptr::null_mut();
         let mut create_status = IO_STATUS_BLOCK::default();
-        // SAFETY: pattern to get \Device\Afd handle similar to wepoll (?)
+        // SAFETY: the name, the attributes and both results outlive the call.
         let status = unsafe {
             NtCreateFile(
                 &raw mut afd_handle,
@@ -372,48 +375,36 @@ impl IocpDriver {
             return Err(io::Error::other("NtCreateFile returned a null AFD handle"));
         }
 
-        // SAFETY: Afd handle is valid, and invalid handle would error out earlier
+        // SAFETY: the system has just opened this handle for the caller, and nothing else has it.
         Ok(unsafe { OwnedHandle::from_raw_handle(afd_handle as RawHandle) })
     }
 
     #[inline]
     fn ensure_afd_handle(&self) -> Result<HANDLE, io::Error> {
+        if let Some(afd) = self.afd.borrow().as_ref() {
+            return Ok(afd.as_raw_handle() as HANDLE);
+        }
+
+        let afd = Self::open_afd_handle()?;
+        let afd_handle = afd.as_raw_handle() as HANDLE;
+
+        // SAFETY: `afd` and the port are open, and no pointer is passed.
+        let completion_port = unsafe {
+            CreateIoCompletionPort(afd_handle, self.iocp_handle(), AFD_POLL_COMPLETION_KEY, 0)
+        };
+        if completion_port.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+
+        // SAFETY: `afd` is open.
+        if unsafe { SetFileCompletionNotificationModes(afd_handle, FILE_SKIP_SET_EVENT_ON_HANDLE) }
+            == 0
         {
-            let afd = self.afd.borrow();
-            if let Some(afd) = afd.as_ref() {
-                return Ok(afd.as_raw_handle() as HANDLE);
-            }
+            return Err(io::Error::last_os_error());
         }
 
-        let mut afd_slot = self.afd.borrow_mut();
-        if afd_slot.is_none() {
-            let afd = Self::open_afd_handle()?;
-            let afd_handle = afd.as_raw_handle() as HANDLE;
-
-            // SAFETY: IOCP handle is valid and \Device\Afd one as well
-            //         (invalid would error out earlier)
-            let completion_port = unsafe {
-                CreateIoCompletionPort(afd_handle, self.iocp_handle(), AFD_POLL_COMPLETION_KEY, 0)
-            };
-            if completion_port.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-
-            // SAFETY: \Device\Afd handle is valid
-            if unsafe {
-                SetFileCompletionNotificationModes(afd_handle, FILE_SKIP_SET_EVENT_ON_HANDLE)
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-
-            *afd_slot = Some(afd);
-        }
-
-        Ok(afd_slot
-            .as_ref()
-            .expect("AFD handle must be initialized")
-            .as_raw_handle() as HANDLE)
+        *self.afd.borrow_mut() = Some(afd);
+        Ok(afd_handle)
     }
 
     #[inline]
@@ -453,14 +444,15 @@ impl IocpDriver {
                 }
             }
 
-            // SAFETY: AfdIoStatusCtx is to be initialized later on
-            let mut io_status = Box::new(unsafe { std::mem::zeroed::<AfdIoStatusCtx>() });
             let mut input = Box::new(AfdPollInfo::new(socket, poll_events));
             let mut output = Box::new(AfdPollInfo::new(socket, 0));
 
             let poll_entry = state.poll_ops.vacant_entry();
             let poll_token = poll_entry.key();
-            io_status.token = poll_token;
+            let mut io_status = Box::new(AfdIoStatusCtx {
+                io_status: IO_STATUS_BLOCK::default(),
+                token: poll_token,
+            });
 
             let io_status_ptr = &raw mut io_status.io_status;
             let input_ptr = (&raw mut *input).cast();
@@ -481,6 +473,8 @@ impl IocpDriver {
             (poll_token, io_status_ptr, input_ptr, output_ptr)
         };
 
+        // SAFETY: the AFD handle is open, and the pointers are to boxes that `poll_ops` keeps until
+        // the completion arrives.
         let status = unsafe {
             NtDeviceIoControlFile(
                 afd_handle,
@@ -501,7 +495,7 @@ impl IocpDriver {
         }
 
         let mut state = self.state.borrow_mut();
-        let _ = state.poll_ops.try_remove(poll_token);
+        state.poll_ops.remove(poll_token);
         if let Some(HandleRegistration::Poll(registration)) =
             state.registrations.get_mut(registration_token)
         {
@@ -532,20 +526,22 @@ impl IocpDriver {
         };
 
         let mut cancel_status = IO_STATUS_BLOCK::default();
-        // SAFETY: \Device\Afd handle is valid, and I/O status pointer is valid too
-        //         (if pointer is missing, it's returned early)
-        let _ = unsafe { NtCancelIoFileEx(afd_handle, io_status_ptr, &raw mut cancel_status) };
+        // SAFETY: the AFD handle is open. The status only names the poll, and `poll_ops` has it.
+        let _a_poll_that_has_ended_cannot_be_canceled =
+            unsafe { NtCancelIoFileEx(afd_handle, io_status_ptr, &raw mut cancel_status) };
     }
 
     #[inline]
-    fn disassociate_iocp_handle(&self, handle: &InnerRawHandle) {
+    fn disassociate_iocp_handle(handle: &InnerRawHandle) {
         let windows_handle = Self::raw_os_handle_to_windows_handle(handle.handle);
         let info: FILE_COMPLETION_INFORMATION = FILE_COMPLETION_INFORMATION {
             Port: std::ptr::null_mut(),
             Key: std::ptr::null_mut(),
         };
         let mut status = IO_STATUS_BLOCK::default();
-        let _ = unsafe {
+        // SAFETY: the registration ends before its handle is closed, and `info` has the length that
+        // is given.
+        let _older_systems_cannot_do_this = unsafe {
             NtSetInformationFile(
                 windows_handle,
                 &raw mut status,
@@ -557,7 +553,7 @@ impl IocpDriver {
     }
 
     #[inline]
-    fn process_entries(&self, entries: &[OVERLAPPED_ENTRY]) {
+    fn process_entries<'a>(&self, entries: impl Iterator<Item = &'a OVERLAPPED_ENTRY>) {
         let mut state = self.state.borrow_mut();
         for entry in entries {
             if entry.lpCompletionKey == INTERRUPT_KEY {
@@ -572,15 +568,9 @@ impl IocpDriver {
                 // SAFETY: every AFD poll submission passes a pointer to AfdIoStatusCtx::io_status,
                 // and AfdIoStatusCtx is repr(C) with io_status as its first field.
                 let poll_token = unsafe { (*entry.lpOverlapped.cast::<AfdIoStatusCtx>()).token };
-                let registration_token = state
-                    .poll_ops
-                    .get(poll_token)
-                    .map(|poll| poll.registration_token);
-                let _ = state.poll_ops.try_remove(poll_token);
-
-                if let Some(registration_token) = registration_token {
+                if let Some(poll) = state.poll_ops.try_remove(poll_token) {
                     if let Some(HandleRegistration::Poll(registration)) =
-                        state.registrations.get_mut(registration_token)
+                        state.registrations.get_mut(poll.registration_token)
                     {
                         if registration.poll_token == Some(poll_token) {
                             registration.poll_token = None;
@@ -616,14 +606,15 @@ impl IocpDriver {
 
     #[inline]
     fn process_batch(&self, timeout_ms: u32) -> Result<usize, io::Error> {
-        let mut entries = [OVERLAPPED_ENTRY::default(); IOCP_BATCH_SIZE];
+        let mut entries = [OVERLAPPED_ENTRY::default(); IOCP_BATCH_SIZE as usize];
         let mut entries_removed: u32 = 0;
 
+        // SAFETY: the port is open, and `entries` has room for as many entries as the call is told.
         let success = unsafe {
             GetQueuedCompletionStatusEx(
                 self.iocp_handle(),
                 entries.as_mut_ptr(),
-                entries.len() as u32,
+                IOCP_BATCH_SIZE,
                 &raw mut entries_removed,
                 timeout_ms,
                 0,
@@ -632,12 +623,8 @@ impl IocpDriver {
 
         if !success {
             let err = io::Error::last_os_error();
-            if matches!(
-                           err.raw_os_error(),
-                           Some(code) if code == os_error_code(WAIT_TIMEOUT)
-            || code == os_error_code(ERROR_ABANDONED_WAIT_0)
-                       )
-            {
+            let is_code = |code| err.raw_os_error() == Some(os_error_code(code));
+            if is_code(WAIT_TIMEOUT) || is_code(ERROR_ABANDONED_WAIT_0) {
                 return Ok(0);
             }
             return Err(err);
@@ -647,7 +634,7 @@ impl IocpDriver {
             return Ok(0);
         }
 
-        self.process_entries(&entries[..entries_removed as usize]);
+        self.process_entries(entries.iter().take(entries_removed as usize));
 
         Ok(entries_removed as usize)
     }
@@ -663,6 +650,10 @@ impl Driver for IocpDriver {
     type Interruptor = IocpInterruptor;
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "a port that gives no completions is broken, and `flush` returns no error"
+    )]
     fn flush(&self) {
         match self.process_ready_completions() {
             Ok(()) => {}
@@ -672,6 +663,10 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "a runtime whose driver cannot wait can only spin, and `wait` returns no error"
+    )]
     fn wait(&self, timeout: Option<Duration>) {
         let timeout_ms = Self::duration_to_timeout_ms(timeout);
         match self.process_batch(timeout_ms) {
@@ -704,12 +699,13 @@ impl Driver for IocpDriver {
                 };
 
                 let source_handle = Self::raw_os_handle_to_windows_handle(handle.handle);
+                // SAFETY: the handle and the port are open, and no pointer is passed.
                 let completion_port = unsafe {
                     CreateIoCompletionPort(source_handle, self.iocp_handle(), token.0, 0)
                 };
                 if completion_port.is_null() {
                     let mut state = self.state.borrow_mut();
-                    let _ = state.registrations.try_remove(token.0);
+                    state.registrations.remove(token.0);
                     return Err(io::Error::last_os_error());
                 }
 
@@ -758,7 +754,7 @@ impl Driver for IocpDriver {
             self.cancel_poll_operation(poll_token);
         } else {
             // Completion-based I/O
-            self.disassociate_iocp_handle(handle);
+            Self::disassociate_iocp_handle(handle);
         }
 
         Ok(())
@@ -779,8 +775,10 @@ impl Driver for IocpDriver {
             let vacant_completion = state.completions.vacant_entry();
             let completion_token = vacant_completion.key();
 
-            let mut overlapped = Box::new(unsafe { std::mem::zeroed::<OverlappedCtx>() });
-            overlapped.token = completion_token;
+            let mut overlapped = Box::new(OverlappedCtx {
+                overlapped: OVERLAPPED::default(),
+                token: completion_token,
+            });
             let overlapped_ptr: *mut OVERLAPPED = &raw mut overlapped.overlapped;
 
             vacant_completion.insert(Completion {
@@ -795,7 +793,7 @@ impl Driver for IocpDriver {
 
         if let Err(err) = op.submit_windows(overlapped_ptr) {
             let mut state = self.state.borrow_mut();
-            let _ = state.completions.try_remove(completion_token);
+            state.completions.remove(completion_token);
             return Err(err);
         }
 
@@ -844,21 +842,26 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::unreachable,
+        reason = "another result would let the caller use memory that the system still writes to"
+    )]
     fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
         let mut state = self.state.borrow_mut();
-        let completion = state
-            .completions
-            .get_mut(token)
-            .expect("an operation in flight has a completion");
-        match completion.completed {
-            Some(result) => {
+        match state.completions.get_mut(token) {
+            Some(Completion {
+                completed: Some(result),
+                ..
+            }) => {
+                let result = *result;
                 state.completions.remove(token);
                 Poll::Ready(result)
             }
-            None => {
+            Some(completion) => {
                 Self::update_waiter(&mut completion.waiter, waker.clone());
                 Poll::Pending
             }
+            None => unreachable!("an operation in flight has a completion"),
         }
     }
 
