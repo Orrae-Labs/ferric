@@ -37,6 +37,7 @@ use crate::store::{CacheStore, LookupEntry, StoreStats};
 use self::helpers::active_config_generation;
 use self::key::RequestHost;
 use self::purge::{PropagationClient, PurgePropagation};
+use self::served::ClientRequest;
 
 struct RequestStateKey;
 
@@ -69,6 +70,13 @@ struct RequestState {
 impl RequestState {
     fn head_only(&self) -> bool {
         self.method == Method::HEAD
+    }
+
+    const fn client(&self) -> ClientRequest<'_> {
+        ClientRequest {
+            method: &self.method,
+            headers: &self.request_headers,
+        }
     }
 
     /// Whether a stored response may answer the request when the upstream

@@ -2691,3 +2691,129 @@ fn the_time_the_response_took_counts_toward_its_age() {
         assert_eq!(response.headers()["age"], "30");
     });
 }
+
+// Requirement: RFC 9110 section 13.2.1: preconditions are ignored when the
+// answer without them "would have been a status code other than a 2xx
+// (Successful) or 412 (Precondition Failed)".
+#[test]
+fn client_preconditions_do_not_change_a_stored_error_or_redirect() {
+    for (status, expected) in [
+        (200, 304),
+        (203, 304),
+        (301, 301),
+        (308, 308),
+        (404, 404),
+        (410, 410),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [
+                ("cache-control", "public, max-age=300"),
+                ("etag", "\"v1\""),
+                ("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            ];
+            let status = http::StatusCode::from_u16(status).unwrap();
+            let page = upstream_response(status, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            for condition in [
+                ("if-none-match", "\"v1\""),
+                ("if-none-match", "*"),
+                ("if-modified-since", "Thu, 22 Oct 2015 07:28:00 GMT"),
+            ] {
+                let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+                let mut ctx = cached_context("/page", &[condition]);
+                let (asked_upstream, answered, _) = exchange(&stage, &mut ctx, unused).await;
+                assert!(!asked_upstream);
+                assert_eq!(answered.as_u16(), expected, "{status} {condition:?}");
+            }
+        });
+    }
+}
+
+// Requirement: RFC 9111 section 4.3.2: "the cache SHOULD evaluate any applicable
+// conditional header field preconditions received in that request".
+#[test]
+fn client_preconditions_count_for_revalidated_and_stale_answers() {
+    for (upstream_status, client_etag, expected) in [
+        (304, "\"v1\"", 304),
+        (304, "\"v0\"", 200),
+        (503, "\"v1\"", 304),
+        (503, "\"v0\"", 200),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [
+                ("cache-control", "public, max-age=300, stale-if-error=60"),
+                ("etag", "\"v1\""),
+            ];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let upstream_status = http::StatusCode::from_u16(upstream_status).unwrap();
+            let answer = upstream_response(upstream_status, &[], "");
+            let request = [
+                ("cache-control", "no-cache"),
+                ("if-none-match", client_etag),
+            ];
+            let mut ctx = cached_context("/page", &request);
+            let (_, status, body) = exchange(&stage, &mut ctx, answer).await;
+            assert_eq!(status.as_u16(), expected, "{upstream_status} {client_etag}");
+            assert_eq!(body, if expected == 304 { "" } else { "page" });
+        });
+    }
+}
+
+#[test]
+fn client_preconditions_count_for_a_page_served_while_it_is_revalidated() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [
+            ("cache-control", "max-age=0, stale-while-revalidate=60"),
+            ("etag", "\"v1\""),
+        ];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        // The first request leads the revalidation while the second is answered.
+        let mut leader = cached_context("/page", &[]);
+        std::assert_matches!(
+            stage.run(&mut leader).await.unwrap(),
+            StageOutcome::Continue
+        );
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let mut follower = cached_context("/page", &[("if-none-match", "\"v1\"")]);
+        let (asked_upstream, response) = exchange_response(&stage, &mut follower, unused).await;
+        assert!(!asked_upstream);
+        assert_eq!(response.status(), http::StatusCode::NOT_MODIFIED);
+        let detail = response.headers()["cache-status"].to_str().unwrap();
+        assert!(detail.contains("stale-while-revalidate"), "{detail}");
+    });
+}
+
+// Requirement: RFC 9111 section 4.3.2: without `Last-Modified`, "a cache SHOULD
+// use the stored response's Date field value (or, if no Date field is present,
+// the time that the stored response was received)".
+#[test]
+fn if_modified_since_falls_back_to_the_date_of_the_response() {
+    let hour = std::time::Duration::from_secs(3600);
+    let http_date = |time| httpdate::fmt_http_date(time);
+    let now = std::time::SystemTime::now();
+    for date in [Some(http_date(now)), None] {
+        for (since, expected) in [(now + hour, 304), (now - hour, 200)] {
+            let (date, since) = (date.clone(), http_date(since));
+            block_on(async move {
+                let stage = test_stage();
+                let mut stored = vec![("cache-control", "public, max-age=300")];
+                stored.extend(date.as_deref().map(|date| ("date", date)));
+                let page = upstream_response(http::StatusCode::OK, &stored, "page");
+                exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+                let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+                let mut ctx = cached_context("/page", &[("if-modified-since", &since)]);
+                let (_, status, _) = exchange(&stage, &mut ctx, unused).await;
+                assert_eq!(status.as_u16(), expected, "{date:?} {since}");
+            });
+        }
+    }
+}

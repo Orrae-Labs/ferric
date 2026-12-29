@@ -28,10 +28,7 @@ use crate::store::{
     PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
-use super::helpers::{
-    client_conditionals_indicate_not_modified, propagation_secret_verified, purge_allowed,
-    resolve_zone_id,
-};
+use super::helpers::{propagation_secret_verified, purge_allowed, resolve_zone_id};
 use super::key::{
     CertificateDigest, KeyContext, RequestHost, build_base_key, build_private_cache_key,
     build_vary_rule, has_vary_cookie_alias, parse_cookies,
@@ -46,7 +43,7 @@ use super::response_helpers::{
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
     response_from_streaming_parts, strip_internal_headers,
 };
-use super::served::{ServedState, serve, serve_not_modified};
+use super::served::{ClientRequest, ServedState, answer};
 use super::{
     HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey, StaleRole,
 };
@@ -74,7 +71,6 @@ struct ForwardRequest {
     host: RequestHost,
     base_key: String,
     private_key: Option<String>,
-    head_only: bool,
 }
 
 impl ForwardRequest {
@@ -166,8 +162,14 @@ impl ForwardRequest {
             host,
             base_key,
             private_key,
-            head_only: request.method() == Method::HEAD,
         })
+    }
+
+    const fn client(&self) -> ClientRequest<'_> {
+        ClientRequest {
+            method: &self.method,
+            headers: &self.request_headers,
+        }
     }
 
     /// Whether the request may be answered from the cache at all.
@@ -509,8 +511,7 @@ fn found_entry(
     }
 }
 
-/// Answers the request from a fresh entry, with a 304 when the client's
-/// conditionals match it.
+/// Answers the request from a fresh entry.
 fn serve_fresh_hit(
     ctx: &mut HttpContext,
     fwd: Forward<'_>,
@@ -518,12 +519,6 @@ fn serve_fresh_hit(
     stats: StoreStats,
     items: usize,
 ) -> LookupResult {
-    let client_conditionals_match = client_conditionals_indicate_not_modified(
-        &fwd.request.method,
-        &fwd.request.request_headers,
-        entry.etag.as_ref(),
-        entry.last_modified.as_ref(),
-    );
     report(
         ctx,
         &CacheOutcome {
@@ -533,35 +528,13 @@ fn serve_fresh_hit(
             ..fwd.outcome(CacheResult::Hit)
         },
     );
-    ctx.res = Some(if client_conditionals_match {
-        HttpResponse::Custom(serve_not_modified(
-            &entry,
-            fwd.config.emit_litespeed_headers,
-        ))
-    } else {
-        hit_response(
-            entry,
-            ServedState::Hit,
-            fwd.request.head_only,
-            fwd.config.emit_litespeed_headers,
-        )
-    });
+    ctx.res = Some(answer(
+        entry,
+        ServedState::Hit,
+        fwd.request.client(),
+        fwd.config.emit_litespeed_headers,
+    ));
     LookupResult::Hit
-}
-
-/// Builds the response for a cached entry: the builtin error page for an
-/// entry stored without a body, else the stored response.
-fn hit_response(
-    entry: LookupEntry,
-    served: ServedState,
-    head_only: bool,
-    emit_ls_headers: bool,
-) -> HttpResponse {
-    if entry.body.is_none() {
-        HttpResponse::BuiltinError(entry.status.as_u16(), Some((*entry.headers).clone()))
-    } else {
-        HttpResponse::Custom(serve(entry, served, head_only, emit_ls_headers))
-    }
 }
 
 /// Handles a miss on an expired entry: the first request becomes the
@@ -636,10 +609,10 @@ async fn coalesce_expired(
             ..fwd.outcome(CacheResult::Hit)
         },
     );
-    ctx.res = Some(hit_response(
+    ctx.res = Some(answer(
         entry,
         ServedState::Hit,
-        fwd.request.head_only,
+        fwd.request.client(),
         fwd.config.emit_litespeed_headers,
     ));
     None
@@ -861,10 +834,10 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
             items,
         } => {
             emit_eviction_metrics(ctx, &state.zone_id, *stats);
-            ctx.res = Some(hit_response(
+            ctx.res = Some(answer(
                 (**entry).clone(),
                 ServedState::StaleWhileRevalidate,
-                state.head_only(),
+                state.client(),
                 state.config.emit_litespeed_headers,
             ));
             report(
@@ -910,8 +883,8 @@ fn take_response(ctx: &mut HttpContext) -> Result<Option<UpstreamResponse>, Pipe
     }
 }
 
-/// Turns an upstream 304 to a revalidation into a 200 from the refreshed
-/// entry. Returns whether it did.
+/// Answers an upstream 304 to a revalidation from the refreshed entry. Returns
+/// whether it did.
 fn serve_revalidated(
     ctx: &mut HttpContext,
     state: &RequestState,
@@ -931,12 +904,14 @@ fn serve_revalidated(
 
     let mut entry = (**cached_entry).clone();
     entry.headers = refreshed_headers(state, cached_entry, cache_key, response.headers());
-    let response_200 = serve(
+    entry.etag = entry.headers.get(header::ETAG).cloned();
+    entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
+    let answer = answer(
         entry,
         ServedState::Revalidated {
             age: upstream_age(response.headers()),
         },
-        state.head_only(),
+        state.client(),
         state.config.emit_litespeed_headers,
     );
 
@@ -949,7 +924,7 @@ fn serve_revalidated(
         None,
     );
 
-    ctx.res = Some(HttpResponse::Custom(response_200));
+    ctx.res = Some(answer);
     true
 }
 
@@ -1033,10 +1008,10 @@ fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
     }
 
     let scope = stale_entry.scope;
-    let stale_response = serve(
+    let stale_answer = answer(
         stale_entry,
         ServedState::StaleIfError,
-        state.head_only(),
+        state.client(),
         state.config.emit_litespeed_headers,
     );
 
@@ -1049,7 +1024,7 @@ fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
         },
     );
 
-    ctx.res = Some(HttpResponse::Custom(stale_response));
+    ctx.res = Some(stale_answer);
     true
 }
 

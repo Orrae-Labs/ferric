@@ -1,15 +1,17 @@
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use ferric_http::HttpResponse;
 use http::header::{self, HeaderValue};
-use http::{Response, StatusCode};
+use http::{HeaderMap, Method, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 
 use crate::lscache::LS_CACHE;
 use crate::store::{LookupEntry, remove_hop_by_hop_headers};
 
+use super::helpers::client_conditionals_indicate_not_modified;
 use super::response_helpers::{
     CACHE_STATUS_HEADER, CacheHeaderState, annotate_response_headers,
     append_lsc_cookies_as_set_cookie,
@@ -27,34 +29,64 @@ pub(super) enum ServedState {
     StaleIfError,
 }
 
-/// Assemble the client response for a cached entry.
+/// What the client asked for, as it sent it.
+#[derive(Clone, Copy)]
+pub(super) struct ClientRequest<'a> {
+    pub(super) method: &'a Method,
+    pub(super) headers: &'a HeaderMap,
+}
+
+/// Answers the client from a cached entry.
 ///
 /// This is the single seam through which every served response passes: fresh
 /// hits, singleflight-coalesced hits, stale-while-revalidate serves,
-/// stale-if-error serves, and 304 revalidation rebuilds. It owns the header
-/// hygiene, `LSCookie` rehydration, HEAD content-length fixup, and the
-/// cache-status / X-LiteSpeed-Cache annotation.
-pub(super) fn serve(
+/// stale-if-error serves, and 304 revalidation rebuilds. The answer is a 304
+/// when the entry satisfies the client's own preconditions (RFC 9111 section
+/// 4.3.2), and the builtin error page for an entry stored without a body.
+pub(super) fn answer(
     entry: LookupEntry,
     state: ServedState,
-    head_only: bool,
+    client: ClientRequest<'_>,
     emit_ls_headers: bool,
-) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
-    let body_len = entry.body.as_ref().map(bytes::Bytes::len);
-    let mut response = Response::new(if head_only {
-        Empty::<Bytes>::new()
-            .map_err(|error| match error {})
-            .boxed_unsync()
-    } else if let Some(body) = entry.body {
-        Full::new(body)
-            .map_err(|error: std::convert::Infallible| match error {})
-            .boxed_unsync()
+) -> HttpResponse {
+    if is_not_modified_for(client, &entry) {
+        HttpResponse::Custom(serve_not_modified(&entry, state, emit_ls_headers))
+    } else if entry.body.is_none() {
+        let headers = served_headers(&entry, state, emit_ls_headers);
+        HttpResponse::BuiltinError(entry.status.as_u16(), Some(headers))
     } else {
-        Empty::<Bytes>::new()
-            .map_err(|error| match error {})
-            .boxed_unsync()
-    });
-    *response.status_mut() = entry.status;
+        let head_only = client.method == Method::HEAD;
+        HttpResponse::Custom(serve(entry, state, head_only, emit_ls_headers))
+    }
+}
+
+/// Whether the client's preconditions make the answer a 304. They count only
+/// for an entry whose own answer is a success (RFC 9110 section 13.2.1).
+///
+/// Without `Last-Modified`, `If-Modified-Since` is compared with the time that
+/// the response was made (RFC 9111 section 4.3.2).
+fn is_not_modified_for(client: ClientRequest<'_>, entry: &LookupEntry) -> bool {
+    if !entry.status.is_success() {
+        return false;
+    }
+    let made_at = || {
+        entry.headers.get(header::DATE).cloned().or_else(|| {
+            let made_at = SystemTime::now().checked_sub(entry.age)?;
+            HeaderValue::from_str(&httpdate::fmt_http_date(made_at)).ok()
+        })
+    };
+    let modified = entry.last_modified.clone().or_else(made_at);
+    client_conditionals_indicate_not_modified(
+        client.method,
+        client.headers,
+        entry.etag.as_ref(),
+        modified.as_ref(),
+    )
+}
+
+/// The header fields of an entry for the client, without those that belong to
+/// one connection or one client, and with the cache state.
+fn served_headers(entry: &LookupEntry, state: ServedState, emit_ls_headers: bool) -> HeaderMap {
     // Storing a response already strips hop-by-hop fields and Set-Cookie.
     // They are stripped per hit as well, for persisted entries and entries
     // that tests build.
@@ -64,9 +96,6 @@ pub(super) fn serve(
     headers.remove(header::AGE);
     headers.remove(CACHE_STATUS_HEADER);
     headers.remove(header::SET_COOKIE);
-    if !matches!(state, ServedState::Revalidated { .. }) {
-        append_lsc_cookies_as_set_cookie(&mut headers, &entry.lsc_cookies);
-    }
     let annotation = match state {
         ServedState::Hit => CacheHeaderState::Hit {
             scope: entry.scope,
@@ -88,52 +117,66 @@ pub(super) fn serve(
         }
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
+    headers
+}
 
+/// Builds the full response for a cached entry, with the stored cookies and the
+/// `Content-Length` of a `HEAD` answer.
+fn serve(
+    entry: LookupEntry,
+    state: ServedState,
+    head_only: bool,
+    emit_ls_headers: bool,
+) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
+    let mut headers = served_headers(&entry, state, emit_ls_headers);
+    if !matches!(state, ServedState::Revalidated { .. }) {
+        append_lsc_cookies_as_set_cookie(&mut headers, &entry.lsc_cookies);
+    }
     if head_only
         && !headers.contains_key(header::CONTENT_LENGTH)
-        && let Some(body_len) = body_len
+        && let Some(body) = &entry.body
     {
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body_len));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     }
 
+    let mut response = Response::new(match entry.body {
+        Some(body) if !head_only => Full::new(body)
+            .map_err(|error: std::convert::Infallible| match error {})
+            .boxed_unsync(),
+        Some(_) | None => empty_body(),
+    });
+    *response.status_mut() = entry.status;
     *response.headers_mut() = headers;
     response
 }
 
-/// Assemble a local `304 Not Modified` response for a fresh cached entry when
-/// the client's conditional headers match the stored validators. RFC 9110
+/// Assemble a local `304 Not Modified` response for a cached entry when the
+/// client's conditional headers match the stored validators. RFC 9110
 /// section 15.4.5: the 304 must carry the same validators (and other metadata) that
 /// a 200 response would, so the response reuses the stored headers without a
 /// body or content length.
-pub(super) fn serve_not_modified(
+fn serve_not_modified(
     entry: &LookupEntry,
+    state: ServedState,
     emit_ls_headers: bool,
 ) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
-    let mut response = Response::new(
-        Empty::<Bytes>::new()
-            .map_err(|error| match error {})
-            .boxed_unsync(),
-    );
-    *response.status_mut() = StatusCode::NOT_MODIFIED;
-    let mut headers = (*entry.headers).clone();
-    remove_hop_by_hop_headers(&mut headers);
-    headers.remove(&LS_CACHE);
-    headers.remove(header::AGE);
-    headers.remove(CACHE_STATUS_HEADER);
-    headers.remove(header::SET_COOKIE);
+    let mut headers = served_headers(entry, state, emit_ls_headers);
     headers.remove(header::CONTENT_LENGTH);
-    let annotation = CacheHeaderState::Hit {
-        scope: entry.scope,
-        age: entry.age,
-    };
-    annotate_response_headers(&mut headers, annotation, emit_ls_headers);
+    let mut response = Response::new(empty_body());
+    *response.status_mut() = StatusCode::NOT_MODIFIED;
     *response.headers_mut() = headers;
     response
+}
+
+fn empty_body() -> UnsyncBoxBody<Bytes, io::Error> {
+    Empty::<Bytes>::new()
+        .map_err(|error| match error {})
+        .boxed_unsync()
 }
 
 #[cfg(test)]
 mod tests {
-    use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+    use http::HeaderName;
 
     use crate::policy::CacheScope;
 
