@@ -2,12 +2,16 @@ use std::collections::HashMap;
 
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
-    entry_span, first_entry_span,
+    first_entry_span, validate_flag, validate_single_entry,
 };
-use ferric_core::config::{ServerConfiguration, ServerConfigurationValue};
+use ferric_core::config::{
+    ServerConfiguration, ServerConfigurationBlock, ServerConfigurationValue,
+};
 use ferric_core::{validate_directive, validate_nested};
 use ferric_observability::ObservabilityConfigExtractor;
 use ferric_observability::baggage::BaggageKeyPromotion;
+
+use crate::config::PrometheusBackendConfig;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -24,33 +28,32 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, endpoint_listen, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_format, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_auth_token, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        validate_directive!(config, validator_ctx.used_directives, endpoint_native_histograms, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
+        validate_directive!(
+            config,
+            validator_ctx.used_directives,
+            endpoint_native_histograms,
+            optional,
+            {}
+        );
 
-        let endpoint_listen_value = config.get_value("endpoint_listen");
-        let auth_token_entries = config.directives.get("endpoint_auth_token");
-        for entry in auth_token_entries.into_iter().flatten() {
-            entry.get_secret().map_err(|error| {
-                ConfigurationValidationError::from(format!(
-                    "Invalid `endpoint_auth_token` - {error}"
-                ))
-                .with_span(entry_span(entry))
-            })?;
-        }
-        let has_auth_token = auth_token_entries.is_some();
-
-        if let Some(endpoint_listen) = endpoint_listen_value.and_then(|value| value.as_str()) {
-            let Ok(addr) = endpoint_listen.parse::<std::net::SocketAddr>() else {
-                return Ok(());
-            };
-
-            if !addr.ip().is_loopback() && !has_auth_token {
-                validator_ctx.add_best_practice_violation(
-                    "`observability.prometheus.endpoint_listen` is not bound to a loopback address and no `endpoint_auth_token` is configured; the metrics endpoint is unauthenticated and should only be reachable through a trusted local or protected management path",
-                    endpoint_listen_value.and_then(|v| v.span().cloned()),
-                );
-            }
+        for entry in config
+            .directives
+            .get("endpoint_native_histograms")
+            .into_iter()
+            .flatten()
+        {
+            validate_flag(entry, "endpoint_native_histograms")?;
         }
 
+        let endpoint = parse_endpoint(config)?;
+        if !endpoint.listen.ip().is_loopback() && endpoint.auth_token.is_none() {
+            validator_ctx.add_best_practice_violation(
+                "`observability.prometheus.endpoint_listen` is not bound to a loopback address and no `endpoint_auth_token` is configured; the metrics endpoint is unauthenticated and should only be reachable through a trusted local or protected management path",
+                first_entry_span(config, "endpoint_listen"),
+            );
+        }
+
+        validate_single_entry(config, "baggage")?;
         if let Some(baggage_entries) = config.directives.get("baggage") {
             validator_ctx.used_directives.insert("baggage".to_string());
             for baggage_entry in baggage_entries {
@@ -64,9 +67,16 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
     }
 }
 
-/// Refuses blocks that ask for different tokens on one listener. The first
-/// block to emit a metric starts the listener, so its token, or the lack of
-/// one, would apply to the metrics of every block.
+fn parse_endpoint(
+    block: &ServerConfigurationBlock,
+) -> Result<PrometheusBackendConfig, ConfigurationValidationError> {
+    PrometheusBackendConfig::parse(block).map_err(|error| {
+        ConfigurationValidationError::from(error.to_string()).with_span(error.span(block))
+    })
+}
+
+/// Refuses blocks that ask for different things of one listener, which has one
+/// token and one format for the metrics of every block.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -79,7 +89,7 @@ pub(crate) fn validate_shared_listeners(
         .values()
         .flatten()
         .flat_map(|port| port.hosts.iter().map(|(_, block)| block));
-    let mut tokens = HashMap::new();
+    let mut endpoints = HashMap::new();
     for block in std::iter::once(&*config.global_config).chain(hosts) {
         for observability in ObservabilityConfigExtractor::new(block)
             .extract_observability_blocks()
@@ -88,24 +98,26 @@ pub(crate) fn validate_shared_listeners(
                 block.get_value("provider").and_then(|v| v.as_str()) == Some("prometheus")
             })
         {
-            let endpoint = crate::parse_prometheus_config(observability).map_err(|error| {
-                ConfigurationValidationError::from(format!(
-                    "Invalid `endpoint_auth_token` - {error}"
-                ))
-            })?;
-            let token = tokens
-                .entry(endpoint.listen)
-                .or_insert_with(|| endpoint.auth_token.clone());
-            if *token != endpoint.auth_token {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `endpoint_auth_token` - Prometheus blocks with the same `endpoint_listen` ({}) must all use the same token",
-                    endpoint.listen
-                ))
-                .with_span(
-                    first_entry_span(observability, "endpoint_auth_token")
-                        .or_else(|| first_entry_span(observability, "provider")),
-                ));
-            }
+            let endpoint = parse_endpoint(observability)?;
+            let listen = endpoint.listen;
+            let settings = (endpoint.auth_token, endpoint.format);
+            let shared = endpoints.entry(listen).or_insert_with(|| settings.clone());
+            let directive = if shared.0 != settings.0 {
+                "endpoint_auth_token"
+            } else if shared.1.has_native_histograms() != settings.1.has_native_histograms() {
+                "endpoint_native_histograms"
+            } else if shared.1 != settings.1 {
+                "endpoint_format"
+            } else {
+                continue;
+            };
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `{directive}` - Prometheus blocks with the same `endpoint_listen` ({listen}) must all have the same one"
+            ))
+            .with_span(
+                first_entry_span(observability, directive)
+                    .or_else(|| first_entry_span(observability, "provider")),
+            ));
         }
     }
     Ok(())
@@ -200,9 +212,8 @@ mod tests {
     use super::*;
     use ferric_core::config::validator::ConfigurationValidatorContext;
     use ferric_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-        ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
-        ServerConfigurationPort,
+        ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationPort,
     };
 
     fn block(directive: &str, args: Vec<ServerConfigurationValue>) -> ServerConfigurationBlock {
@@ -250,7 +261,7 @@ mod tests {
             vec![variable("env.CARGO_MANIFEST_DIR")],
         );
         assert_eq!(validate(&from_env), Ok(()));
-        let token = crate::parse_prometheus_config(&from_env)
+        let token = PrometheusBackendConfig::parse(&from_env)
             .ok()
             .and_then(|config| config.auth_token);
         assert_eq!(token, std::env::var("CARGO_MANIFEST_DIR").ok());
@@ -263,18 +274,18 @@ mod tests {
             let config = block("endpoint_auth_token", args);
             let error = validate(&config).unwrap_err();
             assert!(error.contains("`endpoint_auth_token`"), "{error}");
-            assert!(crate::parse_prometheus_config(&config).is_err());
+            assert!(PrometheusBackendConfig::parse(&config).is_err());
         }
     }
 
     #[test]
-    fn blocks_on_one_listener_must_share_the_token() {
+    fn blocks_on_one_listener_must_share_its_settings() {
         let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
-        let host = |listen: &str, token: Option<&str>| {
+        let host_with = |listen: &str, name: &str, value: Option<&str>| {
             let directives = [
                 ("provider", Some("prometheus")),
                 ("endpoint_listen", Some(listen)),
-                ("endpoint_auth_token", token),
+                (name, value),
             ];
             let children = ServerConfigurationBlock {
                 directives: std::sync::Arc::new(
@@ -294,6 +305,7 @@ mod tests {
             directives.get_mut("observability").unwrap()[0].children = Some(children);
             (ServerConfigurationHostFilters::default(), host)
         };
+        let host = |listen: &str, token| host_with(listen, "endpoint_auth_token", token);
         let validate = |hosts| {
             let port = ServerConfigurationPort { port: None, hosts };
             validate_shared_listeners(&ServerConfiguration {
@@ -314,6 +326,70 @@ mod tests {
             assert!(error.contains("`endpoint_auth_token`"), "{error}");
             assert!(!error.contains("secret-"), "{error}");
         }
+
+        let format = |value| host_with(a, "endpoint_format", value);
+        assert_eq!(validate(vec![format(None), format(Some("text"))]), Ok(()));
+        let error = validate(vec![format(None), format(Some("protobuf"))]).unwrap_err();
+        assert!(error.contains("`endpoint_format`"), "{error}");
+    }
+
+    // Requirement: an endpoint that cannot be as the block says is a configuration error.
+    #[test]
+    fn an_endpoint_needs_a_usable_address_and_format() {
+        let text = |value: &str| vec![ServerConfigurationValue::String(value.to_string(), None)];
+        for (directive, value, is_valid) in [
+            ("endpoint_listen", "127.0.0.1:8889", true),
+            ("endpoint_listen", "[::]:8889", true),
+            ("endpoint_listen", ":8889", false),
+            ("endpoint_listen", "0.0.0.0:88889", false),
+            ("endpoint_listen", "localhost:8889", false),
+            ("endpoint_format", "text", true),
+            ("endpoint_format", "protobuf", true),
+            ("endpoint_format", "Protobuf", false),
+        ] {
+            let result = validate(&block(directive, text(value)));
+            assert_eq!(result.is_ok(), is_valid, "{value}: {result:?}");
+            if let Err(error) = result {
+                assert!(error.contains(directive), "{error}");
+            }
+        }
+
+        // `OpenMetrics` 1.0 text has no native histograms.
+        for (flag, format, is_valid) in [
+            (vec![], "protobuf", true),
+            (vec![], "text", false),
+            (
+                vec![ServerConfigurationValue::Boolean(false, None)],
+                "text",
+                true,
+            ),
+        ] {
+            let mut config = block("endpoint_native_histograms", flag);
+            let format = block("endpoint_format", text(format));
+            std::sync::Arc::make_mut(&mut config.directives)
+                .extend(format.directives.as_ref().clone());
+            let result = validate(&config);
+            assert_eq!(result.is_ok(), is_valid, "{result:?}");
+            let has_native_histograms = PrometheusBackendConfig::parse(&config)
+                .is_ok_and(|endpoint| endpoint.format.has_native_histograms());
+            assert_eq!(
+                has_native_histograms,
+                is_valid && config.get_flag("endpoint_native_histograms")
+            );
+        }
+    }
+
+    // Requirement: no `baggage` block replaces another one without an error.
+    #[test]
+    fn a_repeated_baggage_block_is_refused() {
+        let mut config = block("baggage", vec![]);
+        assert_eq!(validate(&config), Ok(()));
+        let entries = std::sync::Arc::make_mut(&mut config.directives)
+            .get_mut("baggage")
+            .unwrap();
+        entries.push(entries[0].clone());
+        let error = validate(&config).unwrap_err();
+        assert!(error.contains("`baggage`"), "{error}");
     }
 
     #[test]

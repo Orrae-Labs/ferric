@@ -14,6 +14,7 @@ use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::histogram::Histogram;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::EndpointFormat;
 use crate::mutex::ListenerMutexGuard;
 
 /// First wait after a failed `accept`; doubles on each further failure.
@@ -31,7 +32,7 @@ const RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(5);
 )]
 pub(crate) struct EndpointState {
     pub(crate) registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
-    pub(crate) format: String,
+    pub(crate) format: EndpointFormat,
     pub(crate) scrape_duration: Histogram,
     pub(crate) scrape_total: Counter,
     pub(crate) scrape_errors: Counter,
@@ -171,7 +172,8 @@ async fn request_fn(
     }
 
     if request.uri().path() == "/metrics" {
-        return Ok(endpoint_fn(endpoint_state).await.unwrap_or_else(|_| {
+        return Ok(endpoint_fn(endpoint_state).await.unwrap_or_else(|error| {
+            ferric_core::log_error!("Prometheus endpoint cannot write the metrics: {error}");
             plain_response(
                 http::StatusCode::INTERNAL_SERVER_ERROR,
                 b"Internal server error",
@@ -209,31 +211,34 @@ async fn endpoint_fn(
 #[inline]
 async fn endpoint_inner_fn(
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
-    format: String,
+    format: EndpointFormat,
 ) -> anyhow::Result<hyper::Response<Full<Bytes>>> {
-    if format.as_str() == "protobuf" {
-        let buffer = prometheus_client::encoding::prometheus_protobuf::encode_to_vec(
-            &*registry.read().await,
-        )?;
+    match format {
+        EndpointFormat::Protobuf { .. } => {
+            let buffer = prometheus_client::encoding::prometheus_protobuf::encode_to_vec(
+                &*registry.read().await,
+            )?;
 
-        Ok(http::Response::builder()
+            Ok(http::Response::builder()
                 .status(http::StatusCode::OK)
                 .header(
                     http::header::CONTENT_TYPE,
                     "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encode=delimited",
                 )
                 .body(Full::new(Bytes::from_owner(buffer)))?)
-    } else {
-        let mut buffer = String::new();
-        prometheus_client::encoding::text::encode(&mut buffer, &*registry.read().await)?;
+        }
+        EndpointFormat::Text => {
+            let mut buffer = String::new();
+            prometheus_client::encoding::text::encode(&mut buffer, &*registry.read().await)?;
 
-        Ok(http::Response::builder()
-            .status(http::StatusCode::OK)
-            .header(
-                http::header::CONTENT_TYPE,
-                "application/openmetrics-text; version=1.0.0; charset=utf-8",
-            )
-            .body(Full::new(Bytes::from_owner(buffer)))?)
+            Ok(http::Response::builder()
+                .status(http::StatusCode::OK)
+                .header(
+                    http::header::CONTENT_TYPE,
+                    "application/openmetrics-text; version=1.0.0; charset=utf-8",
+                )
+                .body(Full::new(Bytes::from_owner(buffer)))?)
+        }
     }
 }
 
@@ -247,7 +252,7 @@ mod tests {
     fn endpoint_state() -> EndpointState {
         EndpointState {
             registry: Arc::default(),
-            format: "text".to_string(),
+            format: EndpointFormat::Text,
             scrape_duration: Histogram::new([1.0]),
             scrape_total: Counter::default(),
             scrape_errors: Counter::default(),

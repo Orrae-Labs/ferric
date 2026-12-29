@@ -86,6 +86,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Breaking: `log_style` is gone**: the logs that an `otlp` block sends always have a short summary as their body and typed attributes, which was the default (`log_style modern`). Remove `log_style` from your configuration. Remove `format` from `otlp` blocks as well: it had an effect only with `log_style legacy`.
 - **OTLP resources have `process.creation.time`**: it replaces `process.start_time`, which is not in the OpenTelemetry semantic conventions, and is an ISO 8601 text. It is now the start of the process. Before, it was the time of the first event for the endpoint, so the logs, metrics and traces of one process could have different values.
+- **Prometheus endpoints check their settings**: an `endpoint_listen` that is not an IP address with a port, an `endpoint_format` other than `text` or `protobuf`, and `endpoint_native_histograms` with the text format are configuration errors. Before, Ferric listened on `127.0.0.1:8889` or used the text format without a message. The documented form `":8889"` never worked; use `"0.0.0.0:8889"` or `"[::]:8889"`.
+- **A Prometheus address that is in use refuses the configuration**: Ferric does not start, and a reload keeps the previous configuration. Before, it only logged a warning and ran without the endpoint.
+- **Prometheus blocks with one address need the same format**: blocks with the same `endpoint_listen` and a different `endpoint_format` or `endpoint_native_histograms` competed for the port, and are now a configuration error. Each block now applies its own `baggage` to its metrics.
 
 #### Module API
 
@@ -692,6 +695,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Messages of an OTLP receiver are logged**: when a receiver rejected a part of the data or accepted it with a warning, Ferric dropped its message. The first one for each signal is now in the log.
 - **An untrusted OTLP certificate is not retried**: the export was tried three times, as for a receiver that cannot be reached.
 - **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
+- **Prometheus settings that were ignored**: `endpoint_native_histograms` without a value now turns native histograms on, and a second `baggage` block is a configuration error.
+- **A failed Prometheus scrape is logged**: the endpoint answered with the status 500 without a reason in the log.
 
 #### CGI, FastCGI and SCGI
 

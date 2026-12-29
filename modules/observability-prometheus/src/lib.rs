@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod config;
 mod endpoint;
 mod mutex;
 mod validator;
@@ -13,9 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ferric_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
-use ferric_core::config::{
-    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-};
+use ferric_core::listeners::bind_early;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_core::registry::{Registry, RegistryBuilder};
@@ -37,6 +36,9 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{self, Histogram, NativeHistogramConfig};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::{
+    EndpointFormat, PrometheusBackendConfig, listen_address, parse_baggage_promotions,
+};
 use crate::endpoint::{EndpointState, endpoint_listener_fn};
 use crate::mutex::ListenerMutexGuard;
 
@@ -64,14 +66,6 @@ impl EncodeLabelSet for DynamicLabels {
     }
 }
 
-struct PrometheusBackendConfig {
-    listen: SocketAddr,
-    format: String,
-    auth_token: Option<String>,
-    native_histograms: bool,
-    baggage_promotions: Vec<BaggageKeyPromotion>,
-}
-
 struct PrometheusEventSink {
     events: EventSender,
 }
@@ -90,86 +84,6 @@ impl EventSink for PrometheusEventSink {
             self.events.send(event);
         }
     }
-}
-
-/// # Errors
-///
-/// Returns an error when `endpoint_auth_token` holds no usable token. The
-/// endpoint must not start then, since it would be open to everyone.
-fn parse_prometheus_config(
-    config: &ServerConfigurationBlock,
-) -> Result<PrometheusBackendConfig, SecretError> {
-    let listen = config
-        .get_value("endpoint_listen")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<SocketAddr>().ok())
-        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8889)));
-
-    let format = config
-        .get_value("endpoint_format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text")
-        .to_string();
-
-    let auth_token = config
-        .directives
-        .get("endpoint_auth_token")
-        .and_then(|entries| entries.last())
-        .map(ServerConfigurationDirectiveEntry::get_secret)
-        .transpose()?;
-
-    let native_histograms = config
-        .get_value("endpoint_native_histograms")
-        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
-        .unwrap_or(false);
-
-    let baggage_promotions = parse_baggage_promotions(config);
-
-    Ok(PrometheusBackendConfig {
-        listen,
-        format,
-        auth_token,
-        native_histograms,
-        baggage_promotions,
-    })
-}
-
-fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKeyPromotion> {
-    let Some(baggage_entries) = config.directives.get("baggage") else {
-        return Vec::new();
-    };
-    let Some(baggage_block) = baggage_entries.last().and_then(|e| e.children.as_ref()) else {
-        return Vec::new();
-    };
-
-    let Some(key_entries) = baggage_block.directives.get("key") else {
-        return Vec::new();
-    };
-
-    let mut promotions = Vec::new();
-    for key_entry in key_entries {
-        let Some(baggage_key) = key_entry.args.first().and_then(|v| v.as_str()) else {
-            continue;
-        };
-
-        let children = key_entry.children.as_ref();
-
-        let attribute_name = children
-            .and_then(|c| c.get_value("attribute"))
-            .and_then(|v| v.as_str())
-            .map(std::string::ToString::to_string);
-
-        let max_distinct = BaggageKeyPromotion::parse_max_distinct(children);
-
-        promotions.push(BaggageKeyPromotion {
-            baggage_key: baggage_key.to_string(),
-            attribute_name,
-            signals: SignalSet::METRICS,
-            max_distinct,
-        });
-    }
-
-    promotions
 }
 
 struct PrometheusObservabilityModule {
@@ -194,14 +108,12 @@ impl Module for PrometheusObservabilityModule {
         let configs = Arc::clone(&self.configs);
 
         runtime.spawn_secondary_task(async move {
-            let mut providers: HashMap<String, PrometheusProviderCache> = HashMap::new();
+            let mut providers: HashMap<SocketAddr, PrometheusProviderCache> = HashMap::new();
             let listener_mutex = ListenerMutexGuard::acquire().await;
             for config in &*configs {
-                providers
-                    .entry(config_cache_key(config))
-                    .or_insert_with(|| {
-                        init_provider(config, configuration_token.clone(), &listener_mutex)
-                    });
+                providers.entry(config.listen).or_insert_with(|| {
+                    init_provider(config, configuration_token.clone(), &listener_mutex)
+                });
             }
 
             while let Some(msg) = tokio::select! {
@@ -214,14 +126,13 @@ impl Module for PrometheusObservabilityModule {
                     .observability_event_queue_len
                     .fetch_sub(1, Ordering::Relaxed);
 
-                // Validation refuses such a configuration, so no event gets here.
-                let Ok(config) = parse_prometheus_config(&msg.log_config) else {
-                    continue;
-                };
-
                 // A request that a replaced configuration still serves reports to
                 // the endpoint of that one, which must not open again.
-                let Some(entry) = providers.get_mut(&config_cache_key(&config)) else {
+                // Validation refuses an invalid address, so no event has one.
+                let entry = listen_address(&msg.log_config)
+                    .ok()
+                    .and_then(|listen| providers.get_mut(&listen));
+                let Some(entry) = entry else {
                     continue;
                 };
 
@@ -230,10 +141,10 @@ impl Module for PrometheusObservabilityModule {
                         &entry.registry,
                         metric_event,
                         &mut entry.metrics_cache,
-                        &entry.baggage_promotions,
+                        &parse_baggage_promotions(&msg.log_config),
                         &mut entry.baggage_tracker,
                         msg.control_plane_metadata.as_ref(),
-                        entry.native_histograms,
+                        entry.format,
                     )
                     .await;
                 }
@@ -247,9 +158,8 @@ impl Module for PrometheusObservabilityModule {
 struct PrometheusProviderCache {
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
     metrics_cache: MetricCache,
-    baggage_promotions: Vec<BaggageKeyPromotion>,
     baggage_tracker: DistinctValueTracker,
-    native_histograms: bool,
+    format: EndpointFormat,
 }
 
 type MetricCache = HashMap<&'static str, CachedMetric>;
@@ -271,18 +181,12 @@ enum CachedMetric {
     ),
 }
 
-fn config_cache_key(config: &PrometheusBackendConfig) -> String {
-    format!("{}|{}", config.listen, config.format)
-}
-
 fn init_provider(
     config: &PrometheusBackendConfig,
     configuration_token: Arc<CancellationToken>,
     listener_mutex: &ListenerMutexGuard,
 ) -> PrometheusProviderCache {
     let mut registry = prometheus_client::registry::Registry::default();
-    let baggage_promotions = config.baggage_promotions.clone();
-    let native_histograms = config.native_histograms;
 
     let scrape_duration = Histogram::new(histogram::exponential_buckets(0.001, 2.0, 14));
     registry.register(
@@ -309,7 +213,7 @@ fn init_provider(
 
     let endpoint_state = EndpointState {
         registry: registry.clone(),
-        format: config.format.clone(),
+        format: config.format,
         scrape_duration,
         scrape_total,
         scrape_errors,
@@ -334,9 +238,8 @@ fn init_provider(
     PrometheusProviderCache {
         registry,
         metrics_cache: HashMap::new(),
-        baggage_promotions,
         baggage_tracker: DistinctValueTracker::new(),
-        native_histograms,
+        format: config.format,
     }
 }
 
@@ -524,10 +427,10 @@ fn build_labels(
 ///
 /// `labelled` picks a `Family` over a bare metric. Histograms use the event's
 /// classic buckets (or the defaults when it has none), with native buckets
-/// added when `native_histograms` is set and exemplars otherwise.
+/// added when `format` has them and exemplars otherwise.
 fn new_cached_metric(
     measurement: &Measurement,
-    native_histograms: bool,
+    format: EndpointFormat,
     labelled: bool,
 ) -> CachedMetric {
     match (measurement, labelled) {
@@ -542,7 +445,7 @@ fn new_cached_metric(
             CachedMetric::FamilyGauge(Family::default())
         }
         (Measurement::Histogram { buckets, .. }, labelled) => {
-            if native_histograms {
+            if format.has_native_histograms() {
                 let constructor = NativeHistogramConstructor {
                     buckets: buckets.clone(),
                 };
@@ -655,7 +558,7 @@ async fn emit_metric(
     promotions: &[BaggageKeyPromotion],
     tracker: &mut DistinctValueTracker,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
-    native_histograms: bool,
+    format: EndpointFormat,
 ) {
     let labels = build_labels(event, promotions, tracker, control_plane_metadata);
 
@@ -666,8 +569,7 @@ async fn emit_metric(
     let cached = match cache.entry(event.name) {
         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
         std::collections::hash_map::Entry::Vacant(e) => {
-            let metric =
-                new_cached_metric(&event.measurement, native_histograms, !labels.0.is_empty());
+            let metric = new_cached_metric(&event.measurement, format, !labels.0.is_empty());
             register_cached_metric(&mut *registry.write().await, event, &metric);
             e.insert(metric)
         }
@@ -729,6 +631,19 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
         })
     }
 
+    fn prepare_configuration(
+        &mut self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn Error>> {
+        for block in &provider_blocks(config, "prometheus") {
+            let listen = listen_address(block)?;
+            bind_early(listen).map_err(|error| {
+                format!("The Prometheus endpoint cannot listen on {listen}: {error}")
+            })?;
+        }
+        Ok(())
+    }
+
     fn register_modules(
         &mut self,
         _registry: Arc<Registry>,
@@ -737,7 +652,7 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
     ) -> Result<(), Box<dyn Error>> {
         let configs = provider_blocks(&config, "prometheus")
             .iter()
-            .map(parse_prometheus_config)
+            .map(PrometheusBackendConfig::parse)
             .collect::<Result<Arc<[_]>, _>>()?;
         if configs.is_empty() {
             return Ok(());
@@ -843,7 +758,10 @@ mod tests {
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
 
-    use ferric_core::config::{ServerConfiguration, ServerConfigurationValue};
+    use ferric_core::config::{
+        ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationValue,
+    };
     use ferric_core::runtime::{Runtime, RuntimeSettings};
 
     use super::*;
@@ -1036,13 +954,10 @@ mod tests {
 
     /// Feed events through `emit_metric` and return the text exposition.
     async fn render(events: &[MetricEvent]) -> String {
-        render_with_native_histograms(events, false).await
+        render_as(events, EndpointFormat::Text).await
     }
 
-    async fn render_with_native_histograms(
-        events: &[MetricEvent],
-        native_histograms: bool,
-    ) -> String {
+    async fn render_as(events: &[MetricEvent], format: EndpointFormat) -> String {
         let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
         let mut cache = MetricCache::new();
         let mut tracker = DistinctValueTracker::new();
@@ -1054,7 +969,7 @@ mod tests {
                 &[],
                 &mut tracker,
                 None,
-                native_histograms,
+                format,
             )
             .await;
         }
@@ -1151,7 +1066,7 @@ mod tests {
             vec![],
             vec![("route", MetricAttributeValue::StaticStr("a"))],
         ] {
-            let text = render_with_native_histograms(
+            let text = render_as(
                 &[event(
                     "custom.lat",
                     Measurement::Histogram {
@@ -1160,7 +1075,9 @@ mod tests {
                     },
                     labels,
                 )],
-                true,
+                EndpointFormat::Protobuf {
+                    native_histograms: true,
+                },
             )
             .await;
             assert!(text.contains("le=\"7.0\""), "{text}");

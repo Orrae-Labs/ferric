@@ -281,13 +281,13 @@ Ferric accepts connections without a break during a reload. The ports and socket
 
 If Ferric cannot use the new configuration, for example because a certificate file is missing, it refuses the whole reload and keeps the previous configuration for every host. It logs an error that starts with `The configuration reload was refused`.
 
-This includes a new HTTP, HTTPS or HTTP/3 port, a new `unix` socket or a new address of the admin API that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
+This includes a new HTTP, HTTPS or HTTP/3 port, a new `unix` socket or a new address of the admin API or a Prometheus endpoint that Ferric cannot listen on, for example because another program uses the port. In these cases, a problem with a listener does not refuse the reload:
 
 - If the port still belongs to another listener of Ferric, such as the admin API that moves to a new address in the same reload, Ferric waits up to 5 seconds for that listener to end. If it cannot use the port after that, it logs an error that starts with `A part of the new configuration does not work`. The rest of the new configuration is in use, and the next reload tries the port again.
 - If Ferric has the UDP port for HTTP/3 but cannot set up HTTP/3 on it, it logs an error that starts with `A part of the new configuration does not work`. The port then serves HTTPS and does not advertise HTTP/3. The next reload tries again.
-- If the Prometheus endpoint cannot listen on its address, or if the admin API cannot use the port of another listener of Ferric after 5 seconds, Ferric logs that and runs without it.
+- If the admin API or a Prometheus endpoint cannot use the port of another listener of Ferric after 5 seconds, Ferric logs that and runs without it.
 
-When Ferric starts, an HTTP, HTTPS or HTTP/3 port, a `unix` socket or an address of the admin API that it cannot listen on is an error that ends the process.
+When Ferric starts, an HTTP, HTTPS or HTTP/3 port, a `unix` socket or an address of the admin API or a Prometheus endpoint that it cannot listen on is an error that ends the process.
 
 `ferric validate` does not report a missing certificate or dictionary file, so that you can check a configuration on another machine. On the server itself, use `ferric doctor`, which reports the files that `cert`, `key` and `ca` of a reverse proxy and `compression_dictionary` name.
 

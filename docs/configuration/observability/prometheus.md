@@ -21,14 +21,14 @@ example.com {
 | Directive                    | Arguments          | Description                                                        | Default                        |
 | ---------------------------- | ------------------ | ------------------------------------------------------------------ | ------------------------------ |
 | `provider`                   | `"prometheus"`     | Selects the Prometheus provider. Required.                         | none                           |
-| `endpoint_listen`            | `<socket_address>` | Listen address for scrape requests. Supports IPv4, IPv6, and port-only forms. | `"127.0.0.1:8889"` |
+| `endpoint_listen`            | `<socket_address>` | IP address and port for scrape requests.                           | `"127.0.0.1:8889"`             |
 | `endpoint_format`            | `<format>`         | Output format: `"text"` or `"protobuf"`.                           | `"text"`                       |
-| `endpoint_native_histograms` | `<bool>`           | Add native exponential histograms to protobuf output.              | `false`                        |
+| `endpoint_native_histograms` | `[bool]`           | Add native exponential histograms. Needs `endpoint_format protobuf`. | `false`                        |
 | `endpoint_auth_token`        | `<token>`          | Require `Authorization: Bearer <token>` on scrape requests.        | none (authentication disabled) |
 
 `endpoint_auth_token` accepts `{{env.NAME}}`, for example `endpoint_auth_token "{{env.METRICS_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error, so the endpoint never starts without the authentication you asked for. Set the variable for `ferric validate` and `ferric doctor` too.
 
-Several `observability` blocks can use the same `endpoint_listen`, for example one block per host. They share one listener, so all of them must have the same `endpoint_auth_token`, or all must have none. Anything else is a configuration error.
+Several `observability` blocks can use the same `endpoint_listen`, for example one block per host. They share one listener, so all of them must have the same `endpoint_auth_token`, `endpoint_format` and `endpoint_native_histograms`, or all must omit it. Anything else is a configuration error. The `baggage` block can differ, and applies to the metrics of its own `observability` block.
 
 A configuration reload closes the open connections of the endpoint, after at most 5 seconds if a response is in progress. A scraper with an old token therefore loses access at the reload.
 
@@ -36,15 +36,15 @@ The metrics start again at zero after a reload. Requests that are still running 
 
 Ferric opens the endpoints when the configuration starts, before the first request.
 
-If Ferric cannot listen on the address, it logs a warning and runs without the endpoint.
+If Ferric cannot listen on the address, for example because another program uses the port, it does not start. A reload with such an address is refused.
 
 ### Socket address format
 
-`endpoint_listen` accepts standard Rust socket address syntax:
+`endpoint_listen` takes an IP address with a port. Anything else, such as a host name or only a port, is a configuration error:
 
-- IPv4: `"127.0.0.1:8889"`, `"0.0.0.0:8889"`
-- IPv6: `"[::1]:8889"`, `"[::]:8889"`
-- Port only: `":8889"`, which binds to all interfaces
+- IPv4: `"127.0.0.1:8889"`
+- IPv6: `"[::1]:8889"`
+- All IPv4 or all IPv6 addresses: `"0.0.0.0:8889"`, `"[::]:8889"`
 
 > [!warning]
 > Binding to `0.0.0.0` or `[::]` exposes the metrics endpoint to all network interfaces. Bind to localhost (`127.0.0.1` or `::1`), restrict access with firewall rules, or place Ferric behind an authenticated reverse proxy.
@@ -53,7 +53,7 @@ If Ferric cannot listen on the address, it logs a warning and runs without the e
 
 Set `endpoint_native_histograms` and `endpoint_format "protobuf"` to include native exponential histogram data alongside classic bucket histograms. Native histograms give high-resolution percentiles from 1ms to 100s without manual bucket allocation.
 
-Text format exposes classic bucket histograms only. Each histogram uses the bucket boundaries its metric defines, such as the request duration buckets in the example below, or default boundaries from 0.005 to 10 when it defines none. This holds with and without `endpoint_native_histograms`. The OpenMetrics text format does not support native histograms.
+Text format exposes classic bucket histograms only. Each histogram uses the bucket boundaries its metric defines, such as the request duration buckets in the example below, or default boundaries from 0.005 to 10 when it defines none. The OpenMetrics text format does not support native histograms, so `endpoint_native_histograms` with it is a configuration error.
 
 > [!note]
 > Native histograms require Prometheus 2.40+ or a compatible client. Older Prometheus versions ignore the native histogram data and use the classic buckets.
@@ -91,7 +91,7 @@ example.com {
 }
 ```
 
-Each `key` entry configures one baggage key:
+An `observability` block can have one `baggage` block. Each `key` entry configures one baggage key:
 
 | Directive      | Arguments           | Description                                                                               | Default                 |
 | -------------- | ------------------- | ----------------------------------------------------------------------------------------- | ----------------------- |
@@ -110,7 +110,7 @@ When configured, the module starts an HTTP server and exposes metrics at `/metri
 curl http://localhost:8889/metrics
 ```
 
-If the endpoint cannot accept a connection, for example because Ferric ran out of file descriptors, it logs "Prometheus endpoint failed to accept a connection" and retries. The wait starts at 10 ms and doubles after each failure, up to 1 second.
+If the endpoint cannot accept a connection, for example because Ferric ran out of file descriptors, it logs "Prometheus endpoint failed to accept a connection" and retries. The wait starts at 10 ms and doubles after each failure, up to 1 second. If a scrape gets a response with the status 500, the log has the reason after "Prometheus endpoint cannot write the metrics".
 
 Example output in text format:
 
