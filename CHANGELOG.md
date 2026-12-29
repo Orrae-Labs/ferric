@@ -644,6 +644,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Reminder about hosts without TLS**: `ferric doctor` never gave the documented reminder for a hostname that is only served over HTTP. It now does, once per host.
 - **HTTPS redirects for IPv6 addresses**: a request without a `Host` header on an IPv6 address was redirected to a broken URL such as `https://:/`. The address now has brackets, and `OPTIONS *` is redirected to `https://example.com` instead of `https://example.com*`.
 - **`handle_error` without a status code**: such a block had no effect when a stage that uses the request up had failed, for example the reverse proxy with an unreachable backend. It now applies, as a block with a status code does.
+- **`Alt-Svc` for HTTP/3**: a host without `h3` in its `protocols` no longer advertises HTTP/3 because another host on the port has it. When an upstream server sends several `Alt-Svc` lines, their other alternatives are kept.
 
 #### HTTP basic authentication
 

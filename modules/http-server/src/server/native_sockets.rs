@@ -459,6 +459,9 @@ impl HttpConnection {
             connection_observability,
             observability_resolver,
             trace_settings_resolver: Arc::clone(&server_config.trace_settings_resolver),
+            connection_options_resolver: Arc::clone(
+                &server_config.http_connection_options_resolver,
+            ),
             connection_trace_sampler,
             local_address,
             remote_address,

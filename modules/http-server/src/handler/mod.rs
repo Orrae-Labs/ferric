@@ -665,6 +665,7 @@ pub struct RequestHandlerInput<'a> {
     /// Whether responses on encrypted connections advertise HTTP/3. Those of
     /// hosts with `client_auth` never do, as an HTTP/3 handshake does not ask
     /// for a client certificate.
+    /// Whether the port serves the host over HTTP/3.
     pub http3_alt_svc: bool,
     /// The port that plain HTTP requests are redirected to.
     pub https_port: Option<u16>,
@@ -881,7 +882,9 @@ fn add_response_headers(
     http3_alt_port: Option<u16>,
     hide_server: bool,
 ) {
-    add_http3_alt_svc_header(response.headers_mut(), http3_alt_port);
+    if let Some(port) = http3_alt_port {
+        add_http3_alt_svc_header(response.headers_mut(), port);
+    }
     if !hide_server {
         response
             .headers_mut()

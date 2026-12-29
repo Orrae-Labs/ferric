@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::pipeline::Pipeline;
+use ferric_http::client_ip::split_unquoted;
 use ferric_http::trace_context::TraceId;
 use ferric_http::{HttpErrorContext, HttpRequest};
 use ferric_observability::{
@@ -508,41 +509,24 @@ pub(super) async fn execute_error_pipeline(
     error_ctx.res
 }
 
-#[inline]
-pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: Option<u16>) {
-    if let Some(http3_alt_port) = http3_alt_port
-        && let Ok(header_value) = headers.get(http::header::ALT_SVC).map_or_else(
-            || {
-                HeaderValue::from_bytes(
-                    format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"").as_bytes(),
-                )
-            },
-            |value| {
-                let header_value_old = String::from_utf8_lossy(value.as_bytes());
-                let header_value_new =
-                    format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"");
-
-                if header_value_old == header_value_new {
-                    HeaderValue::from_bytes(header_value_new.as_bytes())
-                } else {
-                    let header_value_old_sanitized = header_value_old
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|v| !v.starts_with("h3=") && !v.starts_with("h3-29="))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if header_value_old_sanitized.is_empty() {
-                        HeaderValue::from_bytes(header_value_new.as_bytes())
-                    } else {
-                        HeaderValue::from_bytes(
-                            format!("{header_value_old_sanitized}, {header_value_new}").as_bytes(),
-                        )
-                    }
-                }
-            },
-        )
-    {
-        headers.insert(http::header::ALT_SVC, header_value);
+/// Advertises HTTP/3 on `port`, in place of what `headers` say about HTTP/3. The
+/// other alternatives of all `Alt-Svc` lines stay (RFC 7838, section 3).
+pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, port: u16) {
+    let mut alternatives = Vec::new();
+    for line in headers.get_all(http::header::ALT_SVC) {
+        for alternative in split_unquoted(line.as_bytes(), b',') {
+            let protocol = alternative.split(|&byte| byte == b'=').next();
+            // `clear` cannot stand next to alternatives. A client forgets the
+            // earlier alternatives without it, too.
+            if !matches!(protocol, None | Some(b"" | b"clear" | b"h3" | b"h3-29")) {
+                alternatives.extend_from_slice(alternative);
+                alternatives.extend_from_slice(b", ");
+            }
+        }
+    }
+    alternatives.extend_from_slice(format!("h3=\":{port}\", h3-29=\":{port}\"").as_bytes());
+    if let Ok(value) = HeaderValue::from_maybe_shared(Bytes::from(alternatives)) {
+        headers.insert(http::header::ALT_SVC, value);
     }
 }
 
@@ -621,6 +605,36 @@ impl Drop for ActiveRequestGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: only what the response says about HTTP/3 is replaced. A
+    // field may have several lines, and a quoted string may hold a comma (RFC
+    // 9110, sections 5.3 and 5.6.4).
+    #[test]
+    fn other_alternative_services_stay() {
+        const HTTP3: &str = "h3=\":443\", h3-29=\":443\"";
+        for (lines, kept) in [
+            (&[][..], ""),
+            (&["h3=\":8443\"; ma=60, h3-29=\":8443\""], ""),
+            (
+                &["h2=\"a.example:443\"; ma=60"],
+                "h2=\"a.example:443\"; ma=60, ",
+            ),
+            (
+                &["h2=\":1\"", "h3=\":2\", h2=\":3\""],
+                "h2=\":1\", h2=\":3\", ",
+            ),
+            (&["h2=\":1\"; x=\"a, h3=b\""], "h2=\":1\"; x=\"a, h3=b\", "),
+            (&["clear"], ""),
+        ] {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(http::header::ALT_SVC, HeaderValue::from_static(line));
+            }
+            add_http3_alt_svc_header(&mut headers, 443);
+            let values: Vec<_> = headers.get_all(http::header::ALT_SVC).iter().collect();
+            assert_eq!(values, [&format!("{kept}{HTTP3}")], "{lines:?}");
+        }
+    }
 
     #[test]
     fn check_backslash_in_path_rejects_literal_backslash() {

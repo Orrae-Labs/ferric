@@ -2917,6 +2917,44 @@ fn suppliers_that_protect_every_host_are_accepted() {
     }
 }
 
+// Requirement: a host advertises HTTP/3 only if it has it, whatever the other
+// hosts of the port and the first host of the connection have.
+#[test]
+fn only_hosts_with_http3_advertise_it() {
+    let config = format!(
+        "with.test {{\n {0}\n root a\n}}
+         without.test {{\n {0}\n http {{\n protocols h1 h2\n }}\n root b\n}}",
+        tls("")
+    );
+    let listeners = listeners(&registry(false), &config);
+    let (_, config) = listeners
+        .iter()
+        .find(|(port, _)| *port == Some(443))
+        .unwrap();
+    for server_name in ["with.test", "without.test"] {
+        let address = ConnectionAddr::Tcp {
+            remote_address: SocketAddr::from(([198, 51, 100, 7], 5)),
+            local_address: SocketAddr::from(([203, 0, 113, 1], 443)),
+        };
+        let security = ConnectionSecurity::Tls {
+            server_name: Some(server_name.to_owned()),
+            client_auth: Arc::default(),
+            peer_identity: None,
+            params: None,
+        };
+        let client = Client {
+            certificate: false,
+            forwarded_https: false,
+        };
+        let hosts = ["with.test", "without.test"];
+        let advertised: Vec<_> = answers(config, address, security, client, &hosts)
+            .into_iter()
+            .map(|answer| (answer.status, answer.alt_svc.is_some()))
+            .collect();
+        assert_eq!(advertised, [(200, true), (200, false)], "{server_name}");
+    }
+}
+
 // Requirement: the ports in a PROXY header are those of the load balancer. They
 // do not decide where Ferric redirects to, and which port it advertises.
 #[test]

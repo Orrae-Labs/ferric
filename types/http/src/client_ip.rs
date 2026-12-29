@@ -346,7 +346,8 @@ impl Quoting {
 
 /// Splits `value` at each `separator` outside quoted strings, and trims the
 /// parts.
-fn split_unquoted(value: &[u8], separator: u8) -> Vec<&[u8]> {
+#[must_use]
+pub fn split_unquoted(value: &[u8], separator: u8) -> Vec<&[u8]> {
     let mut quoting = Quoting::Outside;
     value
         .split(|&byte| {

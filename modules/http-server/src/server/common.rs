@@ -46,6 +46,9 @@ pub(super) struct RequestHandlerState {
     /// Looked up per request (not cached per connection) because virtual hosts
     /// can share one connection.
     pub trace_settings_resolver: Arc<HostMap<Arc<HttpTraceSettings>>>,
+    /// Looked up per request, because the hosts of a connection can have
+    /// different protocols.
+    pub connection_options_resolver: Arc<HostMap<HttpConnectionOptions>>,
     /// Trace sampler already attached to `connection_observability`.
     ///
     /// Compared against the per-host sampler so that requests for the
@@ -483,6 +486,15 @@ pub(super) async fn handle_request(
     } else {
         request_observability.with_trace_sampler(Some(sampler))
     };
+    // Another host of the port can be the one that has HTTP/3.
+    let http3_alt_svc = state.http3.as_ref().is_some_and(|http3| http3.is_serving())
+        && resolve_http_connection_options(
+            &state.connection_options_resolver,
+            state.local_address.map(|addr| addr.ip()),
+            hostname.as_deref(),
+        )
+        .protocols
+        .http3();
     let https_port = state.https_redirects.port_for(
         state.local_address.map(|addr| addr.ip()),
         hostname.as_deref(),
@@ -500,7 +512,7 @@ pub(super) async fn handle_request(
             hostname,
             security: &state.security,
             before_tls_pipeline: &state.before_tls_pipeline,
-            http3_alt_svc: state.http3.as_ref().is_some_and(|http3| http3.is_serving()),
+            http3_alt_svc,
             https_port,
             listener_port: state.listener_port,
             events: request_observability,
