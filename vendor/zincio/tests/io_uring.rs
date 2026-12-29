@@ -42,6 +42,10 @@ async fn begin<F: Future>(operation: &mut Pin<Box<F>>) {
 }
 
 /// A connection of the runtime, and the client.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
 fn connection() -> (TcpStream, std::net::TcpStream) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -53,6 +57,10 @@ fn connection() -> (TcpStream, std::net::TcpStream) {
 struct Directory(PathBuf);
 
 impl Directory {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a test without its fixture cannot run, and every caller is a test"
+    )]
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("zincio-{name}-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
@@ -66,6 +74,10 @@ impl Drop for Directory {
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test, and every caller is a test"
+)]
 fn open_descriptors_of(path: &Path) -> usize {
     std::fs::read_dir("/proc/self/fd")
         .unwrap()

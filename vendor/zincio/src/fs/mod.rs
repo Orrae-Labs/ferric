@@ -165,7 +165,7 @@ mod tests {
             assert!(md.is_dir());
             assert!(!md.is_file());
 
-            let _ = std::fs::remove_dir(path);
+            std::fs::remove_dir(path).expect("remove_dir should succeed");
         });
     }
 

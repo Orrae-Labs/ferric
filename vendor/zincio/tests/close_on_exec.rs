@@ -7,6 +7,10 @@ use zincio::net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream};
 use zincio::{DriverKind, RuntimeBuilder};
 
 /// The open descriptors that a new program inherits, with what they refer to.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test, and every caller is a test"
+)]
 fn inherited() -> BTreeMap<u32, String> {
     std::fs::read_dir("/proc/self/fdinfo")
         .unwrap()

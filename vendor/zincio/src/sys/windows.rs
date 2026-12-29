@@ -35,6 +35,7 @@ pub(crate) const fn to_socket(raw: RawSocket) -> SOCKET {
 }
 
 /// The size of an argument, in the type that Windows calls take it in.
+#[expect(clippy::cast_possible_truncation, reason = "checked at compile time")]
 pub(crate) const fn size_u32<T>() -> u32 {
     const { assert!(size_of::<T>() <= u32::MAX as usize) };
     size_of::<T>() as u32

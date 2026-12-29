@@ -134,7 +134,7 @@ pub(crate) trait Op {
     }
 
     /// Polls the operation for readiness (automatically determined I/O).
-    #[allow(unused)]
+    #[cfg(all(target_os = "linux", any(feature = "fs", feature = "process")))]
     #[inline]
     fn poll(
         &mut self,

@@ -79,7 +79,7 @@ pub(crate) fn socket_addr_to_raw(address: SocketAddr) -> (Family, AddressStorage
 }
 
 #[cfg(unix)]
-fn ipv4_to_raw(address: SocketAddrV4) -> Ipv4 {
+const fn ipv4_to_raw(address: SocketAddrV4) -> Ipv4 {
     Ipv4 {
         sin_family: family_field(AF_INET),
         sin_port: address.port().to_be(),
@@ -114,7 +114,7 @@ fn ipv4_to_raw(address: SocketAddrV4) -> Ipv4 {
 }
 
 #[cfg(unix)]
-fn ipv6_to_raw(address: SocketAddrV6) -> Ipv6 {
+const fn ipv6_to_raw(address: SocketAddrV6) -> Ipv6 {
     Ipv6 {
         sin6_family: family_field(AF_INET6),
         sin6_port: address.port().to_be(),
