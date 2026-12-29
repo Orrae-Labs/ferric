@@ -621,21 +621,92 @@ fn propagation_paths_map_selectors_and_deduplicate() {
     use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
     use crate::policy::CacheScope;
 
-    let operations = vec![PurgeOperation {
-        scope: CacheScope::Public,
-        selectors: vec![
-            PurgeSelector::All,
-            PurgeSelector::UrlPath("/a".to_string()),
-            PurgeSelector::Tag("v1".to_string()),
-            PurgeSelector::Url("/b?x=1".to_string()),
-            PurgeSelector::UrlPath("/a".to_string()),
-        ],
-        mode: PurgeMode::Delete,
-    }];
+    let operations = vec![
+        PurgeOperation {
+            scope: CacheScope::Public,
+            selectors: vec![
+                PurgeSelector::All,
+                PurgeSelector::UrlPath("/a".to_string()),
+                PurgeSelector::Tag("v1".to_string()),
+                PurgeSelector::Url("/b?x=1".to_string()),
+                PurgeSelector::UrlPath("/a".to_string()),
+            ],
+            mode: PurgeMode::Delete,
+        },
+        // Only for one client, which the webhook can't name.
+        PurgeOperation {
+            scope: CacheScope::Private,
+            selectors: vec![PurgeSelector::Tag("cart".to_string())],
+            mode: PurgeMode::Delete,
+        },
+    ];
     assert_eq!(
         super::purge::collect_propagation_paths(&operations),
         vec!["*", "/a", "tag=v1", "/b?x=1"]
     );
+}
+
+// Requirement: the documentation says "A local purge [...] sends a webhook POST".
+// Another node can have the page when this one does not.
+#[test]
+fn a_purge_that_matches_nothing_here_is_propagated() {
+    use std::io::{Read, Write};
+
+    use crate::config::PurgePropagationConfig;
+    use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
+
+    let control_plane = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = control_plane.local_addr().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    super::purge::purge(
+        &test_context("/change"),
+        &CacheZoneId::Host("example.com".to_string()),
+        &crate::store::CacheStore::new(4),
+        &[PurgeOperation {
+            scope: CacheScope::Public,
+            selectors: vec![PurgeSelector::Url("/page".to_string())],
+            mode: PurgeMode::Delete,
+        }],
+        crate::store::PrivatePurge::AllClients,
+        Some("example.com"),
+        Some(super::purge::PurgePropagation {
+            config: &PurgePropagationConfig {
+                control_plane_url: Some(format!("http://{address}/purge")),
+                shared_secret: None,
+                node_id: None,
+            },
+            secondary_runtime: &OnceLock::from(runtime.handle().clone()),
+            client: &OnceLock::new(),
+        }),
+    );
+
+    control_plane.set_nonblocking(true).unwrap();
+    let started = std::time::Instant::now();
+    let (mut connection, _) = loop {
+        match control_plane.accept() {
+            Ok(accepted) => break accepted,
+            Err(error) => {
+                assert!(started.elapsed().as_secs() < 10, "no webhook: {error}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    };
+    connection.set_nonblocking(false).unwrap();
+    let mut received = String::new();
+    let mut buffer = [0; 1024];
+    while !received.contains('}') {
+        let length = connection.read(&mut buffer).unwrap();
+        assert_ne!(length, 0, "{received}");
+        received.push_str(std::str::from_utf8(&buffer[..length]).unwrap());
+    }
+    assert!(received.contains(r#""path":"/page""#), "{received}");
+    connection
+        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .unwrap();
 }
 
 #[test]

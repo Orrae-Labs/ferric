@@ -524,7 +524,7 @@ With `litespeed_override_cache_control`, Ferric adds request cookies whose names
 
 With `purge_propagation`, Ferric takes part in multi-instance invalidation through an external control plane:
 
-1. A local purge occurs, from a `PURGE` request or an `X-LiteSpeed-Purge` response header from the upstream.
+1. A local purge occurs, from a `PURGE` request or an `X-LiteSpeed-Purge` response header from the upstream. It counts also when this instance has no matching entry, since another one can have it. `private` operations stay local: they are about one client, which the webhook can't name.
 2. Ferric sends an HTTP `POST` to `control_plane_url` with a JSON body that contains the purged path and the originating node ID.
 3. The control plane sends `PURGE` requests to all other registered edges, excluding the origin.
 4. Each edge receives a `PURGE` with `X-Purge-Source: propagation`, verifies the shared secret, and purges locally without re-propagating.

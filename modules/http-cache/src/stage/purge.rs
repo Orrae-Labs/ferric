@@ -147,15 +147,6 @@ pub(super) fn purge(
             )],
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
-
-        if let Some(propagation) = propagation
-            && let Some(url) = &propagation.config.control_plane_url
-        {
-            let paths = collect_propagation_paths(operations);
-            if !paths.is_empty() {
-                spawn_propagation_webhooks(propagation, url.clone(), paths, ctx);
-            }
-        }
     } else {
         // Keeps a purge that matched nothing visible in the metrics.
         ctx.events.emit(Event::Metric(MetricEvent {
@@ -172,6 +163,17 @@ pub(super) fn purge(
             description: Some("Number of cache purge requests that did not match any entries."),
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
+    }
+
+    // Also without a match here: the other nodes can have entries that this one
+    // does not have.
+    if let Some(propagation) = propagation
+        && let Some(url) = &propagation.config.control_plane_url
+    {
+        let paths = collect_propagation_paths(operations);
+        if !paths.is_empty() {
+            spawn_propagation_webhooks(propagation, url.clone(), paths, ctx);
+        }
     }
 
     purged
@@ -207,9 +209,15 @@ pub(super) fn invalidate_url(
 }
 
 /// Map purge selectors to the paths sent to the control-plane, deduplicated.
+///
+/// Operations on private entries are left out. They are about one client, which
+/// the webhook can't name, and another node would purge the path for everyone.
 pub(super) fn collect_propagation_paths(operations: &[PurgeOperation]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
-    for operation in operations {
+    let public = operations
+        .iter()
+        .filter(|operation| operation.scope == CacheScope::Public);
+    for operation in public {
         for selector in &operation.selectors {
             let path = match selector {
                 PurgeSelector::All => "*".to_string(),

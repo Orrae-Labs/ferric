@@ -243,6 +243,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A purge also counts for responses on their way**: a page that the backend made before a `PURGE` or an `X-LiteSpeed-Purge`, but that arrived after it, was stored, so the old page stayed in the cache until it expired. It now goes only to the client that asked for it, with `purged-meanwhile` in `Cache-Status`. A `304 Not Modified` on its way no longer makes an entry fresh again after a `stale` purge.
 - **A `304 Not Modified` can purge and set cookies**: when a `304` confirmed a stored response, Ferric ignored its `X-LiteSpeed-Purge`, `Set-Cookie` and `LSC-Cookie`. The purge now runs, and the client gets the cookies, which are not stored. `X-LiteSpeed-Purge` also counts in an error that `stale-if-error` replaces with a stored response.
 - **A public purge reaches private responses with a `public:` tag**: `X-LiteSpeed-Purge: tag=prices` left a private response with `X-LiteSpeed-Tag: public:prices` in the cache.
+- **A purge is sent to the other instances also when nothing matches here**: with `purge_propagation`, an instance sent the webhook only when it had an entry to purge itself, so the others kept the page. A `private` purge of one client is no longer sent. The other instances would have purged the path for every client.
 
 #### HTTP server core
 
