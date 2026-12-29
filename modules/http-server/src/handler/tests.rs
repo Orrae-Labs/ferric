@@ -9,7 +9,7 @@ use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
 use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
-    AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat,
+    AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat, TraceEvent,
 };
 use ferric_tls::config::TlsClientAuthConfig;
 use http::Response;
@@ -137,6 +137,10 @@ impl Stage<HttpContext> for Wait {
 struct Recorder {
     lines: Mutex<Vec<String>>,
     metrics: Mutex<Vec<(&'static str, bool)>>,
+    has_traces: bool,
+    /// The spans that have started and not ended.
+    open_spans: Mutex<Vec<(String, String)>>,
+    ended_spans: Mutex<Vec<String>>,
 }
 
 impl EventSink for Recorder {
@@ -155,8 +159,22 @@ impl EventSink for Recorder {
                 );
                 self.metrics.lock().push((metric.name, is_decrease));
             }
-            Event::Log(_) | Event::Trace(_) => {}
+            Event::Trace(TraceEvent::StartSpan { key, name, .. }) => {
+                self.open_spans
+                    .lock()
+                    .push((key.into_owned(), name.into_owned()));
+            }
+            Event::Trace(TraceEvent::EndSpan { key, name, .. }) => {
+                let span = (key.into_owned(), name.into_owned());
+                self.open_spans.lock().retain(|open| *open != span);
+                self.ended_spans.lock().push(span.1);
+            }
+            Event::Log(_) => {}
         }
+    }
+
+    fn processes_traces(&self) -> bool {
+        self.has_traces
     }
 
     fn processes_access(&self) -> bool {
@@ -953,11 +971,15 @@ async fn connect_over_http3_is_refused() {
 // Requirement: a request that the client cancels is logged and counted once,
 // with what is known about it. Its stages learn about it, too.
 #[tokio::test(flavor = "current_thread")]
-async fn a_cancelled_request_is_logged_and_counted() {
+async fn a_cancelled_request_is_logged_counted_and_traced() {
     let (_dir, root) = web_root(&["s.txt"]);
-    let server = TestServer::new(&format!(
+    let mut server = TestServer::new(&format!(
         "*:80 {{\n root {root}\n location /wait {{\n test_wait\n }}\n}}"
     ));
+    server.recorder = Arc::new(Recorder {
+        has_traces: true,
+        ..Recorder::default()
+    });
 
     let waiting = server.get("/wait");
     let elapsed = tokio::time::timeout(std::time::Duration::from_millis(20), waiting).await;
@@ -967,6 +989,18 @@ async fn a_cancelled_request_is_logged_and_counted() {
         ["alice 203.0.113.9 499"]
     );
     assert_eq!(std::mem::take(&mut *server.cancelled.lock()), [499]);
+    // Inner spans end before the ones around them.
+    assert_eq!(*server.recorder.open_spans.lock(), []);
+    assert!(
+        server.recorder.ended_spans.lock().ends_with(
+            &[
+                "ferric.stage.test_wait",
+                "ferric.pipeline.execute",
+                "ferric.request"
+            ]
+            .map(String::from)
+        )
+    );
     let cancelled = std::mem::take(&mut *server.recorder.metrics.lock());
 
     assert_eq!(server.get("/s.txt").await.0, 200);

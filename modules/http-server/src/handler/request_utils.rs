@@ -6,22 +6,19 @@ use ferric_http::trace_context::TraceId;
 use ferric_http::{HttpErrorContext, HttpRequest};
 use ferric_observability::{
     CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
-    MetricAttributeValue, Parent, SpanLink, TraceAttributeValue, TraceEvent,
+    MetricAttributeValue, SpanLink, TraceAttributeValue,
 };
 use http::header::{InvalidHeaderValue, ToStrError};
 use http::uri::{InvalidUri, InvalidUriParts};
 use http::{HeaderMap, HeaderValue, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
-use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::util::error_pages::generate_default_error_page;
 
+use super::observability::{OpenSpan, next_span_key};
 use super::{LOG_TARGET, ResponseBody};
-
-static ERROR_PIPELINE_SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Removes the header fields that `Connection` names, and those that the version
 /// of the request gives no meaning.
@@ -454,29 +451,19 @@ pub(super) async fn execute_error_pipeline(
         control_plane_metadata,
         variables,
     } = input;
-    let has_traces = events.has_trace_sinks();
-    let span_key = has_traces.then(|| {
-        format!(
-            "error-pipeline:{}",
-            ERROR_PIPELINE_SPAN_COUNTER.fetch_add(1, Ordering::Relaxed)
-        )
-    });
-
-    if let Some(span_key) = span_key.as_ref() {
-        events.emit(Event::Trace(TraceEvent::StartSpan {
-            key: Cow::Owned(span_key.clone()),
-            name: Cow::Borrowed("ferric.pipeline.execute_error"),
-            parent: parent_span_key.map(|key| Parent::ByKey(key.to_string())),
-            trace_context: None,
-            builder_attributes: vec![],
-            attributes: vec![(
+    let span = events.has_trace_sinks().then(|| {
+        OpenSpan::start(
+            events,
+            "ferric.pipeline.execute_error",
+            next_span_key("error-pipeline"),
+            parent_span_key,
+            vec![(
                 "http.response.status_code",
                 TraceAttributeValue::I64(i64::from(error_code)),
             )],
-            links: vec![],
-            control_plane_metadata: control_plane_metadata.clone(),
-        }));
-    }
+            control_plane_metadata,
+        )
+    });
 
     let mut error_ctx = HttpErrorContext::default();
     error_ctx.error_code = error_code;
@@ -496,14 +483,8 @@ pub(super) async fn execute_error_pipeline(
         );
     }
 
-    if let Some(span_key) = span_key {
-        events.emit(Event::Trace(TraceEvent::EndSpan {
-            key: Cow::Owned(span_key),
-            name: Cow::Borrowed("ferric.pipeline.execute_error"),
-            error: None,
-            attributes: vec![],
-            control_plane_metadata: control_plane_metadata.clone(),
-        }));
+    if let Some(span) = span {
+        span.end(None, vec![]);
     }
 
     error_ctx.res

@@ -1,15 +1,12 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ferric_core::pipeline::Pipeline;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpFileContext, HttpResponse, trace_context};
-use ferric_observability::{
-    CompositeEventSink, Event, LogAttributeValue, Parent, TraceAttributeValue, TraceEvent,
-};
+use ferric_observability::{CompositeEventSink, LogAttributeValue, TraceAttributeValue};
 
-use super::observability::PerStageSpanHooks;
+use super::observability::{OpenSpan, PerStageSpanHooks, next_span_key};
 
 use super::file_pipeline::{
     FilePipelineExecutionError, ResolutionError, execute_http_file_pipeline,
@@ -130,8 +127,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         ref control_plane_metadata,
     } = run;
     let has_traces = events.has_trace_sinks();
-    let pipeline_span_key =
-        request_span_key.map(|_| super::observability::next_span_key("pipeline"));
+    let pipeline_span_key = request_span_key.map(|_| next_span_key("pipeline"));
     let log_trace_context = ctx
         .get::<trace_context::TraceContextKey>()
         .map(trace_context::to_event_trace_context);
@@ -140,11 +136,10 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         return;
     }
 
-    if let (true, Some(request_span_key), Some(pipeline_span_key)) =
-        (has_traces, request_span_key, pipeline_span_key.as_ref())
-    {
-        start_pipeline_span(&run, pipeline_span_key, request_span_key);
-    }
+    let pipeline_span = pipeline_span_key
+        .clone()
+        .filter(|_| has_traces)
+        .map(|key| start_pipeline_span(&run, key, request_span_key));
 
     let instant = std::time::Instant::now();
 
@@ -215,24 +210,19 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
     // Flush any remaining stage spans before ending the pipeline execution span.
     drop(stage_hooks);
 
-    if let Some(pipeline_span_key) = pipeline_span_key {
-        end_pipeline_span(ctx, &run, pipeline_span_key);
+    if let Some(pipeline_span) = pipeline_span {
+        pipeline_span.end(built_in_error(ctx), vec![]);
     }
 }
 
-/// Ends the pipeline execution span, with an error when the response is a
-/// built-in error status.
-fn end_pipeline_span(ctx: &HttpContext, run: &PipelineRun<'_>, pipeline_span_key: String) {
-    run.events.emit(Event::Trace(TraceEvent::EndSpan {
-        key: Cow::Owned(pipeline_span_key),
-        name: Cow::Borrowed("ferric.pipeline.execute"),
-        error: ctx.res.as_ref().and_then(|r| match r {
-            HttpResponse::BuiltinError(s, _) if *s >= 400 => Some(format!("builtin error {s}")),
-            HttpResponse::BuiltinError(..) | HttpResponse::Custom(_) | HttpResponse::Abort => None,
-        }),
-        attributes: vec![],
-        control_plane_metadata: run.control_plane_metadata.clone(),
-    }));
+/// What the span of a pipeline says about a built-in error response.
+fn built_in_error(ctx: &HttpContext) -> Option<String> {
+    ctx.res.as_ref().and_then(|response| match response {
+        HttpResponse::BuiltinError(status, _) if *status >= 400 => {
+            Some(format!("builtin error {status}"))
+        }
+        HttpResponse::BuiltinError(..) | HttpResponse::Custom(_) | HttpResponse::Abort => None,
+    })
 }
 
 fn log_pipeline_error(
@@ -257,20 +247,22 @@ fn log_pipeline_error(
     );
 }
 
-fn start_pipeline_span(run: &PipelineRun<'_>, pipeline_span_key: &str, request_span_key: &str) {
-    run.events.emit(Event::Trace(TraceEvent::StartSpan {
-        key: Cow::Owned(pipeline_span_key.to_string()),
-        name: Cow::Borrowed("ferric.pipeline.execute"),
-        parent: Some(Parent::ByKey(request_span_key.to_string())),
-        trace_context: None,
-        builder_attributes: vec![],
-        attributes: vec![(
+fn start_pipeline_span<'a>(
+    run: &PipelineRun<'a>,
+    key: String,
+    request_span_key: Option<&str>,
+) -> OpenSpan<'a> {
+    OpenSpan::start(
+        run.events,
+        "ferric.pipeline.execute",
+        key,
+        request_span_key,
+        vec![(
             "ferric.pipeline.log_prefix",
             TraceAttributeValue::String(run.log_prefix.to_string()),
         )],
-        links: vec![],
-        control_plane_metadata: run.control_plane_metadata.clone(),
-    }));
+        run.control_plane_metadata.clone(),
+    )
 }
 
 /// The status that says what the pipeline waited for at the timeout: the client,

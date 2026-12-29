@@ -715,6 +715,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Prometheus metrics survive a reload**: the metrics of an endpoint started again at zero with each reload, so gauges such as `http_server_active_requests` and `process_memory_usage_bytes` could be wrong or negative until a restart. They now go on while `endpoint_listen` stays the same.
 - **Sampling threshold in `tracestate`**: traces that `trace_sampling` keeps by ratio now carry `ot=th:<threshold>`, which OpenTelemetry backends read to scale counts back up, instead of `ot=0.1`, which no backend understands. Ferric now decides by the last 56 bits of the trace ID, as the OpenTelemetry specification asks, so services with the same ratio keep the same traces.
 - **Sampled flag of dropped traces**: with a ratio in `trace_sampling`, `traceparent` said that every trace was sampled, also the ones that Ferric dropped, so backends exported parts of traces without their start. The flag now follows the decision.
+- **Traces of cancelled requests**: when a client left before the response, the spans `ferric.pipeline.execute`, `ferric.pipeline.execute_error` and `ferric.pipeline.file_resolve` never ended and were missing from the trace. They now end with an error.
 
 #### CGI, FastCGI and SCGI
 

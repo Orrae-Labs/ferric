@@ -46,6 +46,71 @@ fn is_sensitive_header(name: &str) -> bool {
         .any(|field| name.contains(field))
 }
 
+/// The error of a span whose work was cancelled.
+const INCOMPLETE: &str = "Pipeline couldn't complete (timeout or error)";
+
+/// A span that has started. If it is dropped, it ends with an error.
+pub(super) struct OpenSpan<'a> {
+    events: &'a CompositeEventSink,
+    key: String,
+    name: &'static str,
+    error: Option<String>,
+    attributes: Vec<(&'static str, TraceAttributeValue)>,
+    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+}
+
+impl<'a> OpenSpan<'a> {
+    pub(super) fn start(
+        events: &'a CompositeEventSink,
+        name: &'static str,
+        key: String,
+        parent: Option<&str>,
+        attributes: Vec<(&'static str, TraceAttributeValue)>,
+        control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+    ) -> Self {
+        events.emit(Event::Trace(TraceEvent::StartSpan {
+            key: Cow::Owned(key.clone()),
+            name: Cow::Borrowed(name),
+            parent: parent.map(|key| Parent::ByKey(key.to_owned())),
+            trace_context: None,
+            builder_attributes: vec![],
+            attributes,
+            links: vec![],
+            control_plane_metadata: control_plane_metadata.clone(),
+        }));
+        Self {
+            events,
+            key,
+            name,
+            error: Some(INCOMPLETE.to_owned()),
+            attributes: vec![],
+            control_plane_metadata,
+        }
+    }
+
+    /// Ends the span with the outcome of its work.
+    pub(super) fn end(
+        mut self,
+        error: Option<String>,
+        attributes: Vec<(&'static str, TraceAttributeValue)>,
+    ) {
+        self.error = error;
+        self.attributes = attributes;
+    }
+}
+
+impl Drop for OpenSpan<'_> {
+    fn drop(&mut self) {
+        self.events.emit(Event::Trace(TraceEvent::EndSpan {
+            key: Cow::Owned(std::mem::take(&mut self.key)),
+            name: Cow::Borrowed(self.name),
+            error: self.error.take(),
+            attributes: std::mem::take(&mut self.attributes),
+            control_plane_metadata: self.control_plane_metadata.take(),
+        }));
+    }
+}
+
 pub(super) struct PerStageSpanHooks<'a> {
     events: &'a CompositeEventSink,
     /// The span the stage spans belong to. `None` turns the hooks off.
@@ -90,7 +155,7 @@ impl<'a> PerStageSpanHooks<'a> {
             self.events.emit(Event::Trace(TraceEvent::EndSpan {
                 key: Cow::Owned(event_key),
                 name: Cow::Owned(event_name),
-                error: Some("Pipeline couldn't complete (timeout or error)".to_string()),
+                error: Some(INCOMPLETE.to_owned()),
                 attributes: vec![],
                 control_plane_metadata: self.control_plane_metadata.clone(),
             }));
@@ -115,7 +180,7 @@ impl<'a> PerStageSpanHooks<'a> {
             self.events.emit(Event::Trace(TraceEvent::EndSpan {
                 key: Cow::Owned(event_key),
                 name: Cow::Owned(event_name),
-                error: Some("Pipeline couldn't complete (timeout or error)".to_string()),
+                error: Some(INCOMPLETE.to_owned()),
                 attributes: attributes.clone(),
                 control_plane_metadata: self.control_plane_metadata.clone(),
             }));

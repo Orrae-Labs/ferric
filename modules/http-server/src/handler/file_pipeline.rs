@@ -10,12 +10,11 @@ use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::file_descriptor::{InvalidSymlinkMode, ReusedFile, SymlinkMode};
 use ferric_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
-    Event, Measurement, MetricAttributeValue, MetricEvent, Parent, TraceAttributeValue, TraceEvent,
-    UnsignedOrFloat,
+    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http_body_util::BodyExt;
 
-use super::observability::PerStageSpanHooks;
+use super::observability::{OpenSpan, PerStageSpanHooks, next_span_key};
 use crate::util::canonicalize_url::canonicalize_path;
 
 struct ResolvedHttpFile {
@@ -228,45 +227,44 @@ pub(super) async fn execute_http_file_pipeline(
     let disable_symlinks = resolve_disable_symlinks(ctx)?;
 
     let has_traces = parent_span_key.is_some() && ctx.events.has_trace_sinks();
-    let file_resolve_span = has_traces.then(|| {
-        FileResolveSpan::start(
-            ctx,
-            parent_span_key,
-            &request_path,
-            &root_path,
-            control_plane_metadata.clone(),
-        )
-    });
+    let resolution_result = {
+        let span = has_traces.then(|| {
+            OpenSpan::start(
+                &ctx.events,
+                "ferric.pipeline.file_resolve",
+                next_span_key("file_resolve"),
+                parent_span_key,
+                vec![
+                    (
+                        "ferric.file_resolve.request_path",
+                        TraceAttributeValue::String(request_path.clone()),
+                    ),
+                    (
+                        "ferric.file_resolve.root_path",
+                        TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
+                    ),
+                ],
+                control_plane_metadata.clone(),
+            )
+        });
 
-    let resolution_result = resolve_http_file_target(
-        &root_path,
-        &request_path,
-        Some(&index_files),
-        disable_symlinks,
-    )
-    .await;
+        let result = resolve_http_file_target(
+            &root_path,
+            &request_path,
+            Some(&index_files),
+            disable_symlinks,
+        )
+        .await;
+
+        if let Some(span) = span {
+            let (error, attributes) = file_resolution_outcome(&result);
+            span.end(error, attributes);
+        }
+        result
+    };
 
     match resolution_result {
         Ok(Some(resolved_file)) => {
-            if let Some(span) = file_resolve_span {
-                span.end(
-                    ctx,
-                    None,
-                    vec![
-                        (
-                            "ferric.file_resolve.outcome",
-                            TraceAttributeValue::StaticStr("resolved"),
-                        ),
-                        (
-                            "ferric.file_resolve.resolved_path",
-                            TraceAttributeValue::String(
-                                resolved_file.file_path.to_string_lossy().into_owned(),
-                            ),
-                        ),
-                    ],
-                );
-            }
-
             // Check trailing slash redirection if resolved file is a directory,
             // or if it's an index file (which would be in a directory, just not in the URL)
             if (resolved_file.metadata.is_dir() || resolved_file.is_index_file)
@@ -286,32 +284,46 @@ pub(super) async fn execute_http_file_pipeline(
             )
             .await
         }
-        Ok(None) => {
-            if let Some(span) = file_resolve_span {
-                span.end(
-                    ctx,
-                    None,
-                    vec![(
-                        "ferric.file_resolve.outcome",
-                        TraceAttributeValue::StaticStr("not_found"),
-                    )],
-                );
-            }
-            Ok(())
-        }
+        Ok(None) => Ok(()),
         Err(error) => {
-            if let Some(span) = file_resolve_span {
-                span.end(
-                    ctx,
-                    Some(error.to_string()),
-                    resolution_error_span_attributes(&error),
-                );
-            }
-
             inject_resolution_error_fields(ctx, &error, &request_path, &root_path);
 
             Err(error.into())
         }
+    }
+}
+
+/// What the `ferric.pipeline.file_resolve` span says about `result`.
+fn file_resolution_outcome(
+    result: &Result<Option<ResolvedHttpFile>, ResolutionError>,
+) -> (Option<String>, Vec<(&'static str, TraceAttributeValue)>) {
+    match result {
+        Ok(Some(resolved_file)) => (
+            None,
+            vec![
+                (
+                    "ferric.file_resolve.outcome",
+                    TraceAttributeValue::StaticStr("resolved"),
+                ),
+                (
+                    "ferric.file_resolve.resolved_path",
+                    TraceAttributeValue::String(
+                        resolved_file.file_path.to_string_lossy().into_owned(),
+                    ),
+                ),
+            ],
+        ),
+        Ok(None) => (
+            None,
+            vec![(
+                "ferric.file_resolve.outcome",
+                TraceAttributeValue::StaticStr("not_found"),
+            )],
+        ),
+        Err(error) => (
+            Some(error.to_string()),
+            resolution_error_span_attributes(error),
+        ),
     }
 }
 
@@ -331,62 +343,6 @@ fn resolution_error_span_attributes(
         ));
     }
     attrs
-}
-
-/// An open `ferric.pipeline.file_resolve` span.
-struct FileResolveSpan {
-    key: String,
-    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
-}
-
-impl FileResolveSpan {
-    fn start(
-        ctx: &HttpContext,
-        parent_span_key: Option<&str>,
-        request_path: &str,
-        root_path: &Path,
-        control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
-    ) -> Self {
-        let key = super::observability::next_span_key("file_resolve");
-        ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
-            key: Cow::Owned(key.clone()),
-            name: Cow::Borrowed("ferric.pipeline.file_resolve"),
-            parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
-            trace_context: None,
-            builder_attributes: vec![],
-            attributes: vec![
-                (
-                    "ferric.file_resolve.request_path",
-                    TraceAttributeValue::String(request_path.to_string()),
-                ),
-                (
-                    "ferric.file_resolve.root_path",
-                    TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
-                ),
-            ],
-            links: vec![],
-            control_plane_metadata: control_plane_metadata.clone(),
-        }));
-        Self {
-            key,
-            control_plane_metadata,
-        }
-    }
-
-    fn end(
-        self,
-        ctx: &HttpContext,
-        error: Option<String>,
-        attributes: Vec<(&'static str, TraceAttributeValue)>,
-    ) {
-        ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
-            key: Cow::Owned(self.key),
-            name: Cow::Borrowed("ferric.pipeline.file_resolve"),
-            error,
-            attributes,
-            control_plane_metadata: self.control_plane_metadata,
-        }));
-    }
 }
 
 /// The path for the client that names the directory `current` with a slash at the
