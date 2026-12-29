@@ -98,8 +98,16 @@ pub(super) enum CacheHeaderState<'a> {
     },
 }
 
+/// A body that was read to its end.
+#[derive(Clone)]
+pub(super) struct BufferedBody {
+    pub(super) bytes: Bytes,
+    /// Only for the client that caused the fetch: they are not stored.
+    pub(super) trailers: Option<HeaderMap>,
+}
+
 pub(super) enum CollectBodyOutcome {
-    Complete(Option<Bytes>),
+    Complete(Option<BufferedBody>),
     Overflow {
         prefix: Bytes,
         remainder: UnsyncBoxBody<Bytes, io::Error>,
@@ -217,40 +225,56 @@ pub(super) async fn collect_body_with_limit(
         .upper()
         .and_then(|upper| usize::try_from(upper).ok())
         .map_or(0, |cap| cap.min(max_size));
+    let mut trailers: Option<HeaderMap> = None;
     let mut buffer = BytesMut::with_capacity(initial_capacity);
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|error| PipelineError::custom(error.to_string()))?;
-        if let Some(data) = frame.data_ref() {
-            buffer.extend_from_slice(data);
-            if buffer.len() > max_size {
-                let remainder = std::mem::replace(
-                    body,
-                    Empty::<Bytes>::new()
-                        .map_err(|error| match error {})
-                        .boxed_unsync(),
-                );
-                return Ok(CollectBodyOutcome::Overflow {
-                    prefix: buffer.freeze(),
-                    remainder,
-                });
+        let data = match frame.into_data() {
+            Ok(data) => data,
+            Err(frame) => {
+                if let Ok(received) = frame.into_trailers() {
+                    trailers.get_or_insert_default().extend(received);
+                }
+                continue;
             }
+        };
+        buffer.extend_from_slice(&data);
+        if buffer.len() > max_size {
+            let remainder = std::mem::replace(
+                body,
+                Empty::<Bytes>::new()
+                    .map_err(|error| match error {})
+                    .boxed_unsync(),
+            );
+            return Ok(CollectBodyOutcome::Overflow {
+                prefix: buffer.freeze(),
+                remainder,
+            });
         }
     }
 
-    Ok(CollectBodyOutcome::Complete(Some(buffer.freeze())))
+    Ok(CollectBodyOutcome::Complete(Some(BufferedBody {
+        bytes: buffer.freeze(),
+        trailers,
+    })))
 }
 
 pub(super) fn response_from_parts(
     parts: http::response::Parts,
-    body: Bytes,
+    body: BufferedBody,
     head_only: bool,
 ) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     let body = if head_only {
         Empty::<Bytes>::new()
             .map_err(|error| match error {})
             .boxed_unsync()
+    } else if let Some(trailers) = body.trailers {
+        // Without a size hint: HTTP/1.1 sends trailers only after a chunked body
+        // (RFC 9112 section 7.1.2), and a known size would give `Content-Length`.
+        let frames = [Frame::data(body.bytes), Frame::trailers(trailers)];
+        StreamBody::new(stream::iter(frames.map(Ok))).boxed_unsync()
     } else {
-        Full::new(body)
+        Full::new(body.bytes)
             .map_err(|error: std::convert::Infallible| match error {})
             .boxed_unsync()
     };

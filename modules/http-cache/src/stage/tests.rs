@@ -3253,6 +3253,45 @@ fn a_response_that_is_not_stored_says_why() {
     }
 }
 
+// Requirement: RFC 9110 section 6.5: trailers belong to the message, so the client
+// that caused the fetch gets them, also when the response is stored.
+#[test]
+fn trailers_reach_the_client_of_a_stored_response() {
+    block_on(async {
+        let stage = test_stage();
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-checksum", http::HeaderValue::from_static("abc"));
+        let stored = [("cache-control", "public, max-age=300")];
+        let HttpResponse::Custom(page) = upstream_response(http::StatusCode::OK, &stored, "page")
+        else {
+            panic!("the helper builds a custom response")
+        };
+        let sent = trailers.clone();
+        let page = page.map(|body| {
+            body.with_trailers(std::future::ready(Some(Ok(sent))))
+                .boxed_unsync()
+        });
+
+        let mut ctx = cached_context("/page", &[]);
+        std::assert_matches!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+        ctx.res = Some(HttpResponse::Custom(page));
+        stage.run_inverse(&mut ctx).await.unwrap();
+        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+            panic!("no response")
+        };
+        assert_eq!(http_body::Body::size_hint(response.body()).exact(), None);
+        let body = response.into_body().collect().await.unwrap();
+        assert_eq!(body.trailers(), Some(&trailers));
+        assert_eq!(body.to_bytes(), "page");
+
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let mut ctx = cached_context("/page", &[]);
+        let (asked_upstream, _, body) = exchange(&stage, &mut ctx, unused).await;
+        assert!(!asked_upstream);
+        assert_eq!(body, "page");
+    });
+}
+
 #[test]
 fn the_cache_status_of_the_upstream_is_kept() {
     block_on(async {

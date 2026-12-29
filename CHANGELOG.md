@@ -260,6 +260,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Proxy-Connection` isn't stored**: this old field is about one connection, and was sent again with each cached response.
 - **Trailers reach the client when the response is stored**: the cache dropped them, for example a checksum. They aren't stored: a response from the cache has none.
 - **`Proxy-Connection` isn't stored**: this old field is about one connection, and was sent again with each cached response.
+- **Trailers reach the client when the response is stored**: the cache dropped them, for example a checksum. They aren't stored: a response from the cache has none.
 
 #### HTTP server core
 

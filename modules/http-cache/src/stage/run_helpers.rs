@@ -40,7 +40,7 @@ use super::outcome::{
 };
 use super::purge::{PURGE_SOURCE_HEADER, invalidate_url, purge};
 use super::response_helpers::{
-    CacheHeaderState, CollectBodyOutcome, ForwardReason, annotate_response_headers,
+    BufferedBody, CacheHeaderState, CollectBodyOutcome, ForwardReason, annotate_response_headers,
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
     response_from_streaming_parts, strip_internal_headers,
 };
@@ -1366,8 +1366,8 @@ async fn store_response(
     append_lsc_cookies_as_set_cookie(&mut parts.headers, &plan.lsc_cookies);
 
     match collect_body_with_limit(body.as_mut(), state.config.max_response_size).await? {
-        CollectBodyOutcome::Complete(body_bytes) => {
-            store_complete(ctx, state, plan, parts, body_bytes, tags);
+        CollectBodyOutcome::Complete(body) => {
+            store_complete(ctx, state, plan, parts, body, tags);
         }
         CollectBodyOutcome::Overflow { prefix, remainder } => {
             serve_overflow(ctx, state, plan.forward, parts, prefix, remainder);
@@ -1426,11 +1426,17 @@ fn store_complete(
     state: &RequestState,
     plan: StorePlan,
     parts: http::response::Parts,
-    body_bytes: Option<Bytes>,
+    body: Option<BufferedBody>,
     tags: Vec<ScopedTag>,
 ) {
     let (forward, own_purge) = (plan.forward, plan.own_purge);
-    let stored_entry = entry_to_store(state, plan, &parts, body_bytes.clone(), tags);
+    let stored_entry = entry_to_store(
+        state,
+        plan,
+        &parts,
+        body.as_ref().map(|body| body.bytes.clone()),
+        tags,
+    );
     let (scope, status) = (stored_entry.scope, stored_entry.status);
     let cookie_names = &stored_entry.vary.cookie_names;
     let evaluated_cookies = (!cookie_names.is_empty()).then(|| cookie_names.clone());
@@ -1451,7 +1457,7 @@ fn store_complete(
     );
     if let Some(overtaken) = overtaken {
         emit_eviction_metrics(ctx, &state.zone_id, evictions);
-        answer_unstored(ctx, state, forward, parts, body_bytes, overtaken);
+        answer_unstored(ctx, state, forward, parts, body, overtaken);
         return;
     }
     // An SWR leader revalidated the entry with the upstream and stores the
@@ -1466,7 +1472,7 @@ fn store_complete(
         stored: true,
         detail: if is_refresh { "revalidated" } else { STORABLE },
     };
-    let outgoing_response = buffered_response(state, parts, body_bytes, header_state);
+    let outgoing_response = buffered_response(state, parts, body, header_state);
 
     if let LookupResult::StaleWhileRevalidate {
         scope: stale_scope,
@@ -1509,7 +1515,7 @@ fn answer_unstored(
     state: &RequestState,
     forward: ForwardReason,
     parts: http::response::Parts,
-    body: Option<Bytes>,
+    body: Option<BufferedBody>,
     overtaken: Overtaken,
 ) {
     report(
@@ -1532,7 +1538,7 @@ fn answer_unstored(
 fn buffered_response(
     state: &RequestState,
     mut parts: http::response::Parts,
-    body: Option<Bytes>,
+    body: Option<BufferedBody>,
     header_state: CacheHeaderState,
 ) -> HttpResponse {
     annotate_response_headers(
