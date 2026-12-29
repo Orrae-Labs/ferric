@@ -35,6 +35,13 @@ fn block<'a>(
 
 /// A `forward_proxy` that allows targets on this machine with one of `ports`.
 fn configuration(ports: &[u16]) -> Arc<ServerConfigurationBlock> {
+    configuration_with_tunnel_timeout(ports, "1h")
+}
+
+fn configuration_with_tunnel_timeout(
+    ports: &[u16],
+    tunnel_timeout: &str,
+) -> Arc<ServerConfigurationBlock> {
     let entry = |args| ServerConfigurationDirectiveEntry {
         args,
         ..ServerConfigurationDirectiveEntry::default()
@@ -49,6 +56,7 @@ fn configuration(ports: &[u16]) -> Arc<ServerConfigurationBlock> {
             ("allow_domains", entry(text("127.0.0.1"))),
             ("allow_ports", entry(ports)),
             ("deny_ips", entry(text("192.0.2.1"))),
+            ("tunnel_timeout", entry(text(tunnel_timeout))),
         ])),
         ..ServerConfigurationDirectiveEntry::default()
     };
@@ -208,6 +216,66 @@ fn a_request_that_is_given_up_waited_for_the_target() {
             let ended = zincio::time::timeout(limit, ForwardProxyStage.run(&mut ctx)).await;
             assert_eq!(ended.is_err(), waited);
             assert_eq!(ctx.waits_for_backend, waited);
+        }
+    });
+}
+
+/// Opens a tunnel to `address`.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread, and `block_on` stays on it"
+)]
+async fn open_tunnel(
+    configuration: Arc<ServerConfigurationBlock>,
+    address: SocketAddr,
+) -> DuplexStream {
+    let mut client = connection(configuration);
+    let request = format!("CONNECT {address} HTTP/1.1\r\nhost: {address}\r\n\r\n");
+    client.write_all(request.as_bytes()).await.unwrap();
+    let head = read_head(&mut client).await;
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    client
+}
+
+// Requirement: the end of one side reaches the other, which can still send, and a tunnel ends when
+// nothing comes for too long (RFC 9110 section 9.3.6).
+#[test]
+fn a_tunnel_ends_with_its_sides_or_when_it_is_silent() {
+    let (seen, ends) = std::sync::mpsc::channel();
+    let address = target(move |mut stream| {
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).unwrap();
+        // This side stays open, unless there is something to say.
+        if received == b"question" {
+            stream.write_all(b"answer").unwrap();
+        } else {
+            let closed = stream.read_to_end(&mut Vec::new());
+            assert_eq!(closed.unwrap(), 0);
+            seen.send(stream).unwrap();
+        }
+    });
+    run(async move {
+        let mut client = open_tunnel(configuration(&[address.port()]), address).await;
+        client.write_all(b"question").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        within("the answer", client.read_to_end(&mut answer))
+            .await
+            .unwrap();
+        assert_eq!(answer, b"answer");
+
+        for is_ended in [false, true] {
+            let configuration = configuration_with_tunnel_timeout(&[address.port()], "1s");
+            let mut client = open_tunnel(configuration, address).await;
+            if is_ended {
+                client.shutdown().await.unwrap();
+            }
+            let mut rest = Vec::new();
+            within("the end of a silent tunnel", client.read_to_end(&mut rest))
+                .await
+                .unwrap();
+            assert_eq!(rest, b"");
+            drop(ends.recv_timeout(Duration::from_secs(10)).unwrap());
         }
     });
 }

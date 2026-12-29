@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+use std::time::Duration;
 
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ipnet::IpNet;
@@ -46,6 +47,9 @@ const DEFAULT_DENIED_IPS: [IpNet; 29] = [
     IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0)), 20),
     IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0)), 16),
 ];
+
+/// The same as for the tunnels of the reverse proxy.
+const DEFAULT_TUNNEL_TIMEOUT: Duration = Duration::from_hours(1);
 
 fn default_allowed_ports() -> Vec<u16> {
     vec![80, 443]
@@ -154,6 +158,8 @@ pub(crate) struct ForwardProxyConfig {
     /// Enable HTTP CONNECT tunneling.
     pub(crate) connect_method: bool,
     pub(crate) http_version: UpstreamHttpVersion,
+    /// How long a tunnel stays open without a byte in either direction. `None` for no limit.
+    pub(crate) tunnel_timeout: Option<Duration>,
 }
 
 impl Default for ForwardProxyConfig {
@@ -164,6 +170,7 @@ impl Default for ForwardProxyConfig {
             deny_ips: DEFAULT_DENIED_IPS.to_vec(),
             connect_method: true,
             http_version: UpstreamHttpVersion::Http11,
+            tunnel_timeout: Some(DEFAULT_TUNNEL_TIMEOUT),
         }
     }
 }
@@ -267,12 +274,19 @@ fn parse_forward_proxy_block(
         .and_then(ServerConfigurationValue::as_boolean)
         .unwrap_or(true);
 
+    let tunnel_timeout = match last_directive_arg(block, "tunnel_timeout") {
+        Some(argument) if argument.as_boolean() == Some(false) => None,
+        Some(argument) => argument.as_duration().or(Some(DEFAULT_TUNNEL_TIMEOUT)),
+        None => Some(DEFAULT_TUNNEL_TIMEOUT),
+    };
+
     Ok(ForwardProxyConfig {
         allow_domains,
         allow_ports,
         deny_ips,
         connect_method,
         http_version,
+        tunnel_timeout,
     })
 }
 
@@ -538,6 +552,19 @@ mod tests {
         assert_eq!(config.deny_ips, DEFAULT_DENIED_IPS);
         assert!(config.connect_method);
         assert_eq!(config.http_version, UpstreamHttpVersion::Http11);
+        assert_eq!(config.tunnel_timeout, Some(Duration::from_hours(1)));
+    }
+
+    #[test]
+    fn a_tunnel_timeout_is_a_duration_or_false() {
+        for (argument, limit) in [
+            (string("30m"), Some(Duration::from_mins(30))),
+            (ServerConfigurationValue::Boolean(false, None), None),
+        ] {
+            let block = block(vec![("tunnel_timeout", vec![argument])]);
+            let config = parse_forward_proxy_block(&block).unwrap();
+            assert_eq!(config.tunnel_timeout, limit);
+        }
     }
 
     #[test]

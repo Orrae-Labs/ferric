@@ -142,6 +142,17 @@ impl ModuleLoader for ForwardProxyModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_forward_proxy"),
+            )
+            .register(
+                Directive {
+                    name: "tunnel_timeout",
+                    usage: "tunnel_timeout <duration|false>",
+                    description: "This directive sets how long a CONNECT tunnel stays open without a byte in either direction.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_forward_proxy"),
             );
     }
 

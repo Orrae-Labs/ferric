@@ -8,6 +8,7 @@ use bytes::Bytes;
 use ferric_http::HttpContext;
 use ferric_http::backend::BoundedReads;
 use ferric_http::credentials::AcceptedCredentials;
+use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
@@ -293,6 +294,7 @@ async fn handle_connect(
         upgrade_future,
         target,
         connect_address,
+        limits: TunnelLimits::new(config.tunnel_timeout),
         events: ctx.events.clone(),
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
@@ -322,6 +324,7 @@ struct Tunnel<U> {
     target: PollTcpStream,
     /// The CONNECT target as the client sent it.
     connect_address: String,
+    limits: TunnelLimits,
     /// Event sink for logs and metrics.
     events: CompositeEventSink,
     /// Trace context of the request.
@@ -351,7 +354,8 @@ fn report_tunnel_error(
     );
 }
 
-/// Waits for the client upgrade, and copies bytes both ways.
+/// Waits for the client upgrade, and copies bytes both ways until both sides have ended, or nothing
+/// comes for as long as the limits allow (RFC 9110 section 9.3.6).
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -366,6 +370,7 @@ where
         upgrade_future,
         mut target,
         connect_address,
+        limits,
         events,
         trace_context,
     } = tunnel;
@@ -381,8 +386,11 @@ where
         return;
     };
 
-    match tokio::io::copy_bidirectional(&mut upgraded, &mut target).await {
-        Ok(_) => {
+    match copy_tunnel(&mut upgraded, &mut target, limits).await {
+        Ok(end) => {
+            if end == TunnelEnd::Silent {
+                emit_silent_tunnel_log(&events, connect_address, trace_context.clone());
+            }
             emit_forward_proxy_metric_to_events(
                 &events,
                 ForwardProxyMode::Tunnel,
@@ -941,6 +949,25 @@ fn emit_log_with_attrs(
         target: LOG_TARGET,
         attributes,
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
+    }));
+}
+
+fn emit_silent_tunnel_log(
+    events: &CompositeEventSink,
+    connect_address: String,
+    trace_context: Option<ferric_observability::EventTraceContext>,
+) {
+    let summary = "Forward proxy: closed a silent tunnel";
+    events.emit(Event::Log(LogEvent {
+        level: LogLevel::Info,
+        message: format!("{summary} to {connect_address}"),
+        summary: summary.into(),
+        target: LOG_TARGET,
+        attributes: vec![(
+            "forward_proxy.target",
+            LogAttributeValue::String(connect_address),
+        )],
+        trace_context,
     }));
 }
 

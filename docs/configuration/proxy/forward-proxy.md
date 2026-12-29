@@ -21,6 +21,7 @@ proxy.example.com {
 
         connect_method
         http_version "1.1"
+        tunnel_timeout "1h"
     }
 }
 ```
@@ -32,6 +33,7 @@ proxy.example.com {
 | `deny_ips`       | `<CIDR>...`      | Denied destination IP ranges, checked after DNS resolution.                                | Addresses that are not public (below) |
 | `connect_method` | `<bool>` or bare | Enable HTTP CONNECT tunneling. When disabled, Ferric rejects CONNECT requests with 403.    | `true`                                                     |
 | `http_version`   | `1.0` or `1.1`   | HTTP version for upstream connections.                                                     | `1.1`                                                      |
+| `tunnel_timeout` | `<duration>` or `false` | How long a CONNECT tunnel stays open without a byte in either direction. It has to be longer than zero. `false` turns this limit off. | `1h` |
 
 ### Default denied IP ranges
 
@@ -89,6 +91,8 @@ When a client sends an HTTP CONNECT request, Ferric:
 4. Forwards raw TCP data in both directions between client and target.
 
 If the connection fails, the client gets `502`. If the target does not answer within 10 seconds, it gets `504`. If the name of the target has several addresses, Ferric tries them one after the other within that time.
+
+When the client or the target ends its side of the tunnel, Ferric passes that on, and the other side can still send. Ferric closes both connections once both sides have ended, or after `tunnel_timeout` without a byte in either direction. Once one side has ended, 60 seconds without a byte are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`.
 
 Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 
@@ -159,6 +163,7 @@ proxy.example.com {
 
 - `ERROR`: Ferric logs a CONNECT upgrade that produces no upgrade future. It also logs a failed backend TCP connection, a failed HTTP/1 handshake, or a failed request to the backend. The message includes the target address and error details.
 - `WARN`: Ferric logs an ACL denial by port or domain, a disabled CONNECT method, a malformed request, or an unsupported scheme. It also logs a failure to set TCP_NODELAY, a DNS resolution failure, or a CONNECT tunnel error.
+- `INFO`: Ferric logs a CONNECT tunnel that it closes because nothing came for too long.
 
 ### Structured logs
 
@@ -168,6 +173,7 @@ proxy.example.com {
 | Forward proxy CONNECT upgrade failed      | ERROR | `forward_proxy.target` (string): target address, `error.type` (string), `error.message` (string) |
 | Forward proxy connection to target failed | ERROR | `forward_proxy.target` (string): target address, `error.type` (string), `error.message` (string) |
 | Forward proxy CONNECT tunnel error        | WARN  | `forward_proxy.target` (string): target address, `error.type` (string), `error.message` (string) |
+| Forward proxy: closed a silent tunnel     | INFO  | `forward_proxy.target` (string): target address                                                   |
 | Forward proxy: upstream connect failed    | ERROR | `upstream.address` (string): target address, `error.type` (string), `error.message` (string)     |
 | Forward proxy: HTTP/1 handshake failed    | ERROR | `error.type` (string), `error.message` (string)                                                   |
 | Forward proxy: request to backend failed  | ERROR | `error.type` (string), `error.message` (string)                                                   |

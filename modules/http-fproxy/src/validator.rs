@@ -134,7 +134,32 @@ fn validate_forward_proxy_block(
         }
     }
 
+    if let Some(entries) = block.directives.get("tunnel_timeout") {
+        sub.insert("tunnel_timeout".to_string());
+        validate_tunnel_timeout(entries)?;
+    }
+
     ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    Ok(())
+}
+
+fn validate_tunnel_timeout(
+    entries: &[ServerConfigurationDirectiveEntry],
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
+    let is_valid = |argument: &ServerConfigurationValue| {
+        argument.as_boolean() == Some(false)
+            || argument
+                .as_duration()
+                .is_some_and(|duration| !duration.is_zero())
+    };
+    for entry in entries {
+        if !matches!(&entry.args[..], [argument] if is_valid(argument)) {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `tunnel_timeout`: expected a duration longer than zero, or `false`",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
     Ok(())
 }
 
@@ -200,5 +225,33 @@ fn add_deny_ips_best_practice_diagnostics(
             "Custom `deny_ips` overrides the built-in forward-proxy deny list; include loopback and cloud metadata ranges unless this proxy is isolated by stronger network controls",
             entries.first().and_then(entry_span),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: `tunnel_timeout` is one duration longer than zero, or `false`.
+    #[test]
+    fn a_tunnel_timeout_that_limits_nothing_is_an_error() {
+        let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
+        let flag = |flag| ServerConfigurationValue::Boolean(flag, None);
+        for (args, is_valid) in [
+            (vec![text("30m")], true),
+            (vec![flag(false)], true),
+            (vec![flag(true)], false),
+            (vec![text("0s")], false),
+            (vec![text("soon")], false),
+            (vec![], false),
+            (vec![text("30m"), text("1h")], false),
+        ] {
+            let entries = [ServerConfigurationDirectiveEntry {
+                args,
+                ..ServerConfigurationDirectiveEntry::default()
+            }];
+            let result = validate_tunnel_timeout(&entries);
+            assert_eq!(result.is_ok(), is_valid, "{:?}", entries[0].args);
+        }
     }
 }
