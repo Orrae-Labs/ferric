@@ -5,7 +5,6 @@
 //! overhead entirely.
 
 use std::cell::{Cell, OnceCell};
-use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,6 +15,7 @@ mod pool;
 mod stats;
 
 use self::pool::{Evicted, PoolItem, SingleThreadPool};
+use crate::proxy::ProxiedConnection;
 use crate::send_request::SendRequestWrapper;
 use crate::types::upstream::ResolvedUpstream;
 
@@ -41,8 +41,8 @@ pub(crate) use self::pool::Readiness;
 pub(crate) struct PoolKey {
     /// The backend, with how connections to it are set up.
     pub upstream: Arc<ResolvedUpstream>,
-    /// The client address in the PROXY protocol header, if one is sent.
-    pub client_ip: Option<IpAddr>,
+    /// The client connection in the PROXY protocol header, if one is sent.
+    pub proxied: Option<ProxiedConnection>,
     /// Whether the connection is only for HTTP/1.1, whatever the backend
     /// prefers. Upgrades need that if it cannot do them over HTTP/2.
     pub http1_only: bool,
@@ -403,7 +403,7 @@ mod tests {
     fn key(upstream: &Arc<ResolvedUpstream>) -> PoolKey {
         PoolKey {
             upstream: Arc::clone(upstream),
-            client_ip: None,
+            proxied: None,
             http1_only: false,
             generation: current_generation(),
         }

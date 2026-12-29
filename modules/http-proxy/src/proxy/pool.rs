@@ -1,6 +1,5 @@
 //! Connection pool management logic.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +17,7 @@ use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
 use crate::metrics::ConnectionOrigin;
 use crate::proxy::cached_tls_config;
-use crate::proxy::connect::build_proxy_protocol_header;
+use crate::proxy::connect::{ProxiedConnection, build_proxy_protocol_header};
 use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
@@ -52,8 +51,8 @@ pub(super) struct PoolTarget<'a> {
     pub upstream: Arc<ResolvedUpstream>,
     /// URL of the request on the backend.
     pub proxy_url: &'a http::Uri,
-    /// Client IP for the PROXY protocol header, if one is sent.
-    pub client_ip: Option<IpAddr>,
+    /// The client connection for the PROXY protocol header, if one is sent.
+    pub proxied: Option<ProxiedConnection>,
     /// Idle timeout of pooled connections to this backend.
     pub idle_timeout: Duration,
     /// Whether the backend is reached over TLS.
@@ -81,7 +80,7 @@ impl PoolTarget<'_> {
     fn key(&self) -> PoolKey {
         PoolKey {
             upstream: Arc::clone(&self.upstream),
-            client_ip: self.client_ip,
+            proxied: self.proxied,
             http1_only: self.http1_only,
             generation: self.config.generation,
         }
@@ -429,24 +428,18 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
 {
-    if let Some(proxy_header_version) = target.config.proxy_header {
-        // The PROXY protocol header requires both local and remote
-        // addresses; skip it when either is unknown (Unix socket listeners).
-        if let (Some(cip), Some(local_addr), Some(remote_addr)) =
-            (target.client_ip, ctx.local_address, ctx.remote_address)
-        {
-            let header_bytes = build_proxy_protocol_header(
-                proxy_header_version,
-                cip,
-                local_addr.ip(),
-                remote_addr.port(),
-                local_addr.port(),
-            )?;
-            stream
-                .write_all(&header_bytes)
-                .await
-                .map_err(ProxyError::WriteProxyHeader)?;
-        }
+    if let (Some(version), Some(proxied)) = (target.config.proxy_header, target.proxied) {
+        let header_bytes = build_proxy_protocol_header(
+            version,
+            proxied.client.ip(),
+            proxied.local.ip(),
+            proxied.client.port(),
+            proxied.local.port(),
+        )?;
+        stream
+            .write_all(&header_bytes)
+            .await
+            .map_err(ProxyError::WriteProxyHeader)?;
     }
 
     let connection = &target.upstream.inner.settings.connection;

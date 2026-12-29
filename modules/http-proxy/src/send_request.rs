@@ -1333,7 +1333,7 @@ mod tests {
         let mut item = manager
             .pull(PoolKey {
                 upstream: Arc::clone(upstream),
-                client_ip: None,
+                proxied: None,
                 http1_only: false,
                 generation: crate::connections::current_generation(),
             })

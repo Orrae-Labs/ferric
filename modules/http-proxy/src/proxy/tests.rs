@@ -1,0 +1,205 @@
+//! Requests through the whole stage to backends on this machine.
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+
+use bytes::Bytes;
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
+use ferric_core::pipeline::Stage as _;
+use ferric_http::{HttpContext, HttpResponse};
+use http::Request;
+use http_body_util::BodyExt as _;
+
+use crate::ProxyState;
+use crate::stage::ReverseProxyStage;
+
+fn block(
+    directives: impl IntoIterator<Item = (&'static str, ServerConfigurationDirectiveEntry)>,
+) -> ServerConfigurationBlock {
+    let mut entries = rustc_hash::FxHashMap::<_, Vec<_>>::default();
+    for (name, entry) in directives {
+        entries.entry(name.to_owned()).or_default().push(entry);
+    }
+    ServerConfigurationBlock {
+        directives: Arc::new(entries),
+        ..ServerConfigurationBlock::default()
+    }
+}
+
+/// A `proxy` block with one upstream.
+struct Proxy {
+    stage: ReverseProxyStage,
+    configuration: Arc<ServerConfigurationBlock>,
+}
+
+impl Proxy {
+    /// Each directive has its arguments after its name.
+    fn new(upstream: &str, directives: &[&[&'static str]]) -> Self {
+        let entry = |arguments: &[&str]| ServerConfigurationDirectiveEntry {
+            args: arguments
+                .iter()
+                .map(|&argument| ServerConfigurationValue::String(argument.to_owned(), None))
+                .collect(),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let children = directives
+            .iter()
+            .map(|line| (line[0], entry(&line[1..])))
+            .collect::<Vec<_>>();
+        let mut proxy = entry(&[upstream]);
+        proxy.children = Some(block(children));
+        Self {
+            stage: ReverseProxyStage {
+                state: Arc::new(ProxyState::new(Arc::default())),
+                configuration: Arc::default(),
+            },
+            configuration: Arc::new(block([("proxy", proxy)])),
+        }
+    }
+
+    fn context(&self, request: Request<&'static str>) -> HttpContext {
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(request.map(|body| {
+            http_body_util::Full::new(Bytes::from_static(body.as_bytes()))
+                .map_err(|never| match never {})
+                .boxed_unsync()
+        }));
+        ctx.configuration.add_layer(Arc::clone(&self.configuration));
+        ctx
+    }
+
+    /// Returns the status, the header fields and the body of the response.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the pool belongs to one thread, and `block_on` stays on it"
+    )]
+    async fn send(&self, mut ctx: HttpContext) -> (u16, http::HeaderMap, String) {
+        self.stage.run(&mut ctx).await.unwrap();
+        match ctx.res.unwrap() {
+            HttpResponse::Custom(response) => {
+                let (parts, body) = response.into_parts();
+                let body = body.collect().await.unwrap().to_bytes();
+                let body = String::from_utf8(body.into()).unwrap();
+                (parts.status.as_u16(), parts.headers, body)
+            }
+            HttpResponse::BuiltinError(status, headers) => {
+                (status, headers.unwrap_or_default(), String::new())
+            }
+            HttpResponse::Abort => panic!("the stage aborted the connection"),
+        }
+    }
+}
+
+fn run<F>(future: F) -> F::Output
+where
+    F: Future<Output: 'static> + 'static,
+{
+    zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// Starts a backend that gives each connection to `serve` in a thread of its own.
+fn backend(serve: impl Fn(TcpStream) + Send + Sync + 'static) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let serve = Arc::new(serve);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let serve = Arc::clone(&serve);
+            std::thread::spawn(move || serve(stream.unwrap()));
+        }
+    });
+    address
+}
+
+/// Reads up to and with `end`. Returns `None` if the connection ends before.
+fn read_until(stream: &mut TcpStream, end: &str) -> Option<String> {
+    let mut text = Vec::new();
+    let mut byte = [0];
+    while !text.ends_with(end.as_bytes()) {
+        stream.read_exact(&mut byte).ok()?;
+        text.push(byte[0]);
+    }
+    Some(String::from_utf8(text).unwrap())
+}
+
+/// Serves HTTP/2 on `stream`, and answers each request with what `answer` returns.
+fn serve_http2(stream: TcpStream, answer: impl Fn(Request<()>) -> String) {
+    stream.set_nonblocking(true).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+        let mut connection = h2::server::handshake(stream).await.unwrap();
+        while let Some(Ok((request, mut respond))) = connection.accept().await {
+            let body = answer(request.map(drop));
+            let mut stream = respond
+                .send_response(http::Response::new(()), false)
+                .unwrap();
+            stream.send_data(body.into(), true).unwrap();
+        }
+    });
+}
+
+// Requirement: a backend takes the addresses in the PROXY header for those of every request on the
+// connection (PROXY protocol, section 3), so a connection only carries requests with these
+// addresses.
+#[test]
+fn a_connection_only_carries_requests_of_the_client_in_its_proxy_header() {
+    let http1 = backend(|mut stream| {
+        let header = read_until(&mut stream, "\r\n").unwrap();
+        while read_until(&mut stream, "\r\n\r\n").is_some() {
+            let length = header.len();
+            let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n{header}");
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let http2 = backend(|mut stream| {
+        let header = read_until(&mut stream, "\r\n").unwrap();
+        serve_http2(stream, |_| header.clone());
+    });
+    for (address, protocol) in [(http1, "keepalive"), (http2, "http2_only")] {
+        let proxy = Proxy::new(
+            &format!("http://{address}"),
+            &[&["proxy_header", "v1"], &[protocol]],
+        );
+        run(async move {
+            for (client, local) in [
+                ("192.0.2.1:1000", "192.0.2.9:80"),
+                ("192.0.2.1:1000", "192.0.2.9:80"),
+                ("192.0.2.1:1001", "192.0.2.9:80"),
+                ("192.0.2.1:1000", "192.0.2.9:443"),
+                ("192.0.2.1:1000", "192.0.2.8:80"),
+                ("192.0.2.2:1000", "192.0.2.9:80"),
+                ("192.0.2.1:1000", "192.0.2.9:80"),
+            ] {
+                let mut ctx = proxy.context(Request::new(""));
+                let (client, local): (SocketAddr, SocketAddr) =
+                    (client.parse().unwrap(), local.parse().unwrap());
+                ctx.remote_address = Some(client);
+                ctx.local_address = Some(local);
+                let (status, _, header) = proxy.send(ctx).await;
+                assert_eq!(status, 200, "{protocol} {client} {local}");
+                assert_eq!(
+                    header,
+                    format!(
+                        "PROXY TCP4 {} {} {} {}\r\n",
+                        client.ip(),
+                        local.ip(),
+                        client.port(),
+                        local.port()
+                    ),
+                    "{protocol}"
+                );
+            }
+        });
+    }
+}

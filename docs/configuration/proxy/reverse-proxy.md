@@ -603,6 +603,13 @@ example.com {
 }
 ```
 
+A backend takes the addresses in this header for those of every request on the connection. Ferric therefore reuses a connection, also with HTTP/2, only for requests from the same client connection: the source address and port and the destination address and port have to be equal. This has a cost:
+
+- Each client connection needs at least one connection of its own to the backend, with its own TCP and TLS handshake. A client that sends a single request per connection never uses one again.
+- These connections stay open until their idle timeout or until the pool needs their place, so the backend has more open connections. Clients share no HTTP/2 connection.
+
+If the backend only needs the address of the client, `X-Forwarded-For` avoids this cost.
+
 ### Request headers
 
 Ferric does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferric removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferric ignores `Host`, `Content-Length`, `Transfer-Encoding`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it.

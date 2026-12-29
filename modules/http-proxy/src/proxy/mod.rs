@@ -6,6 +6,8 @@ mod ext_connect;
 mod pool;
 mod request;
 mod response;
+#[cfg(test)]
+mod tests;
 mod tls;
 mod tunnel;
 
@@ -42,7 +44,7 @@ use self::pool::ConnectionChoice;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use self::connect::build_proxy_protocol_header;
+pub(crate) use self::connect::{ProxiedConnection, build_proxy_protocol_header};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -521,9 +523,12 @@ async fn send_to_backend(
         cm: shared.cm,
         upstream: selected.upstream.clone(),
         proxy_url: &proxy_request_url,
-        client_ip: config
+        // Both addresses are needed. A Unix socket listener knows neither.
+        proxied: config
             .proxy_header
-            .and_then(|_| ctx.remote_address.map(|a| a.ip())),
+            .and(ctx.remote_address)
+            .zip(ctx.local_address)
+            .map(|(client, local)| ProxiedConnection { client, local }),
         idle_timeout: selected.upstream.inner.idle_timeout,
         is_https: proxy_request_url.scheme_str() == Some("https"),
         http1_only: false,

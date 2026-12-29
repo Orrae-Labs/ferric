@@ -1,9 +1,22 @@
 //! Connection establishment logic for the proxy.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::types::error::ProxyError;
 use crate::types::upstream::ProxyHeader;
+
+/// The client connection that a PROXY header describes. The backend takes it for
+/// the origin of every request on the connection to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProxiedConnection {
+    pub client: SocketAddr,
+    /// The address that the client connected to.
+    pub local: SocketAddr,
+}
 
 /// The client and local addresses of a PROXY header, in one address family.
 enum AddressPair {
