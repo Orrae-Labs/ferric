@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use cegla_fcgi::client::{FcgiResponse, PreparedRequest, SendError, read_error_output};
+use cegla_fcgi::client::{
+    FcgiResponse, InvalidResponse, PreparedRequest, SendError, read_error_output,
+};
 use ferric_core::pipeline::{PipelineError, StageOutcome};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::span::HttpContextSpanExt;
@@ -102,7 +104,7 @@ pub(super) fn finish_environment(
 
 /// Sends the request to the `FastCGI` backend and stores its response in `http.res`.
 ///
-/// Returns `Ok(StageOutcome::Stop)` once a response (the backend's, or a 503 when the backend is down) is set.
+/// Returns `Ok(StageOutcome::Stop)` once a response is set: the backend's, a 503 when the backend is down, or a 502 when its response is invalid.
 ///
 /// # Errors
 ///
@@ -134,7 +136,7 @@ pub(super) async fn execute(
     let sent = send_request(client, http, backend_url, &backend, request, env_builder).await;
     http.waits_for_backend = false;
     let Some(response) = sent? else {
-        // The backend is down; a 503 is already set.
+        // An error response is already set.
         return Ok(StageOutcome::Stop);
     };
 
@@ -155,13 +157,26 @@ pub(super) async fn execute(
 /// Why there is no response of the application.
 enum NoResponse {
     Connect(ClientError),
+    /// The application sent something, but not a response.
+    Invalid(std::io::Error),
     Send(String),
+}
+
+impl From<std::io::Error> for NoResponse {
+    fn from(error: std::io::Error) -> Self {
+        if InvalidResponse::is_reason_of(&error) {
+            Self::Invalid(error)
+        } else {
+            Self::Send(error.to_string())
+        }
+    }
 }
 
 /// Takes a pooled connection, sends the request on it and wraps the response body so the
 /// connection goes back to the pool (or is closed, without keepalive) when the body ends.
 ///
-/// Returns `Ok(None)` after answering with a 503 when the backend is down.
+/// Returns `Ok(None)` after answering with a 503 when the backend is down, or with a 502 when its
+/// response is invalid.
 ///
 /// # Errors
 ///
@@ -186,7 +201,11 @@ async fn send_request(
     let (mut conn_item, FcgiResponse { response, guard }) = match result {
         Ok(answered) => answered,
         Err(NoResponse::Connect(ClientError::ServiceUnavailable(err))) => {
-            respond_service_unavailable(http, &err, backend_url);
+            respond_with_failure(http, &Failure::ServiceUnavailable(&err), backend_url);
+            return Ok(None);
+        }
+        Err(NoResponse::Invalid(err)) => {
+            respond_with_failure(http, &Failure::InvalidResponse(&err), backend_url);
             return Ok(None);
         }
         Err(NoResponse::Connect(
@@ -239,7 +258,7 @@ async fn send_with_retry(
         TakenConnection::New(item) => (item, request),
         TakenConnection::Reused(mut item) => match send_once(&mut item, events, request).await {
             Ok(response) => return Ok((item, response)),
-            Err(SendError::Failed(error)) => return Err(NoResponse::Send(error.to_string())),
+            Err(SendError::Failed(error)) => return Err(error.into()),
             Err(SendError::Unanswered(request)) => {
                 reconnect(&mut item, backend_url, backend.keepalive)
                     .await
@@ -250,7 +269,7 @@ async fn send_with_retry(
     };
     match send_once(&mut item, events, request).await {
         Ok(response) => Ok((item, response)),
-        Err(SendError::Failed(error)) => Err(NoResponse::Send(error.to_string())),
+        Err(SendError::Failed(error)) => Err(error.into()),
         Err(SendError::Unanswered(_request)) => {
             item.inner_mut().take();
             Err(NoResponse::Send(
@@ -297,12 +316,49 @@ fn sent_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> {
         .and_then(|value| value.parse().ok())
 }
 
-/// Logs and counts an unreachable backend and answers with a 503 error.
-fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, backend_url: &str) {
+/// Why a request got no response that the client can have.
+enum Failure<'a> {
+    ServiceUnavailable(&'a std::io::Error),
+    InvalidResponse(&'a std::io::Error),
+}
+
+impl Failure<'_> {
+    /// The status for the client (RFC 9110 sections 15.6.3 and 15.6.4).
+    const fn status(&self) -> u16 {
+        match self {
+            Self::ServiceUnavailable(_) => 503,
+            Self::InvalidResponse(_) => 502,
+        }
+    }
+
+    const fn error_type(&self) -> &'static str {
+        match self {
+            Self::ServiceUnavailable(_) => "service_unavailable",
+            Self::InvalidResponse(_) => "invalid_response",
+        }
+    }
+
+    const fn summary(&self) -> &'static str {
+        match self {
+            Self::ServiceUnavailable(_) => "FastCGI service unavailable",
+            Self::InvalidResponse(_) => "FastCGI response invalid",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::ServiceUnavailable(error) => format!("Service unavailable: {error}"),
+            Self::InvalidResponse(error) => format!("Bad gateway: {error}"),
+        }
+    }
+}
+
+/// Logs and counts a failed request, and answers it with an error.
+fn respond_with_failure(http: &mut HttpContext, failure: &Failure<'_>, backend_url: &str) {
     http.events.emit(Event::Log(LogEvent {
         level: ferric_observability::LogLevel::Error,
-        message: format!("Service unavailable: {err}"),
-        summary: "FastCGI service unavailable".into(),
+        message: failure.message(),
+        summary: failure.summary().into(),
         target: "ferric-http-fcgi",
         attributes: vec![(
             "upstream.address",
@@ -315,7 +371,7 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
         attributes: vec![
             (
                 "error.type",
-                MetricAttributeValue::StaticStr("service_unavailable"),
+                MetricAttributeValue::StaticStr(failure.error_type()),
             ),
             (
                 "ferric.fcgi.backend_url",
@@ -329,13 +385,15 @@ fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, bac
         ),
         trace_context: ferric_http::trace_context::current_event_trace_context(http),
     }));
-    http.res = Some(HttpResponse::BuiltinError(503, None));
+    http.res = Some(HttpResponse::BuiltinError(failure.status(), None));
     http.get_span_attributes().insert(
         "error.type",
-        TraceAttributeValue::StaticStr("service_unavailable"),
+        TraceAttributeValue::StaticStr(failure.error_type()),
     );
-    http.get_span_attributes()
-        .insert("http.response.status_code", TraceAttributeValue::I64(503));
+    http.get_span_attributes().insert(
+        "http.response.status_code",
+        TraceAttributeValue::I64(i64::from(failure.status())),
+    );
     http.get_span_attributes().insert(
         "ferric.fcgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),

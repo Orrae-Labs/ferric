@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use cegla_scgi::client::InvalidResponse;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::span::HttpContextSpanExt;
@@ -128,7 +129,8 @@ impl Stage<HttpContext> for ScgiStage {
         let connected_socket = match connect_result {
             Ok(socket) => socket,
             Err(err) if is_service_unavailable(&err) => {
-                respond_service_unavailable(ctx, &err, upstream_address, scgi_to_fixed);
+                let failure = Failure::ServiceUnavailable(&err);
+                respond_with_failure(ctx, &failure, upstream_address, scgi_to_fixed);
                 // The 503 is the response; later stages must not replace it.
                 return Ok(StageOutcome::Stop);
             }
@@ -144,7 +146,10 @@ impl Stage<HttpContext> for ScgiStage {
         ))
         .await;
         ctx.waits_for_backend = false;
-        let response = answer.map_err(|e| PipelineError::custom(e.to_string()))?;
+        let response = match answer {
+            Ok(response) => response,
+            Err(err) => return failed_exchange(ctx, &err, upstream_address, scgi_to_fixed),
+        };
 
         let (parts, body) = response.into_parts();
         let response = Response::from_parts(parts, SendWrapBody::new(body).boxed_unsync());
@@ -240,17 +245,73 @@ fn is_service_unavailable(err: &std::io::Error) -> bool {
     )
 }
 
-/// Logs and counts an unreachable backend and answers with a 503 error.
-fn respond_service_unavailable(
+/// Answers with a 502 if the application sent an invalid response.
+///
+/// # Errors
+///
+/// Returns any other error of the exchange.
+fn failed_exchange(
     ctx: &mut HttpContext,
     err: &std::io::Error,
+    upstream_address: String,
+    backend_url: &str,
+) -> Result<StageOutcome, PipelineError> {
+    if !InvalidResponse::is_reason_of(err) {
+        return Err(PipelineError::custom(err.to_string()));
+    }
+    let failure = Failure::InvalidResponse(err);
+    respond_with_failure(ctx, &failure, upstream_address, backend_url);
+    Ok(StageOutcome::Stop)
+}
+
+/// Why a request got no response that the client can have.
+enum Failure<'a> {
+    ServiceUnavailable(&'a std::io::Error),
+    InvalidResponse(&'a std::io::Error),
+}
+
+impl Failure<'_> {
+    /// The status for the client (RFC 9110 sections 15.6.3 and 15.6.4).
+    const fn status(&self) -> u16 {
+        match self {
+            Self::ServiceUnavailable(_) => 503,
+            Self::InvalidResponse(_) => 502,
+        }
+    }
+
+    const fn error_type(&self) -> &'static str {
+        match self {
+            Self::ServiceUnavailable(_) => "service_unavailable",
+            Self::InvalidResponse(_) => "invalid_response",
+        }
+    }
+
+    const fn summary(&self) -> &'static str {
+        match self {
+            Self::ServiceUnavailable(_) => "SCGI service unavailable",
+            Self::InvalidResponse(_) => "SCGI response invalid",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::ServiceUnavailable(error) => format!("Service unavailable: {error}"),
+            Self::InvalidResponse(error) => format!("Bad gateway: {error}"),
+        }
+    }
+}
+
+/// Logs and counts a failed request, and answers it with an error.
+fn respond_with_failure(
+    ctx: &mut HttpContext,
+    failure: &Failure<'_>,
     upstream_address: String,
     backend_url: &str,
 ) {
     ctx.events.emit(Event::Log(LogEvent {
         level: ferric_observability::LogLevel::Error,
-        message: format!("Service unavailable: {err}"),
-        summary: "SCGI service unavailable".into(),
+        message: failure.message(),
+        summary: failure.summary().into(),
         target: "ferric-http-scgi",
         attributes: vec![(
             "upstream.address",
@@ -263,7 +324,7 @@ fn respond_service_unavailable(
         attributes: vec![
             (
                 "error.type",
-                MetricAttributeValue::StaticStr("service_unavailable"),
+                MetricAttributeValue::StaticStr(failure.error_type()),
             ),
             (
                 "ferric.scgi.backend_url",
@@ -278,13 +339,15 @@ fn respond_service_unavailable(
         ),
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
-    ctx.res = Some(HttpResponse::BuiltinError(503, None));
+    ctx.res = Some(HttpResponse::BuiltinError(failure.status(), None));
     ctx.get_span_attributes().insert(
         "error.type",
-        TraceAttributeValue::StaticStr("service_unavailable"),
+        TraceAttributeValue::StaticStr(failure.error_type()),
     );
-    ctx.get_span_attributes()
-        .insert("http.response.status_code", TraceAttributeValue::I64(503));
+    ctx.get_span_attributes().insert(
+        "http.response.status_code",
+        TraceAttributeValue::I64(i64::from(failure.status())),
+    );
     ctx.get_span_attributes().insert(
         "ferric.scgi.backend_url",
         TraceAttributeValue::String(backend_url.to_string()),

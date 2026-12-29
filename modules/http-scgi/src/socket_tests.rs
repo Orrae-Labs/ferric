@@ -10,7 +10,7 @@ use bytes::Bytes;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferric_core::pipeline::{PipelineError, Stage};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::{HttpContext, HttpResponse};
 use futures_util::stream::{self, StreamExt};
 use http_body::Frame;
@@ -75,10 +75,13 @@ async fn answer(
     let mut ctx = context(address, request);
     ScgiStage.run(&mut ctx).await?;
     assert!(!ctx.waits_for_backend);
-    let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
-        panic!("the application did not answer");
-    };
-    Ok(response)
+    match ctx.res.take() {
+        Some(HttpResponse::Custom(response)) => Ok(response),
+        Some(HttpResponse::BuiltinError(status, None)) => {
+            Err(PipelineError::custom(format!("answered with a {status}")))
+        }
+        _ => panic!("the stage did not answer"),
+    }
 }
 
 // Requirement: the timeout of a request can tell that Ferric waits for the application.
@@ -328,4 +331,37 @@ fn a_body_without_a_length_is_measured() {
     let (variables, body) = application.join().unwrap();
     assert!(variables.starts_with(b"CONTENT_LENGTH\x008\x00"));
     assert_eq!(&body, b"12345678");
+}
+
+// Requirement: RFC 9110 section 15.6.3, a response that is not valid is a 502.
+#[test]
+fn an_invalid_response_is_a_bad_gateway() {
+    for (output, expected) in [
+        ("Status: Not Found\n\nbody", 502),
+        ("Status: 100\n\nbody", 502),
+        ("Content-Length: x\n\nbody", 502),
+        ("Content-Type: text/plain\n", 502),
+        ("Status: 404 Not Found\n\nbody", 404),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let application = std::thread::spawn(move || {
+            let mut socket = accept(&listener);
+            read_variables(&mut socket);
+            socket.write_all(output.as_bytes()).unwrap();
+        });
+        let status = run(async move {
+            let body = http_body_util::Empty::new().map_err(|never| match never {});
+            let mut ctx = context(address, http::Request::new(body.boxed_unsync()));
+            assert_eq!(ScgiStage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+            assert!(!ctx.waits_for_backend);
+            match ctx.res.take() {
+                Some(HttpResponse::BuiltinError(status, None)) => status,
+                Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+                _ => panic!("the stage did not answer"),
+            }
+        });
+        application.join().unwrap();
+        assert_eq!(status, expected, "{output:?}");
+    }
 }

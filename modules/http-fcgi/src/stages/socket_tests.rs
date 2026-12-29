@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferric_core::pipeline::{PipelineError, Stage};
+use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferric_observability::{CompositeEventSink, Event, EventSink};
@@ -976,5 +976,45 @@ fn the_application_gets_the_path() {
         let variables = variables_sent(sent, nested, |_ctx| {});
         assert_eq!(variables["SCRIPT_NAME"], script_name, "{sent:?}");
         assert_eq!(variables["PATH_INFO"], path_info, "{sent:?}");
+    }
+}
+
+// Requirement: RFC 9110 section 15.6.3, a response that is not valid is a 502.
+#[test]
+fn an_invalid_response_is_a_bad_gateway() {
+    for (output, expected) in [
+        ("Status: Not Found\n\nbody", 502),
+        ("Status: 100\n\nbody", 502),
+        ("Content-Length: x\n\nbody", 502),
+        ("Content-Type: text/plain\n", 502),
+        ("Status: 404 Not Found\n\nbody", 404),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&listener);
+        let application = std::thread::spawn(move || {
+            let mut application = Application::accept(&listener);
+            application.read_params().unwrap();
+            application.read_body();
+            application.send(STDOUT, output.as_bytes());
+            application.end_request();
+        });
+        let status = run(async move {
+            let mut ctx = HttpContext::default();
+            ctx.req = Some(upload(Vec::new()));
+            ctx.configuration
+                .add_layer(Arc::clone(&server.configuration));
+            assert_eq!(
+                server.stage.run(&mut ctx).await.unwrap(),
+                StageOutcome::Stop
+            );
+            assert!(!ctx.waits_for_backend);
+            match ctx.res.take() {
+                Some(HttpResponse::BuiltinError(status, None)) => status,
+                Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+                _ => panic!("the stage did not answer"),
+            }
+        });
+        application.join().unwrap();
+        assert_eq!(status, expected, "{output:?}");
     }
 }

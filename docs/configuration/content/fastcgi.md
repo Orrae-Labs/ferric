@@ -45,7 +45,7 @@ The URL supports interpolation. TCP URLs must include a host and a port. Unix so
 
 If the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. If the application writes to stderr, Ferric logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
 
-Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
+Ferric logs an error and returns `502 Bad Gateway` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
 ### `extension`
 
@@ -331,7 +331,7 @@ No per-module configuration is required. Trace context injection depends on whet
 | Metric                          | Type      | Attributes                                                        | Description                                                    |
 | ------------------------------- | --------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
 | `ferric.fcgi.requests`          | Counter   | none                                                              | FastCGI requests processed.                                    |
-| `ferric.fcgi.failures`          | Counter   | `error.type` (`service_unavailable`), `ferric.fcgi.backend_url`   | Requests that failed before the backend responded.             |
+| `ferric.fcgi.failures`          | Counter   | `error.type` (`service_unavailable`, `invalid_response`), `ferric.fcgi.backend_url` | Requests that failed before the backend responded.             |
 | `ferric.fcgi.upstream.duration` | Histogram | `ferric.fcgi.backend_url`                                         | Backend request processing time.                               |
 | `ferric.fcgi.stderr_errors`     | Counter   | none                                                              | Requests with non-empty stderr output.                         |
 
@@ -351,4 +351,4 @@ The FastCGI stage sets these attributes on its `ferric.stage.fcgi_pass` span.
 | `http.response.status_code`   | int    | Status code returned by the backend.                                           |
 | `ferric.fcgi.backend_url`     | string | Backend URL.                                                                   |
 | `ferric.fcgi.script_filename` | string | Absolute script path on the backend filesystem, when available.                |
-| `error.type`                  | string | Error type on failure, such as `service_unavailable`. Highlights the span in the trace UI. |
+| `error.type`                  | string | Error type on failure, such as `service_unavailable` or `invalid_response`. Highlights the span in the trace UI. |

@@ -45,6 +45,16 @@ pub enum InvalidResponse {
     NotRepresentable(http::Error),
 }
 
+impl InvalidResponse {
+    /// Whether an error has one of these reasons, and not another one, such as a failed read.
+    #[must_use]
+    pub fn is_reason_of(error: &Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Self>)
+    }
+}
+
 impl fmt::Display for InvalidResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("invalid response of the application: ")?;
@@ -373,6 +383,13 @@ mod tests {
                 format!("invalid response of the application: {text}")
             );
             assert!(std::error::Error::source(&error).is_none(), "{text}");
+            assert!(InvalidResponse::is_reason_of(&error), "{text}");
+        }
+        for other in [
+            Error::from(ErrorKind::InvalidData),
+            Error::new(ErrorKind::InvalidData, "invalid response"),
+        ] {
+            assert!(!InvalidResponse::is_reason_of(&other), "{other:?}");
         }
     }
 
