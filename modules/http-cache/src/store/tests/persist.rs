@@ -19,7 +19,9 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
-use crate::store::persist::record::{DecodedRecord, RECORD_PUT_LEGACY, decode_next, encode_put};
+use crate::store::persist::record::{
+    DecodedRecord, FORMAT_MARKER, FileContents, decode_next, encode_put,
+};
 use crate::store::persist::writer::{
     JOURNAL_FILE, PersistManager, RestoreStop, SNAPSHOT_FILE, ZonePersistState, restore_zone,
 };
@@ -102,93 +104,84 @@ fn round_trip_restores_inserted_entries() {
         });
 }
 
-/// Re-frame a current `Put` with the legacy kind byte, as a release before
-/// the policy fixes wrote it: without the trailing `Authorization` byte.
-fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
-    let mut blob = encode_put(key, entry).unwrap();
-    blob.truncate(blob.len() - 1);
-    let total_len = u32::try_from(blob.len() - 4).unwrap();
-    blob[0..4].copy_from_slice(&total_len.to_be_bytes());
-    blob[8] = RECORD_PUT_LEGACY;
-    let crc = crc32fast::hash(&blob[8..]);
-    blob[4..8].copy_from_slice(&crc.to_be_bytes());
-    blob
+// Requirement: files of another format are not read, and a journal of another
+// format takes the snapshot with it, because it can delete entries of it. What
+// is stored afterwards is restored.
+#[test]
+fn files_of_another_format_start_an_empty_cache() {
+    zincio::RuntimeBuilder::new()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let mut other_format = FORMAT_MARKER.to_vec();
+            *other_format.last_mut().unwrap() += 1;
+            other_format.extend(encode_put("other", &public_entry()).unwrap());
+            for name in [SNAPSHOT_FILE, JOURNAL_FILE] {
+                let dir = TempDir::new().unwrap();
+                let zone = persist_zone(dir.path().to_path_buf());
+                zone.register_entry_source(Arc::new(|visit| visit("live", &public_entry())));
+                zone.compact().unwrap();
+                zone.record_put("queued", &public_entry());
+                zone.flush_all_sync().unwrap();
+                std::fs::write(dir.path().join(name), &other_format).unwrap();
+
+                let mut keys = Vec::new();
+                let stats = restore_zone(
+                    dir.path(),
+                    |key, _| {
+                        keys.push(key);
+                        true
+                    },
+                    |_| {},
+                )
+                .await;
+                assert_eq!(stats.stopped, Some(RestoreStop::OtherFormat), "{name}");
+                assert_eq!(stats.records, 0, "{name}");
+                assert_eq!(keys, [] as [String; 0], "{name}");
+
+                // The restarted server writes the journal, then compacts.
+                let zone = persist_zone(dir.path().to_path_buf());
+                zone.record_put("k1", &public_entry());
+                zone.flush_all_sync().unwrap();
+                let journal = decode_file(&zone.journal_path());
+                std::assert_matches!(
+                    journal.last(),
+                    Some(DecodedRecord::Put { key, .. }) if key == "k1"
+                );
+                zone.register_entry_source(Arc::new(|visit| visit("k1", &public_entry())));
+                zone.compact().unwrap();
+                let stats = restore_zone(dir.path(), |key, _| key == "k1", |_| {}).await;
+                assert_eq!(stats.stopped, None, "{name}");
+                assert_eq!(stats.puts, 1, "{name}");
+            }
+        });
 }
 
+// Requirement: a crash within the marker of the journal loses only the journal.
 #[test]
-fn entries_from_an_older_cache_policy_are_not_restored() {
+fn a_truncated_marker_keeps_the_snapshot() {
     zincio::RuntimeBuilder::new()
         .build()
         .unwrap()
         .block_on(async move {
             let dir = TempDir::new().unwrap();
-            let headers = HeaderMap::new();
-            let cookies = AHashMap::default();
-            // Write /kept, /replaced and /old through a persisting store so
-            // the records carry real entry keys.
-            {
-                let (store, persist) = attached_store(16, dir.path().to_path_buf());
-                for path in ["/kept", "/replaced", "/old"] {
-                    store.insert_with_request(
-                        stored_entry(
-                            &format!("https://example.com{path}"),
-                            CacheScope::Public,
-                            "body",
-                            VaryRule::default(),
-                        ),
-                        None,
-                        &headers,
-                        &cookies,
-                        &FxHashMap::default(),
-                    );
-                }
-                persist.flush_all_sync().unwrap();
-            }
+            let zone = persist_zone(dir.path().to_path_buf());
+            zone.register_entry_source(Arc::new(|visit| visit("k1", &public_entry())));
+            zone.compact().unwrap();
+            std::fs::write(zone.journal_path(), &FORMAT_MARKER[..3]).unwrap();
 
-            // Rewrite them as an upgrade would find them. Snapshot: current
-            // /kept and /replaced, an old /old. Journal: an old record that
-            // replaced /replaced afterwards.
-            let mut snapshot = Vec::new();
-            let mut journal = Vec::new();
-            for record in decode_file(&dir.path().join(JOURNAL_FILE)) {
-                let DecodedRecord::Put { key, entry } = record else {
-                    panic!("expected only puts");
-                };
-                if key.contains("/old") {
-                    snapshot.extend(legacy_put(&key, &entry));
-                } else {
-                    snapshot.extend(encode_put(&key, &entry).unwrap());
-                    if key.contains("/replaced") {
-                        journal.extend(legacy_put(&key, &entry));
-                    }
-                }
-            }
-            std::fs::write(dir.path().join(SNAPSHOT_FILE), snapshot).unwrap();
-            std::fs::write(dir.path().join(JOURNAL_FILE), journal).unwrap();
+            let stats = restore_zone(dir.path(), |key, _| key == "k1", |_| {}).await;
+            assert_eq!(stats.puts, 1);
+            assert_eq!(stats.stopped, Some(RestoreStop::JournalTruncated));
 
-            let store = Arc::new(CacheStore::new(16));
-            let stats = restore_zone(
-                dir.path(),
-                |key, entry| store.restore_entry(key, entry),
-                |key| store.restore_delete(&key),
-            )
-            .await;
-            assert_eq!(stats.stopped, None);
-            assert_eq!(stats.records, 4);
-            assert_eq!(stats.puts, 2);
-            assert_eq!(stats.legacy, 2);
-            assert_eq!(stats.skipped, 2);
-
-            let hit = |key: &str| {
-                store
-                    .lookup(key, &headers, &cookies, None, &FxHashMap::default())
-                    .entry
-                    .is_ok()
-            };
-            assert!(hit("https://example.com/kept"));
-            assert!(!hit("https://example.com/old"));
-            assert!(!hit("https://example.com/replaced"));
-            assert_eq!(store.len(), 1);
+            // The next records follow a whole marker.
+            let zone = persist_zone(dir.path().to_path_buf());
+            zone.record_delete("k1");
+            zone.flush_all_sync().unwrap();
+            assert_eq!(
+                decode_file(&zone.journal_path()),
+                vec![DecodedRecord::Delete { key: "k1".into() }]
+            );
         });
 }
 
@@ -500,9 +493,12 @@ fn decode_file(path: &std::path::Path) -> Vec<DecodedRecord> {
         .unwrap()
         .read_to_end(&mut data)
         .unwrap();
+    let FileContents::Records(data) = FileContents::new(&data) else {
+        panic!("expected the current format");
+    };
     let mut records = Vec::new();
     let mut pos = 0;
-    while let Some((record, next)) = decode_next(&data, pos).unwrap() {
+    while let Some((record, next)) = decode_next(data, pos).unwrap() {
         records.push(record);
         pos = next;
     }
@@ -653,9 +649,7 @@ fn overflow_drops_oldest_prefix() {
     let keys: Vec<&str> = records
         .iter()
         .map(|r| match r {
-            DecodedRecord::Put { key, .. }
-            | DecodedRecord::Delete { key }
-            | DecodedRecord::LegacyPut { key } => key.as_str(),
+            DecodedRecord::Put { key, .. } | DecodedRecord::Delete { key } => key.as_str(),
         })
         .collect();
     assert_eq!(keys, vec!["k2", "k3", "k4", "k5"]);
@@ -806,9 +800,7 @@ fn compact_writes_snapshot_and_truncates_journal() {
     let mut snapshot_keys: Vec<String> = decode_file(&dir.path().join(SNAPSHOT_FILE))
         .iter()
         .map(|record| match record {
-            DecodedRecord::Put { key, .. }
-            | DecodedRecord::Delete { key }
-            | DecodedRecord::LegacyPut { key } => key.clone(),
+            DecodedRecord::Put { key, .. } | DecodedRecord::Delete { key } => key.clone(),
         })
         .collect();
     snapshot_keys.sort();
@@ -1107,7 +1099,7 @@ fn persisted_files_are_readable_by_the_owner_only() {
     assert_eq!(mode(&zone_dir.join(SNAPSHOT_FILE)), 0o600);
     assert_eq!(mode(&zone_dir.join(JOURNAL_FILE)), 0o600);
 
-    // A temporary file that a crashed earlier release left behind.
+    // A temporary file that a crash left behind.
     let stale = zone_dir.join("snapshot.tmp");
     std::fs::write(&stale, "stale").unwrap();
     std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();

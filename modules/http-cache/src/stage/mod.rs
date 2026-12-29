@@ -410,20 +410,6 @@ impl HttpCacheStage {
                 ferric_observability::LogAttributeValue::String(label.to_string()),
             )],
         );
-        if stats.legacy > 0 {
-            self.persist.emit_log(
-                ferric_observability::LogLevel::Info,
-                format!(
-                    "cache persistence: dropped {} entries in `{label}` stored by an older cache policy",
-                    stats.legacy,
-                ),
-                "Cache entries stored under an older cache policy were dropped at startup",
-                vec![(
-                    "ferric.cache.zone",
-                    ferric_observability::LogAttributeValue::String(label.to_string()),
-                )],
-            );
-        }
         match stats.stopped {
             None => {}
             Some(RestoreStop::SnapshotIo | RestoreStop::JournalIo) => {
@@ -431,6 +417,19 @@ impl HttpCacheStage {
                     ferric_observability::LogLevel::Warn,
                     format!("cache persistence: could not read on-disk state for `{label}`"),
                     "Could not read the persistence files on disk",
+                    vec![(
+                        "ferric.cache.zone",
+                        ferric_observability::LogAttributeValue::String(label.to_string()),
+                    )],
+                );
+            }
+            Some(RestoreStop::OtherFormat) => {
+                self.persist.emit_log(
+                    ferric_observability::LogLevel::Warn,
+                    format!(
+                        "cache persistence: the files of `{label}` have another format; starting with an empty cache"
+                    ),
+                    "Persistence files have another format; starting with an empty cache",
                     vec![(
                         "ferric.cache.zone",
                         ferric_observability::LogAttributeValue::String(label.to_string()),

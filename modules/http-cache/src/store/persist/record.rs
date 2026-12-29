@@ -1,44 +1,20 @@
 //! Binary record format for the persistent HTTP cache.
 //!
-//! Both the snapshot and the journal are sequences of framed records:
+//! Both the snapshot and the journal start with [`FORMAT_MARKER`], followed by
+//! a sequence of framed records:
 //!
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x0A = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x01 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
-//! The `Put` kind also stands for the cache policy that admitted the entry
-//! and for the format of the entry key. The older kinds decode as
-//! [`DecodedRecord::LegacyPut`] and restore drops them:
-//!
-//! - `0x09`: written when the key had the lines of a repeated `Vary` header
-//!   sorted, so an entry could answer a request with another order. Its policy
-//!   also stored `428`, `429`, `431` and `511` responses, and those with
-//!   `must-understand` and an unknown status.
-//! - `0x08`: also written when the key did not hold the client certificate, so the
-//!   response for one client could answer another.
-//! - `0x07`: also written when the key held neither the listener, the matched
-//!   configuration nor an absolute target, so an entry could answer a request
-//!   that has other rules.
-//! - `0x06`: also written when nothing separated the host and the path in the
-//!   key.
-//! - `0x05`: also written when the key had only the last value of a repeated
-//!   cookie, although the application may have answered for the first one.
-//! - `0x04`: also written before an absent, an empty and a non-ASCII `Vary` value
-//!   had different keys, so its key can match a request that the entry
-//!   doesn't answer. Its policy also stored `206`, `304`, `412` and `416`
-//!   responses.
-//! - `0x03`: the same, without the byte that says whether the entry may
-//!   answer a request with `Authorization` (RFC 9111 section 3.5).
-//! - `0x01`: also from a policy that let `proxy-revalidate` authorize storing
-//!   a response to a request with `Authorization`, which section 3.5 does not
-//!   list.
-//!
-//! When a later change admits less than before, or changes the entry key,
-//! give `Put` a new kind and treat the previous one as legacy in the same
-//! way.
+//! The marker also stands for the cache policy that admitted the entries and
+//! for the format of their keys. Raise its version when the payload or the key
+//! changes, or when the policy admits less than before: the entries of the
+//! other version could answer requests that they must not answer. A file with
+//! another marker is not read.
 //!
 //! A `Put` payload carries every `StoredEntry` field except `lsc_cookies`. `created_at: Instant`
 //! is stored as a Unix epoch millisecond timestamp and re-derived on decode.
@@ -62,37 +38,12 @@ use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
-/// `Put` with the current entry key format and cache policy.
-const RECORD_PUT: u8 = 0x0A;
-/// `Put` with the lines of a repeated `Vary` header sorted in the entry key.
-/// Decoded, never written.
-const RECORD_PUT_SORTED_LINES: u8 = 0x09;
-/// `Put` without the client certificate in the entry key. Decoded, never
-/// written.
-const RECORD_PUT_WITHOUT_CERTIFICATE: u8 = 0x08;
-/// `Put` with neither the listener, the configuration nor an absolute target in
-/// the entry key. Decoded, never written.
-const RECORD_PUT_WITHOUT_LISTENER: u8 = 0x07;
-/// `Put` with nothing between the host and the path in the entry key. Decoded,
-/// never written.
-const RECORD_PUT_JOINED_HOST: u8 = 0x06;
-/// `Put` with only the last value of a repeated cookie in the entry key.
-/// Decoded, never written.
-const RECORD_PUT_LAST_COOKIE: u8 = 0x05;
-/// `Put` with the entry key format that merged absent, empty and non-ASCII
-/// values. Decoded, never written.
-const RECORD_PUT_MERGED_KEYS: u8 = 0x04;
-/// Like [`RECORD_PUT_MERGED_KEYS`], without the byte that says whether the
-/// entry may answer a request with `Authorization`. Decoded, never written.
-const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
-/// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
-/// Decoded, never written.
-pub(in crate::store) const RECORD_PUT_LEGACY: u8 = 0x01;
-const RECORD_DELETE: u8 = 0x02;
+/// The first bytes of a snapshot and of a journal. The last byte is the
+/// version of the format.
+pub(in crate::store) const FORMAT_MARKER: &[u8; 8] = b"FERRICC\x01";
 
-/// Fills an eight-byte field that carries no information. Dropping it from
-/// the payload would need a new `Put` kind.
-const RESERVED: u64 = 0;
+const RECORD_PUT: u8 = 0x01;
+const RECORD_DELETE: u8 = 0x02;
 
 /// Hard sanity cap for a single record's total length. Legitimate records
 /// are bounded by the configured `max_response_size` (default 2 MiB); this
@@ -134,11 +85,28 @@ pub(in crate::store) enum DecodedRecord {
     Delete {
         key: String,
     },
-    /// A well-formed `Put` from an older cache policy or entry key format. The
-    /// entry must not be served: restore treats it as removing `key`.
-    LegacyPut {
-        key: String,
-    },
+}
+
+/// The contents of a snapshot or journal, by its marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::store) enum FileContents<'a> {
+    /// The records after the marker. An empty file has none.
+    Records(&'a [u8]),
+    /// The file ends within the marker.
+    Truncated,
+    /// The file has another marker, so its records are not usable.
+    OtherFormat,
+}
+
+impl<'a> FileContents<'a> {
+    pub(in crate::store) fn new(data: &'a [u8]) -> Self {
+        match data.strip_prefix(FORMAT_MARKER) {
+            Some(records) => Self::Records(records),
+            None if data.is_empty() => Self::Records(data),
+            None if FORMAT_MARKER.starts_with(data) => Self::Truncated,
+            None => Self::OtherFormat,
+        }
+    }
 }
 
 /// Serialize a `Put` record for `entry` under cache key `key`.
@@ -153,7 +121,6 @@ pub(in crate::store) fn encode_put(
 ) -> Result<Vec<u8>, FieldTooLong> {
     let mut payload = Vec::with_capacity(128 + estimate_entry_bytes(entry));
     encode_entry_payload(&mut payload, key, entry)?;
-    payload.push(u8::from(entry.answers_authorized));
     frame(RECORD_PUT, &payload)
 }
 
@@ -253,8 +220,7 @@ pub(in crate::store) fn decode_next(
         RECORD_PUT => {
             let mut dec = Decoder::new(payload);
             let key = dec.str()?;
-            let mut entry = decode_entry(&mut dec)?;
-            entry.answers_authorized = dec.flag()?;
+            let entry = decode_entry(&mut dec)?;
             if !dec.is_done() {
                 return Err(DecodeError::Payload);
             }
@@ -262,35 +228,6 @@ pub(in crate::store) fn decode_next(
                 key,
                 entry: Box::new(entry),
             }
-        }
-        RECORD_PUT_SORTED_LINES
-        | RECORD_PUT_WITHOUT_CERTIFICATE
-        | RECORD_PUT_WITHOUT_LISTENER
-        | RECORD_PUT_JOINED_HOST
-        | RECORD_PUT_LAST_COOKIE
-        | RECORD_PUT_MERGED_KEYS
-        | RECORD_PUT_WITHOUT_AUTHORIZED
-        | RECORD_PUT_LEGACY => {
-            // Decode the whole entry so a damaged record is still reported
-            // as corruption rather than silently skipped.
-            let mut dec = Decoder::new(payload);
-            let key = dec.str()?;
-            decode_entry(&mut dec)?;
-            if matches!(
-                kind,
-                RECORD_PUT_SORTED_LINES
-                    | RECORD_PUT_WITHOUT_CERTIFICATE
-                    | RECORD_PUT_WITHOUT_LISTENER
-                    | RECORD_PUT_JOINED_HOST
-                    | RECORD_PUT_LAST_COOKIE
-                    | RECORD_PUT_MERGED_KEYS
-            ) {
-                dec.flag()?;
-            }
-            if !dec.is_done() {
-                return Err(DecodeError::Payload);
-            }
-            DecodedRecord::LegacyPut { key }
         }
         RECORD_DELETE => {
             let mut dec = Decoder::new(payload);
@@ -345,7 +282,6 @@ fn encode_entry_payload(
     put_opt_duration(out, entry.stale_while_revalidate);
     put_opt_duration(out, entry.stale_if_error);
     out.push(u8::from(entry.must_revalidate));
-    put_u64(out, RESERVED);
     put_opt_str(out, entry.private_key.as_deref())?;
     put_u16(out, len_u16(entry.tags.len())?);
     for tag in &entry.tags {
@@ -356,7 +292,9 @@ fn encode_entry_payload(
     put_str(out, &entry.purge_host)?;
     put_opt_bytes(out, entry.etag.as_ref().map(HeaderValue::as_bytes))?;
     put_opt_bytes(out, entry.last_modified.as_ref().map(HeaderValue::as_bytes))?;
-    encode_vary(out, &entry.vary)
+    encode_vary(out, &entry.vary)?;
+    out.push(u8::from(entry.answers_authorized));
+    Ok(())
 }
 
 fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
@@ -390,7 +328,6 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         |created_at| (created_at, ttl, stale_while_revalidate, stale_if_error),
     );
     let must_revalidate = dec.u8()? != 0;
-    let _reserved = dec.u64()?;
     let private_key = take_opt_str(dec)?;
 
     let tag_count = dec.u16()?;
@@ -407,6 +344,7 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     let etag = take_opt_bytes(dec)?.and_then(|b| HeaderValue::from_bytes(b).ok());
     let last_modified = take_opt_bytes(dec)?.and_then(|b| HeaderValue::from_bytes(b).ok());
     let vary = decode_vary(dec)?;
+    let answers_authorized = dec.flag()?;
 
     Ok(StoredEntry {
         scope,
@@ -429,7 +367,7 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         stale_while_revalidate,
         stale_if_error,
         must_revalidate,
-        answers_authorized: false,
+        answers_authorized,
     })
 }
 
@@ -462,10 +400,7 @@ fn decode_vary(dec: &mut Decoder<'_>) -> Result<VaryRule, DecodeError> {
         cookie_names.push(dec.str()?);
     }
     let value = take_opt_str(dec)?;
-    // Records written before the `no-vary` flag existed end here. They used
-    // the current default behavior (automatic vary cookies apply), so a
-    // missing flag decodes as `false`.
-    let no_vary = if dec.is_done() { false } else { dec.u8()? != 0 };
+    let no_vary = dec.flag()?;
     Ok(VaryRule {
         header_names,
         cookie_names,
@@ -692,10 +627,8 @@ mod tests {
     use crate::store::types::{StoredEntry, VaryRule};
 
     use super::{
-        DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_JOINED_HOST,
-        RECORD_PUT_LAST_COOKIE, RECORD_PUT_LEGACY, RECORD_PUT_MERGED_KEYS, RECORD_PUT_SORTED_LINES,
-        RECORD_PUT_WITHOUT_AUTHORIZED, RECORD_PUT_WITHOUT_CERTIFICATE, RECORD_PUT_WITHOUT_LISTENER,
-        decode_next, encode_delete, encode_entry_payload, encode_put, frame,
+        DecodeError, DecodedRecord, FORMAT_MARKER, FileContents, RECORD_DELETE, RECORD_PUT,
+        decode_next, encode_delete, encode_put,
     };
 
     fn test_entry() -> StoredEntry {
@@ -776,9 +709,7 @@ mod tests {
             DecodedRecord::Put { entry: decoded, .. } => {
                 assert_eq!(decoded.purge_url.len(), usize::from(u16::MAX));
             }
-            DecodedRecord::Delete { .. } | DecodedRecord::LegacyPut { .. } => {
-                panic!("expected Put")
-            }
+            DecodedRecord::Delete { .. } => panic!("expected Put"),
         }
     }
 
@@ -870,24 +801,28 @@ mod tests {
         assert_eq!(decoded.vary, entry.vary);
     }
 
+    // Requirement: only a file with the current marker, or an empty one, has
+    // records to read. A crash can leave a part of the marker.
     #[test]
-    fn put_without_no_vary_flag_is_not_corruption() {
-        // Records written before the `no-vary` flag existed end right after
-        // the vary value. They must decode as legacy rather than stop the
-        // replay. Such records predate the `Authorization` byte, so they
-        // have the `0x03` kind.
-        let entry = test_entry();
-        let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "k", &entry).unwrap();
-        payload.truncate(payload.len() - 1);
-        let bytes = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
-
-        let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
+    fn file_contents_depend_on_the_marker() {
+        let with_marker = [FORMAT_MARKER.as_slice(), b"records"].concat();
         assert_eq!(
-            record,
-            DecodedRecord::LegacyPut {
-                key: "k".to_string()
-            }
+            FileContents::new(&with_marker),
+            FileContents::Records(b"records")
+        );
+        assert_eq!(FileContents::new(b""), FileContents::Records(b""));
+        assert_eq!(
+            FileContents::new(&FORMAT_MARKER[..5]),
+            FileContents::Truncated
+        );
+
+        let mut other_version = with_marker;
+        other_version[FORMAT_MARKER.len() - 1] += 1;
+        assert_eq!(FileContents::new(&other_version), FileContents::OtherFormat);
+        let without_marker = encode_put("k", &test_entry()).unwrap();
+        assert_eq!(
+            FileContents::new(&without_marker),
+            FileContents::OtherFormat
         );
     }
 
@@ -922,10 +857,6 @@ mod tests {
                 }
                 DecodedRecord::Delete { key } => {
                     kinds.push(RECORD_DELETE);
-                    keys.push(key);
-                }
-                DecodedRecord::LegacyPut { key } => {
-                    kinds.push(RECORD_PUT_LEGACY);
                     keys.push(key);
                 }
             }
@@ -997,40 +928,6 @@ mod tests {
         );
     }
 
-    /// A `Put` framed with the legacy kind byte, as an older release wrote it.
-    fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
-        let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, key, entry).unwrap();
-        frame(RECORD_PUT_LEGACY, &payload).unwrap()
-    }
-
-    #[test]
-    fn put_is_written_with_the_current_policy_kind() {
-        let blob = encode_put("k1", &test_entry()).unwrap();
-        assert_eq!(blob[8], RECORD_PUT);
-        assert_ne!(RECORD_PUT, RECORD_PUT_LEGACY);
-    }
-
-    #[test]
-    fn legacy_put_decodes_as_legacy_without_its_entry() {
-        let mut blob = legacy_put("old", &test_entry());
-        blob.extend_from_slice(&encode_put("new", &test_entry()).unwrap());
-        let (first, pos) = decode_next(&blob, 0).unwrap().unwrap();
-        assert_eq!(first, DecodedRecord::LegacyPut { key: "old".into() });
-        let (second, end) = decode_next(&blob, pos).unwrap().unwrap();
-        std::assert_matches!(second, DecodedRecord::Put { key, .. } if key == "new");
-        assert_eq!(end, blob.len());
-    }
-
-    #[test]
-    fn damaged_legacy_put_is_still_corruption() {
-        let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "old", &test_entry()).unwrap();
-        payload.truncate(payload.len() - 3);
-        let blob = frame(RECORD_PUT_LEGACY, &payload).unwrap();
-        assert_eq!(decode_next(&blob, 0), Err(DecodeError::Payload));
-    }
-
     #[test]
     fn put_roundtrip_preserves_the_authorized_permission() {
         for answers_authorized in [false, true] {
@@ -1042,50 +939,6 @@ mod tests {
                 panic!("expected Put record");
             };
             assert_eq!(decoded.answers_authorized, answers_authorized);
-        }
-    }
-
-    #[test]
-    fn puts_with_an_older_key_format_are_legacy() {
-        let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "k", &test_entry()).unwrap();
-        let without_authorized = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
-        payload.push(1);
-        let merged_keys = frame(RECORD_PUT_MERGED_KEYS, &payload).unwrap();
-        let last_cookie = frame(RECORD_PUT_LAST_COOKIE, &payload).unwrap();
-        let joined_host = frame(RECORD_PUT_JOINED_HOST, &payload).unwrap();
-        let without_listener = frame(RECORD_PUT_WITHOUT_LISTENER, &payload).unwrap();
-        let without_certificate = frame(RECORD_PUT_WITHOUT_CERTIFICATE, &payload).unwrap();
-        let sorted_lines = frame(RECORD_PUT_SORTED_LINES, &payload).unwrap();
-        for blob in [
-            sorted_lines,
-            without_authorized,
-            merged_keys,
-            last_cookie,
-            joined_host,
-            without_listener,
-            without_certificate,
-        ] {
-            let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
-            assert_eq!(
-                record,
-                DecodedRecord::LegacyPut {
-                    key: "k".to_string()
-                }
-            );
-            assert_eq!(end, blob.len());
-        }
-        *payload.last_mut().unwrap() = 2;
-        for kind in [
-            RECORD_PUT_MERGED_KEYS,
-            RECORD_PUT_LAST_COOKIE,
-            RECORD_PUT_JOINED_HOST,
-            RECORD_PUT_WITHOUT_LISTENER,
-            RECORD_PUT_WITHOUT_CERTIFICATE,
-            RECORD_PUT_SORTED_LINES,
-        ] {
-            let damaged = frame(kind, &payload).unwrap();
-            assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));
         }
     }
 

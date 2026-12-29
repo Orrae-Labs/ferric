@@ -299,7 +299,7 @@ Ferric stores each zone under `<persist dir>/<zone>`. The global zone uses `@glo
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferric replays the snapshot and then the journal.
 
-Each stored entry records which version of the cache rules admitted it and built its key. When an upgrade makes those rules stricter or changes the key, Ferric drops the entries that older rules wrote, because it can't re-check them. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferric with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+Both files start with a marker for the version of the format, which also covers the rules for storing responses and the cache keys. If one of them has another marker, for example after an update or a downgrade, Ferric restores nothing, logs a warning and starts with an empty cache.
 
 Settings apply per zone in this order:
 
@@ -307,7 +307,7 @@ Settings apply per zone in this order:
 2. The named `zone` block, for a named zone.
 3. The global `cache` block, for the global zone.
 
-On Unix, Ferric creates the files with mode `0600` and missing directories with mode `0700`, so that other local users can't read cached responses. It leaves the permissions of an existing directory unchanged. A snapshot that an earlier release wrote can be readable by everyone until the next compaction replaces it.
+On Unix, Ferric creates the files with mode `0600` and missing directories with mode `0700`, so that other local users can't read cached responses. It leaves the permissions of an existing directory unchanged.
 
 By default Ferric persists public entries only. Set `persist_private` to persist private entries too. `ferric doctor` warns when you enable it, because private responses can contain personal data. Deletions such as `PURGE` persist regardless of `persist_private`, so a deleted private entry stays deleted after a restart.
 
@@ -612,6 +612,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | Truncated tail in persistence files, treated as a clean stop       | DEBUG | `ferric.cache.zone` (string)                                                         |
 | Snapshot compaction completed                                      | DEBUG | `ferric.cache.zone` (string)                                                         |
 | Could not read the persistence files on disk                       | WARN  | `ferric.cache.zone` (string)                                                         |
+| Persistence files have another format, starting with an empty cache | WARN  | `ferric.cache.zone` (string)                                                         |
 | Corrupted record in the persistence files, replay stopped          | WARN  | `ferric.cache.zone` (string)                                                         |
 | Cache persistence journal flush failed                             | WARN  | `ferric.cache.zone` (string), `error` (string)                                       |
 | Snapshot compaction failed                                         | WARN  | `ferric.cache.zone` (string)                                                         |

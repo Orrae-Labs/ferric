@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -37,7 +37,8 @@ use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
 use crate::store::persist::record::{
-    DecodeError, DecodedRecord, FieldTooLong, decode_next, encode_delete, encode_put,
+    DecodeError, DecodedRecord, FORMAT_MARKER, FieldTooLong, FileContents, decode_next,
+    encode_delete, encode_put,
 };
 use crate::store::types::StoredEntry;
 
@@ -310,7 +311,7 @@ impl ZonePersistState {
             file
         } else {
             create_private_dir(&self.dir)?;
-            let file = open_append(&self.journal_path())?;
+            let file = open_journal(&self.journal_path())?;
             slot.insert(file)
         };
         file.write_all(&buf)?;
@@ -383,6 +384,7 @@ impl ZonePersistState {
         let mut entries = 0u64;
         {
             let mut file = create_private_file(&tmp_path)?;
+            file.write_all(FORMAT_MARKER)?;
             let mut result = Ok(());
             source(&mut |key, entry| {
                 // An entry that cannot be encoded is left out of the
@@ -412,7 +414,7 @@ impl ZonePersistState {
     )]
     fn swap_in_truncated_journal(&self) -> io::Result<()> {
         let mut slot = self.journal.lock();
-        *slot = Some(open_truncate(&self.journal_path())?);
+        *slot = Some(create_journal(&self.journal_path())?);
         Ok(())
     }
 
@@ -470,6 +472,9 @@ pub(crate) enum RestoreStop {
     JournalCorrupt,
     /// The journal ends with a truncated record (normal crash artifact).
     JournalTruncated,
+    /// The snapshot or the journal has another format, so nothing was
+    /// restored from either.
+    OtherFormat,
 }
 
 #[derive(Clone, Copy)]
@@ -523,47 +528,40 @@ pub(crate) struct RestoreStats {
     pub skipped: u64,
     /// Delete tombstones replayed.
     pub deletes: u64,
-    /// Entries dropped because an older cache policy admitted them (see
-    /// [`DecodedRecord::LegacyPut`]). Also counted in `skipped`.
-    pub legacy: u64,
     /// Where replay stopped, if not a clean end of both files.
     pub stopped: Option<RestoreStop>,
 }
 
+/// The bytes of a file; none if it doesn't exist.
 #[expect(
     clippy::future_not_send,
-    reason = "the future is `Send` exactly when the callbacks are; `restore_zone` awaits it in place and leaves that choice to its caller"
+    reason = "zincio reads files on the runtime of the calling thread; `restore_zone` awaits it in place"
 )]
-async fn replay_file(
-    dir: &Path,
+async fn read_file(dir: &Path, file: ReplayedFile) -> Result<Vec<u8>, RestoreStop> {
+    match zincio::fs::read(dir.join(file.name())).await {
+        Ok(data) => Ok(data),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(file.unreadable()),
+    }
+}
+
+/// Replays `records` in order.
+///
+/// # Errors
+///
+/// Returns why replay stopped before the end of `records`.
+fn replay_records(
+    records: &[u8],
     file: ReplayedFile,
     on_put: &mut impl FnMut(String, StoredEntry) -> bool,
     on_delete: &mut impl FnMut(String),
     stats: &mut RestoreStats,
-) {
-    let path = dir.join(file.name());
-    let data = match zincio::fs::read(&path).await {
-        Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(_) => {
-            stats.stopped = Some(file.unreadable());
-            return;
-        }
-    };
+) -> Result<(), RestoreStop> {
     let mut pos = 0;
-    loop {
-        let (record, next) = match decode_next(&data, pos) {
-            Ok(Some(decoded)) => decoded,
-            Ok(None) => return,
-            Err(DecodeError::Eof) => {
-                stats.stopped = Some(file.truncated());
-                return;
-            }
-            Err(DecodeError::BadLength | DecodeError::Crc | DecodeError::Payload) => {
-                stats.stopped = Some(file.corrupt());
-                return;
-            }
-        };
+    while let Some((record, next)) = decode_next(records, pos).map_err(|error| match error {
+        DecodeError::Eof => file.truncated(),
+        DecodeError::BadLength | DecodeError::Crc | DecodeError::Payload => file.corrupt(),
+    })? {
         stats.records += 1;
         match record {
             DecodedRecord::Put { key, entry } => {
@@ -575,15 +573,10 @@ async fn replay_file(
                 stats.deletes += 1;
                 on_delete(key);
             }
-            DecodedRecord::LegacyPut { key } => {
-                // The newest record for `key` can't be trusted,
-                // so nothing earlier for it may survive either.
-                stats.legacy += 1;
-                on_delete(key);
-            }
         }
         pos = next;
     }
+    Ok(())
 }
 
 /// Replay a zone's snapshot and then its journal into the store.
@@ -592,6 +585,9 @@ async fn replay_file(
 /// return value is counted in [`RestoreStats::skipped`]. A truncated tail is
 /// reported through [`RestoreStop`] but is not an error: it is the expected
 /// artifact of a crash between a flush and a sync.
+///
+/// If one of the files has another format, nothing is replayed from the other
+/// one either: a journal that can't be read may delete entries of the snapshot.
 #[expect(
     clippy::future_not_send,
     reason = "the future is `Send` exactly when the callbacks are; the caller chooses them and awaits in place"
@@ -608,8 +604,34 @@ pub(crate) async fn restore_zone(
     let mut stats = RestoreStats::default();
     // The journal is newer than the snapshot, so it is replayed second, and a
     // stop in it supersedes one in the snapshot.
-    for file in [ReplayedFile::Snapshot, ReplayedFile::Journal] {
-        replay_file(dir, file, &mut on_put, &mut on_delete, &mut stats).await;
+    let files = [
+        (
+            ReplayedFile::Snapshot,
+            read_file(dir, ReplayedFile::Snapshot).await,
+        ),
+        (
+            ReplayedFile::Journal,
+            read_file(dir, ReplayedFile::Journal).await,
+        ),
+    ];
+    if files.iter().any(|(_, data)| {
+        data.as_ref()
+            .is_ok_and(|data| FileContents::new(data) == FileContents::OtherFormat)
+    }) {
+        stats.stopped = Some(RestoreStop::OtherFormat);
+        return stats;
+    }
+    for (file, data) in files {
+        let replayed = data.and_then(|data| match FileContents::new(&data) {
+            FileContents::Records(records) => {
+                replay_records(records, file, &mut on_put, &mut on_delete, &mut stats)
+            }
+            FileContents::Truncated => Err(file.truncated()),
+            FileContents::OtherFormat => Err(RestoreStop::OtherFormat),
+        });
+        if let Err(stop) = replayed {
+            stats.stopped = Some(stop);
+        }
     }
     stats.skipped = stats.records - stats.puts - stats.deletes;
     stats
@@ -621,21 +643,35 @@ pub struct CompactionStats {
     pub entries: u64,
 }
 
-/// Open (creating if needed) the journal in append mode with owner-only
-/// permissions on Unix.
-fn open_append(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// Open the journal to append to it. A journal that doesn't start with the
+/// current marker is replaced, because records after another marker would not
+/// be read.
+fn open_journal(path: &Path) -> io::Result<File> {
+    if starts_with_marker(path)? {
+        OpenOptions::new().append(true).open(path)
+    } else {
+        create_journal(path)
     }
-    options.open(path)
 }
 
-/// Open (creating or truncating) the journal for a fresh compaction cycle.
-fn open_truncate(path: &Path) -> io::Result<File> {
+fn starts_with_marker(path: &Path) -> io::Result<bool> {
+    let mut start = [0; FORMAT_MARKER.len()];
+    match File::open(path).and_then(|mut file| file.read_exact(&mut start)) {
+        Ok(()) => Ok(&start == FORMAT_MARKER),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Create the journal, or empty it, with owner-only permissions on Unix.
+fn create_journal(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(true);
     #[cfg(unix)]
@@ -643,7 +679,9 @@ fn open_truncate(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)
+    let mut file = options.open(path)?;
+    file.write_all(FORMAT_MARKER)?;
+    Ok(file)
 }
 
 /// Create a directory and its missing parents, owner-only on Unix. An existing
