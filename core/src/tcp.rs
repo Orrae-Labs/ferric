@@ -35,9 +35,7 @@ where
     let keepalive = keepalive
         .with_interval(KEEPALIVE_INTERVAL)
         .with_retries(KEEPALIVE_RETRIES);
-    SockRef::from(socket)
-        .set_tcp_keepalive(&keepalive)
-        .unwrap_or_default();
+    let _best_effort = SockRef::from(socket).set_tcp_keepalive(&keepalive);
 }
 
 /// Makes the close of a connection a reset, so that the peer does not take what it got for all there
@@ -48,9 +46,7 @@ pub fn reset_on_close<'s, S>(socket: &'s S)
 where
     SockRef<'s>: From<&'s S>,
 {
-    SockRef::from(socket)
-        .set_linger(Some(Duration::ZERO))
-        .unwrap_or_default();
+    let _best_effort = SockRef::from(socket).set_linger(Some(Duration::ZERO));
 }
 
 #[cfg(all(test, target_os = "linux"))]
