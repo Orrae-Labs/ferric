@@ -70,7 +70,7 @@ impl DnsProviderKind {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) const HMAC_MD5_REFUSED: &str = "The TSIG algorithm HMAC-MD5 is insecure and no longer supported. Create a new key for HMAC-SHA256 on the DNS server, and set `key_algorithm \"HMAC-SHA256\"`";
+pub(crate) const HMAC_MD5_REFUSED: &str = "The TSIG algorithm HMAC-MD5 is insecure and not supported. Create a new key for HMAC-SHA256 on the DNS server, and set `key_algorithm \"HMAC-SHA256\"`";
 
 /// RFC 8945 section 6 does not recommend the use of HMAC-SHA1.
 #[expect(
