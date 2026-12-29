@@ -230,7 +230,7 @@ impl Header {
         let name = name.into();
         let value = value.into();
         let size = ENTRY_OVERHEAD + name.len() + value.len();
-        Header { name, value, size }
+        Self { name, value, size }
     }
 
     /// Size in octets as defined in RFC 7541 Section 4.1: the sum of the
@@ -289,14 +289,14 @@ pub(crate) struct Table {
 impl Table {
     #[inline]
     pub(crate) fn new() -> Self {
-        Table::with_max_size(DEFAULT_MAX_SIZE)
+        Self::with_max_size(DEFAULT_MAX_SIZE)
     }
 
     /// The default dynamic-table size when no SETTINGS_HEADER_TABLE_SIZE
     /// has been exchanged (RFC 7541 Section 4.2).
     #[inline]
     pub(crate) fn with_max_size(max_size: usize) -> Self {
-        Table {
+        Self {
             entries: VecDeque::new(),
             size: 0,
             max_size,
@@ -311,7 +311,7 @@ impl Table {
     /// the maps.
     #[inline]
     pub(crate) fn with_max_size_no_maps(max_size: usize) -> Self {
-        Table {
+        Self {
             entries: VecDeque::new(),
             size: 0,
             max_size,

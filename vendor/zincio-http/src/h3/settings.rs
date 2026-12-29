@@ -100,7 +100,7 @@ pub struct LocalSettings {
 impl Default for LocalSettings {
     #[inline]
     fn default() -> Self {
-        LocalSettings {
+        Self {
             qpack_max_table_capacity: 0,
             qpack_blocked_streams: 0,
             max_field_section_size: Some(65_536),

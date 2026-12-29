@@ -49,7 +49,7 @@ impl Decoder {
     /// (RFC 7541 Section 4.2: 4096 by default).
     #[inline]
     pub fn new(max_table_size: usize) -> Self {
-        Decoder {
+        Self {
             table: Table::with_max_size_no_maps(max_table_size),
             max_table_size,
             queued_size_update: None,
@@ -197,7 +197,7 @@ impl HeaderList<'_> {
 impl Default for Decoder {
     #[inline]
     fn default() -> Self {
-        Decoder::new(4096)
+        Self::new(4096)
     }
 }
 
@@ -212,17 +212,17 @@ enum Representation {
 
 impl Representation {
     #[inline]
-    fn load(byte: u8) -> Result<Representation, HpackError> {
+    fn load(byte: u8) -> Result<Self, HpackError> {
         if byte & INDEXED == INDEXED {
-            Ok(Representation::Indexed)
+            Ok(Self::Indexed)
         } else if byte & LITERAL_WITH_INDEXING == LITERAL_WITH_INDEXING {
-            Ok(Representation::LiteralWithIndexing)
+            Ok(Self::LiteralWithIndexing)
         } else if byte & LITERAL_WITHOUT_INDEXING == 0 {
-            Ok(Representation::LiteralWithoutIndexing)
+            Ok(Self::LiteralWithoutIndexing)
         } else if byte & LITERAL_WITHOUT_INDEXING == LITERAL_NEVER_INDEXED {
-            Ok(Representation::LiteralNeverIndexed)
+            Ok(Self::LiteralNeverIndexed)
         } else if byte & SIZE_UPDATE_MASK == SIZE_UPDATE {
-            Ok(Representation::SizeUpdate)
+            Ok(Self::SizeUpdate)
         } else {
             Err(HpackError::InvalidRepresentation)
         }

@@ -120,7 +120,7 @@ pub struct ConnectionOptions {
 impl Default for ConnectionOptions {
     #[inline]
     fn default() -> Self {
-        ConnectionOptions {
+        Self {
             send_continue_response: false,
             send_date_header: true,
             max_concurrent_streams: 100,
@@ -156,7 +156,7 @@ pub struct PeerSettings {
 impl Default for PeerSettings {
     #[inline]
     fn default() -> Self {
-        PeerSettings {
+        Self {
             header_table_size: 4096,
             enable_push: 1,
             // RFC 9113 Section 6.5.2: 65535 until the peer's SETTINGS
@@ -320,7 +320,7 @@ where
 {
     /// Creates a connection over `io`.
     #[inline]
-    pub fn new(io: Io, preface_timeout: Option<Duration>) -> Connection<Io> {
+    pub fn new(io: Io, preface_timeout: Option<Duration>) -> Self {
         Self::with_header_timeout(io, preface_timeout, None)
     }
 
@@ -330,9 +330,9 @@ where
         io: Io,
         preface_timeout: Option<Duration>,
         header_read_timeout: Option<Duration>,
-    ) -> Connection<Io> {
+    ) -> Self {
         let (wake_tx, wake_rx) = kanal::bounded_async(1);
-        Connection {
+        Self {
             io,
             decoder: FrameDecoder::new(DEFAULT_MAX_FRAME_SIZE),
             writer: FrameWriter::new(DEFAULT_MAX_FRAME_SIZE),
@@ -883,7 +883,7 @@ impl ConnBody {
         ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
         ResBE: std::error::Error + 'static,
     {
-        ConnBody {
+        Self {
             inner: Box::pin(BodyAdapter(Some(Box::pin(body)))),
         }
     }

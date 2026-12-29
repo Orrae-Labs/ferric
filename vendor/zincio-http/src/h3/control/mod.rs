@@ -97,16 +97,16 @@ impl ControlError {
     #[inline]
     pub(crate) fn h3_code(&self) -> u64 {
         match self {
-            ControlError::Transport(_) => H3Error::GeneralProtocol.code(),
-            ControlError::ClosedCriticalStream => H3Error::ClosedCriticalStream.code(),
-            ControlError::MissingSettings => H3Error::MissingSettings.code(),
-            ControlError::StreamCreation => H3Error::StreamCreation.code(),
-            ControlError::FrameUnexpected => H3Error::FrameUnexpected.code(),
-            ControlError::Frame => H3Error::FrameError.code(),
-            ControlError::Settings => H3Error::Settings.code(),
-            ControlError::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
-            ControlError::Id => H3Error::Id.code(),
-            ControlError::Qpack(err) => u64::from(err.code()),
+            Self::Transport(_) => H3Error::GeneralProtocol.code(),
+            Self::ClosedCriticalStream => H3Error::ClosedCriticalStream.code(),
+            Self::MissingSettings => H3Error::MissingSettings.code(),
+            Self::StreamCreation => H3Error::StreamCreation.code(),
+            Self::FrameUnexpected => H3Error::FrameUnexpected.code(),
+            Self::Frame => H3Error::FrameError.code(),
+            Self::Settings => H3Error::Settings.code(),
+            Self::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
+            Self::Id => H3Error::Id.code(),
+            Self::Qpack(err) => u64::from(err.code()),
         }
     }
 }
@@ -121,17 +121,14 @@ impl ControlError {
     /// may do once the connection shuts down.
     #[inline]
     pub(crate) fn is_teardown(&self) -> bool {
-        matches!(
-            self,
-            ControlError::Transport(_) | ControlError::ClosedCriticalStream
-        )
+        matches!(self, Self::Transport(_) | Self::ClosedCriticalStream)
     }
 }
 
 impl From<TransportError> for ControlError {
     #[inline]
     fn from(err: TransportError) -> Self {
-        ControlError::Transport(err)
+        Self::Transport(err)
     }
 }
 

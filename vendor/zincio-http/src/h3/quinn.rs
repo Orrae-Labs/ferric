@@ -390,16 +390,16 @@ impl RecvStreamTrait for UniStream {
     #[inline]
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, TransportError>> {
         match self {
-            UniStream::Recv(recv) => recv.poll_recv(cx),
-            UniStream::Send(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Recv(recv) => recv.poll_recv(cx),
+            Self::Send(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 
     #[inline]
     fn id(&self) -> u64 {
         match self {
-            UniStream::Send(send) => send.id(),
-            UniStream::Recv(recv) => recv.id(),
+            Self::Send(send) => send.id(),
+            Self::Recv(recv) => recv.id(),
         }
     }
 }
@@ -408,40 +408,40 @@ impl SendStreamTrait for UniStream {
     #[inline]
     fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<(), TransportError>> {
         match self {
-            UniStream::Send(send) => send.poll_send(cx, data),
-            UniStream::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Send(send) => send.poll_send(cx, data),
+            Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 
     #[inline]
     fn bytes_sent(&self) -> u64 {
         match self {
-            UniStream::Send(send) => send.bytes_sent,
-            UniStream::Recv(_) => 0,
+            Self::Send(send) => send.bytes_sent,
+            Self::Recv(_) => 0,
         }
     }
 
     #[inline]
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         match self {
-            UniStream::Send(send) => send.poll_stopped(cx),
-            UniStream::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Send(send) => send.poll_stopped(cx),
+            Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 
     #[inline]
     fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         match self {
-            UniStream::Send(send) => send.poll_finish(cx),
-            UniStream::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Send(send) => send.poll_finish(cx),
+            Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 
     #[inline]
     fn poll_reset(&mut self, cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>> {
         match self {
-            UniStream::Send(send) => send.poll_reset(cx, code),
-            UniStream::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Send(send) => send.poll_reset(cx, code),
+            Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 
@@ -452,8 +452,8 @@ impl SendStreamTrait for UniStream {
         code: u64,
     ) -> Poll<Result<(), TransportError>> {
         match self {
-            UniStream::Recv(recv) => Poll::Ready(recv.stop_sending(code)),
-            UniStream::Send(_) => Poll::Ready(Err(TransportError::Transport)),
+            Self::Recv(recv) => Poll::Ready(recv.stop_sending(code)),
+            Self::Send(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }
 }

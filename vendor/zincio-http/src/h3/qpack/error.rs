@@ -38,9 +38,9 @@ impl QpackError {
     #[inline]
     pub fn code(self) -> u16 {
         match self {
-            QpackError::DecompressionFailed | QpackError::SectionTooLarge => 0x0200,
-            QpackError::EncoderStream => 0x0201,
-            QpackError::DecoderStream => 0x0202,
+            Self::DecompressionFailed | Self::SectionTooLarge => 0x0200,
+            Self::EncoderStream => 0x0201,
+            Self::DecoderStream => 0x0202,
         }
     }
 }

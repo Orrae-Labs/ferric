@@ -95,14 +95,14 @@ impl StreamError {
     #[inline]
     pub(crate) fn h3_code(&self) -> u64 {
         match self {
-            StreamError::Transport(TransportError::Closed { code }) => *code,
-            StreamError::Transport(_) => H3Error::Internal.code(),
-            StreamError::Frame => H3Error::FrameError.code(),
-            StreamError::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
-            StreamError::Message | StreamError::FieldsTooLarge => H3Error::Message.code(),
-            StreamError::FrameUnexpected => H3Error::FrameUnexpected.code(),
-            StreamError::Qpack(err) => u64::from(err.code()),
-            StreamError::HeadersTooBig { .. } => H3Error::Message.code(),
+            Self::Transport(TransportError::Closed { code }) => *code,
+            Self::Transport(_) => H3Error::Internal.code(),
+            Self::Frame => H3Error::FrameError.code(),
+            Self::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
+            Self::Message | Self::FieldsTooLarge => H3Error::Message.code(),
+            Self::FrameUnexpected => H3Error::FrameUnexpected.code(),
+            Self::Qpack(err) => u64::from(err.code()),
+            Self::HeadersTooBig { .. } => H3Error::Message.code(),
         }
     }
 
@@ -123,7 +123,7 @@ impl StreamError {
     pub(crate) fn is_stream_scoped(&self) -> bool {
         matches!(
             self,
-            StreamError::Transport(TransportError::Reset { .. } | TransportError::Stopped { .. })
+            Self::Transport(TransportError::Reset { .. } | TransportError::Stopped { .. })
         )
     }
 }
@@ -131,7 +131,7 @@ impl StreamError {
 impl From<TransportError> for StreamError {
     #[inline]
     fn from(err: TransportError) -> Self {
-        StreamError::Transport(err)
+        Self::Transport(err)
     }
 }
 

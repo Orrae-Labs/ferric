@@ -1022,7 +1022,7 @@ where
     {
         async move {
             let request_fn = Rc::new(request_fn);
-            let Http3 {
+            let Self {
                 mut io_to_handshake,
                 date_header_value_cached,
                 options,

@@ -66,12 +66,12 @@ impl fmt::Display for TransportError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TransportError::Closed { code } => write!(f, "connection closed with code {code:#x}"),
-            TransportError::Transport => write!(f, "transport closed the connection"),
-            TransportError::Timeout => write!(f, "transport timed out"),
-            TransportError::Reset { code } => write!(f, "stream reset with code {code:#x}"),
-            TransportError::Stopped { code } => write!(f, "stream stopped with code {code:#x}"),
-            TransportError::Other => write!(f, "transport error"),
+            Self::Closed { code } => write!(f, "connection closed with code {code:#x}"),
+            Self::Transport => write!(f, "transport closed the connection"),
+            Self::Timeout => write!(f, "transport timed out"),
+            Self::Reset { code } => write!(f, "stream reset with code {code:#x}"),
+            Self::Stopped { code } => write!(f, "stream stopped with code {code:#x}"),
+            Self::Other => write!(f, "transport error"),
         }
     }
 }
@@ -80,16 +80,16 @@ impl Error for TransportError {}
 
 impl From<TransportError> for io::Error {
     #[inline]
-    fn from(err: TransportError) -> io::Error {
+    fn from(err: TransportError) -> Self {
         match err {
-            TransportError::Closed { .. } => io::Error::new(io::ErrorKind::ConnectionAborted, err),
+            TransportError::Closed { .. } => Self::new(io::ErrorKind::ConnectionAborted, err),
             TransportError::Reset { .. } | TransportError::Stopped { .. } => {
-                io::Error::new(io::ErrorKind::ConnectionReset, err)
+                Self::new(io::ErrorKind::ConnectionReset, err)
             }
-            TransportError::Timeout => io::Error::new(io::ErrorKind::TimedOut, err),
+            TransportError::Timeout => Self::new(io::ErrorKind::TimedOut, err),
             // Same conversion strategy as the previous `h3` wrapper: any
             // other error surfaces as `io::Error::other`.
-            TransportError::Transport | TransportError::Other => io::Error::other(err),
+            TransportError::Transport | TransportError::Other => Self::other(err),
         }
     }
 }
@@ -178,7 +178,7 @@ impl H3Error {
     /// Returns `None` for unknown codes. Per RFC 9114 Section 8.1, unknown
     /// codes — including the reserved `0x1f * N + 0x21` family — are
     /// treated as equivalent to [`H3Error::NoError`] by the wire protocol.
-    pub const fn from_code(code: u64) -> Option<H3Error> {
+    pub const fn from_code(code: u64) -> Option<Self> {
         use H3Error::*;
         Some(match code {
             0x0100 => NoError,
@@ -214,8 +214,8 @@ impl Error for H3Error {}
 
 impl From<H3Error> for io::Error {
     #[inline]
-    fn from(err: H3Error) -> io::Error {
-        io::Error::other(err)
+    fn from(err: H3Error) -> Self {
+        Self::other(err)
     }
 }
 

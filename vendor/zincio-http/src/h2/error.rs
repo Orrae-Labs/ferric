@@ -28,22 +28,22 @@ impl Reason {
 
     /// Looks up a wire value; unknown codes are `None` (they are
     /// forwarded as opaque numbers by GOAWAY/RST_STREAM).
-    pub const fn from_code(code: u32) -> Option<Reason> {
+    pub const fn from_code(code: u32) -> Option<Self> {
         match code {
-            0x00 => Some(Reason::NoError),
-            0x01 => Some(Reason::ProtocolError),
-            0x02 => Some(Reason::InternalError),
-            0x03 => Some(Reason::FlowControlError),
-            0x04 => Some(Reason::SettingsTimeout),
-            0x05 => Some(Reason::StreamClosed),
-            0x06 => Some(Reason::FrameSizeError),
-            0x07 => Some(Reason::RefusedStream),
-            0x08 => Some(Reason::Cancel),
-            0x09 => Some(Reason::CompressionError),
-            0x0a => Some(Reason::ConnectError),
-            0x0b => Some(Reason::EnhanceYourCalm),
-            0x0c => Some(Reason::InadequateSecurity),
-            0x0d => Some(Reason::Http11Required),
+            0x00 => Some(Self::NoError),
+            0x01 => Some(Self::ProtocolError),
+            0x02 => Some(Self::InternalError),
+            0x03 => Some(Self::FlowControlError),
+            0x04 => Some(Self::SettingsTimeout),
+            0x05 => Some(Self::StreamClosed),
+            0x06 => Some(Self::FrameSizeError),
+            0x07 => Some(Self::RefusedStream),
+            0x08 => Some(Self::Cancel),
+            0x09 => Some(Self::CompressionError),
+            0x0a => Some(Self::ConnectError),
+            0x0b => Some(Self::EnhanceYourCalm),
+            0x0c => Some(Self::InadequateSecurity),
+            0x0d => Some(Self::Http11Required),
             _ => None,
         }
     }
@@ -60,18 +60,18 @@ pub struct H2Error {
 impl H2Error {
     /// Creates a protocol error with the given connection/stream error
     /// code.
-    pub const fn new(reason: Reason, message: &'static str) -> H2Error {
-        H2Error { reason, message }
+    pub const fn new(reason: Reason, message: &'static str) -> Self {
+        Self { reason, message }
     }
 
     /// A generic protocol violation.
-    pub const fn protocol(message: &'static str) -> H2Error {
-        H2Error::new(Reason::ProtocolError, message)
+    pub const fn protocol(message: &'static str) -> Self {
+        Self::new(Reason::ProtocolError, message)
     }
 
     /// A framing violation (oversized or malformed frame).
-    pub const fn frame_size(message: &'static str) -> H2Error {
-        H2Error::new(Reason::FrameSizeError, message)
+    pub const fn frame_size(message: &'static str) -> Self {
+        Self::new(Reason::FrameSizeError, message)
     }
 }
 

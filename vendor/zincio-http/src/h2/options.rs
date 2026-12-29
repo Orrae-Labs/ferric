@@ -66,7 +66,7 @@ pub struct Http2Options {
 impl Default for Http2Options {
     #[inline]
     fn default() -> Self {
-        Http2Options {
+        Self {
             handshake_timeout: Some(Duration::from_secs(10)),
             header_read_timeout: Some(Duration::from_secs(30)),
             send_continue_response: true,

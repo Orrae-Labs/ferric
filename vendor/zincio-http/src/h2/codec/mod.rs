@@ -170,8 +170,8 @@ impl FrameDecoder {
     /// Creates a decoder enforcing the given maximum frame payload
     /// size.
     #[inline]
-    pub fn new(max_frame_size: usize) -> FrameDecoder {
-        FrameDecoder {
+    pub fn new(max_frame_size: usize) -> Self {
+        Self {
             buf: BytesMut::new(),
             max_frame_size,
             block_stream: None,
@@ -580,8 +580,8 @@ pub struct FrameWriter {
 }
 
 impl FrameWriter {
-    pub const fn new(max_frame_size: usize) -> FrameWriter {
-        FrameWriter { max_frame_size }
+    pub const fn new(max_frame_size: usize) -> Self {
+        Self { max_frame_size }
     }
 
     #[inline]
@@ -600,7 +600,7 @@ impl FrameWriter {
     #[inline]
     pub fn write_data(&self, out: &mut Vec<u8>, stream_id: u32, end_stream: bool, data: &[u8]) {
         let flags = if end_stream { FLAG_END_STREAM } else { 0 };
-        FrameWriter::header(out, data.len(), DATA_TYPE, flags, stream_id);
+        Self::header(out, data.len(), DATA_TYPE, flags, stream_id);
         out.extend_from_slice(data);
     }
 
@@ -626,7 +626,7 @@ impl FrameWriter {
         if extra != 0 {
             flags |= FLAG_PRIORITY;
         }
-        FrameWriter::header(out, block.len() + extra, HEADERS_TYPE, flags, stream_id);
+        Self::header(out, block.len() + extra, HEADERS_TYPE, flags, stream_id);
         if let Some(p) = priority {
             let dep = p.dependency & 0x7fff_ffff | if p.exclusive { 0x8000_0000 } else { 0 };
             out.extend_from_slice(&dep.to_be_bytes());
@@ -665,20 +665,20 @@ impl FrameWriter {
     pub fn write_priority(&self, out: &mut Vec<u8>, stream_id: u32, priority: Priority) {
         let dep =
             priority.dependency & 0x7fff_ffff | if priority.exclusive { 0x8000_0000 } else { 0 };
-        FrameWriter::header(out, 5, PRIORITY_TYPE, 0, stream_id);
+        Self::header(out, 5, PRIORITY_TYPE, 0, stream_id);
         out.extend_from_slice(&dep.to_be_bytes());
         out.push(priority.weight);
     }
 
     #[inline]
     pub fn write_reset(&self, out: &mut Vec<u8>, stream_id: u32, error_code: u32) {
-        FrameWriter::header(out, 4, RST_STREAM_TYPE, 0, stream_id);
+        Self::header(out, 4, RST_STREAM_TYPE, 0, stream_id);
         out.extend_from_slice(&error_code.to_be_bytes());
     }
 
     #[inline]
     pub fn write_settings(&self, out: &mut Vec<u8>, settings: &[Setting]) {
-        FrameWriter::header(out, settings.len() * 6, SETTINGS_TYPE, 0, 0);
+        Self::header(out, settings.len() * 6, SETTINGS_TYPE, 0, 0);
         for setting in settings {
             out.extend_from_slice(&setting.id.to_be_bytes());
             out.extend_from_slice(&setting.value.to_be_bytes());
@@ -687,7 +687,7 @@ impl FrameWriter {
 
     #[inline]
     pub fn write_settings_ack(&self, out: &mut Vec<u8>) {
-        FrameWriter::header(out, 0, SETTINGS_TYPE, FLAG_ACK, 0);
+        Self::header(out, 0, SETTINGS_TYPE, FLAG_ACK, 0);
     }
 
     #[inline]
@@ -698,7 +698,7 @@ impl FrameWriter {
         promised_stream_id: u32,
         block: &[u8],
     ) {
-        FrameWriter::header(
+        Self::header(
             out,
             4 + block.len(),
             PUSH_PROMISE_TYPE,
@@ -711,13 +711,13 @@ impl FrameWriter {
 
     #[inline]
     pub fn write_ping(&self, out: &mut Vec<u8>, payload: &[u8; 8]) {
-        FrameWriter::header(out, 8, PING_TYPE, 0, 0);
+        Self::header(out, 8, PING_TYPE, 0, 0);
         out.extend_from_slice(payload);
     }
 
     #[inline]
     pub fn write_ping_ack(&self, out: &mut Vec<u8>, payload: &[u8; 8]) {
-        FrameWriter::header(out, 8, PING_TYPE, FLAG_ACK, 0);
+        Self::header(out, 8, PING_TYPE, FLAG_ACK, 0);
         out.extend_from_slice(payload);
     }
 
@@ -729,7 +729,7 @@ impl FrameWriter {
         error_code: u32,
         debug: &[u8],
     ) {
-        FrameWriter::header(out, 8 + debug.len(), GOAWAY_TYPE, 0, 0);
+        Self::header(out, 8 + debug.len(), GOAWAY_TYPE, 0, 0);
         out.extend_from_slice(&(last_stream_id & 0x7fff_ffff).to_be_bytes());
         out.extend_from_slice(&error_code.to_be_bytes());
         out.extend_from_slice(debug);
@@ -737,7 +737,7 @@ impl FrameWriter {
 
     #[inline]
     pub fn write_window_update(&self, out: &mut Vec<u8>, stream_id: u32, increment: u32) {
-        FrameWriter::header(out, 4, WINDOW_UPDATE_TYPE, 0, stream_id);
+        Self::header(out, 4, WINDOW_UPDATE_TYPE, 0, stream_id);
         out.extend_from_slice(&(increment & 0x7fff_ffff).to_be_bytes());
     }
 
@@ -750,7 +750,7 @@ impl FrameWriter {
         block: &[u8],
     ) {
         let flags = if end_headers { FLAG_END_HEADERS } else { 0 };
-        FrameWriter::header(out, block.len(), CONTINUATION_TYPE, flags, stream_id);
+        Self::header(out, block.len(), CONTINUATION_TYPE, flags, stream_id);
         out.extend_from_slice(block);
     }
 }

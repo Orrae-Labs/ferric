@@ -51,7 +51,7 @@ impl Encoder {
     /// peer's initial `SETTINGS_HEADER_TABLE_SIZE`.
     #[inline]
     pub fn new(max_table_size: usize) -> Self {
-        Encoder {
+        Self {
             table: Table::with_max_size(max_table_size),
             queued_size_update: None,
             use_huffman: true,

@@ -219,13 +219,13 @@ impl Frame {
     pub fn is_known(&self) -> bool {
         matches!(
             self,
-            Frame::Data(_)
-                | Frame::Headers(_)
-                | Frame::Settings(_)
-                | Frame::CancelPush(_)
-                | Frame::PushPromise { .. }
-                | Frame::Goaway(_)
-                | Frame::MaxPushId(_)
+            Self::Data(_)
+                | Self::Headers(_)
+                | Self::Settings(_)
+                | Self::CancelPush(_)
+                | Self::PushPromise { .. }
+                | Self::Goaway(_)
+                | Self::MaxPushId(_)
         )
     }
 
@@ -233,17 +233,17 @@ impl Frame {
     #[inline]
     pub fn encode(&self, dst: &mut BytesMut) {
         match self {
-            Frame::Data(payload) => {
+            Self::Data(payload) => {
                 write_varint(FRAME_DATA, dst);
                 write_varint(payload.len() as u64, dst);
                 dst.extend_from_slice(payload);
             }
-            Frame::Headers(payload) => {
+            Self::Headers(payload) => {
                 write_varint(FRAME_HEADERS, dst);
                 write_varint(payload.len() as u64, dst);
                 dst.extend_from_slice(payload);
             }
-            Frame::Settings(settings) => {
+            Self::Settings(settings) => {
                 write_varint(FRAME_SETTINGS, dst);
                 let len: usize = settings
                     .entries
@@ -256,12 +256,12 @@ impl Frame {
                     write_varint(*value, dst);
                 }
             }
-            Frame::CancelPush(push_id) => {
+            Self::CancelPush(push_id) => {
                 write_varint(FRAME_CANCEL_PUSH, dst);
                 write_varint(varint_size(*push_id) as u64, dst);
                 write_varint(*push_id, dst);
             }
-            Frame::PushPromise {
+            Self::PushPromise {
                 push_id,
                 field_section,
             } => {
@@ -270,12 +270,12 @@ impl Frame {
                 write_varint(*push_id, dst);
                 dst.extend_from_slice(field_section);
             }
-            Frame::Goaway(stream_id) => {
+            Self::Goaway(stream_id) => {
                 write_varint(FRAME_GOAWAY, dst);
                 write_varint(varint_size(*stream_id) as u64, dst);
                 write_varint(*stream_id, dst);
             }
-            Frame::MaxPushId(push_id) => {
+            Self::MaxPushId(push_id) => {
                 write_varint(FRAME_MAX_PUSH_ID, dst);
                 write_varint(varint_size(*push_id) as u64, dst);
                 write_varint(*push_id, dst);
@@ -313,10 +313,10 @@ impl FrameError {
     pub const fn h3_code(self) -> u64 {
         use crate::h3::H3Error;
         match self {
-            FrameError::Frame => H3Error::FrameError.code(),
-            FrameError::Unexpected(_) => H3Error::FrameUnexpected.code(),
-            FrameError::Settings => H3Error::Settings.code(),
-            FrameError::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
+            Self::Frame => H3Error::FrameError.code(),
+            Self::Unexpected(_) => H3Error::FrameUnexpected.code(),
+            Self::Settings => H3Error::Settings.code(),
+            Self::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
         }
     }
 }

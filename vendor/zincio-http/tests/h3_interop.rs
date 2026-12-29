@@ -215,7 +215,7 @@ impl Fixture {
             .await
             .expect("decoder prelude");
 
-        Fixture {
+        Self {
             conn,
             encoder: Encoder::new(0, false),
             decoder: Decoder::new(capacity, blocked as usize),
