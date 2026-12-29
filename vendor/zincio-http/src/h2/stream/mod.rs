@@ -43,7 +43,7 @@ use super::hpack::Header;
 use crate::Protocol;
 use crate::channel::SendSlot;
 use crate::early_hints::EarlyHintsReceiver;
-use crate::field::has_outer_whitespace;
+use crate::field::{expects_continue, has_outer_whitespace};
 use recv::{BodyEvent, BodyReader, BodySender};
 use send::{SendQueue, ToConnection};
 
@@ -438,10 +438,7 @@ pub(super) fn parse_request(
     };
     let uri = parse_target(scheme, authority, path, method == b"OPTIONS")?;
 
-    let expect_continue = regular
-        .get(http::header::EXPECT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"));
+    let expect_continue = expects_continue(&regular);
 
     Ok(ParsedRequest {
         method: Method::from_bytes(method).map_err(|_| MalformedRequest)?,

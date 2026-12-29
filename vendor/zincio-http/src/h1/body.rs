@@ -20,10 +20,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::{
     FramingError, Http1Options, Incoming, RequestRejection,
     channel::PollReceiver,
+    field::has_list_member,
     h1::{
         Http1,
         head::{
-            BodyLength, RequestError, body_length, check_host, find_end_of_fields, has_list_member,
+            BodyLength, RequestError, body_length, check_host, find_end_of_fields,
             is_allowed_trailer,
         },
         io::{fill_buf, write_100_continue},

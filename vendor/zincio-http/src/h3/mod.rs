@@ -675,11 +675,7 @@ impl<F> Exchange<F> {
         Option<TunnelOffer>,
     ) {
         let expects_continue = self.context.send_continue_response
-            && request
-                .headers()
-                .get(http::header::EXPECT)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
+            && crate::field::expects_continue(request.headers());
         let continue_response = ContinueResponse {
             wanted: expects_continue.then(|| Arc::new(AtomicBool::new(false))),
             sent: false,

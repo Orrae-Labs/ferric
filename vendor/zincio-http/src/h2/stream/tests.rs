@@ -192,6 +192,28 @@ fn rejects_uppercase_and_invalid_header_names_and_values() {
     assert!(parse_request(&headers).is_err());
 }
 
+// Requirement: `Expect` is a list, on one line or several, and its members are
+// not case-sensitive (RFC 9110 Sections 5.3 and 10.1.1).
+#[test]
+fn finds_100_continue_among_other_expectations() {
+    for (lines, expected) in [
+        (&["100-continue"][..], true),
+        (&["x-other=1, 100-Continue"], true),
+        (&["x-other", "100-continue"], true),
+        (&["x-other"], false),
+        (&["x-100-continue"], false),
+    ] {
+        let mut fields = vec![
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/"),
+        ];
+        fields.extend(lines.iter().map(|line| ("expect", *line)));
+        assert_eq!(parse_ok(&fields).expect_continue, expected, "{lines:?}");
+    }
+}
+
 // Requirement: a field value does not start or end with SP or HTAB, in headers,
 // pseudo-headers and trailers (RFC 9113 Section 8.2.1). Inside, both are fine.
 #[test]

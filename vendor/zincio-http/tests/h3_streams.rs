@@ -1057,6 +1057,28 @@ async fn a_reset_or_refused_critical_stream_closes_the_connection() {
     .await;
 }
 
+// Requirement: `Expect` is a list that can hold other expectations (RFC 9110
+// Section 10.1.1). A client that waits for the response sends no body before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_with_several_expectations_gets_100_continue() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            Box::pin(async move { respond(format!("{:?}", body_len(request.into_body()).await)) })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let mut fields = POST.to_vec();
+        fields.push(("expect", "x-other=1, 100-continue"));
+        let (mut send, mut reply) = pair.open(&fields).await;
+        assert_eq!(reply.status().await.unwrap(), "100");
+        send.write_all(&data(b"body")).await.unwrap();
+        send.finish().unwrap();
+        assert_eq!(reply.read().await.unwrap().1, b"Ok(4)");
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a stream of the client that ends without a request gets a reset
 // response with H3_REQUEST_INCOMPLETE, not an empty one (RFC 9114 Section 4.1).
 #[tokio::test(flavor = "multi_thread")]

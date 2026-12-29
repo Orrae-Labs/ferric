@@ -84,7 +84,6 @@ mod content;
 )]
 mod early_hints;
 mod ext;
-#[cfg(any(feature = "h2", feature = "h3"))]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
