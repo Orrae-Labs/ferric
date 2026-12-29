@@ -90,7 +90,7 @@ When a client sends an HTTP CONNECT request, Ferric:
 
 Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 
-If an HTTP/1.x client gets any response other than the tunnel, such as `403` for a denied destination or `401` from `basic_auth`, Ferric sends `Connection: close` and closes the connection. What the client sent after the `CONNECT` is not processed, as RFC 9931 requires. To try again, for example with credentials, the client opens a new connection.
+If an HTTP/1.x client gets any response other than the tunnel, such as `403` for a denied destination or `407` from `basic_auth`, Ferric sends `Connection: close` and closes the connection. What the client sent after the `CONNECT` is not processed, as RFC 9931 requires. To try again, for example with credentials, the client opens a new connection.
 
 ### HTTP forwarding
 
