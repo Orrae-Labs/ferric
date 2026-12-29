@@ -688,6 +688,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The log names an upload that breaks off before a CGI program**: when an upload ended early, the log said `invalid response of the application: it ended before the end of its head`, although Ferric had stopped the program itself. It now says `the upload broke off` and why, as for FastCGI and SCGI, and the status is still a `500`. If the program had started to answer, the response is now cut off visibly instead of ending as if it was complete.
 - **Paths that are not UTF-8 reach the application unchanged**: if `root` is a relative path or contains `..`, and a directory in the real path has a name that is not UTF-8, Ferric replaced a part of that name in `SCRIPT_FILENAME`, `SCRIPT_NAME`, `DOCUMENT_ROOT` and `PATH_TRANSLATED`, so CGI and FastCGI applications did not find the script. They now get the exact bytes on Unix.
 - **`REMOTE_HOST` is set**: applications got only `REMOTE_ADDR` and `REMOTE_PORT`. `REMOTE_HOST` now has the address of the client as well, because Ferric doesn't look up its name.
+- **A CGI program is stopped also if Windows does not tell whether it runs**: when the check for the end of a program failed, Ferric took the program for ended and did not stop it, so it could go on after its client had disconnected or its time had run out. Ferric now stops it, and logs the error.
 
 #### FastCGI
 

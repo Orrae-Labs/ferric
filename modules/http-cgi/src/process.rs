@@ -257,6 +257,24 @@ enum Phase {
     Ended,
 }
 
+/// Whether the answer of `try_wait` means that the program has exited.
+///
+/// # Errors
+///
+/// Returns the error of an answer that does not tell.
+fn has_exited(answer: std::io::Result<Option<ExitStatus>>) -> std::io::Result<bool> {
+    match answer {
+        // The end of the server reaps programs, too.
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(nix::libc::ECHILD) => Ok(true),
+        answer => answer.map(|status| status.is_some()),
+    }
+}
+
+fn log_unknown_end(error: &std::io::Error) {
+    ferric_core::log_warn!("Cannot tell whether a CGI program has ended: {error}");
+}
+
 impl Program {
     /// Enters `next` if that is a later phase, and returns whether it was.
     fn advance_to(&self, next: Phase) -> bool {
@@ -281,9 +299,14 @@ impl Program {
     async fn stop_and_wait(&self) {
         // Only the first caller sends signals, so that nothing interrupts a program that
         // cleans up.
-        if !self.advance_to(Phase::Stopping) || self.check_has_ended() {
+        if !self.advance_to(Phase::Stopping) {
             self.wait_for_end(STOP_LIMIT).await;
             return;
+        }
+        match self.check_has_ended() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => log_unknown_end(&error),
         }
         #[cfg(unix)]
         {
@@ -306,23 +329,26 @@ impl Program {
         }
     }
 
-    fn check_has_ended(&self) -> bool {
+    /// # Errors
+    ///
+    /// Returns an error when the system does not tell. The program can still run then.
+    fn check_has_ended(&self) -> std::io::Result<bool> {
         match self.phase.get() {
-            Phase::Ended => return true,
+            Phase::Ended => return Ok(true),
             Phase::Running | Phase::Stopping => {}
         }
-        if matches!(self.process.borrow_mut().try_wait(), Ok(None)) {
-            return false;
+        if !has_exited(self.process.borrow_mut().try_wait())? {
+            return Ok(false);
         }
         #[cfg(unix)]
         {
             if self.group.exists() {
-                return false;
+                return Ok(false);
             }
             self.group.forget();
         }
         self.advance_to(Phase::Ended);
-        true
+        Ok(true)
     }
 
     /// Waits for the end of the program. `Child::wait` would keep others from using the process.
@@ -332,7 +358,17 @@ impl Program {
     )]
     async fn wait_for_end(&self, limit: Duration) {
         let start = Instant::now();
-        while !self.check_has_ended() && start.elapsed() < limit {
+        loop {
+            let has_ended = self.check_has_ended();
+            if matches!(has_ended, Ok(true)) {
+                return;
+            }
+            if start.elapsed() >= limit {
+                if let Err(error) = has_ended {
+                    log_unknown_end(&error);
+                }
+                return;
+            }
             zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
         }
     }
@@ -344,14 +380,14 @@ impl Program {
     /// Returns an error when the status is not available.
     fn status(self: &Rc<Self>) -> std::io::Result<Option<ExitStatus>> {
         let status = self.process.borrow_mut().try_wait()?;
-        if status.is_some() && !self.check_has_ended() {
+        if status.is_some() && !self.check_has_ended()? {
             // Nothing else notices when the last process ends, and the ID of the group can
             // belong to another one after that.
             let program = Rc::downgrade(self);
             zincio::spawn_detached(async move {
                 while program
                     .upgrade()
-                    .is_some_and(|program| !program.check_has_ended())
+                    .is_some_and(|program| matches!(program.check_has_ended(), Ok(false)))
                 {
                     zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
                 }
@@ -415,5 +451,30 @@ impl cegla_cgi::client::Child for CgiChild {
 
     fn try_status(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.program.status()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::has_exited;
+
+    // Requirement: only an exit counts as one. After an error, the program can still run and has
+    // to be stopped.
+    #[test]
+    fn an_error_is_not_an_exit() {
+        let error = has_exited(Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!has_exited(Ok(None)).unwrap());
+        assert!(has_exited(Ok(Some(std::process::ExitStatus::default()))).unwrap());
+    }
+
+    // Requirement: a program that somebody else has reaped has exited.
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_program_has_exited() {
+        let error = io::Error::from_raw_os_error(nix::libc::ECHILD);
+        assert!(has_exited(Err(error)).unwrap());
     }
 }
