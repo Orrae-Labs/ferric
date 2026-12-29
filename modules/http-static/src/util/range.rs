@@ -115,22 +115,45 @@ pub(crate) fn parse_range_header(
         return Err(RangeParseError::Unsatisfiable);
     }
 
-    // Coalesce overlapping ranges (permitted in RFC7233)
-    ranges.sort_unstable();
-    let mut result: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
-    for range in &ranges {
-        if let Some(last) = result.last_mut() {
-            if last.1 >= range.0 {
-                last.1 = last.1.max(range.1);
-            } else {
-                result.push(*range);
-            }
-        } else {
-            result.push(*range);
-        }
+    Ok(coalesced(ranges))
+}
+
+/// Joins ranges that overlap, which RFC 9110 section 15.3.7.2 allows. The
+/// result is in the order of the request, which a client can use to get the
+/// part that it needs first; a joined range takes the place of its earliest
+/// member.
+fn coalesced(ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    struct Placed {
+        position: usize,
+        start: u64,
+        end: u64,
     }
 
-    Ok(result)
+    let mut by_start: Vec<Placed> = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(position, (start, end))| Placed {
+            position,
+            start,
+            end,
+        })
+        .collect();
+    by_start.sort_unstable_by_key(|range| range.start);
+    let mut joined: Vec<Placed> = Vec::with_capacity(by_start.len());
+    for range in by_start {
+        match joined.last_mut() {
+            Some(last) if last.end >= range.start => {
+                last.end = last.end.max(range.end);
+                last.position = last.position.min(range.position);
+            }
+            Some(_) | None => joined.push(range),
+        }
+    }
+    joined.sort_unstable_by_key(|range| range.position);
+    joined
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect()
 }
 
 /// An inclusive byte range inside a file, built only by [`InFileRange::clamped`].
@@ -312,6 +335,23 @@ mod tests {
             parse_range_header("bytes=100-200,300-400", 500),
             Ok(vec![(100, 200), (300, 400)])
         );
+    }
+
+    // Requirement: the parts are in the order of the request, apart from
+    // ranges that are joined (RFC 9110 section 15.3.7.2).
+    #[test]
+    fn ranges_keep_the_order_of_the_request() {
+        for (header, expected) in [
+            ("bytes=300-400,100-200", vec![(300, 400), (100, 200)]),
+            ("bytes=-10,0-9,50-59", vec![(490, 499), (0, 9), (50, 59)]),
+            // Joined through a range that comes last, in the first one's place.
+            (
+                "bytes=300-400,0-9,100-200,150-350",
+                vec![(100, 400), (0, 9)],
+            ),
+        ] {
+            assert_eq!(parse_range_header(header, 499), Ok(expected), "{header}");
+        }
     }
 
     #[test]

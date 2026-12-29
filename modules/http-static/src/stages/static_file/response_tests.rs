@@ -411,3 +411,29 @@ fn one_satisfiable_range_is_enough() {
     assert_eq!(served.status, 416);
     assert_eq!(served.header(header::CONTENT_RANGE), Some("bytes */1000"));
 }
+
+// Requirement: the parts of a multipart response are in the order of the
+// request (RFC 9110 section 15.3.7.2), each with the bytes it names.
+#[test]
+fn multipart_ranges_are_in_the_order_of_the_request() {
+    let site = Site::new(&[]);
+    let served = site.request("GET", &[("range", "bytes=501-505,3-4")]);
+    assert_eq!(served.status, 206);
+    let boundary = served
+        .header(header::CONTENT_TYPE)
+        .and_then(|value| value.strip_prefix("multipart/byteranges; boundary="))
+        .unwrap();
+    let page = String::from_utf8(page()).unwrap();
+    let part = |range: std::ops::RangeInclusive<usize>| {
+        format!(
+            "--{boundary}\r\ncontent-range: bytes {}-{}/1000\r\ncontent-type: text/html\r\n\r\n{}\r\n",
+            range.start(),
+            range.end(),
+            &page[range.clone()]
+        )
+    };
+    assert_eq!(
+        std::str::from_utf8(&served.body).unwrap(),
+        format!("{}{}--{boundary}--\r\n", part(501..=505), part(3..=4))
+    );
+}
