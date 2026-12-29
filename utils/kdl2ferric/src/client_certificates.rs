@@ -45,15 +45,15 @@ pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnos
     let mut has_shared_tls = false;
     for server in &mut *servers {
         let setting = &server.client_certificates;
-        let Some((block, host)) = server_block(&mut server.statement) else {
+        let Some((block, kind)) = server_block(&mut server.statement) else {
             continue;
         };
-        match host {
-            None => of_globals = of_globals.or_else(|| setting.clone()),
-            Some(HostKind::Every) => {
+        match kind {
+            ServerBlockKind::Globals => of_globals = of_globals.or_else(|| setting.clone()),
+            ServerBlockKind::Host(HostKind::Every) => {
                 of_every_host = of_every_host.or_else(|| setting.clone());
             }
-            Some(HostKind::AutomaticTls | HostKind::Other) => continue,
+            ServerBlockKind::Host(HostKind::AutomaticTls | HostKind::Other) => continue,
         }
         has_shared_tls |= tls_blocks(block).next().is_some();
     }
@@ -68,16 +68,18 @@ pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnos
         let is_inherited = has_shared_tls && of_server.is_some() && !has_port(&server.statement);
         let own = server.client_certificates.take();
         let own = own.and_then(ClientCertificates::required_ca);
-        let Some((block, host)) = server_block(&mut server.statement) else {
+        let Some((block, kind)) = server_block(&mut server.statement) else {
             continue;
         };
         let Some(ca) = of_server.clone().or(own) else {
             continue;
         };
-        if matches!(host, Some(HostKind::AutomaticTls))
-            && !has_shared_tls
-            && tls_blocks(block).next().is_none()
-        {
+        let (is_one_host, has_automatic_tls) = match kind {
+            ServerBlockKind::Globals | ServerBlockKind::Host(HostKind::Every) => (false, false),
+            ServerBlockKind::Host(HostKind::AutomaticTls) => (true, true),
+            ServerBlockKind::Host(HostKind::Other) => (true, false),
+        };
+        if has_automatic_tls && !has_shared_tls && tls_blocks(block).next().is_none() {
             // Ferric 3 would get a certificate without a `tls` block, too, but
             // not ask for one of the client.
             let mut tls = empty_block();
@@ -99,8 +101,7 @@ pub(crate) fn require(servers: &mut [Server], diagnostics: &mut MigrationDiagnos
             push(tls, "client_auth_ca", ca.clone());
         }
         is_enforced |= has_tls;
-        let is_host = matches!(host, Some(HostKind::AutomaticTls | HostKind::Other));
-        if is_host && !has_tls && !is_inherited {
+        if is_one_host && !has_tls && !is_inherited {
             report(
                 &format!("on `{names}`, which has no `tls` block"),
                 diagnostics,
@@ -135,13 +136,18 @@ enum HostKind {
     Other,
 }
 
-/// The block of a global (`None`) or host block.
-fn server_block(statement: &mut Statement) -> Option<(&mut Block, Option<HostKind>)> {
+#[derive(Clone, Copy)]
+enum ServerBlockKind {
+    Globals,
+    Host(HostKind),
+}
+
+fn server_block(statement: &mut Statement) -> Option<(&mut Block, ServerBlockKind)> {
     match statement {
-        Statement::GlobalBlock(block) => Some((block, None)),
+        Statement::GlobalBlock(block) => Some((block, ServerBlockKind::Globals)),
         Statement::HostBlock(host) => {
             let kind = host_kind(host);
-            Some((&mut host.block, Some(kind)))
+            Some((&mut host.block, ServerBlockKind::Host(kind)))
         }
         Statement::Directive(_)
         | Statement::MatchBlock(_)

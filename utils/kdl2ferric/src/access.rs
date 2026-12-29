@@ -132,7 +132,7 @@ impl ServerAccess {
             return;
         }
         self.has_login_in_host |= has_login(nodes);
-        for port in name.split(',').filter_map(every_host_port) {
+        for EveryHost { port } in name.split(',').filter_map(parse_every_host) {
             self.every_host.push((port, nodes.to_vec()));
         }
         self.trusts_forwarded_addresses |= trusts_forwarded_addresses(nodes);
@@ -157,9 +157,9 @@ impl ServerAccess {
         let is_every_host_restricted = self
             .hosts
             .iter()
-            .any(|(name, has_access)| *has_access && every_host_port(name).is_some());
+            .any(|(name, has_access)| *has_access && parse_every_host(name).is_some());
         for (name, has_access) in &self.hosts {
-            if every_host_port(name).is_some() || port_of(name).is_some() {
+            if parse_every_host(name).is_some() || port_of(name).is_some() {
                 continue;
             }
             let other = self.hosts.iter().find(|(other, has_other_access)| {
@@ -218,7 +218,7 @@ impl ServerAccess {
 
         let mut ports: Vec<Option<u16>> = name.split(',').map(port_of).collect();
         ports.dedup();
-        let is_every_host = name.split(',').any(|name| every_host_port(name).is_some());
+        let is_every_host = name.split(',').any(|name| parse_every_host(name).is_some());
         // Ferron 2 looked into `*:port` first, then into `*`.
         let layers_for = |port: Option<u16>| {
             let of_port = self
@@ -578,18 +578,18 @@ impl Login {
     }
 }
 
-/// The port of `*` or `*:port`, or `None` for another host.
-#[expect(
-    clippy::option_option,
-    reason = "the outer level is whether this is `*`, the inner one whether it has a port"
-)]
-fn every_host_port(name: &str) -> Option<Option<u16>> {
+/// The host `*` or `*:port`.
+struct EveryHost {
+    port: Option<u16>,
+}
+
+fn parse_every_host(name: &str) -> Option<EveryHost> {
     let port = port_of(name);
     let host = match port {
         Some(_) => name.rsplit_once(':').map_or(name, |(host, _)| host),
         None => name,
     };
-    (host == "*" || host.is_empty()).then_some(port)
+    (host == "*" || host.is_empty()).then_some(EveryHost { port })
 }
 
 fn is_address(name: &str) -> bool {
