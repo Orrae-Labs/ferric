@@ -22,7 +22,7 @@ use std::sync::Arc;
 use futures_util::lock::Mutex as AsyncMutex;
 
 use super::{AsyncRead, AsyncWrite};
-use crate::io::{IoBuf, IoBufMut, IoBufWithCursor};
+use crate::io::{IoBuf, IoBufWithCursor};
 
 /// Copy data from a reader to a writer.
 ///
@@ -63,9 +63,7 @@ where
         }
 
         buffer = cursor_buf.into_inner();
-        unsafe {
-            buffer.set_buf_init(0);
-        } // reset
+        buffer.clear();
         copied = copied.saturating_add(read as u64);
     }
 
@@ -254,6 +252,10 @@ impl<S> Drop for Lent<S> {
 /// The task owns `state` while it runs, so this future can be dropped at any time.
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
+#[expect(
+    clippy::expect_used,
+    reason = "`Lent` always gives its state back, and has it until then"
+)]
 pub(crate) async fn run_blocking_with_state<S, R>(
     state: S,
     f: impl FnOnce(&mut S) -> R + Send + 'static,
@@ -276,7 +278,8 @@ where
     (result, state)
 }
 
-#[cfg(all(test, any(feature = "fs", feature = "process", feature = "stdio")))]
+#[cfg(test)]
+#[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 mod tests {
     use std::cell::RefCell;
     use std::future::Future;

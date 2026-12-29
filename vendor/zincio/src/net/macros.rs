@@ -277,32 +277,7 @@ macro_rules! impl_poll_handle_io_traits {
                 cx: &mut std::task::Context<'_>,
                 buf: &mut tokio::io::ReadBuf<'_>,
             ) -> std::task::Poll<Result<(), std::io::Error>> {
-                if buf.remaining() == 0 {
-                    return std::task::Poll::Ready(Ok(()));
-                }
-
-                let this = self.get_mut();
-                // Only a pointer reaches the kernel, which writes the bytes `assume_init`
-                // then counts: no `&mut [u8]` over memory that is not initialized yet.
-                let unfilled = unsafe { buf.unfilled_mut() };
-                let buf_temp = unsafe {
-                    crate::io::IoBufTemporaryPoll::new(
-                        unfilled.as_mut_ptr().cast::<u8>(),
-                        unfilled.len(),
-                    )
-                };
-                let mut op = crate::op::ReadOp::new(&this.stream.handle, buf_temp);
-                match this.stream.handle.poll_op_poll(cx, &mut op) {
-                    std::task::Poll::Ready(Ok(read)) => {
-                        unsafe {
-                            buf.assume_init(read);
-                        }
-                        buf.advance(read);
-                        std::task::Poll::Ready(Ok(()))
-                    }
-                    std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
-                    std::task::Poll::Pending => std::task::Poll::Pending,
-                }
+                self.get_mut().stream.handle.poll_read_buf(cx, buf)
             }
         }
 
@@ -313,12 +288,8 @@ macro_rules! impl_poll_handle_io_traits {
                 cx: &mut std::task::Context<'_>,
                 buf: &[u8],
             ) -> std::task::Poll<Result<usize, std::io::Error>> {
-                let this = self.get_mut();
-                let buf = unsafe {
-                    crate::io::IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len())
-                };
-                let mut op = crate::op::WriteOp::new(&this.stream.handle, buf);
-                this.stream.handle.poll_op_poll(cx, &mut op)
+                let handle = &self.get_mut().stream.handle;
+                handle.poll_write_from(cx, buf, crate::op::WriteOp::new)
             }
 
             #[inline]
@@ -327,13 +298,7 @@ macro_rules! impl_poll_handle_io_traits {
                 cx: &mut std::task::Context<'_>,
                 bufs: &[std::io::IoSlice<'_>],
             ) -> std::task::Poll<Result<usize, std::io::Error>> {
-                if bufs.is_empty() {
-                    return std::task::Poll::Ready(Ok(0));
-                }
-                let this = self.get_mut();
-                let bufs = unsafe { crate::io::IoVectoredBufTemporaryPoll::new(bufs) };
-                let mut op = crate::op::WritevOp::new(&this.stream.handle, bufs);
-                this.stream.handle.poll_op_poll(cx, &mut op)
+                self.get_mut().stream.handle.poll_write_vectored(cx, bufs)
             }
 
             #[inline]

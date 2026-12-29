@@ -23,7 +23,7 @@ use std::os::windows::io::AsRawSocket;
 use mio::Interest;
 
 use crate::driver::RegistrationMode;
-use crate::io::{IoBufMut, IoBufTemporaryPoll};
+use crate::io::IoBufMut;
 #[cfg(unix)]
 use crate::net::new_stream_socket;
 use crate::op::{ConnectOp, RecvOp};
@@ -391,9 +391,7 @@ impl PollTcpStream {
     #[inline]
     pub async fn peek(&self, buf: &mut [u8]) -> Result<usize, io::Error> {
         let handle = &self.stream.handle;
-        let buf = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
-        let mut op = RecvOp::new_peek(handle, buf);
-        poll_fn(move |cx| handle.poll_op_poll(cx, &mut op)).await
+        poll_fn(|cx| handle.poll_read_into(cx, buf, RecvOp::new_peek)).await
     }
 }
 

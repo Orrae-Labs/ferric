@@ -2,6 +2,8 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
+#[cfg(all(target_os = "linux", feature = "splice"))]
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 /// Sets the flags to what `change` makes of the current ones.
 ///
@@ -53,4 +55,18 @@ pub(crate) fn set_nonblocking(descriptor: BorrowedFd<'_>, nonblocking: bool) -> 
             }
         })
     }
+}
+
+/// Makes a second descriptor of the same file, which is closed on `exec`.
+#[cfg(all(target_os = "linux", feature = "splice"))]
+pub(crate) fn duplicate(descriptor: RawFd) -> io::Result<OwnedFd> {
+    /// Leaves the numbers of the standard streams alone.
+    const LOWEST: libc::c_int = 3;
+    // SAFETY: the call takes no pointer, and looks the descriptor up itself.
+    let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, LOWEST) };
+    if copy == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call has just returned this descriptor, and nothing else has it.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }

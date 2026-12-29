@@ -34,7 +34,7 @@
 //! }
 //! ```
 
-use std::io::{IoSlice, IoSliceMut};
+use std::io::IoSlice;
 
 /// Trait for read-only buffers.
 ///
@@ -485,7 +485,7 @@ impl IoVectoredBufTemporaryPoll {
     ///
     /// # Safety
     ///
-    /// The slices outlive this value, which is not used as an `IoVectoredBufMut`.
+    /// The slices outlive this value; it is only read.
     #[inline]
     pub(crate) unsafe fn new(iovecs: &[IoSlice<'_>]) -> Self {
         let iovecs = iovecs
@@ -494,24 +494,9 @@ impl IoVectoredBufTemporaryPoll {
             .collect();
         Self { iovecs }
     }
-
-    /// Create a new `IoVectoredBufTemporaryPoll` from mutable slices.
-    ///
-    /// # Safety
-    ///
-    /// The slices outlive this value, and are not used before it is dropped.
-    #[allow(dead_code)]
-    #[inline]
-    pub(crate) unsafe fn new_mut(iovecs: &mut [IoSliceMut<'_>]) -> Self {
-        let iovecs = iovecs
-            .iter_mut()
-            .map(|iovec| (iovec.as_mut_ptr(), iovec.len()))
-            .collect();
-        Self { iovecs }
-    }
 }
 
-// SAFETY: the caller of `new` or `new_mut` promises it.
+// SAFETY: the caller of `new` promises it.
 unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
     #[inline]
     fn as_iovecs(&self) -> Box<[IoVec]> {
@@ -524,14 +509,6 @@ unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
     #[inline]
     fn is_empty(&self) -> bool {
         self.iovecs.is_empty()
-    }
-}
-
-// SAFETY: only a buffer from `new_mut` is used for reads into it, which its caller promises.
-unsafe impl IoVectoredBufMut for IoVectoredBufTemporaryPoll {
-    #[inline]
-    fn as_iovecs_mut(&mut self) -> Box<[IoVec]> {
-        self.as_iovecs()
     }
 }
 

@@ -21,7 +21,7 @@
 //! }
 //! ```
 
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::AsRawFd;
 
 use crate::{io::AsInnerRawHandle, op::SpliceOp};
 
@@ -37,10 +37,9 @@ pub async fn splice<'a, 'b>(
     to: &'b impl AsInnerRawHandle<'b>,
     len: usize,
 ) -> Result<usize, std::io::Error> {
-    let from_handle = unsafe { BorrowedFd::borrow_raw(from.as_raw_fd()) };
     let to_handle = to.as_inner_raw_handle();
 
-    let mut op = SpliceOp::new(from_handle, to_handle, len);
+    let mut op = SpliceOp::new(from.as_raw_fd(), to_handle, len);
     let result = std::future::poll_fn(move |cx| to_handle.poll_op(cx, &mut op)).await;
     result
 }

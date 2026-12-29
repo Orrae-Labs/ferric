@@ -523,20 +523,6 @@ impl Driver for UringDriver {
     }
 
     #[inline]
-    fn reregister_handle(
-        &self,
-        handle: &InnerRawHandle,
-        _interest: Interest,
-    ) -> Result<(), io::Error> {
-        let mut state = self.state.borrow_mut();
-        match state.registrations.get_mut(handle.token.0) {
-            // A poll says what it waits for with each submission (`submit_poll`).
-            Some(HandleRegistration::Completion | HandleRegistration::Poll(_)) => Ok(()),
-            Some(HandleRegistration::Closing(_)) | None => Err(unregistered(handle.token)),
-        }
-    }
-
-    #[inline]
     fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), io::Error> {
         let token = handle.token;
         let removed = {
@@ -584,7 +570,7 @@ impl Driver for UringDriver {
         waker: Waker,
         interest: Interest,
     ) -> Result<(), io::Error> {
-        let token = handle.token();
+        let token = handle.token;
         let is_write = interest.is_writable();
         let _replaced;
         let fd = {

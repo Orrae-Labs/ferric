@@ -1,8 +1,8 @@
 //! Sendfile operations for Linux and FreeBSD.
 
+use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::fd::{AsRawFd, BorrowedFd};
 
 #[cfg(target_os = "linux")]
 use mio::Interest;
@@ -87,10 +87,9 @@ async fn sendfile_exact_poll<'a, 'b>(
             )
         })?;
         let n = {
-            let from_handle = unsafe { BorrowedFd::borrow_raw(from.as_raw_fd()) };
             let to_handle = to.as_inner_raw_handle();
 
-            let mut op = crate::op::SendfileOp::new(from_handle, to_handle, len_to_copy);
+            let mut op = crate::op::SendfileOp::new(from.as_raw_fd(), to_handle, len_to_copy);
             std::future::poll_fn(move |cx| to_handle.poll_op(cx, &mut op)).await?
         };
         if n == 0 {

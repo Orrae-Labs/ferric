@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::driver::RegistrationMode;
-use crate::io::{IoBuf, IoBufMut, IoBufTemporaryPoll};
+use crate::io::{IoBuf, IoBufMut};
 use crate::op::{RecvOp, RecvfromOp, SendOp, SendtoOp};
 
 use super::UdpSocket;
@@ -416,11 +416,8 @@ impl PollUdpSocket {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<usize, io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
-        let mut op = RecvOp::new(handle, buf_temp);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_read_into(cx, buf, RecvOp::new)
     }
 
     /// Polls to receive a single datagram message, returning the sender's address.
@@ -432,11 +429,8 @@ impl PollUdpSocket {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<(usize, SocketAddr), io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
-        let mut op = RecvfromOp::new(handle, buf_temp);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_read_into(cx, buf, RecvfromOp::new)
     }
 
     /// Polls to send data on a connected socket.
@@ -448,11 +442,8 @@ impl PollUdpSocket {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len()) };
-        let mut op = SendOp::new(handle, buf_temp);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_write_from(cx, buf, SendOp::new)
     }
 
     /// Polls to send data to the specified address.
@@ -465,11 +456,8 @@ impl PollUdpSocket {
         buf: &[u8],
         target: SocketAddr,
     ) -> Poll<Result<usize, io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len()) };
-        let mut op = SendtoOp::new(handle, buf_temp, target);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_write_from(cx, buf, |handle, buf| SendtoOp::new(handle, buf, target))
     }
 
     /// Polls to peek at data from the socket without removing it.
@@ -481,11 +469,8 @@ impl PollUdpSocket {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<usize, io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
-        let mut op = RecvOp::new_peek(handle, buf_temp);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_read_into(cx, buf, RecvOp::new_peek)
     }
 
     /// Polls to peek at data from the socket without removing it,
@@ -498,11 +483,8 @@ impl PollUdpSocket {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<(usize, SocketAddr), io::Error>> {
-        let this = self.get_mut();
-        let handle = &this.socket.handle;
-        let buf_temp = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
-        let mut op = RecvfromOp::new_peek(handle, buf_temp);
-        handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().socket.handle;
+        handle.poll_read_into(cx, buf, RecvfromOp::new_peek)
     }
 }
 

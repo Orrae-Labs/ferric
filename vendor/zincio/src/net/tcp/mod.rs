@@ -270,7 +270,7 @@ mod tests {
                     .expect("client should connect");
                 let _task = spawn(async move {
                     let mut byte = [0u8; 1];
-                    let _ = AsyncReadExt::read(&mut stream, &mut byte).await;
+                    let _the_peer_sends_nothing = AsyncReadExt::read(&mut stream, &mut byte).await;
                 });
                 // Let the task start and wait on the socket.
                 crate::time::sleep(std::time::Duration::from_millis(50)).await;

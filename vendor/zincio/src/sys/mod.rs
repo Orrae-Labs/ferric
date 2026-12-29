@@ -11,6 +11,8 @@ pub(crate) use address::{
     address_len, empty_address, socket_addr_from_raw, socket_addr_to_raw, AddressLen,
     AddressStorage, ADDRESS_STORAGE_LEN,
 };
+#[cfg(all(target_os = "linux", feature = "splice"))]
+pub(crate) use descriptor::duplicate;
 #[cfg(unix)]
 pub(crate) use descriptor::set_cloexec;
 #[cfg(any(

@@ -109,7 +109,7 @@ impl AnyInterruptor {
         match self {
             Self::Mock(interruptor) => interruptor.interrupt(),
             #[cfg(windows)]
-            AnyInterruptor::Iocp(interruptor) => interruptor.interrupt(),
+            Self::Iocp(interruptor) => interruptor.interrupt(),
             #[cfg(unix)]
             Self::Mio(interruptor) => interruptor.interrupt(),
             #[cfg(target_os = "linux")]
@@ -141,13 +141,6 @@ pub(crate) trait Driver {
         interest: Interest,
         mode: RegistrationMode,
     ) -> Result<Token, io::Error>;
-
-    /// Updates the interest set for a registered I/O source.
-    fn reregister_handle(
-        &self,
-        handle: &InnerRawHandle,
-        interest: Interest,
-    ) -> Result<(), std::io::Error>;
 
     /// Removes an I/O source from the poller.
     fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), std::io::Error>;
@@ -181,6 +174,10 @@ pub(crate) trait Driver {
     /// Takes the result of a completion-based I/O operation, or remembers the waker for it.
     /// The token is invalid after the result.
     #[inline]
+    #[expect(
+        clippy::unreachable,
+        reason = "only `submit_completion` makes tokens, and the default one makes none"
+    )]
     fn poll_completion(&self, _token: usize, _waker: &Waker) -> Poll<i32> {
         unreachable!("a driver that accepts no operation has none in flight")
     }
@@ -194,7 +191,13 @@ pub(crate) trait Driver {
     fn get_interruptor(&self) -> Self::Interruptor;
 }
 
-#[allow(clippy::large_enum_variant)]
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::large_enum_variant,
+        reason = "a runtime has one driver, and only the mock for tests is small"
+    )
+)]
 pub(crate) enum AnyDriver {
     Mock(MockDriver),
     #[cfg(windows)]
@@ -220,7 +223,7 @@ impl AnyDriver {
     #[cfg(windows)]
     #[inline]
     pub(crate) fn new_iocp() -> Result<Self, io::Error> {
-        Ok(AnyDriver::Iocp(IocpDriver::new()?))
+        Ok(Self::Iocp(IocpDriver::new()?))
     }
 
     #[cfg(target_os = "linux")]
@@ -280,7 +283,7 @@ impl AnyDriver {
     pub(crate) fn flush(&self) {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.flush(),
+            Self::Iocp(driver) => driver.flush(),
             #[cfg(unix)]
             Self::Mio(driver) => driver.flush(),
             Self::Mock(driver) => driver.flush(),
@@ -293,7 +296,7 @@ impl AnyDriver {
     pub(crate) fn should_flush(&self) -> bool {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.should_flush(),
+            Self::Iocp(driver) => driver.should_flush(),
             #[cfg(unix)]
             Self::Mio(driver) => driver.should_flush(),
             Self::Mock(driver) => driver.should_flush(),
@@ -306,7 +309,7 @@ impl AnyDriver {
     pub(crate) fn wait(&self, timeout: Option<Duration>) {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.wait(timeout),
+            Self::Iocp(driver) => driver.wait(timeout),
             #[cfg(unix)]
             Self::Mio(driver) => driver.wait(timeout),
             Self::Mock(driver) => driver.wait(timeout),
@@ -324,7 +327,7 @@ impl AnyDriver {
     ) -> Result<Token, io::Error> {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.register_handle_with_mode(handle, interest, mode),
+            Self::Iocp(driver) => driver.register_handle_with_mode(handle, interest, mode),
             #[cfg(unix)]
             Self::Mio(driver) => driver.register_handle_with_mode(handle, interest, mode),
             Self::Mock(driver) => driver.register_handle_with_mode(handle, interest, mode),
@@ -334,27 +337,10 @@ impl AnyDriver {
     }
 
     #[inline]
-    pub(crate) fn reregister_handle(
-        &self,
-        handle: &InnerRawHandle,
-        interest: Interest,
-    ) -> Result<(), std::io::Error> {
-        match self {
-            #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.reregister_handle(handle, interest),
-            #[cfg(unix)]
-            Self::Mio(driver) => driver.reregister_handle(handle, interest),
-            Self::Mock(driver) => driver.reregister_handle(handle, interest),
-            #[cfg(target_os = "linux")]
-            Self::IoUring(driver) => driver.reregister_handle(handle, interest),
-        }
-    }
-
-    #[inline]
     pub(crate) fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), std::io::Error> {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.deregister_handle(handle),
+            Self::Iocp(driver) => driver.deregister_handle(handle),
             #[cfg(unix)]
             Self::Mio(driver) => driver.deregister_handle(handle),
             Self::Mock(driver) => driver.deregister_handle(handle),
@@ -367,7 +353,7 @@ impl AnyDriver {
     pub(crate) fn supports_completion(&self) -> bool {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.supports_completion(),
+            Self::Iocp(driver) => driver.supports_completion(),
             #[cfg(unix)]
             Self::Mio(driver) => driver.supports_completion(),
             Self::Mock(driver) => driver.supports_completion(),
@@ -383,7 +369,7 @@ impl AnyDriver {
     {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.submit_completion(op, waker),
+            Self::Iocp(driver) => driver.submit_completion(op, waker),
             #[cfg(unix)]
             Self::Mio(driver) => driver.submit_completion(op, waker),
             Self::Mock(driver) => driver.submit_completion(op, waker),
@@ -401,7 +387,7 @@ impl AnyDriver {
     ) -> Result<(), io::Error> {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.submit_poll(handle, waker, interest),
+            Self::Iocp(driver) => driver.submit_poll(handle, waker, interest),
             #[cfg(unix)]
             Self::Mio(driver) => driver.submit_poll(handle, waker, interest),
             Self::Mock(driver) => driver.submit_poll(handle, waker, interest),
@@ -414,7 +400,7 @@ impl AnyDriver {
     pub(crate) fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.poll_completion(token, waker),
+            Self::Iocp(driver) => driver.poll_completion(token, waker),
             #[cfg(unix)]
             Self::Mio(driver) => driver.poll_completion(token, waker),
             Self::Mock(driver) => driver.poll_completion(token, waker),
@@ -427,7 +413,7 @@ impl AnyDriver {
     pub(crate) fn abandon_completion(&self, token: usize, late: LateResult, state: Box<dyn Any>) {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.abandon_completion(token, late, state),
+            Self::Iocp(driver) => driver.abandon_completion(token, late, state),
             #[cfg(unix)]
             Self::Mio(driver) => driver.abandon_completion(token, late, state),
             Self::Mock(driver) => driver.abandon_completion(token, late, state),
@@ -440,7 +426,7 @@ impl AnyDriver {
     pub(crate) fn get_interruptor(&self) -> AnyInterruptor {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => AnyInterruptor::Iocp(driver.get_interruptor()),
+            Self::Iocp(driver) => AnyInterruptor::Iocp(driver.get_interruptor()),
             #[cfg(unix)]
             Self::Mio(driver) => AnyInterruptor::Mio(driver.get_interruptor()),
             Self::Mock(driver) => AnyInterruptor::Mock(driver.get_interruptor()),

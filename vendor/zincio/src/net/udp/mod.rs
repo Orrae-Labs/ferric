@@ -42,7 +42,7 @@ async fn connect_one(handle: &InnerRawHandle, address: SocketAddr) -> Result<(),
 #[inline]
 async fn connect_one(
     handle: &mut InnerRawHandle,
-    socket: &mut StdUdpSocket,
+    socket: &StdUdpSocket,
     address: SocketAddr,
 ) -> Result<(), io::Error> {
     // Since ConnectEx (used by `ConnectOp`) requires the socket to be connection-oriented,
@@ -203,7 +203,7 @@ impl UdpSocket {
             #[cfg(unix)]
             let connect_one_result = connect_one(&self.handle, address).await;
             #[cfg(windows)]
-            let connect_one_result = connect_one(&mut self.handle, &mut self.inner, address).await;
+            let connect_one_result = connect_one(&mut self.handle, &self.inner, address).await;
             match connect_one_result {
                 Ok(()) => return Ok(()),
                 Err(err) => last_error = Some(err),

@@ -1,25 +1,31 @@
 #[cfg(target_os = "linux")]
 use std::cell::OnceCell;
+use std::io::{self, IoSlice};
 use std::rc::Rc;
-use std::task::Poll;
-use std::{io, task::Context};
+use std::task::{ready, Context, Poll};
 
 use mio::{Interest, Token};
+use tokio::io::ReadBuf;
 
 #[cfg(target_os = "linux")]
 use crate::op::LateAccepts;
 use crate::{
     driver::{AnyDriver, RegistrationMode},
     executor::current_driver,
-    op::Op,
+    io::{IoBufTemporaryPoll, IoVectoredBufTemporaryPoll},
+    op::{Op, ReadOp, WritevOp},
 };
 
 #[cfg(unix)]
 pub(crate) type RawOsHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-pub enum RawOsHandle {
+pub(crate) enum RawOsHandle {
     Socket(std::os::windows::io::RawSocket),
+    #[cfg_attr(
+        not(feature = "fs"),
+        expect(dead_code, reason = "only files have such a handle")
+    )]
     Handle(std::os::windows::io::RawHandle),
 }
 
@@ -90,18 +96,6 @@ impl InnerRawHandle {
         Ok(inner)
     }
 
-    #[allow(dead_code)]
-    #[inline]
-    pub(crate) const fn token(&self) -> Token {
-        self.token
-    }
-
-    #[allow(dead_code)]
-    #[inline]
-    pub(crate) fn reregister(&self, interest: Interest) -> Result<(), io::Error> {
-        self.driver.reregister_handle(self, interest)
-    }
-
     /// The late connections of a listener.
     #[cfg(target_os = "linux")]
     #[inline]
@@ -119,7 +113,7 @@ impl InnerRawHandle {
         self.supports_completion() && matches!(self.mode, RegistrationMode::Completion)
     }
 
-    #[allow(dead_code)]
+    #[cfg(windows)]
     #[inline]
     pub(crate) const fn mode(&self) -> RegistrationMode {
         self.mode
@@ -183,11 +177,79 @@ impl InnerRawHandle {
         }
         op.poll_poll(cx, &self.driver)
     }
+
+    /// Polls the operation that `make_op` creates to read into `buf`.
+    ///
+    /// Nothing of it runs in the background, so it may borrow the buffer.
+    #[inline]
+    pub(crate) fn poll_read_into<'a, O: Op>(
+        &'a self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        make_op: impl FnOnce(&'a Self, IoBufTemporaryPoll) -> O,
+    ) -> Poll<io::Result<O::Output>> {
+        // SAFETY: the operation is dropped at the end of this call, while `buf` is borrowed.
+        // `poll_op_poll` leaves nothing behind that uses the buffer.
+        let buf = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
+        self.poll_op_poll(cx, &mut make_op(self, buf))
+    }
+
+    /// Polls the operation that `make_op` creates to write from `buf`.
+    ///
+    /// Nothing of it runs in the background, so it may borrow the buffer.
+    #[inline]
+    pub(crate) fn poll_write_from<'a, O: Op>(
+        &'a self,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+        make_op: impl FnOnce(&'a Self, IoBufTemporaryPoll) -> O,
+    ) -> Poll<io::Result<O::Output>> {
+        // SAFETY: as in `poll_read_into`. The operation only reads the buffer.
+        let buf = unsafe { IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len()) };
+        self.poll_op_poll(cx, &mut make_op(self, buf))
+    }
+
+    /// Polls a read into the free part of `buf`.
+    pub(crate) fn poll_read_buf(
+        &self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+
+        // SAFETY: only the operation writes to the free part, and it writes initialized bytes.
+        let unfilled = unsafe { buf.unfilled_mut() };
+        // SAFETY: as in `poll_read_into`. Only the pointer reaches the system: there is no
+        // `&mut [u8]` over memory that is not initialized yet.
+        let unfilled =
+            unsafe { IoBufTemporaryPoll::new(unfilled.as_mut_ptr().cast::<u8>(), unfilled.len()) };
+        let read = ready!(self.poll_op_poll(cx, &mut ReadOp::new(self, unfilled)))?;
+        // SAFETY: the system has written this many bytes to the start of the free part.
+        unsafe { buf.assume_init(read) };
+        buf.advance(read);
+        Poll::Ready(Ok(()))
+    }
+
+    /// Polls a write of several buffers.
+    pub(crate) fn poll_write_vectored(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if bufs.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // SAFETY: as in `poll_write_from`.
+        let bufs = unsafe { IoVectoredBufTemporaryPoll::new(bufs) };
+        self.poll_op_poll(cx, &mut WritevOp::new(self, bufs))
+    }
 }
 
 impl Drop for InnerRawHandle {
     #[inline]
     fn drop(&mut self) {
-        let _ = self.driver.deregister_handle(self);
+        let _the_registration_ends_with_the_descriptor = self.driver.deregister_handle(self);
     }
 }

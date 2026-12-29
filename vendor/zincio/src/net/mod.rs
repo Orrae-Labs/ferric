@@ -67,8 +67,10 @@ use std::os::fd::{FromRawFd, OwnedFd};
 fn new_stream_socket(domain: libc::c_int) -> Result<OwnedFd, std::io::Error> {
     // `SOCK_CLOEXEC` came with `accept4`: the systems without `accept4` do not take the flag
     // in `socket` either, so they set `FD_CLOEXEC` afterwards, as `accept` does there.
+    // SAFETY: `socket` takes no pointer.
     #[cfg(syscall_accept4)]
     let socket_fd = unsafe { libc::socket(domain, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    // SAFETY: `socket` takes no pointer.
     #[cfg(not(syscall_accept4))]
     let socket_fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) };
     if socket_fd == -1 {

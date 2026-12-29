@@ -56,18 +56,6 @@ impl Driver for MockDriver {
     }
 
     #[inline]
-    fn reregister_handle(
-        &self,
-        _handle: &crate::fd_inner::InnerRawHandle,
-        _interest: Interest,
-    ) -> Result<(), std::io::Error> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "MockDriver does not support I/O handle re-registration",
-        ))
-    }
-
-    #[inline]
     fn deregister_handle(
         &self,
         _handle: &crate::fd_inner::InnerRawHandle,

@@ -19,7 +19,7 @@ impl Interruptor for MioInterruptor {
     #[inline]
     fn interrupt(&self) {
         if let Some(waker) = self.waker.upgrade() {
-            let _ = waker.wake();
+            let _the_runtime_polls_nothing_after_a_failure = waker.wake();
         }
     }
 }
@@ -86,6 +86,10 @@ impl MioDriver {
     }
 
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "a runtime whose driver cannot wait can only spin, and `wait` returns no error"
+    )]
     pub(crate) fn wait_timeout(&self, timeout: Option<Duration>) {
         let mut poll = self.poll.borrow_mut();
         let mut events = self.events.borrow_mut();
@@ -174,36 +178,11 @@ impl Driver for MioDriver {
 
         let mut source = mio::unix::SourceFd(&handle.handle);
         if let Err(err) = self.registry.register(&mut source, token, interest) {
-            let mut state = self.state.borrow_mut();
-            let _ = state.registrations.try_remove(token.0);
+            self.state.borrow_mut().registrations.remove(token.0);
             return Err(err);
         }
 
         Ok(token)
-    }
-
-    #[inline]
-    fn reregister_handle(
-        &self,
-        handle: &InnerRawHandle,
-        interest: Interest,
-    ) -> Result<(), io::Error> {
-        let mut state = self.state.borrow_mut();
-        let registration = state.registrations.get_mut(handle.token.0).ok_or_else(|| {
-            io::Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "I/O token {} is not registered with this driver",
-                    handle.token.0
-                ),
-            )
-        })?;
-
-        let mut source = mio::unix::SourceFd(&registration.fd);
-        self.registry
-            .reregister(&mut source, handle.token, interest)?;
-        registration.interest = Some(interest);
-        Ok(())
     }
 
     #[inline]
@@ -241,7 +220,7 @@ impl Driver for MioDriver {
         waker: Waker,
         interest: Interest,
     ) -> Result<(), io::Error> {
-        let token = handle.token();
+        let token = handle.token;
 
         let mut state = self.state.borrow_mut();
         let registration = state.registrations.get_mut(token.0).ok_or_else(|| {

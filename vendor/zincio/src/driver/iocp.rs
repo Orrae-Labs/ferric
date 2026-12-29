@@ -735,29 +735,6 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
-    fn reregister_handle(
-        &self,
-        handle: &InnerRawHandle,
-        interest: Interest,
-    ) -> Result<(), io::Error> {
-        let mut state = self.state.borrow_mut();
-        match state.registrations.get_mut(handle.token.0) {
-            Some(HandleRegistration::Completion) => Ok(()),
-            Some(HandleRegistration::Poll(registration)) => {
-                registration.interest = interest;
-                Ok(())
-            }
-            None => Err(io::Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "I/O token {} is not registered with this driver",
-                    handle.token.0
-                ),
-            )),
-        }
-    }
-
-    #[inline]
     fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), io::Error> {
         let poll_token = {
             let mut state = self.state.borrow_mut();

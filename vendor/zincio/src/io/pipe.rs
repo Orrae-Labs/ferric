@@ -30,10 +30,7 @@ use std::task::{Context, Poll};
 use mio::Interest;
 use tokio::io::{AsyncRead as TokioAsyncRead, AsyncWrite as TokioAsyncWrite, ReadBuf};
 
-use crate::io::{
-    AsInnerRawHandle, IoBuf, IoBufMut, IoBufTemporaryPoll, IoVectoredBuf, IoVectoredBufMut,
-    IoVectoredBufTemporaryPoll,
-};
+use crate::io::{AsInnerRawHandle, IoBuf, IoBufMut, IoVectoredBuf, IoVectoredBufMut};
 use crate::op::{ReadOp, ReadvOp, WriteOp, WritevOp};
 use crate::sys::set_nonblocking;
 use crate::{
@@ -209,28 +206,7 @@ impl TokioAsyncRead for PollPipe {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<Result<(), io::Error>> {
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-
-        let this = self.get_mut();
-        // Only a pointer reaches the kernel, which writes the bytes `assume_init`
-        // then counts: no `&mut [u8]` over memory that is not initialized yet.
-        let unfilled = unsafe { buf.unfilled_mut() };
-        let buf_temp =
-            unsafe { IoBufTemporaryPoll::new(unfilled.as_mut_ptr().cast::<u8>(), unfilled.len()) };
-        let mut op = ReadOp::new(&this.stream.handle, buf_temp);
-        match this.stream.handle.poll_op_poll(cx, &mut op) {
-            Poll::Ready(Ok(read)) => {
-                unsafe {
-                    buf.assume_init(read);
-                }
-                buf.advance(read);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            Poll::Pending => Poll::Pending,
-        }
+        self.get_mut().stream.handle.poll_read_buf(cx, buf)
     }
 }
 
@@ -262,10 +238,8 @@ impl TokioAsyncWrite for PollPipe {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
-        let this = self.get_mut();
-        let buf = unsafe { IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len()) };
-        let mut op = WriteOp::new(&this.stream.handle, buf);
-        this.stream.handle.poll_op_poll(cx, &mut op)
+        let handle = &self.get_mut().stream.handle;
+        handle.poll_write_from(cx, buf, WriteOp::new)
     }
 
     #[inline]
@@ -274,13 +248,7 @@ impl TokioAsyncWrite for PollPipe {
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
     ) -> Poll<Result<usize, io::Error>> {
-        if bufs.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
-        let this = self.get_mut();
-        let bufs = unsafe { IoVectoredBufTemporaryPoll::new(bufs) };
-        let mut op = WritevOp::new(&this.stream.handle, bufs);
-        this.stream.handle.poll_op_poll(cx, &mut op)
+        self.get_mut().stream.handle.poll_write_vectored(cx, bufs)
     }
 
     #[inline]

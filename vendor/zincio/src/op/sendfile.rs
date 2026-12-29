@@ -1,5 +1,5 @@
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::RawFd;
 use std::task::{Context, Poll};
 
 use mio::Interest;
@@ -11,14 +11,16 @@ use crate::op::Op;
 use crate::sys::syscall_result;
 
 pub(crate) struct SendfileOp<'a> {
-    fd_in: BorrowedFd<'a>,
+    /// What the caller of the public function has given. It does not promise that this is open, so
+    /// only the system looks at it.
+    fd_in: RawFd,
     fd_out: &'a InnerRawHandle,
     len: usize,
 }
 
 impl<'a> SendfileOp<'a> {
     #[inline]
-    pub(crate) const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub(crate) const fn new(fd_in: RawFd, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self { fd_in, fd_out, len }
     }
 }
@@ -34,10 +36,11 @@ impl Op for SendfileOp<'_> {
     ) -> Poll<io::Result<Self::Output>> {
         let result = {
             #[cfg(target_os = "linux")]
+            // SAFETY: the system takes a null pointer, and looks the descriptors up itself.
             let returned = unsafe {
                 libc::sendfile(
                     self.fd_out.handle,
-                    self.fd_in.as_raw_fd(),
+                    self.fd_in,
                     std::ptr::null_mut(),
                     self.len,
                 )
@@ -47,19 +50,20 @@ impl Op for SendfileOp<'_> {
                 let mut sbytes = 0;
                 // On FreeBSD, sendfile returns 0 on success, and bytes sent inside `sbytes`,
                 // unlike on Linux, where it returns the number of bytes sent directly.
+                // SAFETY: `sbytes` is valid for writes, and the system takes a null header.
                 let result = unsafe {
                     libc::sendfile(
-                        self.fd_in.as_raw_fd(),
+                        self.fd_in,
                         self.fd_out.handle,
                         0,
                         self.len,
                         std::ptr::null_mut(),
-                        &mut sbytes,
+                        &raw mut sbytes,
                         0,
                     )
                 };
                 if result < 0 {
-                    result as i64
+                    i64::from(result)
                 } else {
                     sbytes
                 }

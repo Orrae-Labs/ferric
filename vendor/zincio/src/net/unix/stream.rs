@@ -42,6 +42,7 @@ fn socket_addr_to_raw(path: &Path) -> Result<(libc::sockaddr_un, libc::socklen_t
         ));
     }
 
+    // SAFETY: the address consists of integers, and zero is valid for them.
     let mut sockaddr = unsafe { MaybeUninit::<libc::sockaddr_un>::zeroed().assume_init() };
     sockaddr.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX).map_err(|_| {
         std::io::Error::new(
@@ -58,8 +59,8 @@ fn socket_addr_to_raw(path: &Path) -> Result<(libc::sockaddr_un, libc::socklen_t
         ));
     }
 
-    for (index, byte) in bytes.iter().copied().enumerate() {
-        sockaddr.sun_path[index] = libc::c_char::try_from(byte).map_err(|_| {
+    for (place, byte) in sockaddr.sun_path.iter_mut().zip(bytes.iter().copied()) {
+        *place = libc::c_char::try_from(byte).map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "integer conversion out of range",
@@ -86,7 +87,12 @@ fn socket_addr_to_raw(path: &Path) -> Result<(libc::sockaddr_un, libc::socklen_t
         target_os = "aix",
     ))]
     {
-        sockaddr.sun_len = addr_len as libc::sa_family_t;
+        sockaddr.sun_len = u8::try_from(addr_len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "integer conversion out of range",
+            )
+        })?;
     }
 
     Ok((sockaddr, addr_len))
