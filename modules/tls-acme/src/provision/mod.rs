@@ -580,9 +580,12 @@ async fn provision_certificate_inner(
     )
     .await?;
 
-    let mut dns_01_domains = Vec::new();
+    let mut dns_record_names = Vec::new();
     let order_result = async {
-        complete_authorizations(config, &mut order, &mut dns_01_domains, &log).await?;
+        if config.challenge_type == ConfiguredChallenge::Dns01 {
+            publish_dns_records(config, &mut order, &mut dns_record_names, &log).await?;
+        }
+        complete_authorizations(config, &mut order, &log).await?;
         wait_until_order_ready(&mut order, &log).await?;
         let (certificate_chain_pem, private_key_pem) =
             finalize_order(config, &mut order, &log).await?;
@@ -598,7 +601,7 @@ async fn provision_certificate_inner(
     .await;
 
     // Remove published challenges whether or not the order succeeded.
-    cleanup_challenge_data(config, &dns_01_domains, event_sink).await;
+    cleanup_challenge_data(config, &dns_record_names, event_sink).await;
 
     order_result
 }
@@ -752,12 +755,9 @@ async fn create_order(
 }
 
 /// Solves the challenge of every pending authorization in the order.
-///
-/// Returns the identifiers whose DNS-01 records must be cleaned up afterwards.
 async fn complete_authorizations(
     config: &AcmeConfig,
     order: &mut instant_acme::Order,
-    dns_01_domains: &mut Vec<String>,
     log: &OrderLog<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = log.domains;
@@ -820,17 +820,7 @@ async fn complete_authorizations(
             ),
         );
 
-        if let Some(dns_domain) = publish_challenge(
-            config,
-            &challenge,
-            identifier,
-            &key_authorization,
-            event_sink,
-        )
-        .await?
-        {
-            dns_01_domains.push(dns_domain);
-        }
+        publish_challenge(config, &challenge, &identifier, &key_authorization).await?;
 
         if let Err(err) = challenge.set_ready().await {
             log.step_failed(
@@ -852,6 +842,81 @@ async fn complete_authorizations(
             ),
         );
     }
+    Ok(())
+}
+
+/// Creates the TXT records for all DNS-01 challenges of the order, and waits
+/// until they are served. A name and its wildcard use the same record name, and
+/// the server validates both at any time after they are ready, so both values
+/// have to exist until the order ends.
+///
+/// Adds the record names to `record_names` before it creates the records.
+async fn publish_dns_records(
+    config: &AcmeConfig,
+    order: &mut instant_acme::Order,
+    record_names: &mut Vec<String>,
+    log: &OrderLog<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let event_sink = log.event_sink;
+    let mut records = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut authorizations = order.authorizations();
+    while let Some(authorization) = authorizations.next().await {
+        let mut authorization = authorization?;
+        if authorization.status != AuthorizationStatus::Pending {
+            continue;
+        }
+        let challenge = authorization
+            .challenge(config.challenge_type.into())
+            .ok_or_else(|| unsupported_challenge_type(config, log))?;
+        let identifier = authorized_identifier(&challenge, log)?;
+        records
+            .entry(format!("_acme-challenge.{identifier}"))
+            .or_default()
+            .push(challenge.key_authorization().dns_value());
+    }
+    if records.is_empty() {
+        return Ok(());
+    }
+
+    let Some(ref dns_client) = config.dns_client else {
+        return Err(anyhow::anyhow!("No DNS client configured for DNS-01 challenge").into());
+    };
+    let ttl = dns_client.minimum_ttl().max(60);
+    for (name, values) in &records {
+        record_names.push(name.clone());
+        // Clear any stale record first; failing because none exists is expected.
+        let _stale_record_removed = dns_client
+            .delete_record(name, ferric_dns::DnsRecordType::TXT)
+            .await;
+        dns_client
+            .create_records(name, ferric_dns::DnsRecordType::TXT, values, ttl)
+            .await?;
+
+        emit_log(
+            event_sink,
+            ferric_observability::LogLevel::Debug,
+            "ACME DNS-01 record created",
+            &format!("DNS-01 record created for {name}, TTL {ttl}"),
+            "ferric-tls-acme",
+            vec![
+                (
+                    "ferric.acme.dns_challenge_domain",
+                    ferric_observability::LogAttributeValue::String(name.clone()),
+                ),
+                (
+                    "ferric.acme.dns_ttl",
+                    ferric_observability::LogAttributeValue::I64(i64::from(ttl)),
+                ),
+            ],
+        );
+    }
+
+    futures_util::future::join_all(
+        records
+            .iter()
+            .map(|(name, values)| wait_for_dns_propagation(name, values, event_sink)),
+    )
+    .await;
     Ok(())
 }
 
@@ -939,25 +1004,22 @@ fn authorized_identifier(
 }
 
 /// Publishes the challenge response so this node (and peers sharing the cache)
-/// can answer the CA's validation.
-///
-/// Returns the identifier when a DNS-01 record was created, so it can be
-/// removed after the order.
+/// can answer the CA's validation. DNS-01 records exist before this, see
+/// [`publish_dns_records`].
 async fn publish_challenge(
     config: &AcmeConfig,
     challenge: &instant_acme::ChallengeHandle<'_>,
-    identifier: String,
+    identifier: &str,
     key_authorization: &instant_acme::KeyAuthorization,
-    event_sink: &Arc<ferric_observability::CompositeEventSink>,
-) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match config.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
             let ChallengeCert {
                 certified_key,
                 certificate_chain_pem,
                 private_key_pem,
-            } = generate_challenge_cert(&identifier, key_authorization)?;
-            let server_name = validation_server_name(&identifier);
+            } = generate_challenge_cert(identifier, key_authorization)?;
+            let server_name = validation_server_name(identifier);
             *config.tls_alpn_01_data_lock.write().await = Some(TlsAlpn01Challenge {
                 certified_key,
                 server_name: server_name.clone(),
@@ -972,7 +1034,6 @@ async fn publish_challenge(
                 )
                 .await;
             }
-            Ok(None)
         }
         ConfiguredChallenge::Http01 => {
             *config.http_01_data_lock.write().await = Some(Http01Challenge {
@@ -988,56 +1049,10 @@ async fn publish_challenge(
                 )
                 .await;
             }
-            Ok(None)
         }
-        ConfiguredChallenge::Dns01 => {
-            let Some(ref dns_client) = config.dns_client else {
-                return Err(
-                    anyhow::anyhow!("No DNS client configured for DNS-01 challenge").into(),
-                );
-            };
-            let challenge_domain = format!("_acme-challenge.{identifier}");
-            // Clear any stale record first; failing because none exists is expected.
-            let _stale_record_removed = dns_client
-                .delete_record(&challenge_domain, ferric_dns::DnsRecordType::TXT)
-                .await;
-
-            let dns_value = key_authorization.dns_value();
-            let ttl = dns_client.minimum_ttl().max(60);
-            let challenge_domain_log = challenge_domain.clone();
-            dns_client
-                .update_record(&ferric_dns::DnsRecord {
-                    name: challenge_domain,
-                    record_type: ferric_dns::DnsRecordType::TXT,
-                    value: dns_value.clone(),
-                    ttl,
-                })
-                .await?;
-
-            emit_log(
-                event_sink,
-                ferric_observability::LogLevel::Debug,
-                "ACME DNS-01 record created",
-                &format!("DNS-01 record created for {challenge_domain_log}, TTL {ttl}"),
-                "ferric-tls-acme",
-                vec![
-                    (
-                        "ferric.acme.dns_challenge_domain",
-                        ferric_observability::LogAttributeValue::String(
-                            challenge_domain_log.clone(),
-                        ),
-                    ),
-                    (
-                        "ferric.acme.dns_ttl",
-                        ferric_observability::LogAttributeValue::I64(i64::from(ttl)),
-                    ),
-                ],
-            );
-
-            wait_for_dns_propagation(&challenge_domain_log, &dns_value, event_sink).await;
-            Ok(Some(identifier))
-        }
+        ConfiguredChallenge::Dns01 => {}
     }
+    Ok(())
 }
 
 /// Waits until the order is ready for finalization.

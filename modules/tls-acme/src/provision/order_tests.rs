@@ -25,7 +25,8 @@ struct Answer {
     body: Value,
 }
 
-/// Answers requests other than those for the directory and a nonce.
+/// Answers requests other than those for the directory and a nonce. `SERVER_URL`
+/// in the body becomes the URL of the server.
 type Respond = dyn Fn(&Received) -> Answer + Send + Sync;
 
 struct AcmeServer {
@@ -104,7 +105,7 @@ async fn serve(
         let body = if request.path == "/nonce" {
             String::new()
         } else {
-            answer.body.to_string()
+            answer.body.to_string().replace("SERVER_URL", &url)
         };
         let response = format!(
             "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n\
@@ -323,4 +324,134 @@ async fn a_renewal_names_the_certificate_that_it_replaces() {
         let orders = predecessors_of_renewal(Box::new(move |_| problem(status, name))).await;
         assert_eq!(orders, std::slice::from_ref(&named), "{name}");
     }
+}
+
+/// A DNS provider that replaces the whole record set, like those of
+/// `dns-stalwartlite`.
+#[derive(Default)]
+struct ReplacingDnsClient {
+    records: parking_lot::Mutex<std::collections::HashMap<String, Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ferric_dns::DnsClient for ReplacingDnsClient {
+    fn minimum_ttl(&self) -> u32 {
+        1
+    }
+
+    async fn update_record(
+        &self,
+        record: &ferric_dns::DnsRecord,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
+        self.create_records(
+            &record.name,
+            record.record_type,
+            std::slice::from_ref(&record.value),
+            record.ttl,
+        )
+        .await
+    }
+
+    async fn create_records(
+        &self,
+        name: &str,
+        _record_type: ferric_dns::DnsRecordType,
+        values: &[String],
+        _ttl: u32,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
+        self.records
+            .lock()
+            .insert(name.to_string(), values.to_vec());
+        Ok(())
+    }
+
+    async fn delete_record(
+        &self,
+        name: &str,
+        _record_type: ferric_dns::DnsRecordType,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
+        self.records.lock().remove(name);
+        Ok(())
+    }
+}
+
+/// Answers an order for `example.invalid` and `*.example.invalid` with one
+/// DNS-01 authorization each. Validation always fails.
+fn answer_wildcard_order(request: &Received) -> Answer {
+    let authorization = |token: &str, wildcard: bool| {
+        json!({
+            "status": "pending",
+            "identifier": {"type": "dns", "value": "example.invalid"},
+            "wildcard": wildcard,
+            "challenges": [{
+                "type": "dns-01",
+                "url": format!("SERVER_URL/challenge/{token}"),
+                "token": token,
+                "status": "pending",
+            }],
+        })
+    };
+    let order = |status: &str| {
+        json!({
+            "status": status,
+            "identifiers": [
+                {"type": "dns", "value": "example.invalid"},
+                {"type": "dns", "value": "*.example.invalid"},
+            ],
+            "authorizations": ["SERVER_URL/authorization/1", "SERVER_URL/authorization/2"],
+            "finalize": "SERVER_URL/finalize",
+        })
+    };
+    let body = match request.path.as_str() {
+        "/order" => order("pending"),
+        "/authorization/1" => authorization("one", false),
+        "/authorization/2" => authorization("two", true),
+        "/challenge/one" | "/challenge/two" => {
+            json!({"type": "dns-01", "url": "SERVER_URL/challenge", "token": "x", "status": "processing"})
+        }
+        _ => order("invalid"),
+    };
+    Answer { status: 200, body }
+}
+
+// Requirement (RFC 8555 section 8.4): the TXT record exists when the server is
+// told that it can validate, and until it has done so. A name and its wildcard
+// need two values for one record name. The records are removed after the order,
+// also when it fails. The paused clock skips the wait for the propagation, which
+// cannot be checked for a name under `.invalid`.
+#[tokio::test(start_paused = true)]
+async fn all_txt_values_of_an_order_exist_at_the_same_time() {
+    let dns = Arc::new(ReplacingDnsClient::default());
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let server = AcmeServer::start(Box::new({
+        let (dns, seen) = (Arc::clone(&dns), Arc::clone(&seen));
+        move |request| {
+            if request.path.starts_with("/challenge/") {
+                let mut values = dns
+                    .records
+                    .lock()
+                    .get("_acme-challenge.example.invalid")
+                    .cloned()
+                    .unwrap_or_default();
+                values.dedup();
+                seen.lock().push(values.len());
+            }
+            answer_wildcard_order(request)
+        }
+    }))
+    .await;
+    let mut config = server.config().await;
+    config.domains = vec![
+        "example.invalid".to_string(),
+        "*.example.invalid".to_string(),
+    ];
+    config.challenge_type = ConfiguredChallenge::Dns01;
+    config.dns_client = Some(dns.clone());
+
+    let error = provision_certificate(&mut config, &event_sink())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("order is invalid"), "{error}");
+    assert_eq!(*seen.lock(), [2, 2]);
+    assert!(dns.records.lock().is_empty());
 }

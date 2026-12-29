@@ -10,14 +10,15 @@ const DNS_PROPAGATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often the authoritative nameservers are queried while waiting.
 const DNS_PROPAGATION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Waits until the zone's authoritative nameservers serve a DNS-01 record.
+/// Waits until the zone's authoritative nameservers serve the DNS-01 records
+/// with `values`.
 ///
 /// Gives up after [`DNS_PROPAGATION_TIMEOUT`] and lets the CA validate anyway.
 /// When the nameservers can't be resolved (for example for a private zone),
 /// it waits the full timeout instead.
 pub(super) async fn wait_for_dns_propagation(
     challenge_domain: &str,
-    value: &str,
+    values: &[String],
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     let deadline = tokio::time::Instant::now() + DNS_PROPAGATION_TIMEOUT;
@@ -51,8 +52,10 @@ pub(super) async fn wait_for_dns_propagation(
     };
 
     let served = tokio::time::timeout_at(deadline, async {
-        while !check.is_served(value).await {
-            tokio::time::sleep(DNS_PROPAGATION_POLL_INTERVAL).await;
+        for value in values {
+            while !check.is_served(value).await {
+                tokio::time::sleep(DNS_PROPAGATION_POLL_INTERVAL).await;
+            }
         }
     })
     .await
@@ -90,7 +93,7 @@ pub(super) async fn wait_for_dns_propagation(
 /// peers (best-effort; expired leftovers are pruned by TTL anyway).
 pub(super) async fn cleanup_challenge_data(
     config: &AcmeConfig,
-    dns_01_domains: &[String],
+    dns_record_names: &[String],
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
     match config.challenge_type {
@@ -122,13 +125,12 @@ pub(super) async fn cleanup_challenge_data(
         }
         ConfiguredChallenge::Dns01 => {
             if let Some(ref dns_client) = config.dns_client {
-                for domain in dns_01_domains {
-                    let challenge_domain = format!("_acme-challenge.{domain}");
+                for challenge_domain in dns_record_names {
                     // A leftover TXT record does not affect later orders, which
                     // delete it again before publishing their own, so a failure
                     // is only logged.
                     let (level, message) = match dns_client
-                        .delete_record(&challenge_domain, ferric_dns::DnsRecordType::TXT)
+                        .delete_record(challenge_domain, ferric_dns::DnsRecordType::TXT)
                         .await
                     {
                         Ok(()) => (
@@ -148,7 +150,9 @@ pub(super) async fn cleanup_challenge_data(
                         "ferric-tls-acme",
                         vec![(
                             "ferric.acme.dns_challenge_domain",
-                            ferric_observability::LogAttributeValue::String(challenge_domain),
+                            ferric_observability::LogAttributeValue::String(
+                                challenge_domain.clone(),
+                            ),
                         )],
                     );
                 }

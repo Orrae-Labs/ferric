@@ -651,6 +651,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **TLS-ALPN-01 for IP addresses**: Ferric did not recognize the validation of an IP address with `challenge tls-alpn-01`, because the ACME server sends the reverse DNS name of the address (such as `1.2.0.192.in-addr.arpa`) as the hostname (RFC 8738). It now answers with the challenge certificate.
 - **Fewer requests for renewal information**: Ferric asked the ACME server for the renewal information (ARI) of every certificate every 10 to 12 seconds. It now asks as often as the server requests with `Retry-After` (RFC 9773), at most once a minute and at least once a day, and after 6 hours when a request fails.
 - **Renewals tell the ACME server which certificate they replace**: Ferric now sends the `replaces` field of RFC 9773 with the order for a renewal when the server supports renewal information. An ACME server can use it to exempt renewals from rate limits. When the server refuses the field, Ferric places the order without it.
+- **DNS-01 records of a failed order are removed**: when a DNS provider reported an error for a new `_acme-challenge` record, Ferric did not remove records that it may have created anyway. It now removes the records of every order. An order that needs several values for one record name, such as one for a hostname and its wildcard, now also creates them together, so that one does not replace the other before the ACME server has checked it.
 
 #### Configuration migration
 

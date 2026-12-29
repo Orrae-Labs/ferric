@@ -161,6 +161,33 @@ mod tests {
         );
     }
 
+    // Requirement: a program gets one value per call, also when a name has
+    // several.
+    #[tokio::test]
+    async fn each_value_is_added_with_its_own_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("env.log");
+        let (_script_dir, script) = write_script(&format!(
+            "echo \"$FERRIC_DNS_ACTION|$FERRIC_DNS_DOMAIN|$FERRIC_DNS_RECORD_VALUE\" >> {}; exit 0",
+            log.display()
+        ));
+
+        CommandDnsClient::new(script, 60)
+            .create_records(
+                "_acme-challenge.example.com",
+                DnsRecordType::TXT,
+                &["one".to_string(), "two".to_string()],
+                60,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "add|_acme-challenge.example.com|one\nadd|_acme-challenge.example.com|two\n"
+        );
+    }
+
     #[tokio::test]
     async fn delete_record_omits_value_and_ttl() {
         let dir = tempfile::tempdir().unwrap();

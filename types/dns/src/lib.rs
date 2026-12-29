@@ -124,6 +124,31 @@ pub trait DnsClient: Send + Sync {
     /// Creates or updates a DNS record.
     async fn update_record(&self, record: &DnsRecord) -> Result<(), DnsProviderError>;
 
+    /// Creates a record for each of `values`. All of them exist at the same time
+    /// afterwards.
+    ///
+    /// The default implementation calls [`update_record`](Self::update_record)
+    /// for each value. A provider for which that replaces the other records of
+    /// the same name and type has to override it.
+    async fn create_records(
+        &self,
+        name: &str,
+        record_type: DnsRecordType,
+        values: &[String],
+        ttl: u32,
+    ) -> Result<(), DnsProviderError> {
+        for value in values {
+            self.update_record(&DnsRecord {
+                name: name.to_string(),
+                record_type,
+                value: value.clone(),
+                ttl,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Deletes all records matching the given name and type.
     async fn delete_record(
         &self,

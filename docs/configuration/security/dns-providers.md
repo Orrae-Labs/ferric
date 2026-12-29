@@ -184,6 +184,8 @@ The `command` provider runs an external program for every DNS record change. It 
 | `FERRIC_DNS_RECORD_VALUE` | `add` only | The record value (the ACME DNS challenge token).              |
 | `FERRIC_DNS_RECORD_TTL`   | `add` only | The requested TTL in seconds.                                 |
 
+An `add` must keep the other records with the same name and type, because a certificate order can need several values for one name. Ferric calls the program once for each value. A `delete` removes all records with the name and type. Ferric calls it before the first `add` and after the order, also when the order fails.
+
 The program runs directly, without a shell, so arguments after the program path are not supported. Pass dynamic data through the environment variables. Exit status `0` means the change is applied. Any other status is an error.
 
 > [!note]

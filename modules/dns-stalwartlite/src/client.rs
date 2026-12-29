@@ -27,19 +27,42 @@ impl DnsClient for DnsStalwartClient {
         &self,
         record: &ferric_dns::DnsRecord,
     ) -> Result<(), ferric_dns::DnsProviderError> {
-        let name = &record.name;
+        self.create_records(
+            &record.name,
+            record.record_type,
+            std::slice::from_ref(&record.value),
+            record.ttl,
+        )
+        .await
+    }
+
+    // One request with every value, because `set_rrset` replaces the record set.
+    async fn create_records(
+        &self,
+        name: &str,
+        record_type: ferric_dns::DnsRecordType,
+        values: &[String],
+        ttl: u32,
+    ) -> Result<(), ferric_dns::DnsProviderError> {
         let (_, origin) = separate_subdomain_from_domain_name(name).await;
-        let ttl = record.ttl.max(self.min_ttl);
-        let record = make_dns_record(record.record_type, &record.value)?;
+        let ttl = ttl.max(self.min_ttl);
+        let records = values
+            .iter()
+            .map(|value| make_dns_record(record_type, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(first) = records.first() else {
+            return Ok(());
+        };
+        let record_type = first.as_type();
 
         if self
             .inner
-            .set_rrset(name, record.as_type(), ttl, vec![record.clone()], &origin)
+            .set_rrset(name, record_type, ttl, records.clone(), &origin)
             .await
             .is_err()
         {
             self.inner
-                .add_to_rrset(name, record.as_type(), ttl, vec![record], &origin)
+                .add_to_rrset(name, record_type, ttl, records, &origin)
                 .await
                 .map_err(|e| ferric_dns::DnsProviderError::new(e.to_string()))?;
         }
