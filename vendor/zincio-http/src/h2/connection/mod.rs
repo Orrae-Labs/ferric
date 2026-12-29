@@ -208,6 +208,10 @@ enum ClosedStream {
 /// `Io` must be a raw transport: the preface is read byte-exact, so
 /// any buffering layer between the socket and this type breaks the
 /// initial read.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a fact about one end of the connection, and they change independently"
+)]
 pub struct Connection<Io> {
     io: Io,
     decoder: FrameDecoder,
@@ -306,7 +310,7 @@ pub struct Connection<Io> {
     /// The failures that were not reported.
     unreported: u64,
     /// First connection-level protocol error seen (set by [`Connection::goaway`]).
-    connection_error: Option<std::io::Error>,
+    first_error: Option<std::io::Error>,
 }
 
 #[expect(
@@ -379,7 +383,7 @@ where
             stream_error_callback: None,
             reports: RateBudget::new(REPORT_BURST, REPORTS_PER_SECOND, Instant::now()),
             unreported: 0,
-            connection_error: None,
+            first_error: None,
         }
     }
 
@@ -388,6 +392,7 @@ where
     /// streams, drains in-flight responses, then closes (RFC 9113
     /// Section 6.8).
     #[inline]
+    #[must_use]
     pub fn with_shutdown(mut self, token: CancellationToken) -> Self {
         self.shutdown = Some(token);
         self
@@ -396,6 +401,7 @@ where
     /// Attaches a stream error callback invoked with a [`std::io::Error`]
     /// whenever a stream fails.
     #[inline]
+    #[must_use]
     pub fn with_stream_error_callback(mut self, callback: crate::StreamErrorCallback) -> Self {
         self.stream_error_callback = Some(callback);
         self
@@ -416,7 +422,7 @@ where
         let mut text = format!("HTTP/2 stream {stream_id} error: {message}");
         if self.unreported > 0 {
             let count = std::mem::take(&mut self.unreported);
-            text.push_str(&format!(" ({count} more before this one)"));
+            text = format!("{text} ({count} more before this one)");
         }
         callback(crate::stream_error_io_error(text));
     }
@@ -514,7 +520,7 @@ where
                 self.goaway(Reason::ProtocolError, b"invalid connection preface");
                 self.flush().await?;
                 return Err(self
-                    .connection_error
+                    .first_error
                     .take()
                     .unwrap_or_else(|| std::io::Error::other("invalid connection preface")));
             }
@@ -677,7 +683,7 @@ where
                     // A stream task parked on a full channel; drain it.
 
                     // But first, drain the wake notifications to prevent busy looping
-                    let _ = wake_rx.drain_into(&mut wake_rx_drain);
+                    let _drained = wake_rx.drain_into(&mut wake_rx_drain);
                     wake_rx_drain.clear();
                     self.drain_outbound();
                     self.flush().await?;
@@ -708,7 +714,7 @@ where
             self.finish_graceful_shutdown();
         }
         self.flush().await?;
-        if let Some(error) = self.connection_error.take() {
+        if let Some(error) = self.first_error.take() {
             return Err(error);
         }
         if self.peer_goaway || self.graceful {
@@ -724,8 +730,9 @@ where
     /// then lose our last frames (nginx's lingering close).
     async fn linger(&mut self) {
         let mut buf = [0u8; 4096];
-        let _ = zincio::time::timeout(LINGER, async {
-            let _ = tokio::io::AsyncWriteExt::shutdown(&mut self.io).await;
+        // Either way the connection is closed next, so no outcome matters.
+        let _in_time = zincio::time::timeout(LINGER, async {
+            let _shut_down = tokio::io::AsyncWriteExt::shutdown(&mut self.io).await;
             while let Ok(1..) = tokio::io::AsyncReadExt::read(&mut self.io, &mut buf).await {}
         })
         .await;
@@ -957,10 +964,9 @@ where
 
     #[inline]
     fn size_hint(&self) -> http_body::SizeHint {
-        match &self.0 {
-            Some(body) => body.size_hint(),
-            None => http_body::SizeHint::default(),
-        }
+        self.0
+            .as_ref()
+            .map_or_else(http_body::SizeHint::default, Body::size_hint)
     }
 }
 

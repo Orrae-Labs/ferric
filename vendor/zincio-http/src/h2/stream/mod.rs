@@ -113,6 +113,10 @@ pub(super) enum StreamKind {
 }
 
 /// Per-stream state kept by the connection task (RFC 9113 Section 5.1).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an event of the stream, and they happen in any order"
+)]
 pub(super) struct StreamEntry {
     /// Request body delivery (receiver lives in the task's [`H2Body`]).
     /// `None` when the request ended with HEADERS (typical GET): no body

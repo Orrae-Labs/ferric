@@ -1027,13 +1027,12 @@ mod tests {
         Frame::Settings(s.clone()).encode(&mut wire);
         let mut decoder = FrameDecoder::new();
         decoder.extend(wire.freeze());
-        match decode_all(&mut decoder).unwrap()[0].clone() {
-            Frame::Settings(got) => {
-                assert_eq!(got.get(0x0100), Some(5));
-                assert_eq!(got.get(SETTINGS_ENABLE_CONNECT_PROTOCOL), Some(1));
-            }
-            other => panic!("expected Settings, got {other:?}"),
-        }
+        let frames = decode_all(&mut decoder).unwrap();
+        let [Frame::Settings(got), ..] = frames.as_slice() else {
+            panic!("expected Settings, got {frames:?}");
+        };
+        assert_eq!(got.get(0x0100), Some(5));
+        assert_eq!(got.get(SETTINGS_ENABLE_CONNECT_PROTOCOL), Some(1));
 
         // Odd-length payload (a lone identifier) -> H3_FRAME_ERROR.
         let mut decoder = FrameDecoder::new();
@@ -1049,7 +1048,7 @@ mod tests {
         let mut ids = Vec::new();
         let mut id = 0x1000u64;
         while ids.len() < n {
-            if !(0x02..=0x05).contains(&id) && !(id >= 0x21 && (id - 0x21).is_multiple_of(0x1f)) {
+            if !is_reserved_setting(id) && !is_grease(id) {
                 ids.push(id);
             }
             id += 1;
@@ -1099,10 +1098,11 @@ mod tests {
         Frame::Settings(s).encode(&mut wire);
         let mut decoder = FrameDecoder::new();
         decoder.extend(wire.freeze());
-        match decoder.next_frame().unwrap().unwrap() {
-            Frame::Settings(got) => assert_eq!(got.len(), MAX_SETTINGS_ENTRIES),
-            other => panic!("expected Settings, got {other:?}"),
-        }
+        let frame = decoder.next_frame().unwrap().unwrap();
+        let Frame::Settings(got) = frame else {
+            panic!("expected Settings, got {frame:?}");
+        };
+        assert_eq!(got.len(), MAX_SETTINGS_ENTRIES);
     }
 
     #[test]

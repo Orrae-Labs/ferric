@@ -12,6 +12,10 @@
 ///     .header_read_timeout(Some(std::time::Duration::from_secs(10)));
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one switches a separate feature on or off"
+)]
 pub struct Http1Options {
     pub(crate) max_header_size: usize,
     pub(crate) max_header_count: usize,

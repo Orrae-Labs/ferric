@@ -4112,7 +4112,9 @@ pub(super) static HUFF_DFA8: [(u8, u8, [u8; 2]); 256 * 256] = build_huff_dfa8();
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "runs only at compile time, where an index out of range is a compile error"
+    clippy::large_stack_arrays,
+    clippy::large_stack_frames,
+    reason = "runs only at compile time, where an index out of range is a compile error and the array does not use the stack"
 )]
 const fn build_huff_dfa8() -> [(u8, u8, [u8; 2]); 256 * 256] {
     let mut out = [(0u8, 0u8, [0u8; 2]); 256 * 256];

@@ -498,7 +498,7 @@ fn take_padding(body: &mut &[u8], padded: bool) -> Result<usize, H2Error> {
 /// Reads the 5-octet priority fields (Exclusive + Stream Dependency +
 /// Weight).
 #[inline]
-fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2Error> {
+const fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2Error> {
     let Some((&[id0, id1, id2, id3, weight], rest)) = body.split_first_chunk() else {
         return Err(H2Error::frame_size(
             "frame payload too short for priority fields",
@@ -626,7 +626,7 @@ impl FrameWriter {
 
     /// Splits a fragment that fills a frame from `block`, unless all of it fits one.
     #[inline]
-    fn split_off_frame<'a>(&self, block: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    fn split_off_frame(self, block: &[u8]) -> Option<(&[u8], &[u8])> {
         block
             .split_at_checked(self.max_frame_size)
             .filter(|(_, rest)| !rest.is_empty())

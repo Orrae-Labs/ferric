@@ -163,9 +163,8 @@ impl transport::Connection for Connection {
         _cx: &mut Context<'_>,
         error_code: u64,
     ) -> Poll<Result<(), TransportError>> {
-        let code = match quinn::VarInt::from_u64(error_code) {
-            Ok(code) => code,
-            Err(_) => return Poll::Ready(Err(TransportError::Other)),
+        let Ok(code) = quinn::VarInt::from_u64(error_code) else {
+            return Poll::Ready(Err(TransportError::Other));
         };
         // quinn's `close` is synchronous and idempotent; it sends
         // CONNECTION_CLOSE immediately.
@@ -263,15 +262,14 @@ impl Send {
         // quinn's `finish` is synchronous; its only failure mode is an
         // already-finished or reset stream, which is not an error for the
         // caller.
-        let _ = self.stream.finish();
+        let _already_ended = self.stream.finish();
         Poll::Ready(Ok(()))
     }
 
     #[inline]
     fn poll_reset(&mut self, _cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>> {
-        let code = match quinn::VarInt::from_u64(code) {
-            Ok(code) => code,
-            Err(_) => return Poll::Ready(Err(TransportError::Other)),
+        let Ok(code) = quinn::VarInt::from_u64(code) else {
+            return Poll::Ready(Err(TransportError::Other));
         };
         if self.stream.reset(code).is_err() {
             return Poll::Ready(Err(TransportError::Other));
@@ -467,9 +465,13 @@ fn map_connection_error(err: quinn::ConnectionError) -> TransportError {
             code: close.error_code.into_inner(),
         },
         quinn::ConnectionError::TimedOut => TransportError::Timeout,
-        // VersionMismatch, TransportError, ConnectionClosed, Reset,
-        // LocallyClosed and CidsExhausted carry no application error code.
-        _ => TransportError::Transport,
+        // These carry no application error code.
+        quinn::ConnectionError::VersionMismatch
+        | quinn::ConnectionError::TransportError(_)
+        | quinn::ConnectionError::ConnectionClosed(_)
+        | quinn::ConnectionError::Reset
+        | quinn::ConnectionError::LocallyClosed
+        | quinn::ConnectionError::CidsExhausted => TransportError::Transport,
     }
 }
 
@@ -482,9 +484,10 @@ fn map_read_error(err: quinn::ReadError) -> TransportError {
         quinn::ReadError::ConnectionLost(err) => map_connection_error(err),
         // The stream was stopped, finished, or reset before any read.
         quinn::ReadError::ClosedStream => TransportError::Closed { code: 0 },
-        // The adapter only performs ordered reads, so this cannot arise.
-        quinn::ReadError::IllegalOrderedRead => TransportError::Transport,
-        quinn::ReadError::ZeroRttRejected => TransportError::Transport,
+        // The adapter only performs ordered reads, so the first cannot arise.
+        quinn::ReadError::IllegalOrderedRead | quinn::ReadError::ZeroRttRejected => {
+            TransportError::Transport
+        }
     }
 }
 

@@ -209,6 +209,7 @@ where
     ///
     /// [`AsyncWrite`]: tokio::io::AsyncWrite
     #[inline]
+    #[must_use]
     pub const fn stream_control(mut self, control: StreamControl<Io>) -> Self {
         self.control = Some(control);
         self
@@ -224,6 +225,7 @@ where
     /// This allows the server to drain active connections without abruptly
     /// closing them mid-response.
     #[inline]
+    #[must_use]
     pub fn graceful_shutdown_token(mut self, token: CancellationToken) -> Self {
         self.cancel_token = Some(token);
         self
@@ -235,6 +237,7 @@ where
     /// [`graceful_shutdown_token`](Self::graceful_shutdown_token), an idle connection stays open
     /// until then, since the client can be about to use it.
     #[inline]
+    #[must_use]
     pub fn last_response_token(mut self, token: CancellationToken) -> Self {
         self.last_response_token = Some(token);
         self

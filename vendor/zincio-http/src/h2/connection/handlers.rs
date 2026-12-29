@@ -661,9 +661,9 @@ where
     /// `Err` instead of silently closing.
     #[inline]
     pub(in crate::h2) fn goaway(&mut self, reason: Reason, debug: &[u8]) {
-        if self.connection_error.is_none() {
+        if self.first_error.is_none() {
             let detail = String::from_utf8_lossy(debug);
-            self.connection_error = Some(std::io::Error::other(format!(
+            self.first_error = Some(std::io::Error::other(format!(
                 "HTTP/2 connection error: {reason:?} ({:#x}): {detail}",
                 reason.code()
             )));
@@ -1004,6 +1004,10 @@ where
             if !drained {
                 continue;
             }
+            #[expect(
+                clippy::iter_with_drain,
+                reason = "`msgs` is used again for the next stream, so it keeps its capacity"
+            )]
             let mut msgs_iter = msgs.drain(..).peekable();
             while let Some(mut msg) = msgs_iter.next() {
                 if let (
@@ -1105,9 +1109,8 @@ where
                 // Otherwise flow control left DATA queued in
                 // `pending`; keep the stream alive so a later
                 // WINDOW_UPDATE (via `drain_pending`) can flush it.
-                let entry = match self.streams.get_mut(&stream_id) {
-                    Some(entry) => entry,
-                    None => return,
+                let Some(entry) = self.streams.get_mut(&stream_id) else {
+                    return;
                 };
                 entry.task_done = true;
                 if entry.local_ended {

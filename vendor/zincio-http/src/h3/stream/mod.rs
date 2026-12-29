@@ -97,10 +97,11 @@ impl StreamError {
             Self::Transport(_) => H3Error::Internal.code(),
             Self::Frame => H3Error::FrameError.code(),
             Self::ExcessiveLoad => H3Error::ExcessiveLoad.code(),
-            Self::Message | Self::FieldsTooLarge => H3Error::Message.code(),
+            Self::Message | Self::FieldsTooLarge | Self::HeadersTooBig { .. } => {
+                H3Error::Message.code()
+            }
             Self::FrameUnexpected => H3Error::FrameUnexpected.code(),
             Self::Qpack(err) => u64::from(err.code()),
-            Self::HeadersTooBig { .. } => H3Error::Message.code(),
         }
     }
 
@@ -310,6 +311,10 @@ const WRITE_INLINE_LIMIT: usize = 16384;
 /// and writes the response ([`RequestStream::poll_send_response`],
 /// [`RequestStream::poll_send_data`], [`RequestStream::poll_send_trailers`],
 /// [`RequestStream::poll_finish`]).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an event of the stream, and most of them happen in any order"
+)]
 pub(super) struct RequestStream {
     stream: Box<dyn BidiStream>,
     stream_id: u64,
@@ -412,8 +417,8 @@ impl RequestStream {
             StreamError::Message | StreamError::FieldsTooLarge => {
                 let code = error.h3_code();
                 // Fails only on a stream that has ended already.
-                let _: Poll<Result<(), StreamError>> = self.poll_reset(cx, code);
-                let _: Poll<Result<(), StreamError>> = self.poll_stop_sending(cx, code);
+                let _already_ended = self.poll_reset(cx, code);
+                let _already_ended = self.poll_stop_sending(cx, code);
                 None
             }
             StreamError::Frame
@@ -664,7 +669,7 @@ impl RequestStream {
                 }
                 Poll::Ready(Ok(()))
             }
-            _ => Poll::Ready(Err(StreamError::Message)),
+            PendingSend::Data | PendingSend::Trailers => Poll::Ready(Err(StreamError::Message)),
         }
     }
 
@@ -692,7 +697,9 @@ impl RequestStream {
                 self.pending_send = PendingSend::None;
                 Poll::Ready(Ok(()))
             }
-            _ => Poll::Ready(Err(StreamError::Message)),
+            PendingSend::ResponseHeaders(_) | PendingSend::Trailers => {
+                Poll::Ready(Err(StreamError::Message))
+            }
         }
     }
 
@@ -734,7 +741,9 @@ impl RequestStream {
                 self.sent_trailers = true;
                 Poll::Ready(Ok(()))
             }
-            _ => Poll::Ready(Err(StreamError::Message)),
+            PendingSend::ResponseHeaders(_) | PendingSend::Data => {
+                Poll::Ready(Err(StreamError::Message))
+            }
         }
     }
 
@@ -747,7 +756,7 @@ impl RequestStream {
         }
         if !matches!(answered, Poll::Ready(Ok(()))) {
             // Fails only on a stream that has ended already.
-            let _: Poll<Result<(), StreamError>> = self.poll_reset(cx, H3Error::Message.code());
+            let _already_ended = self.poll_reset(cx, H3Error::Message.code());
         }
     }
 
@@ -815,10 +824,11 @@ impl RequestStream {
     /// its field section as separate byte ranges. Keeping the body separate
     /// lets the transport write the QPACK output without copying it again.
     #[inline]
-    fn encode_headers(&mut self, lines: &[(Bytes, Bytes)]) -> Result<(Bytes, Bytes), StreamError> {
+    fn encode_headers(&self, lines: &[(Bytes, Bytes)]) -> Result<(Bytes, Bytes), StreamError> {
         // Before the encoder adds fields to its table: the peer has to learn
         // of each addition (RFC 9204 Section 4.3).
-        if let Some(limit) = *self.shared.peer_max_field_section_size.lock() {
+        let limit = *self.shared.peer_max_field_section_size.lock();
+        if let Some(limit) = limit {
             let size = lines
                 .iter()
                 .map(|(name, value)| (name.len() + value.len() + FIELD_OVERHEAD) as u64)
@@ -1001,8 +1011,7 @@ impl Drop for RequestStream {
         } else {
             let mut cx = Context::from_waker(Waker::noop());
             // Fails only on a stream that has ended already.
-            let _: Poll<Result<(), StreamError>> =
-                self.poll_stop_sending(&mut cx, H3Error::NoError.code());
+            let _already_ended = self.poll_stop_sending(&mut cx, H3Error::NoError.code());
             let cancellation = self.shared.decoder.lock().stream_cancelled(self.stream_id);
             if !cancellation.is_empty() {
                 self.shared.wake_driver();
@@ -1014,27 +1023,28 @@ impl Drop for RequestStream {
 }
 
 /// Takes the oldest unblocked field section for `stream_id`.
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "`cx` has the type that every `poll` function takes"
+)]
 #[inline]
 fn take_unblocked_for(
     shared: &Arc<SharedCodecs>,
     stream_id: u64,
     cx: &mut Context<'_>,
 ) -> Option<UnblockedSection> {
-    {
-        let mut unblocked = shared.unblocked.lock();
-        if let Some(queue) = unblocked.get_mut(&stream_id)
-            && let Some(section) = queue.pop_front()
-        {
-            if queue.is_empty() {
-                unblocked.remove(&stream_id);
-            }
-            return Some(section);
-        }
+    let mut unblocked = shared.unblocked.lock();
+    let section = unblocked.get_mut(&stream_id).and_then(VecDeque::pop_front);
+    if unblocked.get(&stream_id).is_some_and(VecDeque::is_empty) {
+        unblocked.remove(&stream_id);
     }
-    // No unblocked section yet: park this task until the control
-    // plane feeds the peer's encoder stream and unblocks it.
-    shared.waiters.lock().insert(stream_id, cx.waker().clone());
-    None
+    drop(unblocked);
+    if section.is_none() {
+        // The control plane wakes this task once the peer's encoder stream
+        // unblocks a section.
+        shared.waiters.lock().insert(stream_id, cx.waker().clone());
+    }
+    section
 }
 
 /// The monotonic clock the QPACK decoder records blocked sections with.

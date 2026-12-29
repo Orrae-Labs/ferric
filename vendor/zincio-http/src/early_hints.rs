@@ -62,6 +62,10 @@ impl EarlyHints {
 }
 
 impl EarlyHintsReceiver {
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "one task at a time may poll, as only the last waker is kept; `cx` has the type that every `poll` function takes"
+    )]
     #[inline]
     pub(super) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<EarlyHintsMessage>> {
         let mut state = self.inner.lock();
@@ -74,8 +78,9 @@ impl EarlyHintsReceiver {
         state.receiver_waker = Some(cx.waker().clone());
         Poll::Pending
     }
+
     #[inline]
-    pub(super) fn close(&mut self) {
+    pub(super) fn close(&self) {
         let receiver_waker = {
             let mut state = self.inner.lock();
             if state.closed {

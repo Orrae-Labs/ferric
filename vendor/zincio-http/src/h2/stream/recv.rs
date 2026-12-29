@@ -73,12 +73,13 @@ impl Credits {
         let mut owed = self.owed.lock();
         let left = owed.window.checked_sub(octets);
         owed.window = left.unwrap_or_default();
+        drop(owed);
         left.is_some()
     }
 
     /// Whether the credit for the connection is large enough to announce.
-    const fn is_due(&self, owed: &Credit) -> bool {
-        owed.connection > 0 && (owed.connection >= self.threshold || owed.connection >= owed.window)
+    fn is_due(&self, owed: &Credit) -> bool {
+        owed.connection > 0 && owed.connection >= self.threshold.min(owed.window)
     }
 
     /// Credit for octets that nobody will read.
@@ -93,7 +94,9 @@ impl Credits {
         let mut owed = self.owed.lock();
         owed.connection = owed.connection.saturating_add(octets);
         owed.streams.extend(stream);
-        stream.is_some() || self.is_due(&owed)
+        let is_due = self.is_due(&owed);
+        drop(owed);
+        stream.is_some() || is_due
     }
 
     /// Like [`Self::add`], from outside of the connection task.
@@ -308,6 +311,10 @@ pub(in crate::h2) enum BodyEvent {
 pub(in crate::h2) struct BodyReader(Arc<Shared>);
 
 impl BodyReader {
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "`cx` has the type that every `poll` function takes"
+    )]
     pub(in crate::h2) fn poll_next(&self, cx: &mut Context<'_>) -> Poll<BodyEvent> {
         let mut state = self.0.state.lock();
         if let Some(data) = state.pop() {
@@ -317,7 +324,7 @@ impl BodyReader {
             self.0.credits.add_and_wake(length, stream);
             return Poll::Ready(BodyEvent::Data(data));
         }
-        match &mut state.phase {
+        let event = match &mut state.phase {
             Phase::Open => {
                 if !matches!(&state.reader, Reader::Waiting(waker) if waker.will_wake(cx.waker())) {
                     state.reader = Reader::Waiting(cx.waker().clone());
@@ -331,7 +338,9 @@ impl BodyReader {
             }
             Phase::Done => Poll::Ready(BodyEvent::End),
             Phase::Broken => Poll::Ready(BodyEvent::Broken),
-        }
+        };
+        drop(state);
+        event
     }
 }
 

@@ -62,10 +62,8 @@ impl Decoder {
     /// applied at the start of the next header block.
     #[inline]
     pub fn queue_size_update(&mut self, size: usize) {
-        self.queued_size_update = Some(match self.queued_size_update {
-            Some(current) => current.max(size),
-            None => size,
-        });
+        let queued = self.queued_size_update.unwrap_or(size);
+        self.queued_size_update = Some(queued.max(size));
     }
 
     /// Sets the maximum size of a decoded header list. A header block is

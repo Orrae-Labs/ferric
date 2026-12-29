@@ -61,6 +61,10 @@ impl SendQueue {
     }
 
     /// Is ready when the stream task may queue more data.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "`cx` has the type that every `poll` function takes"
+    )]
     #[inline]
     pub(in crate::h2) fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut state = self.state.lock();

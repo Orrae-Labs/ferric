@@ -92,6 +92,11 @@ impl Upgraded {
     }
 }
 
+/// Whether an operation failed with an error of this kind.
+fn failed_with<T>(result: &std::task::Poll<std::io::Result<T>>, kind: std::io::ErrorKind) -> bool {
+    matches!(result, std::task::Poll::Ready(Err(error)) if error.kind() == kind)
+}
+
 impl AsyncRead for Upgraded {
     #[inline]
     fn poll_read(
@@ -109,24 +114,16 @@ impl AsyncRead for Upgraded {
             }
             return std::task::Poll::Ready(Ok(()));
         }
-        match Pin::new(&mut **self.io).poll_read(cx, buf) {
-            std::task::Poll::Ready(Err(e))
-                if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof) =>
-            {
-                self.has_ended = true;
-                std::task::Poll::Ready(Ok(()))
-            }
-            poll => {
-                if poll.is_ready() && buf.remaining() == orig_buf_len {
-                    // No data has been read, mark the I/O as "ended".
-                    //
-                    // If there was no data where more data would be expected,
-                    // this would be Poll::Pending (pending I/O op)...
-                    self.has_ended = true;
-                }
-                poll
-            }
+        let read = Pin::new(&mut **self.io).poll_read(cx, buf);
+        if failed_with(&read, std::io::ErrorKind::UnexpectedEof) {
+            self.has_ended = true;
+            return std::task::Poll::Ready(Ok(()));
         }
+        // While more data can come, a read without data is pending.
+        if read.is_ready() && buf.remaining() == orig_buf_len {
+            self.has_ended = true;
+        }
+        read
     }
 }
 
@@ -137,14 +134,11 @@ impl AsyncWrite for Upgraded {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        match Pin::new(&mut **self.io).poll_write(cx, buf) {
-            std::task::Poll::Ready(Err(e))
-                if self.has_ended && matches!(e.kind(), std::io::ErrorKind::BrokenPipe) =>
-            {
-                std::task::Poll::Ready(Ok(0))
-            }
-            poll => poll,
+        let written = Pin::new(&mut **self.io).poll_write(cx, buf);
+        if self.has_ended && failed_with(&written, std::io::ErrorKind::BrokenPipe) {
+            return std::task::Poll::Ready(Ok(0));
         }
+        written
     }
 
     #[inline]
@@ -152,14 +146,11 @@ impl AsyncWrite for Upgraded {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        match Pin::new(&mut **self.io).poll_flush(cx) {
-            std::task::Poll::Ready(Err(e))
-                if self.has_ended && matches!(e.kind(), std::io::ErrorKind::BrokenPipe) =>
-            {
-                std::task::Poll::Ready(Ok(()))
-            }
-            poll => poll,
+        let flushed = Pin::new(&mut **self.io).poll_flush(cx);
+        if self.has_ended && failed_with(&flushed, std::io::ErrorKind::BrokenPipe) {
+            return std::task::Poll::Ready(Ok(()));
         }
+        flushed
     }
 
     #[inline]
@@ -167,14 +158,11 @@ impl AsyncWrite for Upgraded {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        match Pin::new(&mut **self.io).poll_shutdown(cx) {
-            std::task::Poll::Ready(Err(e))
-                if self.has_ended && matches!(e.kind(), std::io::ErrorKind::BrokenPipe) =>
-            {
-                std::task::Poll::Ready(Ok(()))
-            }
-            poll => poll,
+        let shut_down = Pin::new(&mut **self.io).poll_shutdown(cx);
+        if self.has_ended && failed_with(&shut_down, std::io::ErrorKind::BrokenPipe) {
+            return std::task::Poll::Ready(Ok(()));
         }
+        shut_down
     }
 
     #[inline]

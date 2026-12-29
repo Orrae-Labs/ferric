@@ -284,7 +284,7 @@ impl Encoder {
             let dynamic_match = usable.then(|| self.dynamic.find_full_or_name(name, value));
             if usable && let Some(abs) = dynamic_match.and_then(|(full, _)| full).filter(referable)
             {
-                self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
+                Self::encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
                 continue;
             }
             let static_match = static_table::find_full_or_name(name, value);
@@ -352,9 +352,10 @@ impl Encoder {
                 // bit for the Huffman flag).
                 self.push_string(&mut encoder_stream, name, 6, INSERT_WITH_LITERAL_NAME);
                 self.push_string(&mut encoder_stream, value, 8, 0);
-                let _ = self.dynamic.insert(name.clone(), value.clone());
+                let inserted = self.dynamic.insert(name.clone(), value.clone());
+                debug_assert!(inserted.is_ok(), "the entry passed the size check");
                 // The fresh entry is referenced with a post-Base index.
-                self.encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
+                Self::encode_indexed(abs, base, &mut block, &mut ric, &mut min_rel_ref);
             } else {
                 self.encode_literal(name, value, false, &mut block);
             }
@@ -407,7 +408,6 @@ impl Encoder {
     /// Encodes an indexed reference to a dynamic table entry.
     #[inline]
     fn encode_indexed(
-        &self,
         abs: u64,
         base: u64,
         block: &mut Vec<u8>,
@@ -534,11 +534,14 @@ impl Encoder {
         // receives 6 (it reserves one bit for the Huffman flag).
         self.push_string(&mut out, name, 6, INSERT_WITH_LITERAL_NAME);
         self.push_string(&mut out, value, 8, 0);
-        let res = self
+        let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
-        debug_assert!(res.is_ok(), "insert_literal: entry passed the size check");
-        res.ok()?;
+        debug_assert!(
+            inserted.is_ok(),
+            "insert_literal: entry passed the size check"
+        );
+        inserted.ok()?;
         Some(Bytes::from(out))
     }
 
@@ -567,14 +570,14 @@ impl Encoder {
             integer::encode(&mut out, name_idx, 6, pattern);
         }
         self.push_string(&mut out, value, 8, 0);
-        let res = self
+        let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
         debug_assert!(
-            res.is_ok(),
+            inserted.is_ok(),
             "insert_with_name_ref: entry passed the size check"
         );
-        res.ok()?;
+        inserted.ok()?;
         Some(Bytes::from(out))
     }
 
@@ -596,11 +599,11 @@ impl Encoder {
         }
         let mut out = Vec::new();
         integer::encode(&mut out, relative, 5, DUPLICATE);
-        let res = self
+        let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
-        debug_assert!(res.is_ok(), "duplicate: entry passed the size check");
-        res.ok()?;
+        debug_assert!(inserted.is_ok(), "duplicate: entry passed the size check");
+        inserted.ok()?;
         Some(Bytes::from(out))
     }
 
@@ -731,7 +734,7 @@ impl Encoder {
     /// Insert Count Increment (4.4.3). A zero increment is forbidden, and the
     /// total may not exceed the number of inserts sent.
     #[inline]
-    fn acknowledge_inserts(&mut self, increment: u64) -> Result<(), QpackError> {
+    const fn acknowledge_inserts(&mut self, increment: u64) -> Result<(), QpackError> {
         let known_received = self.known_received.saturating_add(increment);
         if increment == 0 || known_received > self.dynamic.inserted() {
             return Err(QpackError::DecoderStream);

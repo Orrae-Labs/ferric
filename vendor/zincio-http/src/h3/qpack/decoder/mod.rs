@@ -87,6 +87,10 @@ struct BlockedSection {
 
 /// QPACK decoder: dynamic table mirror and field section decoder.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the streams have these names in RFC 9204"
+)]
 pub struct Decoder {
     dynamic: DynamicTable,
     /// The maximum dynamic table capacity advertised by this decoder in
@@ -425,9 +429,7 @@ impl Decoder {
             // The T bit being set masks to 0xC0, hence the two-arm pattern.
             0x80 | 0xC0 => {
                 let index = integer::decode(instr, &mut off, 6, header).map_err(enc_stream_err)?;
-                let value = self
-                    .read_value_string(instr, &mut off)
-                    .map_err(enc_stream_err)?;
+                let value = Self::read_value_string(instr, &mut off).map_err(enc_stream_err)?;
                 let name = if header & 0x40 != 0 {
                     // T=1: static table.
                     let idx = usize::try_from(index).map_err(|_| QpackError::EncoderStream)?;
@@ -448,12 +450,8 @@ impl Decoder {
                 // Insert with Literal Name (4.3.3): the name length uses a
                 // 5-bit prefix, so `read_string` receives 6 (it reserves one
                 // bit for the Huffman flag).
-                let name = self
-                    .read_string(instr, &mut off, 6, header)
-                    .map_err(enc_stream_err)?;
-                let value = self
-                    .read_value_string(instr, &mut off)
-                    .map_err(enc_stream_err)?;
+                let name = Self::read_string(instr, &mut off, 6, header).map_err(enc_stream_err)?;
+                let value = Self::read_value_string(instr, &mut off).map_err(enc_stream_err)?;
                 self.insert_entry(name, value)?;
             }
             _ => {
@@ -638,7 +636,7 @@ impl Decoder {
             } else if header & 0x40 != 0 {
                 // Literal Field Line with Name Reference (4.5.4).
                 let index = integer::decode(buf, &mut off, 4, header).map_err(dec_failed)?;
-                let value = self.read_value_string(buf, &mut off).map_err(dec_failed)?;
+                let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
                 if header & 0x10 != 0 {
                     // Static table (T=1).
                     let idx =
@@ -659,10 +657,8 @@ impl Decoder {
                 // Literal Field Line with Literal Name (4.5.6): the N bit is
                 // an instruction to peers not to index the line; it does not
                 // affect decoding.
-                let name = self
-                    .read_string(buf, &mut off, 4, header)
-                    .map_err(dec_failed)?;
-                let value = self.read_value_string(buf, &mut off).map_err(dec_failed)?;
+                let name = Self::read_string(buf, &mut off, 4, header).map_err(dec_failed)?;
+                let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
                 (name, value)
             } else if header & 0x10 != 0 {
                 // Indexed Field Line with Post-Base Index (4.5.3).
@@ -681,7 +677,7 @@ impl Decoder {
                     .get_post_base_bytes(base, index)
                     .ok_or(QpackError::DecompressionFailed)?;
                 needed = needed.max(base + index + 1);
-                let value = self.read_value_string(buf, &mut off).map_err(dec_failed)?;
+                let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
                 (name, value)
             };
             // Account the field before retaining it: the budget bounds the
@@ -753,7 +749,6 @@ impl Decoder {
     /// first octet, which pairs with the name length prefix.
     #[inline]
     fn read_string(
-        &self,
         buf: &[u8],
         off: &mut usize,
         prefix_bits: u8,
@@ -778,10 +773,10 @@ impl Decoder {
     /// the buffer, advancing `off` past it. This is the form of every value
     /// string (RFC 9204 Section 4.5).
     #[inline]
-    fn read_value_string(&self, buf: &[u8], off: &mut usize) -> Result<Bytes, HpackError> {
+    fn read_value_string(buf: &[u8], off: &mut usize) -> Result<Bytes, HpackError> {
         let header = *buf.get(*off).ok_or(HpackError::InvalidString)?;
         *off += 1;
-        self.read_string(buf, off, 8, header)
+        Self::read_string(buf, off, 8, header)
     }
 
     /// Inserts an entry named `name` with `value`, enforcing the eviction

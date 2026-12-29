@@ -984,6 +984,7 @@ where
     /// shutdown signal (GOAWAY), stops accepting new request streams, and
     /// exits cleanly once the in-flight requests have drained.
     #[inline]
+    #[must_use]
     pub fn graceful_shutdown_token(mut self, token: CancellationToken) -> Self {
         self.cancel_token = Some(token);
         self
@@ -997,6 +998,7 @@ where
     /// value of [`HttpProtocol::handle`]; this callback only observes
     /// per-stream failures so they can be logged.
     #[inline]
+    #[must_use]
     pub fn stream_error_callback<F>(mut self, callback: F) -> Self
     where
         F: Fn(std::io::Error) + Send + Sync + 'static,

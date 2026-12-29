@@ -301,9 +301,12 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
             let is_unwanted = || self.is_optional.get() && self.body_tx.is_disconnected();
             let filled = pin!(async {
                 let mut filled = pin!(fill_buf(&mut self.io, self.read_buf));
-                std::future::poll_fn(|cx| match filled.as_mut().poll(cx) {
-                    Poll::Pending if is_unwanted() => Poll::Ready(Err(BodyError::Unwanted)),
-                    filled => filled.map_err(BodyError::from),
+                std::future::poll_fn(|cx| {
+                    let filled = filled.as_mut().poll(cx);
+                    if filled.is_pending() && is_unwanted() {
+                        return Poll::Ready(Err(BodyError::Unwanted));
+                    }
+                    filled.map_err(BodyError::from)
                 })
                 .await
             });
@@ -425,6 +428,10 @@ where
             // SAFETY: only the lifetime in the element type changes. `req.headers` borrows the array
             // for as long as `head` lives, and covers only what this call has written. Nobody
             // reads what stays in the array: for its type, that is not initialized.
+            #[expect(
+                unsafe_code,
+                reason = "reuses one array for the headers of all requests, which safe code cannot express"
+            )]
             let headers = unsafe {
                 std::mem::transmute::<
                     &mut [MaybeUninit<httparse::Header<'static>>],
@@ -486,6 +493,10 @@ where
                 let value_len = header.value.len();
                 // SAFETY: `httparse` lets only tabs, spaces, visible ASCII and bytes from 0x80 on
                 // into a value, and `HeaderValue` allows all of them.
+                #[expect(
+                    unsafe_code,
+                    reason = "`httparse` has checked the bytes, and checking them again for each header costs time"
+                )]
                 let value = unsafe {
                     HeaderValue::from_maybe_shared_unchecked(
                         head.slice(value_start..(value_start + value_len)),

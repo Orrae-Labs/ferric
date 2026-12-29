@@ -77,7 +77,7 @@ impl std::fmt::Debug for DynamicTable {
             .field("capacity", &self.capacity)
             .field("size", &self.size)
             .field("inserted", &self.inserted)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -392,9 +392,8 @@ impl DynamicTable {
     #[inline]
     fn evict_to_fit(&mut self, max_size: u64) {
         while self.size > max_size {
-            let (name, value) = match self.entries.pop_back() {
-                Some(entry) => entry,
-                None => break,
+            let Some((name, value)) = self.entries.pop_back() else {
+                break;
             };
             self.size -= Self::entry_size(&name, &value);
             // The evicted entry is the oldest (smallest absolute index) of its

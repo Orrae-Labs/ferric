@@ -52,7 +52,7 @@ impl UpgradeWriter {
         }
         // The task has ended, or this side was shut down before.
         let result = ready!(self.poll_ended(cx));
-        Poll::Ready(result.and(Err(io::ErrorKind::BrokenPipe.into())))
+        Poll::Ready(result.and_then(|()| Err(io::ErrorKind::BrokenPipe.into())))
     }
 
     /// Ends the output, and waits until the task has sent all of it.
@@ -118,8 +118,8 @@ mod tests {
     #[test]
     fn a_waiting_write_is_woken() {
         let wakes = Arc::new(Wakes::default());
-        let waker = Waker::from(Arc::clone(&wakes));
-        let mut writer_cx = Context::from_waker(&waker);
+        let writer_waker = Waker::from(Arc::clone(&wakes));
+        let mut writer_cx = Context::from_waker(&writer_waker);
         let mut task_cx = Context::from_waker(Waker::noop());
         let (mut writer, mut output) = upgrade_channel();
 
