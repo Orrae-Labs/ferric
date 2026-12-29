@@ -107,6 +107,13 @@ enum IoUringPlan {
 }
 
 impl IoUringPlan {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "only the answer for systems without io_uring is known at compile time"
+        )
+    )]
     fn new(io_uring_enabled: bool) -> Self {
         if !io_uring_enabled {
             Self::DisabledByConfig
