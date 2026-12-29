@@ -9,14 +9,17 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
+use ferric_http::digest::remove_digests;
+use ferric_http::entity_tag::EntityTag;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
 use ferric_http::{HttpContext, HttpResponse};
 use ferric_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
-use http::StatusCode;
 use http::header::{
-    ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, IF_RANGE, LAST_MODIFIED, RANGE,
+    ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue,
+    IF_RANGE, LAST_MODIFIED, RANGE,
 };
+use http::{Response, StatusCode};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
@@ -113,13 +116,14 @@ impl HttpReplaceStage {
     }
 
     fn apply_replacement(
-        response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
+        response: Response<UnsyncBoxBody<Bytes, io::Error>>,
         rules: ReplaceRules,
-    ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
+    ) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
         let (mut parts, body) = response.into_parts();
 
         // Remove Content-Length since body size will change
         parts.headers.remove(CONTENT_LENGTH);
+        describe_replaced_content(&mut parts.headers);
 
         // FIXME: the docs say rules apply in configuration order, each seeing the output of the
         // ones before it. Wrapping in reverse makes the last rule run first, so each rule sees the
@@ -129,7 +133,7 @@ impl HttpReplaceStage {
             wrapped_body = ReplaceBody::new(wrapped_body, rule).boxed_unsync();
         }
 
-        http::Response::from_parts(parts, wrapped_body)
+        Response::from_parts(parts, wrapped_body)
     }
 
     fn replace_response(ctx: &mut HttpContext, config: ReplaceConfig) -> ReplaceOutcome {
@@ -154,6 +158,13 @@ impl HttpReplaceStage {
         }
 
         response.headers_mut().remove(ACCEPT_RANGES);
+
+        // A 304 carries the entity tag of the 200 (RFC 9110 section 15.4.5),
+        // and seldom the type that decides whether the 200 was replaced. A
+        // weak tag is right for both, because a cache compares it weakly.
+        if response.status() == StatusCode::NOT_MODIFIED {
+            describe_replaced_content(response.headers_mut());
+        }
 
         if response.headers().contains_key(CONTENT_ENCODING) {
             ctx.res = Some(HttpResponse::Custom(response));
@@ -202,10 +213,7 @@ impl HttpReplaceStage {
         }
     }
 
-    fn matches_mime_type(
-        content_type: Option<&http::HeaderValue>,
-        mime_filter: &MimeFilter,
-    ) -> bool {
+    fn matches_mime_type(content_type: Option<&HeaderValue>, mime_filter: &MimeFilter) -> bool {
         let Some(ct) = content_type else {
             return false;
         };
@@ -215,6 +223,29 @@ impl HttpReplaceStage {
         let mime_type = ct_str.split(';').next().unwrap_or(&ct_str).trim();
 
         mime_filter.matches(mime_type)
+    }
+}
+
+/// Changes the header fields that describe the exact bytes of the original
+/// content.
+///
+/// A strong entity tag would have to change with the `replace` rules (RFC
+/// 9110 section 8.8.1), and the one of the backend does not.
+fn describe_replaced_content(headers: &mut HeaderMap) {
+    remove_digests(headers);
+    let Some(etag) = headers.get(ETAG) else {
+        return;
+    };
+    let weakened = EntityTag::parse(etag.as_bytes())
+        .map(|tag| [b"W/\"", tag.opaque(), b"\""].concat())
+        .and_then(|weak| HeaderValue::from_bytes(&weak).ok());
+    match weakened {
+        Some(weak) => {
+            headers.insert(ETAG, weak);
+        }
+        None => {
+            headers.remove(ETAG);
+        }
     }
 }
 
@@ -287,6 +318,7 @@ mod tests {
     use ferric_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
+    use ferric_http::digest::{CONTENT_DIGEST, REPR_DIGEST};
     use ferric_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Full};
@@ -342,8 +374,8 @@ mod tests {
         body: &str,
         content_type: Option<&str>,
         content_encoding: Option<&str>,
-    ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
-        let mut builder = http::Response::builder().status(200);
+    ) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
+        let mut builder = Response::builder().status(200);
         if let Some(ct) = content_type {
             builder = builder.header(CONTENT_TYPE, ct);
         }
@@ -485,7 +517,7 @@ mod tests {
         let mut response = make_response_with_body("old content", Some("text/html"), None);
         response.headers_mut().insert(
             LAST_MODIFIED,
-            http::HeaderValue::from_static("Wed, 21 Oct 2024 07:28:00 GMT"),
+            HeaderValue::from_static("Wed, 21 Oct 2024 07:28:00 GMT"),
         );
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
@@ -530,7 +562,7 @@ mod tests {
         let mut response = make_response_with_body("old content", Some("text/html"), None);
         response.headers_mut().insert(
             LAST_MODIFIED,
-            http::HeaderValue::from_static("Wed, 21 Oct 2024 07:28:00 GMT"),
+            HeaderValue::from_static("Wed, 21 Oct 2024 07:28:00 GMT"),
         );
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
@@ -691,10 +723,10 @@ mod tests {
         let mut unconfigured = make_context(None, FxHashMap::default());
         for ctx in [&mut configured, &mut unconfigured] {
             let headers = ctx.req.as_mut().unwrap().headers_mut();
-            headers.append(RANGE, http::HeaderValue::from_static("bytes=0-1"));
-            headers.append(RANGE, http::HeaderValue::from_static("bytes=5-9"));
-            headers.append(IF_RANGE, http::HeaderValue::from_static("\"v1\""));
-            headers.append("x-other", http::HeaderValue::from_static("1"));
+            headers.append(RANGE, HeaderValue::from_static("bytes=0-1"));
+            headers.append(RANGE, HeaderValue::from_static("bytes=5-9"));
+            headers.append(IF_RANGE, HeaderValue::from_static("\"v1\""));
+            headers.append("x-other", HeaderValue::from_static("1"));
             HttpReplaceStage::new().run(ctx).await.unwrap();
         }
         let headers = configured.req.as_ref().unwrap().headers();
@@ -739,7 +771,7 @@ mod tests {
             let mut response = make_response_with_body("old", Some(content_type), None);
             response
                 .headers_mut()
-                .insert(ACCEPT_RANGES, http::HeaderValue::from_static("bytes"));
+                .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
             let mut ctx = context_with_state(Some(HttpResponse::Custom(response)));
             HttpReplaceStage::new().run_inverse(&mut ctx).await.unwrap();
             let Some(HttpResponse::Custom(response)) = ctx.res else {
@@ -764,6 +796,85 @@ mod tests {
                 )),
                 "{content_stage}"
             );
+        }
+    }
+
+    // Requirement: a tag that does not change with the replaced bytes is weak (RFC 9110 section
+    // 8.8.3), the 304 carries the tag of the 200 (section 15.4.5), and a value that is no entity
+    // tag is dropped. A response that is not changed keeps its tag.
+    #[tokio::test]
+    async fn replaced_content_has_a_weak_etag() {
+        for (status, content_type, etag, expected) in [
+            (200, Some("text/html"), "\"v1\"", Some("W/\"v1\"")),
+            (200, Some("text/html"), "W/\"v1\"", Some("W/\"v1\"")),
+            (200, Some("text/html"), "v1", None),
+            (304, None, "\"v1\"", Some("W/\"v1\"")),
+            (200, Some("application/json"), "\"v1\"", Some("\"v1\"")),
+        ] {
+            let mut response = make_response_with_body("old", content_type, None);
+            *response.status_mut() = StatusCode::from_u16(status).unwrap();
+            response
+                .headers_mut()
+                .insert(ETAG, HeaderValue::from_static(etag));
+            let response = replaced(response).await;
+            assert_eq!(
+                response
+                    .headers()
+                    .get(ETAG)
+                    .map(|tag| tag.to_str().unwrap()),
+                expected,
+                "{status} {content_type:?} {etag}"
+            );
+        }
+    }
+
+    // Requirement: a digest is over the bytes that are sent (RFC 9530 sections 2 and 3), so those
+    // of the original content go, in the header section and in the trailers. A response that is
+    // not changed keeps them.
+    #[tokio::test]
+    async fn digests_of_the_original_content_are_removed() {
+        for (content_type, kept) in [("text/html", false), ("application/json", true)] {
+            let digests = || {
+                let mut headers = HeaderMap::new();
+                headers.append(CONTENT_DIGEST, HeaderValue::from_static("sha-256=:YQ==:"));
+                headers.append(REPR_DIGEST, HeaderValue::from_static("sha-256=:YQ==:"));
+                headers.append("x-check", HeaderValue::from_static("1"));
+                headers
+            };
+            let frames = [
+                Ok(http_body::Frame::data(Bytes::from_static(b"old"))),
+                Ok(http_body::Frame::trailers(digests())),
+            ];
+            let mut response = Response::new(
+                http_body_util::StreamBody::new(futures_util::stream::iter(frames)).boxed_unsync(),
+            );
+            response.headers_mut().extend(digests());
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            let (parts, body) = replaced(response).await.into_parts();
+            let trailers = body.collect().await.unwrap().trailers().cloned().unwrap();
+            for headers in [&parts.headers, &trailers] {
+                assert_eq!(headers.contains_key(CONTENT_DIGEST), kept, "{content_type}");
+                assert_eq!(headers.contains_key(REPR_DIGEST), kept, "{content_type}");
+                assert!(headers.contains_key("x-check"), "{content_type}");
+            }
+        }
+    }
+
+    /// `response` after the inverse stage.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; the test awaits this on one thread"
+    )]
+    async fn replaced(
+        response: Response<UnsyncBoxBody<Bytes, io::Error>>,
+    ) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
+        let mut ctx = context_with_state(Some(HttpResponse::Custom(response)));
+        HttpReplaceStage::new().run_inverse(&mut ctx).await.unwrap();
+        match ctx.res {
+            Some(HttpResponse::Custom(response)) => response,
+            _ => panic!("no custom response"),
         }
     }
 }

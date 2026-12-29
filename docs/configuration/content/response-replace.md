@@ -69,6 +69,12 @@ example.com {
 
 A bare `replace_last_modified` sets it to `true` and keeps the header.
 
+## ETags and digests
+
+A strong `ETag` promises identical bytes, so Ferric makes the `ETag` of a replaced response weak: `"v1"` becomes `W/"v1"`. A `304 Not Modified` gets the same weak `ETag`. Ferric removes `Content-Digest` and `Repr-Digest`, because they describe the original content.
+
+The `ETag` does not change when you change the `replace` rules. Clients that already have a page can keep the earlier version until its content changes.
+
 ## Range requests
 
 Where `replace` applies, Ferric does not serve ranges. It removes `Range` and `If-Range` from the request and `Accept-Ranges` from the response, so the client gets the whole replaced content. A range counts the bytes of the original content, and a range that cuts through a search string would return parts of the original text.

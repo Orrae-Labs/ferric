@@ -674,6 +674,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Response body replacement
 
 - **No ranges of content that `replace` changes**: a `Range` request got a part of the original content, so a range that cut through a search string showed the text that `replace` hides, and `Content-Range` did not describe the body. Ferric now ignores `Range` where `replace` applies and sends the whole replaced content. If a backend sends `206 Partial Content` anyway, the client gets `502 Bad Gateway`. To keep ranges for large files, set `replace` in a `location` without them.
+- **Validators and digests of replaced content**: `replace` kept the backend's strong `ETag`, which promises identical bytes, and its `Content-Digest` and `Repr-Digest`, which no longer matched the body. The `ETag` is now weak (`W/"v1"`), also on a `304`, and the digests are removed, also from the trailers (RFC 9110 section 8.8.3, RFC 9530). An `ETag` that is not a valid entity tag is removed.
 - **Body order with `replace`**: with `once` set, up to the search string's length of bytes after the match were sent at the end of the body instead of in place. With or without `once`, held-back bytes could also be sent after the response trailers. Both now go out in order.
 
 #### TLS

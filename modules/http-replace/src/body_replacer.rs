@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+use ferric_http::digest::remove_digests;
 use http_body::{Body, Frame};
 use memchr::memmem::Finder;
 use pin_project_lite::pin_project;
@@ -77,9 +78,12 @@ where
         let mut data = match frame_raw.into_data() {
             Ok(data) => data,
             Err(frame) => {
-                // Trailers (and any other non-data frame) pass through unchanged, after the
-                // buffered bytes that came before them.
-                let frame = frame.map_data(|mut data| data.copy_to_bytes(data.remaining()));
+                // Trailers (and any other non-data frame) follow the buffered bytes that came
+                // before them.
+                let mut frame = frame.map_data(|mut data| data.copy_to_bytes(data.remaining()));
+                if let Some(trailers) = frame.trailers_mut() {
+                    remove_digests(trailers);
+                }
                 return match this.buffer.take() {
                     Some(buffer) if !buffer.is_empty() => {
                         *this.pending_frame = Some(frame);
