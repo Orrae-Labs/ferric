@@ -57,20 +57,8 @@ ui_init() {
 
 # ui_banner
 #
-# Print the ASCII-art banner followed by the welcome line. Uses the Unicode
-# banner when the locale looks UTF-8 capable, otherwise falls back to the
-# plain-ASCII variant.
+# Print the welcome line.
 ui_banner() {
-    if [ "$FERRIC_UI_COLOR" = 1 ] && [ "$FERRIC_UI_ANSI" = 1 ] && \
-       [ -r "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner.txt" ]; then
-        cat "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner.txt"
-    elif [ "$FERRIC_UI_UTF8" = 1 ] && \
-       [ -r "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner-mono.txt" ]; then
-        cat "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner-mono.txt"
-    elif [ -r "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner-ascii.txt" ]; then
-        cat "$FERRIC_INSTALLER_EXTRACT_DIR/assets/banner-ascii.txt"
-    fi
-    printf '\n'
     printf '%sWelcome to the Ferric 3 installer for Linux!%s\n' \
         "$FERRIC_UI_C_BOLD" "$FERRIC_UI_C_RESET"
     printf '\n'
@@ -232,7 +220,7 @@ ui_success() {
         "$FERRIC_UI_C_BOLD" "$FERRIC_UI_C_RESET" "$celebrate"
     printf '\n'
     printf 'To access the website, open the web browser and navigate to your server'\''s address.\n'
-    printf 'For more information, the documentation is in https://ferron.sh/docs\n'
+    printf 'For more information, the documentation is in https://github.com/Orrae-Labs/ferron/tree/develop-3.x/docs\n'
 }
 
 # ui_failure LABEL EXIT_CODE
