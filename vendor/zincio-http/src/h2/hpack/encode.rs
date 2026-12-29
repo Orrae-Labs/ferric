@@ -110,7 +110,7 @@ impl Encoder {
             let name = header.name();
             if NEVER_INDEXED.contains(&name) {
                 if let Some(index) = self.table.find_name(header.name_bytes()) {
-                    integer::encode(out, index as u64, 4, LITERAL_NEVER_INDEXED)
+                    integer::encode(out, index as u64, 4, LITERAL_NEVER_INDEXED);
                 } else {
                     out.push(LITERAL_NEVER_INDEXED);
                     self.encode_string(out, name);
@@ -123,7 +123,7 @@ impl Encoder {
                 integer::encode(out, index as u64, 7, INDEXED);
             } else {
                 if let Some(index) = self.table.find_name(header.name_bytes()) {
-                    integer::encode(out, index as u64, 6, LITERAL_WITH_INDEXING)
+                    integer::encode(out, index as u64, 6, LITERAL_WITH_INDEXING);
                 } else {
                     out.push(LITERAL_WITH_INDEXING);
                     self.encode_string(out, name);
@@ -586,6 +586,9 @@ mod tests {
     fn empty_value_round_trip() {
         let mut encoder = Encoder::new(4096);
         let out = encode(&mut encoder, &[("x-empty", "")]);
-        assert_eq!(decode(&encoder, &out), vec![("x-empty".into(), "".into())]);
+        assert_eq!(
+            decode(&encoder, &out),
+            vec![("x-empty".into(), String::new())]
+        );
     }
 }

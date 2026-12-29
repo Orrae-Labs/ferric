@@ -25,7 +25,7 @@ fn run(test: impl Future<Output = ()> + 'static) {
         .enable_timer(true)
         .build()
         .unwrap()
-        .block_on(test)
+        .block_on(test);
 }
 
 async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {

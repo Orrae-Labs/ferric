@@ -284,7 +284,7 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
                 .map(|(_, d)| *d)
                 .max()
                 .unwrap_or_default();
-            per_wave_max.push_str(&format!(" w{w}={:?}", m));
+            per_wave_max.push_str(&format!(" w{w}={m:?}"));
         }
         println!(
             "[tiny={}] large: {} bytes in {:?}; small ok={}/{} max={:?};{}",

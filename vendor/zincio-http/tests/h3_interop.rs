@@ -976,7 +976,7 @@ async fn fixture_client_dynamic_table_unblocks() {
         while let Some(frame) = reader.next(&mut recv).await {
             match frame {
                 Frame::Headers(block) => {
-                    sections.push(field_map(fixture.decode_dynamic(&block, stream_id).await))
+                    sections.push(field_map(fixture.decode_dynamic(&block, stream_id).await));
                 }
                 Frame::Data(chunk) => data.extend_from_slice(&chunk),
                 other => panic!("unexpected frame on request stream: {other:?}"),
@@ -1024,7 +1024,7 @@ async fn dyn_exchange(fixture: &mut Fixture, path: &str, expect_token: &str) -> 
     while let Some(frame) = reader.next(&mut recv).await {
         match frame {
             Frame::Headers(block) => {
-                sections.push(field_map(fixture.decode_dynamic(&block, stream_id).await))
+                sections.push(field_map(fixture.decode_dynamic(&block, stream_id).await));
             }
             Frame::Data(chunk) => data.extend_from_slice(&chunk),
             other => panic!("unexpected frame on request stream: {other:?}"),

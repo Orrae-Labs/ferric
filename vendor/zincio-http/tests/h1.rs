@@ -42,7 +42,7 @@ async fn test_get_request() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -81,7 +81,7 @@ async fn test_post_request() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -130,7 +130,7 @@ async fn test_keep_alive() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn test_connection_close() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn test_fragmented() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -263,7 +263,7 @@ async fn test_fragmented_non_vectored() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn test_chunked_response() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -361,7 +361,7 @@ async fn test_chunked_response_trailers() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -394,7 +394,7 @@ async fn test_chunked_request() {
     assert!(response_buf.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
     server_task.await.unwrap().unwrap();})
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -440,7 +440,7 @@ async fn test_chunked_request_trailers() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -486,7 +486,7 @@ async fn test_upgrade_request() {
     assert!(response_buf.ends_with(b"Hello, World!"));
 
     server_task.await.unwrap().unwrap();})
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -521,7 +521,7 @@ async fn test_invalid_request_line() {
 
             let _ = server_task.await;
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -556,7 +556,7 @@ async fn test_invalid_headers() {
 
             let _ = server_task.await;
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -581,11 +581,8 @@ async fn test_header_size_limit_exceeded() {
             let large_header = "Header: ".to_string() + "x".repeat(1024 * 1024).as_str();
             let _ = client_writer
                 .write_all(
-                    format!(
-                        "GET / HTTP/1.1\r\nHost: localhost\r\n{}\r\n\r\n",
-                        large_header
-                    )
-                    .as_bytes(),
+                    format!("GET / HTTP/1.1\r\nHost: localhost\r\n{large_header}\r\n\r\n")
+                        .as_bytes(),
                 )
                 .await;
 
@@ -707,7 +704,7 @@ async fn test_early_hints_before_final_response() {
             let mut response_buf = Vec::new();
             client_reader.read_to_end(&mut response_buf).await.unwrap();
 
-            println!("response: {:?}", response_buf);
+            println!("response: {response_buf:?}");
             // Expect 103 Early Hints followed by 200 OK for the final response
             assert!(response_buf.starts_with(b"HTTP/1.1 103 Early Hints\r\n"));
             assert!(
@@ -754,7 +751,7 @@ async fn test_chunked_with_content_length_is_refused() {
 
             server_task.await.unwrap().unwrap_err();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -871,10 +868,10 @@ async fn test_100_continue_body_triggered() {
             let response_str = String::from_utf8_lossy(&response_buf);
 
             // Should contain 100 Continue
-            assert!(response_str.contains("100 Continue"), "Expected 100 Continue in response: {}", response_str);
+            assert!(response_str.contains("100 Continue"), "Expected 100 Continue in response: {response_str}");
 
             // Should contain 200 OK
-            assert!(response_str.contains("200 OK"), "Expected 200 OK in response: {}", response_str);
+            assert!(response_str.contains("200 OK"), "Expected 200 OK in response: {response_str}");
 
             // 100 Continue should come before 200 OK
             let continue_pos = response_str.find("100 Continue").unwrap();
@@ -883,7 +880,7 @@ async fn test_100_continue_body_triggered() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -916,10 +913,10 @@ async fn test_100_continue_response_triggered() {
             let response_str = String::from_utf8_lossy(&response_buf);
 
             // Should contain 100 Continue (response-triggered since handler returned 200)
-            assert!(response_str.contains("100 Continue"), "Expected 100 Continue in response: {}", response_str);
+            assert!(response_str.contains("100 Continue"), "Expected 100 Continue in response: {response_str}");
 
             // Should contain 200 OK
-            assert!(response_str.contains("200 OK"), "Expected 200 OK in response: {}", response_str);
+            assert!(response_str.contains("200 OK"), "Expected 200 OK in response: {response_str}");
 
             // 100 Continue should come before 200 OK
             let continue_pos = response_str.find("100 Continue").unwrap();
@@ -928,7 +925,7 @@ async fn test_100_continue_response_triggered() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -961,12 +958,12 @@ async fn test_100_continue_not_sent_on_error() {
             let response_str = String::from_utf8_lossy(&response_buf);
 
             // Should contain 400 Bad Request, no 100 Continue
-            assert!(response_str.contains("400 Bad Request"), "Expected 400 Bad Request: {}", response_str);
-            assert!(!response_str.contains("100 Continue"), "Should NOT contain 100 Continue: {}", response_str);
+            assert!(response_str.contains("400 Bad Request"), "Expected 400 Bad Request: {response_str}");
+            assert!(!response_str.contains("100 Continue"), "Should NOT contain 100 Continue: {response_str}");
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -1004,12 +1001,12 @@ async fn test_100_continue_disabled() {
             let response_str = String::from_utf8_lossy(&response_buf);
 
             // Should contain 200 OK but NO 100 Continue
-            assert!(response_str.contains("200 OK"), "Expected 200 OK: {}", response_str);
-            assert!(!response_str.contains("100 Continue"), "Should NOT contain 100 Continue: {}", response_str);
+            assert!(response_str.contains("200 OK"), "Expected 200 OK: {response_str}");
+            assert!(!response_str.contains("100 Continue"), "Should NOT contain 100 Continue: {response_str}");
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[tokio::test]
@@ -1043,7 +1040,7 @@ async fn test_100_continue_no_duplicate() {
 
             // Count occurrences of "100 Continue"
             let continue_count = response_str.matches("100 Continue").count();
-            assert_eq!(continue_count, 1, "Expected exactly one 100 Continue, got {}: {}", continue_count, response_str);
+            assert_eq!(continue_count, 1, "Expected exactly one 100 Continue, got {continue_count}: {response_str}");
 
             // Should end with 200 OK after 100 Continue
             assert!(response_str.contains("100 Continue"));
@@ -1051,7 +1048,7 @@ async fn test_100_continue_no_duplicate() {
 
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 #[cfg(all(
@@ -1195,7 +1192,7 @@ mod zerocopy {
                 assert_eq!(sent.get(), 11, "the stream sent the file itself");
                 server_task.await.unwrap().unwrap();
             })
-            .await
+            .await;
     }
 
     // Requirement: RFC 9110 section 9.3.2. A response to HEAD has no body, also if it would come
@@ -1239,7 +1236,7 @@ mod zerocopy {
                 assert_eq!(sent.get(), 11);
                 served.await.unwrap().unwrap();
             })
-            .await
+            .await;
     }
 
     /// zincio's emulated sendfile, on a real socket: the file's bytes after the head.
@@ -1323,7 +1320,7 @@ mod zerocopy {
                 let error = served.await.unwrap().unwrap_err();
                 assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
             })
-            .await
+            .await;
     }
 
     /// A plain `Http1` sends a hinted response's own body.
@@ -1350,7 +1347,7 @@ mod zerocopy {
                 assert!(response.ends_with(b"\r\n\r\nfrom the body"));
                 server_task.await.unwrap().unwrap();
             })
-            .await
+            .await;
     }
 }
 
@@ -1406,7 +1403,7 @@ async fn test_upgrade_downcast_gives_back_the_stream_and_what_was_read() {
             assert!(response.starts_with(b"HTTP/1.1 101 Switching Protocols\r\n"));
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 /// A body future owns its channel: dropping the body while it waits for a chunk that the
@@ -1439,7 +1436,7 @@ async fn test_body_dropped_while_waiting_for_an_unfinished_chunk() {
             let error = server_task.await.unwrap().unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         })
-        .await
+        .await;
 }
 
 /// `Incoming` is `Unpin`, so a handler may move a body between two polls.
@@ -1477,7 +1474,7 @@ async fn test_body_moved_between_polls() {
             assert!(response.ends_with(b"\r\n\r\nmoved"));
             server_task.await.unwrap().unwrap();
         })
-        .await
+        .await;
 }
 
 /// A chunk that arrives while the server waits for the client to read stops the flush. The

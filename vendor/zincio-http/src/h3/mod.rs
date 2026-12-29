@@ -879,15 +879,14 @@ where
                                 return Served::Aborted;
                             }
                             break;
-                        } else {
-                            report(
-                                stream_error_callback,
-                                stream_id,
-                                "response body trailers frame error",
-                            );
-                            abort(stream).await;
-                            return Served::Aborted;
                         }
+                        report(
+                            stream_error_callback,
+                            stream_id,
+                            "response body trailers frame error",
+                        );
+                        abort(stream).await;
+                        return Served::Aborted;
                     }
                 }
                 Err(error) => {

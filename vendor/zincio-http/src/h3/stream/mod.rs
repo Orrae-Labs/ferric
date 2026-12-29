@@ -950,7 +950,7 @@ impl RequestStream {
                 Err(err) => return Poll::Ready(Err(map_frame_error(err))),
             }
             if let Some(chunk) = ready!(self.stream.poll_recv(cx))? {
-                self.frame_decoder.extend(chunk)
+                self.frame_decoder.extend(chunk);
             } else {
                 if self.frame_decoder.is_mid_frame() {
                     return Poll::Ready(Err(StreamError::Frame));

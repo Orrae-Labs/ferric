@@ -24,8 +24,8 @@ fn run(future: impl Future<Output = ()> + 'static) {
         .block_on(async {
             zincio::time::timeout(TIMEOUT, future)
                 .await
-                .expect("the connection should not hang")
-        })
+                .expect("the connection should not hang");
+        });
 }
 
 fn echo(

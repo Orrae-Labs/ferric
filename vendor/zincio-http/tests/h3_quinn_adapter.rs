@@ -142,13 +142,13 @@ async fn loopback_pair_tiny_window() -> Loopback {
 async fn send_all(stream: &mut dyn SendStream, data: &[u8]) {
     std::future::poll_fn(|cx| stream.poll_send(cx, data))
         .await
-        .expect("send all")
+        .expect("send all");
 }
 
 async fn finish(stream: &mut dyn SendStream) {
     std::future::poll_fn(|cx| stream.poll_finish(cx))
         .await
-        .expect("finish")
+        .expect("finish");
 }
 
 async fn recv_all(stream: &mut dyn RecvStream) -> Vec<u8> {

@@ -604,7 +604,7 @@ fn peer_decoder_stream_zero_insert_count_increment_is_decoder_stream_error() {
     let err = drain_events(&mut plane, &mut conn).unwrap_err();
     match err {
         ControlError::Qpack(QpackError::DecoderStream) => {}
-        other => panic!("expected DecoderStream, got {:?}", other),
+        other => panic!("expected DecoderStream, got {other:?}"),
     }
 }
 
