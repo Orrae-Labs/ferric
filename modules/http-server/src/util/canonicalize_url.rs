@@ -57,8 +57,6 @@ pub enum CanonicalizationError {
     MalformedPath,
     /// Malformed percent-encoding such as `%`, `%G`, `%2`, or incomplete triplets.
     MalformedPercent,
-    /// Input contains invalid percent-encoded UTF-8 sequences that cannot be processed.
-    InvalidUtf8,
     /// Dot-segment resolution would escape above root (e.g., `/../admin`).
     RootEscape,
     /// Input contains a null byte (`\0`) in some form that cannot be handled.
@@ -77,7 +75,6 @@ impl fmt::Display for CanonicalizationError {
         match self {
             Self::MalformedPath => write!(f, "malformed request path"),
             Self::MalformedPercent => write!(f, "malformed percent-encoding"),
-            Self::InvalidUtf8 => write!(f, "invalid UTF-8 in percent-encoding"),
             Self::RootEscape => write!(f, "path escapes above root"),
             Self::NullByte => write!(f, "null byte in input"),
             Self::EncodedDotSegment => {
@@ -105,30 +102,18 @@ const fn hex_val(b: u8) -> Option<u8> {
 /// `'/' + segment` per kept segment. An empty buffer means `..` escapes
 /// above root.
 #[inline]
-fn pop_segment(buf: &mut SmallVec<[u8; 128]>) -> Result<(), CanonicalizationError> {
-    memchr::memrchr(b'/', buf).map_or(Err(CanonicalizationError::RootEscape), |idx| {
-        buf.truncate(idx);
-        Ok(())
-    })
-}
-
-/// Splits `s` at its first `%`: the bytes before it and the bytes after it.
-/// `None` if `s` holds no `%`.
-#[inline]
-fn split_at_percent(s: &[u8]) -> Option<(&[u8], &[u8])> {
-    let pos = memchr::memchr(b'%', s)?;
-    let (before, from_percent) = s.split_at_checked(pos)?;
-    Some((before, from_percent.get(1..)?))
+fn pop_segment(buf: &mut String) -> Result<(), CanonicalizationError> {
+    let start = buf.rfind('/').ok_or(CanonicalizationError::RootEscape)?;
+    buf.truncate(start);
+    Ok(())
 }
 
 /// One validated `%XX` escape.
-struct Escape {
+struct Escape<'a> {
     /// The decoded byte.
     value: u8,
-    /// First hex digit, as written by the client.
-    high: u8,
-    /// Second hex digit, as written by the client.
-    low: u8,
+    /// The hex digits, as written by the client.
+    digits: &'a str,
 }
 
 /// Validates and decodes the escape whose `%` was just consumed: `after` is
@@ -143,30 +128,32 @@ struct Escape {
 ///   hex digits, which would decode to `%xx` on a second pass.
 /// - [`CanonicalizationError::NullByte`] for `%00`.
 #[inline]
-const fn decode_escape(after: &[u8]) -> Result<(Escape, &[u8]), CanonicalizationError> {
-    let [high, low, tail @ ..] = after else {
+fn decode_escape(after: &str) -> Result<(Escape<'_>, &str), CanonicalizationError> {
+    // This also fails if the first two bytes are not whole characters.
+    let (digits, tail) = after
+        .split_at_checked(2)
+        .ok_or(CanonicalizationError::MalformedPercent)?;
+    let &[high, low] = digits.as_bytes() else {
         return Err(CanonicalizationError::MalformedPercent);
     };
-    let (Some(high_val), Some(low_val)) = (hex_val(*high), hex_val(*low)) else {
+    let (Some(high_val), Some(low_val)) = (hex_val(high), hex_val(low)) else {
         return Err(CanonicalizationError::MalformedPercent);
     };
     // Excessive encoding: `%25` followed by two hex digits would
     // decode to `%xx` on a second pass, which is dangerous.
-    if *high == b'2'
-        && *low == b'5'
-        && matches!(tail, [n1, n2, ..] if hex_val(*n1).is_some() && hex_val(*n2).is_some())
+    if digits == "25"
+        && matches!(tail.as_bytes(), [n1, n2, ..] if hex_val(*n1).is_some() && hex_val(*n2).is_some())
     {
         return Err(CanonicalizationError::ExcessiveEncoding);
     }
     // Null byte encoding (`%00`).
-    if *high == b'0' && *low == b'0' {
+    if digits == "00" {
         return Err(CanonicalizationError::NullByte);
     }
     Ok((
         Escape {
             value: (high_val << 4) | low_val,
-            high: *high,
-            low: *low,
+            digits,
         },
         tail,
     ))
@@ -189,7 +176,6 @@ const fn decode_escape(after: &[u8]) -> Result<(Escape, &[u8]), Canonicalization
 ///   above the root.
 /// - [`CanonicalizationError::EncodedDotSegment`] if `%2F`, `%5C` or `\`
 ///   separates a `.` or `..` from its neighbour.
-/// - [`CanonicalizationError::InvalidUtf8`] if decoding yields invalid UTF-8.
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
@@ -237,7 +223,7 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
     }
 
     let mut canonicalized = if needs_decode {
-        validate_escapes(bytes)?;
+        validate_escapes(raw_path)?;
         decode_and_resolve(raw_path)?
     } else if needs_resolve {
         resolve_unencoded(raw_path)?
@@ -266,23 +252,21 @@ pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canoni
 /// [`CanonicalizationError::RootEscape`] if a `..` segment would climb
 /// above the root.
 fn resolve_unencoded(raw_path: &str) -> Result<CanonicalizedPath<'_>, CanonicalizationError> {
-    let mut routing: SmallVec<[u8; 128]> = SmallVec::with_capacity(raw_path.len());
+    let mut routing = String::with_capacity(raw_path.len());
     for seg in raw_path.split('/').skip(1) {
         match seg {
             "" | "." => {}
             ".." => pop_segment(&mut routing)?,
             _ => {
-                routing.push(b'/');
-                routing.extend_from_slice(seg.as_bytes());
+                routing.push('/');
+                routing.push_str(seg);
             }
         }
     }
     let trailing_slash = raw_path.ends_with('/') && raw_path != "/";
     if routing.is_empty() || trailing_slash {
-        routing.push(b'/');
+        routing.push('/');
     }
-    let routing =
-        String::from_utf8(routing.into_vec()).map_err(|_| CanonicalizationError::InvalidUtf8)?;
     let forwarding = routing.clone();
     Ok(CanonicalizedPath {
         routing: Cow::Owned(routing),
@@ -298,9 +282,9 @@ fn resolve_unencoded(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonicali
 /// # Errors
 ///
 /// The errors of [`decode_escape`] for the first bad escape.
-fn validate_escapes(bytes: &[u8]) -> Result<(), CanonicalizationError> {
-    let mut rest = bytes;
-    while let Some((_, after)) = split_at_percent(rest) {
+fn validate_escapes(raw_path: &str) -> Result<(), CanonicalizationError> {
+    let mut rest = raw_path;
+    while let Some((_, after)) = rest.split_once('%') {
         let (_, tail) = decode_escape(after)?;
         rest = tail;
     }
@@ -316,18 +300,18 @@ fn validate_escapes(bytes: &[u8]) -> Result<(), CanonicalizationError> {
 ///
 /// # Errors
 ///
-/// The errors of [`decode_segment`], [`CanonicalizationError::RootEscape`]
-/// if a `..` segment would climb above the root, and
-/// [`CanonicalizationError::InvalidUtf8`] if decoding yields invalid UTF-8.
+/// The errors of [`decode_segment`], and [`CanonicalizationError::RootEscape`]
+/// if a `..` segment would climb above the root.
 fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, CanonicalizationError> {
-    let mut routing: SmallVec<[u8; 128]> = SmallVec::with_capacity(raw_path.len());
-    let mut forwarding: SmallVec<[u8; 128]> = SmallVec::with_capacity(raw_path.len());
+    let mut routing = String::with_capacity(raw_path.len());
+    let mut forwarding = String::with_capacity(raw_path.len());
+    let mut decoded = String::with_capacity(raw_path.len());
     // Where each kept segment starts in `routing` and `forwarding`.
     let mut starts: SmallVec<[(usize, usize); 16]> = SmallVec::new();
     let mut routing_ends_with_separator = false;
     for seg in raw_path.split('/').skip(1) {
         let start = (routing.len(), forwarding.len());
-        let segment = decode_segment(seg.as_bytes(), &mut routing, &mut forwarding)?;
+        let segment = decode_segment(seg, &mut decoded, &mut routing, &mut forwarding)?;
         routing_ends_with_separator = false;
         match segment {
             Segment::Name {
@@ -349,21 +333,15 @@ fn decode_and_resolve(raw_path: &str) -> Result<CanonicalizedPath<'_>, Canonical
     // Track trailing slash: present if path ends with `/` and is not just `"/"`.
     let trailing_slash = raw_path.ends_with('/') && raw_path != "/";
     if routing.is_empty() || trailing_slash || routing_ends_with_separator {
-        routing.push(b'/');
+        routing.push('/');
     }
     if forwarding.is_empty() || trailing_slash {
-        forwarding.push(b'/');
+        forwarding.push('/');
     }
 
     Ok(CanonicalizedPath {
-        routing: Cow::Owned(
-            String::from_utf8(routing.into_vec())
-                .map_err(|_| CanonicalizationError::InvalidUtf8)?,
-        ),
-        forwarding: Cow::Owned(
-            String::from_utf8(forwarding.into_vec())
-                .map_err(|_| CanonicalizationError::InvalidUtf8)?,
-        ),
+        routing: Cow::Owned(routing),
+        forwarding: Cow::Owned(forwarding),
         original: Cow::Borrowed(raw_path),
     })
 }
@@ -381,7 +359,8 @@ enum Segment {
     Parent,
 }
 
-/// Decodes one segment and appends it to both views, if it is a name.
+/// Decodes one segment and appends it to both views, if it is a name. `decoded`
+/// is a buffer that the segments share.
 ///
 /// # Errors
 ///
@@ -389,66 +368,66 @@ enum Segment {
 /// [`CanonicalizationError::EncodedDotSegment`] if an encoded slash or a
 /// backslash splits the segment and one of the parts is `.` or `..`.
 fn decode_segment(
-    segment: &[u8],
-    routing: &mut SmallVec<[u8; 128]>,
-    forwarding: &mut SmallVec<[u8; 128]>,
+    segment: &str,
+    decoded: &mut String,
+    routing: &mut String,
+    forwarding: &mut String,
 ) -> Result<Segment, CanonicalizationError> {
     // The segment as routing sees it, with `/` for every separator in it.
-    let mut decoded: SmallVec<[u8; 128]> = SmallVec::with_capacity(segment.len());
-    // The segment with uppercase hex digits.
-    let mut encoded: SmallVec<[u8; 128]> = SmallVec::with_capacity(segment.len());
-    // Raw runs (bytes with no `%`) are copied whole, so multi-byte UTF-8 is
-    // never split.
+    decoded.clear();
+    let forwarding_start = forwarding.len();
+    forwarding.push('/');
     let mut rest = segment;
-    while let Some((run, after)) = split_at_percent(rest) {
-        push_raw_run(run, &mut decoded);
-        encoded.extend_from_slice(run);
+    while let Some((run, after)) = rest.split_once('%') {
+        push_raw_run(run, decoded);
+        forwarding.push_str(run);
         let (escape, tail) = decode_escape(after)?;
-        let written = [
-            b'%',
-            escape.high.to_ascii_uppercase(),
-            escape.low.to_ascii_uppercase(),
-        ];
         match escape.value {
-            b'/' | b'\\' => decoded.push(b'/'),
-            value if is_path_char(value) => decoded.push(value),
+            b'/' | b'\\' => decoded.push('/'),
+            value if is_path_char(value) => decoded.push(char::from(value)),
             // Everything else stays encoded, so that routing is a valid path.
-            _ => decoded.extend_from_slice(&written),
+            _ => push_escape(escape.digits, decoded),
         }
-        encoded.extend_from_slice(&written);
+        push_escape(escape.digits, forwarding);
         rest = tail;
     }
-    push_raw_run(rest, &mut decoded);
-    encoded.extend_from_slice(rest);
+    push_raw_run(rest, decoded);
+    forwarding.push_str(rest);
 
-    if !decoded.contains(&b'/') {
-        match decoded.as_slice() {
-            b"" | b"." => return Ok(Segment::Empty),
-            b".." => return Ok(Segment::Parent),
-            _ => {}
-        }
+    let dot_segment = match decoded.as_str() {
+        "" | "." => Some(Segment::Empty),
+        ".." => Some(Segment::Parent),
+        _ => None,
+    };
+    if let Some(dot_segment) = dot_segment {
+        forwarding.truncate(forwarding_start);
+        return Ok(dot_segment);
     }
-    for part in decoded.split(|&b| b == b'/') {
+    for part in decoded.split('/') {
         match part {
-            b"" => {}
-            b"." | b".." => return Err(CanonicalizationError::EncodedDotSegment),
+            "" => {}
+            "." | ".." => return Err(CanonicalizationError::EncodedDotSegment),
             _ => {
-                routing.push(b'/');
-                routing.extend_from_slice(part);
+                routing.push('/');
+                routing.push_str(part);
             }
         }
     }
-    forwarding.push(b'/');
-    forwarding.extend_from_slice(&encoded);
     Ok(Segment::Name {
-        ends_with_separator: decoded.last() == Some(&b'/'),
+        ends_with_separator: decoded.ends_with('/'),
     })
 }
 
-/// Appends bytes that hold no escape, with `/` for each backslash. Servers on
+/// Appends text that holds no escape, with `/` for each backslash. Servers on
 /// Windows treat both as separators.
-fn push_raw_run(run: &[u8], decoded: &mut SmallVec<[u8; 128]>) {
-    decoded.extend(run.iter().map(|&b| if b == b'\\' { b'/' } else { b }));
+fn push_raw_run(run: &str, decoded: &mut String) {
+    decoded.extend(run.chars().map(|c| if c == '\\' { '/' } else { c }));
+}
+
+/// Appends an escape with uppercase hex digits.
+fn push_escape(digits: &str, path: &mut String) {
+    path.push('%');
+    path.extend(digits.chars().map(|digit| digit.to_ascii_uppercase()));
 }
 
 #[cfg(test)]

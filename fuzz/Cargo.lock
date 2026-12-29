@@ -719,7 +719,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "memchr",
  "nix",
  "parking_lot",
  "ppp",
@@ -751,7 +750,6 @@ dependencies = [
  "rustc-hash",
  "tokio-util",
  "urlencoding",
- "xxhash-rust",
 ]
 
 [[package]]

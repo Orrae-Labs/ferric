@@ -1755,7 +1755,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "memchr",
  "nix",
  "parking_lot",
  "ppp",
