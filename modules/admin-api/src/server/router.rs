@@ -40,7 +40,9 @@ fn bearer_challenge(headers: &http::HeaderMap, required_token: &str) -> Option<h
     let token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.trim_start_matches(' '));
     let challenge = match token {
         Some(token) if token.as_bytes().ct_eq(required_token.as_bytes()).into() => return None,
         Some(_wrong) => r#"Bearer realm="admin", error="invalid_token""#,
@@ -128,6 +130,11 @@ mod tests {
             (Some("Bearer wrong"), WRONG_TOKEN),
             (Some("Bearer "), WRONG_TOKEN),
             (Some("Bearer secret"), None),
+            // The name of a scheme has no case (RFC 9110 section 11.1).
+            (Some("bearer secret"), None),
+            (Some("BEARER  secret"), None),
+            (Some("bearer SECRET"), WRONG_TOKEN),
+            (Some("Bearersecret"), NO_TOKEN),
         ] {
             let headers = authorization
                 .map(|value| {
