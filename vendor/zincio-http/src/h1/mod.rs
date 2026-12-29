@@ -749,17 +749,33 @@ fn accepts_trailers(headers: &HeaderMap) -> bool {
 
 /// Tells the client what becomes of the connection. It must not reuse one that ends after this
 /// response.
+///
+/// `Upgrade` is only for this connection, too, so an option names it, also where it says what the
+/// server wants or offers, as in a 426 (RFC 9110 sections 7.8 and 15.5.22).
 fn set_connection<B>(
     response: &mut Response<B>,
     version: Version,
     is_upgrade: bool,
     keep_alive: bool,
 ) {
+    let has_upgrade = response.headers().contains_key(header::UPGRADE);
     let connection = if is_upgrade {
         "upgrade"
     } else if !keep_alive {
-        "close"
-    } else if version == Version::HTTP_10 || response.headers().contains_key(header::CONNECTION) {
+        if has_upgrade {
+            "close, upgrade"
+        } else {
+            "close"
+        }
+    } else if version == Version::HTTP_10 {
+        if has_upgrade {
+            "keep-alive, upgrade"
+        } else {
+            "keep-alive"
+        }
+    } else if has_upgrade {
+        "upgrade"
+    } else if response.headers().contains_key(header::CONNECTION) {
         "keep-alive"
     } else {
         return;

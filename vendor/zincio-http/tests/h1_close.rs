@@ -476,3 +476,38 @@ async fn an_upgrade_starts_only_with_a_101() {
     assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
     assert!(response.ends_with("\r\n\r\ntunnel"), "{response}");
 }
+
+// Requirement: RFC 9110 section 7.8. A sender of `Upgrade` also sends the `upgrade` option, whatever
+// else becomes of the connection.
+#[tokio::test]
+async fn an_upgrade_field_is_named_in_connection() {
+    for (version, connection, expected) in [
+        ("1.1", "keep-alive", "upgrade"),
+        ("1.1", "close", "close, upgrade"),
+        ("1.0", "keep-alive", "keep-alive, upgrade"),
+        ("1.0", "close", "close, upgrade"),
+    ] {
+        LocalSet::new()
+            .run_until(async {
+                let (mut client, server) = tokio::io::duplex(1 << 16);
+                let connection_task =
+                    tokio::task::spawn_local(Http1::new(server, options()).handle(|_| async {
+                        Response::builder()
+                            .status(426)
+                            .header("upgrade", "echo")
+                            .body(Full::new(Bytes::from_static(b"page")))
+                    }));
+                let request =
+                    format!("GET / HTTP/{version}\r\nHost: a\r\nConnection: {connection}\r\n\r\n");
+                client.write_all(request.as_bytes()).await.unwrap();
+                let response = read_until(&mut client, "page").await;
+                assert!(
+                    response.contains(&format!("\r\nconnection: {expected}\r\n")),
+                    "{version} {connection}: {response}"
+                );
+                drop(client);
+                within(connection_task).await.unwrap().unwrap();
+            })
+            .await;
+    }
+}

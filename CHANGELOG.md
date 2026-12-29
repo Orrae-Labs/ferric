@@ -594,6 +594,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Cookies with other than ASCII characters no longer get lost**: browsers send cookies over HTTP/2 and HTTP/3 in several headers, which Ferric joins into one. It dropped each of them that had a byte outside of ASCII, such as `theme=café`, if another one had none. All are kept now, byte for byte.
 - **Invalid HTTP/1.1 request targets are refused**: Ferric served `GET /a#b` as `/a`, and passed `*` on for every method, although it is only valid with `OPTIONS`. Both now get `400`, as over HTTP/2 and HTTP/3.
 - **HTTP/1.0 requests are no upgrades**: an HTTP/1.0 request with `Upgrade: websocket` could get a `101` and a tunnel to the backend, although HTTP/1.0 has neither. Ferric now ignores `Upgrade` in such a request and handles it like any other.
+- **`Upgrade` in a response is always named in `Connection`**: a response such as `426 Upgrade Required` had an `Upgrade` header without `Connection: upgrade`, which HTTP/1.1 requires.
 
 #### HTTP basic authentication
 
