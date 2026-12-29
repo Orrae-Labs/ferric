@@ -109,6 +109,9 @@ fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Resul
     })
 }
 
+/// The room for each address that `AcceptEx` writes: the local one, and after it that of the peer.
+///
+/// Windows needs 16 bytes more than the longest address, also for the local one, which is not used.
 #[cfg(windows)]
 const ACCEPTEX_ADDR_LEN: u32 = size_u32::<AddressStorage>() + 16;
 
@@ -361,9 +364,9 @@ impl Op for AcceptOp<'_> {
         };
         let accept_output_buffer = self
             .accept_output_buffer
-            .get_or_insert_with(|| vec![0u8; ACCEPTEX_ADDR_LEN as usize].into_boxed_slice());
+            .get_or_insert_with(|| vec![0u8; 2 * ACCEPTEX_ADDR_LEN as usize].into_boxed_slice());
 
-        // SAFETY: the output buffer has room for no data, no local address and a peer address of
+        // SAFETY: the output buffer has room for no data and two addresses of
         // `ACCEPTEX_ADDR_LEN` bytes. This operation, or the driver after `abandon`, keeps the
         // buffer until the system is done.
         let accepted = unsafe {
@@ -372,7 +375,7 @@ impl Op for AcceptOp<'_> {
                 to_socket(accept_socket.as_raw_socket()),
                 accept_output_buffer.as_mut_ptr().cast::<c_void>(),
                 0,
-                0,
+                ACCEPTEX_ADDR_LEN,
                 ACCEPTEX_ADDR_LEN,
                 &raw mut self.bytes_received,
                 overlapped,
@@ -481,9 +484,9 @@ fn poll_completion_windows(
         to_socket(accept_socket.as_raw_socket()),
     )?;
 
-    let Some(peer) = op.accept_output_buffer.take() else {
+    let Some(addresses) = op.accept_output_buffer.take() else {
         return Poll::Ready(Err(io::Error::other(
-            "AcceptEx completion missing peer address",
+            "AcceptEx completion missing the addresses",
         )));
     };
 
@@ -499,12 +502,12 @@ fn poll_completion_windows(
         )));
     };
 
-    // SAFETY: `AcceptEx` has filled `peer`, and the lengths are those that it was called with.
+    // SAFETY: `AcceptEx` has filled `addresses`, and the lengths are those that it was called with.
     unsafe {
         get_accept_ex_sockaddrs(
-            peer.as_ptr().cast::<c_void>(),
+            addresses.as_ptr().cast::<c_void>(),
             0,
-            0,
+            ACCEPTEX_ADDR_LEN,
             ACCEPTEX_ADDR_LEN,
             &raw mut local_sockaddr,
             &raw mut local_sockaddr_len,
@@ -521,7 +524,8 @@ fn poll_completion_windows(
     let remote_len = usize::try_from(remote_sockaddr_len)
         .unwrap_or(0)
         .min(size_of::<AddressStorage>());
-    // SAFETY: the call has found an address of this length in `peer`, and `remote` has room for it.
+    // SAFETY: the call has found an address of this length in `addresses`, and `remote` has room for
+    // it.
     unsafe {
         ptr::copy_nonoverlapping(
             remote_sockaddr.cast::<u8>(),

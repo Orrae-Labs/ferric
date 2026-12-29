@@ -81,6 +81,33 @@ mod tests {
         });
     }
 
+    // Requirement: `accept` returns the address of the client, for each family of addresses.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn accept_returns_the_address_of_the_client() {
+        let runtime = crate::executor::Runtime::new(AnyDriver::new_best().expect("a driver"));
+        runtime.block_on(async {
+            for address in ["127.0.0.1:0", "[::1]:0"] {
+                let listener = match std::net::TcpListener::bind(address) {
+                    Ok(listener) => listener,
+                    // A system can be without IPv6.
+                    Err(_) if address.starts_with('[') => continue,
+                    Err(error) => panic!("no listener: {error}"),
+                };
+                let listener = TcpListener::from_std(listener).expect("a listener");
+                let server_address = listener.local_addr().expect("an address");
+                let accepted = spawn(async move { listener.accept().await });
+                let client = TcpStream::connect(server_address)
+                    .await
+                    .expect("a connection");
+                let (stream, peer) = accepted.await.expect("a client");
+                assert_eq!(peer, client.local_addr().expect("an address"));
+                assert_eq!(stream.peer_addr().expect("an address"), peer);
+                assert_eq!(stream.local_addr().expect("an address"), server_address);
+            }
+        });
+    }
+
     #[test]
     fn poll_tcp_stream_uses_readiness_path() {
         let runtime = crate::executor::Runtime::new(
