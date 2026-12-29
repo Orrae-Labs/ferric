@@ -40,6 +40,7 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
 use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
+use crate::field::has_outer_whitespace;
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
     FRAME_DATA, FRAME_HEADERS, Frame, FrameDecoder, FrameError, FrameType, WholeFrame, write_varint,
@@ -1049,6 +1050,9 @@ fn build_request(
 
     for header in headers {
         let name = header.name();
+        if has_outer_whitespace(header.value()) {
+            return Err(StreamError::Message);
+        }
         if name.first() == Some(&b':') {
             if pseudo_done {
                 // RFC 9114 Section 4.1: pseudo-headers must precede
@@ -1235,7 +1239,10 @@ fn header_map(headers: Vec<Header>) -> Result<HeaderMap, StreamError> {
     let mut map = HeaderMap::try_with_capacity(headers.len()).unwrap_or_default();
     for header in headers {
         let name = header.name();
-        if name.first() == Some(&b':') || connection_specific(name, header.value()) {
+        if name.first() == Some(&b':')
+            || connection_specific(name, header.value())
+            || has_outer_whitespace(header.value())
+        {
             return Err(StreamError::Message);
         }
         let name = field_name(name)?;

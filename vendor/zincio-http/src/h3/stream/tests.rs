@@ -1094,6 +1094,41 @@ fn content_length_must_be_one_number() {
     }
 }
 
+// Requirement: a field value does not start or end with SP or HTAB, in headers,
+// pseudo-headers and trailers (RFC 9114 Section 10.3, which takes the characters
+// of a value from RFC 9110 Section 5.5). Inside, both are fine.
+#[test]
+fn whitespace_around_a_field_value_is_malformed() {
+    let base = [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+        ("x-role", "admin user\there"),
+        ("x-empty", ""),
+    ];
+    build_request(lines(&base), false).unwrap();
+    header_map(lines(&base[4..])).unwrap();
+    for (index, (name, value)) in base.into_iter().enumerate() {
+        for invalid in [
+            format!(" {value}"),
+            format!("\t{value}"),
+            format!("{value} "),
+            format!("{value}\t"),
+        ] {
+            let field = Header::new(name, invalid);
+            let mut request = lines(&base);
+            request[index] = field.clone();
+            assert_eq!(
+                build_request(request, false).unwrap_err(),
+                StreamError::Message,
+                "{field:?}"
+            );
+            assert_eq!(header_map(vec![field]), Err(StreamError::Message), "{name}");
+        }
+    }
+}
+
 // Requirement: the target of a request has one meaning: an absolute path, and
 // one host, which `:authority` and `Host` name alike (RFC 9114 Section 4.3.1).
 #[test]

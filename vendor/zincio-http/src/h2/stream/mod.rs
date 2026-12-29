@@ -43,6 +43,7 @@ use super::hpack::Header;
 use crate::Protocol;
 use crate::channel::SendSlot;
 use crate::early_hints::EarlyHintsReceiver;
+use crate::field::has_outer_whitespace;
 use recv::{BodyEvent, BodyReader, BodySender};
 use send::{SendQueue, ToConnection};
 
@@ -296,13 +297,6 @@ const CONNECTION_SPECIFIC: &[&[u8]] = &[
 #[inline]
 pub(super) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
     CONNECTION_SPECIFIC.contains(&name) || (name == b"te" && !te_is_trailers(value))
-}
-
-/// Whether SP or HTAB is at an end of a field value, which makes the message
-/// malformed (RFC 9113 Section 8.2.1).
-#[inline]
-const fn has_outer_whitespace(value: &[u8]) -> bool {
-    matches!(value, [b' ' | b'\t', ..] | [.., b' ' | b'\t'])
 }
 
 /// The pseudo-headers of a request (RFC 9113 Section 8.3.1, RFC 8441).
