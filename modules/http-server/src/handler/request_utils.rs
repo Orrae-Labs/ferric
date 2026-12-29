@@ -41,26 +41,7 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
         }
     }
 
-    let mut cookie_normalized = String::new();
-    let mut cookie_set = false;
-    let mut cookie_sensitive = false;
-    let headers = request.headers_mut();
-    for cookie in headers.get_all(http::header::COOKIE) {
-        cookie_sensitive |= cookie.is_sensitive();
-        if let Ok(cookie) = cookie.to_str() {
-            if cookie_set {
-                cookie_normalized.push_str("; ");
-            }
-            cookie_set = true;
-            cookie_normalized.push_str(cookie);
-        }
-    }
-    if cookie_set
-        && let Ok(mut cookie_value) = HeaderValue::from_bytes(cookie_normalized.as_bytes())
-    {
-        cookie_value.set_sensitive(cookie_sensitive);
-        headers.insert(http::header::COOKIE, cookie_value);
-    }
+    join_cookies(request.headers_mut());
 
     // HTTP/2 and HTTP/3 extended CONNECT would be converted to HTTP/1.x Upgrade as well
     let ext_connect_protocol = request.extensions().get::<zincio_http::Protocol>().cloned();
@@ -73,6 +54,29 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
         );
         request.headers_mut().insert(http::header::UPGRADE, proto);
         *request.method_mut() = http::Method::GET; // HTTP/1.x upgrades would be GET...
+    }
+}
+
+/// Joins the lines of `Cookie`, which HTTP/2 and HTTP/3 allow a client to split,
+/// into the one that everything else expects (RFC 9113 section 8.2.3, RFC 9114
+/// section 4.2.1). Cookies can have bytes that are not ASCII.
+fn join_cookies(headers: &mut HeaderMap) {
+    let lines = headers.get_all(http::header::COOKIE);
+    if lines.iter().nth(1).is_none() {
+        return;
+    }
+    let mut is_sensitive = false;
+    let mut joined = Vec::new();
+    for line in lines {
+        if !joined.is_empty() {
+            joined.extend_from_slice(b"; ");
+        }
+        joined.extend_from_slice(line.as_bytes());
+        is_sensitive |= line.is_sensitive();
+    }
+    if let Ok(mut cookies) = HeaderValue::from_maybe_shared(Bytes::from(joined)) {
+        cookies.set_sensitive(is_sensitive);
+        headers.insert(http::header::COOKIE, cookies);
     }
 }
 
@@ -832,6 +836,26 @@ mod tests {
         let host = request.headers().get(http::header::HOST);
         assert!(host.is_some());
         assert_eq!(host.unwrap().to_str().unwrap(), "example.com");
+    }
+
+    // Requirement: all lines of `Cookie` become one, byte for byte (RFC 9113 section 8.2.3, RFC
+    // 9114 section 4.2.1).
+    #[test]
+    fn cookies_that_are_not_ascii_are_joined_too() {
+        for (lines, joined) in [
+            (&[&b"a=1"[..], b"b=\xc3\xa9"][..], &b"a=1; b=\xc3\xa9"[..]),
+            (&[b"b=\xff", b"a=1", b"c=2"], b"b=\xff; a=1; c=2"),
+            (&[b"a=\xc3\xa9", b"b=\xc3\xa9"], b"a=\xc3\xa9; b=\xc3\xa9"),
+            (&[b"a=1; b=\xc3\xa9"], b"a=1; b=\xc3\xa9"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("cookie", HeaderValue::from_bytes(line).unwrap());
+            }
+            join_cookies(&mut headers);
+            let cookies: Vec<_> = headers.get_all("cookie").iter().collect();
+            assert_eq!(cookies, [joined]);
+        }
     }
 
     // Requirement: a cookie line that must never be indexed (RFC 7541 Section
