@@ -740,6 +740,9 @@ pub async fn request_handler(
         trace_context_policy(&input.trace_settings),
         has_traces,
     );
+    // Only whoever changes the parent id of an incoming context may change its
+    // sampled flag (W3C Trace Context, section 3.2.2.5.1).
+    let owns_flag = has_traces || external_parent.is_none();
     let request_span_key = metadata
         .as_ref()
         .filter(|_| has_traces)
@@ -759,7 +762,7 @@ pub async fn request_handler(
         });
 
     // Maybe trace is sampled away...
-    if let (None, Some(ctx)) = (&request_span_key, &mut request_trace_context) {
+    if let (None, true, Some(ctx)) = (&request_span_key, owns_flag, &mut request_trace_context) {
         ctx.sampled = false;
     }
     let event_trace_context = request_trace_context.as_ref().map(to_event_trace_context);

@@ -38,6 +38,22 @@ impl Stage<HttpContext> for RecordPath {
     }
 }
 
+/// Records the `traceparent` that a backend would receive.
+struct RecordTrace(Arc<Mutex<Option<String>>>);
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for RecordTrace {
+    fn name(&self) -> &'static str {
+        "test_record_trace"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let context = ctx.get::<ferric_http::trace_context::TraceContextKey>();
+        *self.0.lock() = context.map(ferric_http::trace_context::format_traceparent);
+        Ok(StageOutcome::Continue)
+    }
+}
+
 /// Answers with the status of the `test_status` directive, standing in for a
 /// stage that protects a location.
 struct Guard;
@@ -195,6 +211,8 @@ struct TestServer {
     before_tls_pipeline: Pipeline<HttpContext>,
     resolver: ThreeStageResolver,
     seen_paths: Arc<Mutex<Vec<String>>>,
+    seen_trace: Arc<Mutex<Option<String>>>,
+    trace_settings: Arc<HttpTraceSettings>,
     cancelled: Arc<Mutex<Vec<u16>>>,
     recorder: Arc<Recorder>,
 }
@@ -215,11 +233,13 @@ impl TestServer {
             client_auth.insert(filters, PolicySource::Stated(policy));
         }
         let seen_paths = Arc::new(Mutex::new(Vec::new()));
+        let seen_trace = Arc::default();
         let cancelled = Arc::new(Mutex::new(Vec::new()));
         Self {
             pipeline: Pipeline::new()
                 .add_stage(Arc::new(Rewrite))
                 .add_stage(Arc::new(RecordPath(Arc::clone(&seen_paths))))
+                .add_stage(Arc::new(RecordTrace(Arc::clone(&seen_trace))))
                 .add_stage(Arc::new(Guard))
                 .add_stage(Arc::new(Wait(Arc::clone(&cancelled)))),
             file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
@@ -231,6 +251,8 @@ impl TestServer {
                 client_auth,
             ),
             seen_paths,
+            seen_trace,
+            trace_settings: Arc::default(),
             cancelled,
             recorder: Arc::default(),
         }
@@ -282,7 +304,7 @@ impl TestServer {
                 timeout_duration: None,
                 host_control_plane_metadata: None,
                 host_control_plane_span_links: None,
-                trace_settings: Arc::new(HttpTraceSettings::default()),
+                trace_settings: Arc::clone(&self.trace_settings),
             },
         )
         .await
@@ -865,4 +887,37 @@ async fn a_cancelled_request_is_logged_and_counted() {
     assert_eq!(cancelled[0], ("http.server.active_requests", false));
     assert_eq!(cancelled[1], ("http.server.active_requests", true));
     assert!(cancelled.len() > 2, "{cancelled:?}");
+}
+
+// Requirement: the sampled flag only changes together with the parent id (W3C Trace Context, section
+// 3.2.2.5.1). Without a trace exporter, Ferric passes the parent id of the client on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_trace_that_ferric_does_not_join_stays_sampled() {
+    const TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-";
+    let mut server = TestServer::new("*:80 {\n test_status 204\n}");
+    server.trace_settings = Arc::new(HttpTraceSettings {
+        trust_request: true,
+        ..HttpTraceSettings::default()
+    });
+    let request = |traceparent: Option<&str>| {
+        let request = http::Request::get("/").header("host", "localhost");
+        let request = match traceparent {
+            Some(traceparent) => request.header("traceparent", traceparent),
+            None => request,
+        };
+        let body = Empty::new().map_err(|never| match never {}).boxed_unsync();
+        request.body(body).unwrap()
+    };
+    let security = ConnectionSecurity::Cleartext;
+    for flags in ["01", "00"] {
+        let traceparent = format!("{TRACE}{flags}");
+        server
+            .request(request(Some(&traceparent)), &security, None)
+            .await;
+        assert_eq!(server.seen_trace.lock().take(), Some(traceparent));
+    }
+    // Nobody records the span of a trace that Ferric starts itself.
+    server.request(request(None), &security, None).await;
+    let generated = server.seen_trace.lock().take().unwrap();
+    assert!(generated.ends_with("-00"), "{generated}");
 }
