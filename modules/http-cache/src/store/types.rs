@@ -146,8 +146,16 @@ pub(crate) struct InvalidatedEntries {
 pub(crate) enum LookupMiss {
     /// No variant is stored for the base key.
     UnknownBaseKey,
-    /// Variants are stored for the base key, but none can answer the request.
-    NothingServable,
+    /// Variants are stored for the base key, but none has the values of the
+    /// request for the headers and cookies that select one.
+    NoMatchingVariant,
+    /// Like [`Self::NoMatchingVariant`], but some of the variants are private,
+    /// so they can also belong to other clients.
+    NoMatchingEntry,
+    /// The entry must not answer a request with `Authorization`.
+    NotForAuthorized,
+    /// The entry is past its stale-while-revalidate window.
+    Expired,
 }
 
 #[expect(

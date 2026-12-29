@@ -463,6 +463,14 @@ impl CacheStore {
 
         let now = Instant::now();
         let has_authorization = headers.contains_key(header::AUTHORIZATION);
+        let mut miss = if variants
+            .iter()
+            .any(|variant| variant.scope == CacheScope::Private)
+        {
+            LookupMiss::NoMatchingEntry
+        } else {
+            LookupMiss::NoMatchingVariant
+        };
         let mut best: Option<(Rank, (LookupEntry, String, LookupHit))> = None;
         for key in candidate_keys {
             let Some(entry) = self.entries.get(&key) else {
@@ -472,6 +480,7 @@ impl CacheStore {
             // response for a request with `Authorization` unless the
             // response allows it. Such a request goes to the origin.
             if has_authorization && entry.scope == CacheScope::Public && !entry.answers_authorized {
+                miss = LookupMiss::NotForAuthorized;
                 continue;
             }
             let age = now.saturating_duration_since(entry.created_at);
@@ -480,6 +489,7 @@ impl CacheStore {
             } else {
                 let swr_window = entry.stale_while_revalidate.unwrap_or_default();
                 if age > entry.ttl + swr_window || entry.must_revalidate {
+                    miss = LookupMiss::Expired;
                     continue;
                 }
                 LookupHit::StaleWhileRevalidate
@@ -491,9 +501,7 @@ impl CacheStore {
         }
 
         LookupOutcome {
-            entry: best
-                .map(|(_, found)| found)
-                .ok_or(LookupMiss::NothingServable),
+            entry: best.map(|(_, found)| found).ok_or(miss),
             stats,
             items: self.cached_len.load(Ordering::Relaxed),
         }

@@ -39,7 +39,7 @@ use super::outcome::{
 };
 use super::purge::{PURGE_SOURCE_HEADER, invalidate_url, purge};
 use super::response_helpers::{
-    CACHE_STATUS_HEADER, CacheHeaderState, CollectBodyOutcome, annotate_response_headers,
+    CacheHeaderState, CollectBodyOutcome, ForwardReason, annotate_response_headers,
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
     response_from_streaming_parts, strip_internal_headers,
 };
@@ -172,12 +172,18 @@ impl ForwardRequest {
         }
     }
 
-    /// Whether the request may be answered from the cache at all.
-    fn is_lookup_eligible(&self) -> bool {
-        !self.request_policy.reason.excludes_cache()
-            && matches!(&self.method, &Method::GET | &Method::HEAD)
-            && !self.request_headers.contains_key(header::RANGE)
-            && !self.request_headers.contains_key(header::UPGRADE)
+    /// Why the request can't be answered from the cache at all, or `None` when it
+    /// can.
+    fn bypass_reason(&self) -> Option<ForwardReason> {
+        if self.request_policy.reason.excludes_cache() {
+            return Some(ForwardReason::Bypass);
+        }
+        if !matches!(&self.method, &Method::GET | &Method::HEAD) {
+            return Some(ForwardReason::Method);
+        }
+        let is_partial_or_upgrade = self.request_headers.contains_key(header::RANGE)
+            || self.request_headers.contains_key(header::UPGRADE);
+        is_partial_or_upgrade.then_some(ForwardReason::Bypass)
     }
 }
 
@@ -274,7 +280,7 @@ pub(super) async fn run_forward(
         }
         | LookupResult::Revalidate { .. }
         | LookupResult::Miss { .. }
-        | LookupResult::Bypass => StageOutcome::Continue,
+        | LookupResult::Bypass { .. } => StageOutcome::Continue,
     };
 
     if let LookupResult::Revalidate { ref entry, .. } = lookup_result {
@@ -451,8 +457,8 @@ fn local_purge_permitted(ctx: &HttpContext, config: &CacheConfig) -> bool {
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult> {
-    if !fwd.request.is_lookup_eligible() {
-        return Some(LookupResult::Bypass);
+    if let Some(forward) = fwd.request.bypass_reason() {
+        return Some(LookupResult::Bypass { forward });
     }
     let LookupOutcome {
         entry,
@@ -461,11 +467,19 @@ async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult
     } = fwd.lookup(&ctx.variables);
     match entry {
         Ok(found) => Some(found_entry(ctx, fwd, found, stats, items)),
-        Err(LookupMiss::NothingServable) => coalesce_expired(ctx, fwd, stats).await,
         Err(LookupMiss::UnknownBaseKey) => Some(LookupResult::Miss {
             stats,
+            forward: ForwardReason::UriMiss,
             inflight_key: None,
         }),
+        Err(LookupMiss::NoMatchingVariant) => {
+            coalesce(ctx, fwd, stats, ForwardReason::VaryMiss).await
+        }
+        Err(LookupMiss::NoMatchingEntry) => coalesce(ctx, fwd, stats, ForwardReason::Miss).await,
+        Err(LookupMiss::NotForAuthorized) => {
+            coalesce(ctx, fwd, stats, ForwardReason::Request).await
+        }
+        Err(LookupMiss::Expired) => coalesce(ctx, fwd, stats, ForwardReason::Stale).await,
     }
 }
 
@@ -486,6 +500,10 @@ fn found_entry(
             entry: Box::new(entry),
             cache_key,
             stats,
+            forward: match hit_kind {
+                LookupHit::Fresh => ForwardReason::Request,
+                LookupHit::StaleWhileRevalidate => ForwardReason::Stale,
+            },
         };
     }
     match hit_kind {
@@ -506,6 +524,7 @@ fn found_entry(
             entry: Box::new(entry),
             cache_key,
             stats,
+            forward: ForwardReason::Stale,
         },
         LookupHit::Fresh => serve_fresh_hit(ctx, fwd, entry, stats, items),
     }
@@ -537,7 +556,7 @@ fn serve_fresh_hit(
     LookupResult::Hit
 }
 
-/// Handles a miss on an expired entry: the first request becomes the
+/// Handles a miss on a URL that has entries, such as an expired one: the first request becomes the
 /// leader that fetches upstream; the others wait for it and serve what it
 /// stored.
 ///
@@ -546,10 +565,11 @@ fn serve_fresh_hit(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn coalesce_expired(
+async fn coalesce(
     ctx: &mut HttpContext,
     fwd: Forward<'_>,
     stats: StoreStats,
+    forward: ForwardReason,
 ) -> Option<LookupResult> {
     let coalesce_start = Instant::now();
     let coalesce_key = fwd
@@ -566,6 +586,7 @@ async fn coalesce_expired(
         Fetch::Leader => {
             return Some(LookupResult::Miss {
                 stats,
+                forward,
                 inflight_key: Some(coalesce_key),
             });
         }
@@ -585,6 +606,7 @@ async fn coalesce_expired(
         // this as a normal miss that fetches from upstream.
         return Some(LookupResult::Miss {
             stats,
+            forward,
             inflight_key: None,
         });
     }
@@ -593,9 +615,10 @@ async fn coalesce_expired(
         stats: retry_stats,
         items: retry_items,
     } = fwd.lookup(&ctx.variables);
-    let Ok((entry, _cache_key, _hit_kind)) = retry_lookup else {
+    let Ok((entry, _cache_key, hit_kind)) = retry_lookup else {
         return Some(LookupResult::Miss {
             stats: retry_stats,
+            forward,
             inflight_key: None,
         });
     };
@@ -611,7 +634,10 @@ async fn coalesce_expired(
     );
     ctx.res = Some(answer(
         entry,
-        ServedState::Hit,
+        match hit_kind {
+            LookupHit::Fresh => ServedState::Hit,
+            LookupHit::StaleWhileRevalidate => ServedState::StaleWhileRevalidate,
+        },
         fwd.request.client(),
         fwd.config.emit_litespeed_headers,
     ));
@@ -629,14 +655,11 @@ fn reject_only_if_cached(ctx: &mut HttpContext, fwd: Forward<'_>) {
             ..fwd.outcome(CacheResult::Bypass)
         },
     );
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        CACHE_STATUS_HEADER,
-        HeaderValue::from_static("FerricCache; fwd=bypass; detail=request-only-if-cached"),
-    );
+    // RFC 9211 section 2: a response that the proxy itself generates gets no
+    // `Cache-Status` member.
     ctx.res = Some(HttpResponse::BuiltinError(
         StatusCode::GATEWAY_TIMEOUT.as_u16(),
-        Some(headers),
+        None,
     ));
 }
 
@@ -649,7 +672,7 @@ fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Opti
             StaleRole::Leader { inflight_key } => Some(inflight_key),
             StaleRole::Follower { .. } => None,
         },
-        LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Bypass => None,
+        LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Bypass { .. } => None,
     };
     led_key.map(|key| InflightGuard {
         store: Arc::clone(store),
@@ -689,14 +712,14 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
         } => CacheResult::Hit,
         LookupResult::Revalidate { .. } => CacheResult::Revalidate,
         LookupResult::Miss { .. } => CacheResult::Miss,
-        LookupResult::Bypass => CacheResult::Bypass,
+        LookupResult::Bypass { .. } => CacheResult::Bypass,
     };
     let req_method = ctx
         .req
         .as_ref()
         .map(|request| request.method().as_str().to_owned());
     let req_uri = ctx.req.as_ref().map(|request| request.uri().to_string());
-    let bypass_reason = matches!(lookup_result, LookupResult::Bypass)
+    let bypass_reason = matches!(lookup_result, LookupResult::Bypass { .. })
         .then_some(fwd.request.request_policy.reason.as_str());
     report(
         ctx,
@@ -719,19 +742,21 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     };
 
-    if answered_in_forward_pass(ctx, &state) {
+    let Some(forward) = forward_reason(ctx, &state) else {
         return Ok(());
-    }
+    };
 
     let Some(response) = take_response(ctx)? else {
         return Ok(());
     };
 
-    if serve_revalidated(ctx, &state, &response) {
+    if serve_revalidated(ctx, &state, &response, forward) {
         return Ok(());
     }
 
-    if state.may_use_stale_on_error(response.status()) && serve_stale_if_error(ctx, &state) {
+    if state.may_use_stale_on_error(response.status())
+        && serve_stale_if_error(ctx, &state, response.status(), forward)
+    {
         return Ok(());
     }
 
@@ -783,6 +808,7 @@ pub(super) async fn run_inverse_handler(
                     vary_rule,
                     lsc_cookies,
                     answers_authorized,
+                    forward,
                 },
             )
             .await
@@ -794,6 +820,7 @@ pub(super) async fn run_inverse_handler(
                 ctx,
                 &state,
                 response,
+                forward,
                 STORABLE,
                 &lsc_cookies,
                 purge_scope.or(Some(terms.scope)),
@@ -805,6 +832,7 @@ pub(super) async fn run_inverse_handler(
                 ctx,
                 &state,
                 response,
+                forward,
                 reason.as_str(),
                 &lsc_cookies,
                 purge_scope,
@@ -816,18 +844,19 @@ pub(super) async fn run_inverse_handler(
 
 /// Finishes requests the forward pass already answered: hits, and
 /// stale-while-revalidate followers, which serve the stale entry now.
-/// Emits the eviction metrics for the requests that go on.
-fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool {
+/// Emits the eviction metrics for the requests that go on, and returns why they
+/// did. `None` means that the request is answered.
+fn forward_reason(ctx: &mut HttpContext, state: &RequestState) -> Option<ForwardReason> {
     match &state.lookup_result {
-        LookupResult::Hit => true,
+        LookupResult::Hit => None,
         // The leader revalidates with the upstream; the store path
         // emits the canonical eviction/store/request metrics
         // once. The follower serves the stale entry immediately.
         LookupResult::StaleWhileRevalidate {
             role: StaleRole::Leader { .. },
             ..
-        }
-        | LookupResult::Bypass => false,
+        } => Some(ForwardReason::Stale),
+        LookupResult::Bypass { forward } => Some(*forward),
         LookupResult::StaleWhileRevalidate {
             role: StaleRole::Follower { entry, stats },
             scope,
@@ -848,11 +877,12 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
                     ..CacheOutcome::new(CacheResult::Stale, &state.zone_id, &state.base_key)
                 },
             );
-            true
+            None
         }
-        LookupResult::Revalidate { stats, .. } | LookupResult::Miss { stats, .. } => {
+        LookupResult::Revalidate { stats, forward, .. }
+        | LookupResult::Miss { stats, forward, .. } => {
             emit_eviction_metrics(ctx, &state.zone_id, *stats);
-            false
+            Some(*forward)
         }
     }
 }
@@ -889,6 +919,7 @@ fn serve_revalidated(
     ctx: &mut HttpContext,
     state: &RequestState,
     response: &UpstreamResponse,
+    forward: ForwardReason,
 ) -> bool {
     let LookupResult::Revalidate {
         entry: cached_entry,
@@ -910,6 +941,7 @@ fn serve_revalidated(
         entry,
         ServedState::Revalidated {
             age: upstream_age(response.headers()),
+            forward,
         },
         state.client(),
         state.config.emit_litespeed_headers,
@@ -986,7 +1018,12 @@ fn refreshed_headers(
 
 /// Serves a stored entry within its `stale-if-error` window in place of an
 /// upstream server error. Returns whether it did.
-fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
+fn serve_stale_if_error(
+    ctx: &mut HttpContext,
+    state: &RequestState,
+    status: StatusCode,
+    forward: ForwardReason,
+) -> bool {
     let LookupOutcome {
         entry: Ok((stale_entry, _cache_key, _hit_kind)),
         ..
@@ -1010,7 +1047,7 @@ fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
     let scope = stale_entry.scope;
     let stale_answer = answer(
         stale_entry,
-        ServedState::StaleIfError,
+        ServedState::StaleIfError { forward, status },
         state.client(),
         state.config.emit_litespeed_headers,
     );
@@ -1082,7 +1119,9 @@ fn response_decision(
     if state.head_only() {
         return ResponseCacheDecision::Reject(RejectReason::HeadNoStore);
     }
-    if !state.request_policy.allow_store || matches!(state.lookup_result, LookupResult::Bypass) {
+    if !state.request_policy.allow_store
+        || matches!(state.lookup_result, LookupResult::Bypass { .. })
+    {
         return ResponseCacheDecision::Reject(RejectReason::Request(state.request_policy.reason));
     }
     let decision = evaluate_response_policy(
@@ -1119,6 +1158,7 @@ struct StorePlan {
     vary_rule: VaryRule,
     lsc_cookies: Vec<HeaderValue>,
     answers_authorized: bool,
+    forward: ForwardReason,
 }
 
 /// Buffers the response body and stores the response, or streams it on
@@ -1144,7 +1184,7 @@ async fn store_response(
             store_complete(ctx, state, plan, parts, body_bytes, tags);
         }
         CollectBodyOutcome::Overflow { prefix, remainder } => {
-            serve_overflow(ctx, &state, parts, prefix, remainder);
+            serve_overflow(ctx, &state, plan.forward, parts, prefix, remainder);
         }
     }
     Ok(())
@@ -1164,6 +1204,7 @@ fn store_complete(
         vary_rule,
         lsc_cookies,
         answers_authorized,
+        forward,
     } = plan;
     let scope = terms.scope;
     let age = upstream_age(&parts.headers).unwrap_or_default();
@@ -1171,16 +1212,14 @@ fn store_complete(
     // An SWR leader revalidated the entry with the upstream and stores the
     // fresh response; it is served the fresh response instead of the stale
     // entry it triggered the revalidation for.
-    let header_state = if matches!(
+    let is_refresh = matches!(
         state.lookup_result,
         LookupResult::StaleWhileRevalidate { .. }
-    ) {
-        CacheHeaderState::Revalidated
-    } else {
-        CacheHeaderState::Miss {
-            stored: true,
-            detail: STORABLE,
-        }
+    );
+    let header_state = CacheHeaderState::Forwarded {
+        forward,
+        stored: true,
+        detail: if is_refresh { "revalidated" } else { STORABLE },
     };
     let emit_ls_headers = state.config.emit_litespeed_headers;
     let status = parts.status;
@@ -1273,6 +1312,7 @@ fn store_complete(
 fn serve_overflow(
     ctx: &mut HttpContext,
     state: &RequestState,
+    forward: ForwardReason,
     parts: http::response::Parts,
     prefix: Bytes,
     remainder: Body,
@@ -1289,7 +1329,8 @@ fn serve_overflow(
     let mut response = response_from_streaming_parts(parts, prefix, remainder);
     annotate_response_headers(
         response.headers_mut(),
-        CacheHeaderState::Miss {
+        CacheHeaderState::Forwarded {
+            forward,
             stored: false,
             detail: "response-too-large",
         },
@@ -1311,22 +1352,20 @@ fn pass_through(
     ctx: &mut HttpContext,
     state: &RequestState,
     mut response: UpstreamResponse,
+    forward: ForwardReason,
     detail: &'static str,
     lsc_cookies: &[HeaderValue],
     scope: Option<CacheScope>,
 ) {
-    let is_bypass = matches!(state.lookup_result, LookupResult::Bypass);
+    let is_bypass = matches!(state.lookup_result, LookupResult::Bypass { .. });
     strip_internal_headers(response.headers_mut());
     append_lsc_cookies_as_set_cookie(response.headers_mut(), lsc_cookies);
     annotate_response_headers(
         response.headers_mut(),
-        if is_bypass {
-            CacheHeaderState::Bypass { detail }
-        } else {
-            CacheHeaderState::Miss {
-                stored: false,
-                detail,
-            }
+        CacheHeaderState::Forwarded {
+            forward,
+            stored: false,
+            detail,
         },
         state.config.emit_litespeed_headers,
     );

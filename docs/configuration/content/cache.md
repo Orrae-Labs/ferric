@@ -419,10 +419,10 @@ Cache-Control: public, max-age=60, stale-while-revalidate=3600
 
 This caches the response for 60 seconds and allows stale serving for up to 3600 seconds after expiry.
 
-When Ferric serves a stale response this way, `Cache-Status` includes `detail=stale-while-revalidate`:
+When Ferric serves a stale response this way, `Cache-Status` has `stale-while-revalidate` in `detail`:
 
 ```http
-Cache-Status: FerricCache; hit; detail=stale-while-revalidate,public; age=120
+Cache-Status: FerricCache; hit; detail="stale-while-revalidate, public"; age=120
 ```
 
 Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. With either directive, Ferric treats the entry as fresh or a miss. It revalidates or returns a miss instead of serving stale content.
@@ -439,10 +439,40 @@ This caches the response for 300 seconds and allows stale serving after an upstr
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferric contacts the upstream and gets one of these status codes.
-3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferric serves it with a `Cache-Status` header containing `detail=stale-if-error`.
+3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferric serves it with `stale-if-error` in the `detail` of `Cache-Status`.
 4. If no stale entry exists or the window has passed, Ferric returns the error to the client.
 
 This keeps previously cached content available during transient backend failures.
+
+### `Cache-Status` header
+
+Ferric adds a `FerricCache` member to the `Cache-Status` of each response that passes the cache, as RFC 9211 defines it:
+
+| Parameter    | Description                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `hit`        | The response came from the cache, and the upstream wasn't asked.                                                |
+| `fwd`        | Why the upstream was asked, see below. Never together with `hit`.                                               |
+| `fwd-status` | The status of the upstream, when the client gets another one: `304` for a confirmed entry, or the error that `stale-if-error` replaced. |
+| `stored`     | `stored` when Ferric stored the response, `stored=?0` when it didn't.                                           |
+| `detail`     | The scope of the stored response, `revalidated`, or the reason why the response was or wasn't stored.          |
+| `age`        | The age of the stored response in seconds.                                                                     |
+
+| `fwd`       | Reason                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| `bypass`    | The cache doesn't handle the request, for example because it has a `Range` or `Upgrade` header.    |
+| `method`    | The method isn't `GET` or `HEAD`.                                                                 |
+| `uri-miss`  | Nothing is stored for the URL.                                                                    |
+| `vary-miss` | Responses are stored for the URL, but for other values of the headers or cookies they vary on.     |
+| `miss`      | Responses are stored for the URL, but none that Ferric can use. Some are private.                  |
+| `request`   | A fresh response is stored, but the request doesn't allow its use, for example with `no-cache`.    |
+| `stale`     | The stored response is expired.                                                                    |
+
+```http
+Cache-Status: FerricCache; fwd=uri-miss; stored; detail=storable
+Cache-Status: FerricCache; fwd=stale; fwd-status=304; detail=revalidated
+```
+
+Members that the upstream sent, for example from a CDN, stay in front of the one of Ferric. The `504` for a request with `only-if-cached` that the cache can't answer has no `FerricCache` member.
 
 ### LSCache-compatible response headers
 

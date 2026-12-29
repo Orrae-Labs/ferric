@@ -622,7 +622,7 @@ fn nothing_servable_when_variants_exist_but_no_request_matches() {
         None,
         &FxHashMap::default(),
     );
-    assert_eq!(lookup.map(|_| ()), Err(LookupMiss::NothingServable));
+    assert_eq!(lookup.map(|_| ()), Err(LookupMiss::NoMatchingVariant));
 
     let LookupOutcome { entry: lookup, .. } = store.lookup(
         "https://example.com/other",

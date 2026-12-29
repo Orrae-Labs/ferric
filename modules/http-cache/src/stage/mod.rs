@@ -37,6 +37,7 @@ use crate::store::{CacheStore, LookupEntry, StoreStats};
 use self::helpers::active_config_generation;
 use self::key::RequestHost;
 use self::purge::{PropagationClient, PurgePropagation};
+use self::response_helpers::ForwardReason;
 use self::served::ClientRequest;
 
 struct RequestStateKey;
@@ -127,13 +128,17 @@ enum LookupResult {
         entry: Box<LookupEntry>,
         cache_key: String,
         stats: StoreStats,
+        forward: ForwardReason,
     },
     Miss {
         stats: StoreStats,
+        forward: ForwardReason,
         /// Key for inflight coalescing on expired-entry misses.
         inflight_key: Option<String>,
     },
-    Bypass,
+    Bypass {
+        forward: ForwardReason,
+    },
 }
 
 /// What a request that found an entry in its stale-while-revalidate window

@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use ferric_core::pipeline::PipelineError;
+use ferric_http::field_list::append_list_element;
 use futures_util::stream::{self, StreamExt};
 use http::header::{self, HeaderName, HeaderValue};
-use http::{HeaderMap, Response};
+use http::{HeaderMap, Response, StatusCode};
 use http_body::{Body as _, Frame};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, Empty, Full, StreamBody};
@@ -16,14 +17,72 @@ use crate::policy::CacheScope;
 
 pub(super) const CACHE_STATUS_HEADER: HeaderName = HeaderName::from_static("cache-status");
 
+/// Why a request went on to the upstream: the `fwd` parameter of `Cache-Status`
+/// (RFC 9211 section 2.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ForwardReason {
+    /// The cache does not handle the request.
+    Bypass,
+    /// The method does not use the cache.
+    Method,
+    UriMiss,
+    VaryMiss,
+    /// It is not known whether the URI or `Vary` made the difference.
+    Miss,
+    /// A fresh response is stored, but the request does not allow its use.
+    Request,
+    Stale,
+}
+
+impl ForwardReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bypass => "bypass",
+            Self::Method => "method",
+            Self::UriMiss => "uri-miss",
+            Self::VaryMiss => "vary-miss",
+            Self::Miss => "miss",
+            Self::Request => "request",
+            Self::Stale => "stale",
+        }
+    }
+
+    /// The value of `X-LiteSpeed-Cache`, which knows only two reasons.
+    const fn litespeed_value(self) -> &'static str {
+        match self {
+            Self::Bypass | Self::Method => "bypass",
+            Self::UriMiss | Self::VaryMiss | Self::Miss | Self::Request | Self::Stale => "miss",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum CacheHeaderState<'a> {
-    Hit { scope: CacheScope, age: Duration },
-    StaleWhileRevalidate { scope: CacheScope, age: Duration },
-    StaleIfError { scope: CacheScope, age: Duration },
-    Revalidated,
-    Miss { stored: bool, detail: &'a str },
-    Bypass { detail: &'a str },
+    Hit {
+        scope: CacheScope,
+        age: Duration,
+    },
+    StaleWhileRevalidate {
+        scope: CacheScope,
+        age: Duration,
+    },
+    /// The upstream answered with the error `status`.
+    StaleIfError {
+        scope: CacheScope,
+        age: Duration,
+        forward: ForwardReason,
+        status: StatusCode,
+    },
+    /// The upstream confirmed the entry with a 304.
+    Revalidated {
+        forward: ForwardReason,
+    },
+    /// The response of the upstream is sent on.
+    Forwarded {
+        forward: ForwardReason,
+        stored: bool,
+        detail: &'a str,
+    },
 }
 
 pub(super) enum CollectBodyOutcome {
@@ -34,7 +93,8 @@ pub(super) enum CollectBodyOutcome {
     },
 }
 
-/// Writes the cache state to the response.
+/// Writes the cache state to the response. `Cache-Status` keeps the members of
+/// the caches between Ferric and the origin.
 ///
 /// `Age` is replaced only in a response served without asking the upstream. In
 /// any other one the value is the upstream's own (RFC 9111 section 5.1).
@@ -44,89 +104,70 @@ pub(super) fn annotate_response_headers(
     emit_ls_cache: bool,
 ) {
     if emit_ls_cache {
-        headers.remove(&LS_CACHE);
+        let value = match state {
+            CacheHeaderState::Hit { scope, .. }
+            | CacheHeaderState::StaleWhileRevalidate { scope, .. }
+            | CacheHeaderState::StaleIfError { scope, .. } => match scope {
+                CacheScope::Public => "hit",
+                CacheScope::Private => "hit,private",
+            },
+            CacheHeaderState::Revalidated { .. } => "hit",
+            CacheHeaderState::Forwarded { forward, .. } => forward.litespeed_value(),
+        };
+        headers.insert(&LS_CACHE, HeaderValue::from_static(value));
     }
-    headers.remove(CACHE_STATUS_HEADER);
-
     match state {
-        CacheHeaderState::Hit { scope, age } => {
-            annotate_hit(headers, scope, age, "", emit_ls_cache);
+        CacheHeaderState::Hit { age, .. }
+        | CacheHeaderState::StaleWhileRevalidate { age, .. }
+        | CacheHeaderState::StaleIfError { age, .. } => {
+            headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
         }
-        CacheHeaderState::StaleWhileRevalidate { scope, age } => {
-            annotate_hit(
-                headers,
-                scope,
-                age,
-                "stale-while-revalidate,",
-                emit_ls_cache,
-            );
-        }
-        CacheHeaderState::StaleIfError { scope, age } => {
-            annotate_hit(headers, scope, age, "stale-if-error,", emit_ls_cache);
-        }
-        CacheHeaderState::Revalidated => {
-            if emit_ls_cache {
-                headers.insert(&LS_CACHE, HeaderValue::from_static("hit"));
-            }
-            headers.insert(
-                CACHE_STATUS_HEADER,
-                HeaderValue::from_static("FerricCache; fwd=hit; detail=revalidated"),
-            );
-        }
-        CacheHeaderState::Miss { stored, detail } => {
-            if emit_ls_cache {
-                headers.insert(&LS_CACHE, HeaderValue::from_static("miss"));
-            }
-            let mut value = String::with_capacity(40 + detail.len());
-            value.push_str("FerricCache; fwd=miss; stored=");
-            value.push_str(if stored { "true" } else { "false" });
-            value.push_str("; detail=");
-            value.push_str(detail);
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
-        }
-        CacheHeaderState::Bypass { detail } => {
-            if emit_ls_cache {
-                headers.insert(&LS_CACHE, HeaderValue::from_static("bypass"));
-            }
-            let mut value = String::with_capacity(32 + detail.len());
-            value.push_str("FerricCache; fwd=bypass; detail=");
-            value.push_str(detail);
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
-        }
+        CacheHeaderState::Revalidated { .. } | CacheHeaderState::Forwarded { .. } => {}
     }
+    append_list_element(headers, CACHE_STATUS_HEADER, &cache_status_member(state));
 }
 
-/// Sets the headers of a response served from the cache: `Age`,
-/// `Cache-Status` with `detail_prefix` before the scope, and optionally
-/// `X-LiteSpeed-Cache`.
-fn annotate_hit(
-    headers: &mut HeaderMap,
-    scope: CacheScope,
-    age: Duration,
-    detail_prefix: &str,
-    emit_ls_cache: bool,
-) {
-    if emit_ls_cache {
-        let ls_value = if scope == CacheScope::Private {
-            "hit,private"
-        } else {
-            "hit"
-        };
-        headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
-    }
-    headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
-    let mut value = String::with_capacity(48 + detail_prefix.len() + scope.as_str().len());
-    value.push_str("FerricCache; hit; detail=");
-    value.push_str(detail_prefix);
-    value.push_str(scope.as_str());
-    value.push_str("; age=");
-    value.push_str(&age.as_secs().to_string());
-    if let Ok(value) = HeaderValue::from_str(&value) {
-        headers.insert(CACHE_STATUS_HEADER, value);
+/// The list member of this cache in `Cache-Status` (RFC 9211 section 2).
+///
+/// A `detail` that is more than a token is a quoted string, because a bare comma
+/// starts the member of another cache.
+fn cache_status_member(state: CacheHeaderState<'_>) -> String {
+    match state {
+        CacheHeaderState::Hit { scope, age } => format!(
+            "FerricCache; hit; detail={}; age={}",
+            scope.as_str(),
+            age.as_secs()
+        ),
+        CacheHeaderState::StaleWhileRevalidate { scope, age } => format!(
+            "FerricCache; hit; detail=\"stale-while-revalidate, {}\"; age={}",
+            scope.as_str(),
+            age.as_secs()
+        ),
+        CacheHeaderState::StaleIfError {
+            scope,
+            age,
+            forward,
+            status,
+        } => format!(
+            "FerricCache; fwd={}; fwd-status={}; detail=\"stale-if-error, {}\"; age={}",
+            forward.as_str(),
+            status.as_u16(),
+            scope.as_str(),
+            age.as_secs()
+        ),
+        CacheHeaderState::Revalidated { forward } => format!(
+            "FerricCache; fwd={}; fwd-status=304; detail=revalidated",
+            forward.as_str()
+        ),
+        CacheHeaderState::Forwarded {
+            forward,
+            stored,
+            detail,
+        } => format!(
+            "FerricCache; fwd={}; stored{}; detail={detail}",
+            forward.as_str(),
+            if stored { "" } else { "=?0" }
+        ),
     }
 }
 
@@ -138,7 +179,6 @@ pub(super) fn strip_internal_headers(headers: &mut HeaderMap) {
     headers.remove(&LS_VARY);
     headers.remove(&LS_COOKIE);
     headers.remove(&LS_CACHE);
-    headers.remove(CACHE_STATUS_HEADER);
 }
 
 #[inline]

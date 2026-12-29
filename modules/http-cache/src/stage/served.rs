@@ -13,8 +13,7 @@ use crate::store::{LookupEntry, remove_hop_by_hop_headers};
 
 use super::helpers::client_conditionals_indicate_not_modified;
 use super::response_helpers::{
-    CACHE_STATUS_HEADER, CacheHeaderState, annotate_response_headers,
-    append_lsc_cookies_as_set_cookie,
+    CacheHeaderState, ForwardReason, annotate_response_headers, append_lsc_cookies_as_set_cookie,
 };
 
 /// The state in which a cached entry is served to the client.
@@ -25,8 +24,13 @@ pub(super) enum ServedState {
     Revalidated {
         /// The age of the 304, if a cache between Ferric and the origin sent it.
         age: Option<Duration>,
+        forward: ForwardReason,
     },
-    StaleIfError,
+    /// Instead of the error `status` of the upstream.
+    StaleIfError {
+        forward: ForwardReason,
+        status: StatusCode,
+    },
 }
 
 /// What the client asked for, as it sent it.
@@ -94,7 +98,6 @@ fn served_headers(entry: &LookupEntry, state: ServedState, emit_ls_headers: bool
     remove_hop_by_hop_headers(&mut headers);
     headers.remove(&LS_CACHE);
     headers.remove(header::AGE);
-    headers.remove(CACHE_STATUS_HEADER);
     headers.remove(header::SET_COOKIE);
     let annotation = match state {
         ServedState::Hit => CacheHeaderState::Hit {
@@ -105,15 +108,17 @@ fn served_headers(entry: &LookupEntry, state: ServedState, emit_ls_headers: bool
             scope: entry.scope,
             age: entry.age,
         },
-        ServedState::StaleIfError => CacheHeaderState::StaleIfError {
+        ServedState::StaleIfError { forward, status } => CacheHeaderState::StaleIfError {
             scope: entry.scope,
             age: entry.age,
+            forward,
+            status,
         },
-        ServedState::Revalidated { age } => {
+        ServedState::Revalidated { age, forward } => {
             if let Some(age) = age {
                 headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
             }
-            CacheHeaderState::Revalidated
+            CacheHeaderState::Revalidated { forward }
         }
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
@@ -180,6 +185,7 @@ mod tests {
 
     use crate::policy::CacheScope;
 
+    use super::super::response_helpers::CACHE_STATUS_HEADER;
     use super::*;
 
     fn test_entry() -> LookupEntry {
@@ -239,7 +245,15 @@ mod tests {
 
     #[tokio::test]
     async fn stale_if_error_response_annotates_stale() {
-        let response = serve(test_entry(), ServedState::StaleIfError, false, false);
+        let response = serve(
+            test_entry(),
+            ServedState::StaleIfError {
+                forward: ForwardReason::Stale,
+                status: StatusCode::BAD_GATEWAY,
+            },
+            false,
+            false,
+        );
         let status = response
             .headers()
             .get(CACHE_STATUS_HEADER)
@@ -254,7 +268,10 @@ mod tests {
     async fn revalidated_response_annotates_revalidated() {
         let response = serve(
             test_entry(),
-            ServedState::Revalidated { age: None },
+            ServedState::Revalidated {
+                age: None,
+                forward: ForwardReason::Stale,
+            },
             false,
             false,
         );
@@ -273,8 +290,10 @@ mod tests {
         assert_eq!(response.headers().get(header::CONTENT_LENGTH).unwrap(), "5");
     }
 
+    // Requirement: RFC 9211 section 2: "caches SHOULD preserve the existing field
+    // value". This test once required that the stored value was dropped.
     #[test]
-    fn serve_strips_internal_headers() {
+    fn serve_strips_internal_headers_and_keeps_the_cache_status_of_others() {
         let mut entry = test_entry();
         std::sync::Arc::make_mut(&mut entry.headers)
             .insert(&LS_CACHE, HeaderValue::from_static("hit"));
@@ -282,14 +301,14 @@ mod tests {
             .insert(header::AGE, HeaderValue::from_static("999"));
         std::sync::Arc::make_mut(&mut entry.headers).insert(
             CACHE_STATUS_HEADER,
-            HeaderValue::from_static("FerricCache; hit"),
+            HeaderValue::from_static("OriginCache; hit"),
         );
         let response = serve(entry, ServedState::Hit, false, false);
         assert!(response.headers().get(&LS_CACHE).is_none());
         assert_eq!(response.headers().get(header::AGE).unwrap(), "5");
         assert_eq!(
             response.headers().get(CACHE_STATUS_HEADER).unwrap(),
-            "FerricCache; hit; detail=public; age=5"
+            "OriginCache; hit, FerricCache; hit; detail=public; age=5"
         );
     }
 

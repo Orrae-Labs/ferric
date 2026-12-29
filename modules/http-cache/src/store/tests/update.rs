@@ -617,7 +617,7 @@ fn purge_stale_without_window_behaves_like_miss() {
         None,
         &no_vars,
     );
-    assert_eq!(outcome.entry.map(|_| ()), Err(LookupMiss::NothingServable));
+    assert_eq!(outcome.entry.map(|_| ()), Err(LookupMiss::Expired));
 }
 
 #[test]

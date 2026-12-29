@@ -13,8 +13,8 @@ mod lscache;
 mod persistence;
 mod zones;
 
-/// The second member of `Cache-Status`, such as `hit`, `fwd=miss` or `fwd=bypass`.
-/// A revalidated response has `fwd=hit`.
+/// The first parameter of `Cache-Status`, such as `hit`, `fwd=uri-miss` or
+/// `fwd=method`. A revalidated response has `fwd=stale` or `fwd=request`.
 fn cache_outcome(response: &reqwest::Response) -> &str {
     response
         .headers()
@@ -254,10 +254,8 @@ async fn test_cache_expiry() {
     .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("miss")
-    );
+    // `fwd=stale`, or `fwd=uri-miss` once the expired entry is cleaned up.
+    assert!(!is_cache_hit(&response));
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
     container.stop().await.unwrap();
@@ -306,10 +304,7 @@ async fn test_cache_only_if_cached() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);
-    assert!(
-        String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
-            .contains("bypass")
-    );
+    assert!(!response.headers().contains_key("Cache-Status"));
 
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -457,8 +452,8 @@ async fn test_cache_request_no_store() {
     let cache_status =
         String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
             .to_string();
-    assert!(cache_status.contains("fwd=miss"));
-    assert!(cache_status.contains("stored=false"));
+    assert!(cache_status.contains("fwd=uri-miss"));
+    assert!(cache_status.contains("; stored=?0;"));
     assert_eq!(&*response.bytes().await.unwrap(), b"f1");
 
     // The following request misses again: the no-store response left no entry.
@@ -471,8 +466,8 @@ async fn test_cache_request_no_store() {
     let cache_status =
         String::from_utf8_lossy(response.headers().get("Cache-Status").unwrap().as_bytes())
             .to_string();
-    assert!(cache_status.contains("fwd=miss"));
-    assert!(cache_status.contains("stored=true"));
+    assert!(cache_status.contains("fwd=uri-miss"));
+    assert!(cache_status.contains("; stored;"));
 
     container.stop().await.unwrap();
 }
@@ -766,13 +761,13 @@ async fn test_cache_is_separate_per_listener() {
     assert!(is_cache_hit(&get_protected().send().await.unwrap()));
 
     let response = request("GET", open_port).send().await.unwrap();
-    assert_eq!(cache_outcome(&response), "fwd=miss");
+    assert_eq!(cache_outcome(&response), "fwd=uri-miss");
     assert_eq!(response.text().await.unwrap(), "open page");
 
     let response = request("PURGE", open_port).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let response = get_protected().send().await.unwrap();
-    assert_eq!(cache_outcome(&response), "fwd=miss");
+    assert_eq!(cache_outcome(&response), "fwd=uri-miss");
 
     container.stop().await.unwrap();
 }
@@ -839,7 +834,7 @@ async fn test_cache_is_separate_per_if_branch() {
         (response.text().await.unwrap(), outcome)
     };
 
-    for outcome in ["fwd=miss", "hit"] {
+    for outcome in ["fwd=uri-miss", "hit"] {
         for (device, body) in [("mobile", "mobile"), ("desktop", "desktop")] {
             assert_eq!(get(device).await, (body.to_owned(), outcome.to_owned()));
         }
@@ -855,7 +850,7 @@ async fn test_cache_is_separate_per_if_branch() {
     for device in ["mobile", "desktop"] {
         assert_eq!(
             get(device).await,
-            (device.to_owned(), "fwd=miss".to_owned())
+            (device.to_owned(), "fwd=uri-miss".to_owned())
         );
     }
 

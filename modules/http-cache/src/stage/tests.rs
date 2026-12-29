@@ -895,7 +895,7 @@ fn led_key(ctx: &HttpContext) -> Option<&str> {
         LookupResult::Hit
         | LookupResult::StaleWhileRevalidate { .. }
         | LookupResult::Revalidate { .. }
-        | LookupResult::Bypass => panic!("an expired entry is a miss"),
+        | LookupResult::Bypass { .. } => panic!("an expired entry is a miss"),
     }
 }
 
@@ -2816,4 +2816,175 @@ fn if_modified_since_falls_back_to_the_date_of_the_response() {
             });
         }
     }
+}
+
+/// A stage with a fresh page, one with `Vary`, an expired one and one in its
+/// stale-while-revalidate window.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn stage_with_pages() -> HttpCacheStage {
+    let stage = test_stage();
+    let page = [("cache-control", "public, max-age=300, stale-if-error=60")];
+    let vary = [("cache-control", "public, max-age=300"), ("vary", "X-V")];
+    let expired = [("cache-control", "public, max-age=1"), ("age", "9")];
+    let in_window = [
+        ("cache-control", "max-age=1, stale-while-revalidate=60"),
+        ("age", "9"),
+        ("etag", "\"v1\""),
+    ];
+    for (path, headers) in [
+        ("/page", &page[..]),
+        ("/vary", &vary[..]),
+        ("/expired", &expired[..]),
+        ("/stale", &in_window[..]),
+    ] {
+        let answer = upstream_response(http::StatusCode::OK, headers, "page");
+        exchange(&stage, &mut cached_context(path, &[]), answer).await;
+    }
+    stage
+}
+
+// Requirement: RFC 9211 section 2.2 for `fwd` ("The most specific reason known to
+// the cache SHOULD be used"), section 2.3 for `fwd-status`, section 2.5
+// ("stored" is a Boolean) and section 2.8 ("detail" is a String or a Token).
+#[test]
+fn cache_status_is_a_valid_list_with_the_reason() {
+    for (method, path, request, status, response, expected) in [
+        (
+            "GET",
+            "/page",
+            &[][..],
+            200,
+            &[][..],
+            "FerricCache; hit; detail=public; age=0",
+        ),
+        (
+            "GET",
+            "/new",
+            &[],
+            200,
+            &[("cache-control", "public, max-age=60")],
+            "FerricCache; fwd=uri-miss; stored; detail=storable",
+        ),
+        (
+            "GET",
+            "/new",
+            &[],
+            200,
+            &[("cache-control", "no-store")],
+            "FerricCache; fwd=uri-miss; stored=?0; detail=response-no-store",
+        ),
+        (
+            "GET",
+            "/vary",
+            &[("x-v", "other")],
+            200,
+            &[("cache-control", "no-store")],
+            "FerricCache; fwd=vary-miss; stored=?0; detail=response-no-store",
+        ),
+        (
+            "GET",
+            "/expired",
+            &[],
+            200,
+            &[("cache-control", "no-store")],
+            "FerricCache; fwd=stale; stored=?0; detail=response-no-store",
+        ),
+        (
+            "GET",
+            "/stale",
+            &[],
+            200,
+            &[("cache-control", "public, max-age=60")],
+            "FerricCache; fwd=stale; stored; detail=revalidated",
+        ),
+        (
+            "GET",
+            "/stale",
+            &[("cache-control", "no-cache")],
+            304,
+            &[],
+            "FerricCache; fwd=stale; fwd-status=304; detail=revalidated",
+        ),
+        (
+            "GET",
+            "/page",
+            &[("cache-control", "no-cache")],
+            304,
+            &[],
+            "FerricCache; fwd=request; fwd-status=304; detail=revalidated",
+        ),
+        (
+            "GET",
+            "/page",
+            &[("cache-control", "no-cache")],
+            503,
+            &[],
+            "FerricCache; fwd=request; fwd-status=503; detail=\"stale-if-error, public\"; age=0",
+        ),
+        (
+            "POST",
+            "/page",
+            &[],
+            400,
+            &[],
+            "FerricCache; fwd=method; stored=?0; detail=eligible",
+        ),
+    ] {
+        block_on(async move {
+            let stage = stage_with_pages().await;
+            let method = http::Method::from_bytes(method.as_bytes()).unwrap();
+            let mut ctx = method_context(method, path, request);
+            let status = http::StatusCode::from_u16(status).unwrap();
+            let answer = upstream_response(status, response, "");
+            let (_, response) = exchange_response(&stage, &mut ctx, answer).await;
+            let lines: Vec<_> = response.headers().get_all("cache-status").iter().collect();
+            assert_eq!(lines, [expected], "{path} {request:?}");
+        });
+    }
+}
+
+// Requirement: RFC 9211 section 2: "An intermediary SHOULD NOT append a
+// Cache-Status member to responses that it generates locally".
+#[test]
+fn a_locally_generated_504_has_no_cache_status() {
+    block_on(async {
+        let stage = test_stage();
+        let mut ctx = cached_context("/page", &[("cache-control", "only-if-cached")]);
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let (asked_upstream, response) = exchange_response(&stage, &mut ctx, unused).await;
+        assert!(!asked_upstream);
+        assert_eq!(response.status(), http::StatusCode::GATEWAY_TIMEOUT);
+        assert!(!response.headers().contains_key("cache-status"));
+    });
+}
+
+#[test]
+fn the_cache_status_of_the_upstream_is_kept() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [
+            ("cache-control", "public, max-age=300"),
+            ("cache-status", "OriginCache; hit"),
+        ];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+        for (request, expected) in [
+            (&[][..], "FerricCache; hit; detail=public; age=0"),
+            (
+                &[("range", "bytes=0-1")][..],
+                "FerricCache; fwd=bypass; stored=?0; detail=eligible",
+            ),
+        ] {
+            let answer = upstream_response(http::StatusCode::PARTIAL_CONTENT, &stored, "pa");
+            let mut ctx = cached_context("/page", request);
+            let (_, response) = exchange_response(&stage, &mut ctx, answer).await;
+            assert_eq!(
+                response.headers()["cache-status"].to_str().unwrap(),
+                format!("OriginCache; hit, {expected}")
+            );
+        }
+    });
 }
