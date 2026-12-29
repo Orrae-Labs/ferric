@@ -277,6 +277,15 @@ fn not_modified_response<B>(
 
 /// Responses that must go out without a content coding.
 fn leaves_unencoded<B>(response: &http::Response<B>, user_agent: Option<&str>) -> bool {
+    // These have no content (RFC 9110 sections 15.3.5 and 15.3.6), and an
+    // encoder makes some even from an empty body.
+    if matches!(
+        response.status(),
+        http::StatusCode::NO_CONTENT | http::StatusCode::RESET_CONTENT
+    ) {
+        return true;
+    }
+
     // A 206 body is a byte range of the unencoded representation, and its
     // `Content-Range` counts those bytes. Encoding it would leave offsets
     // that match no representation the client can combine.

@@ -278,6 +278,25 @@ fn a_partial_response_is_passed_through_unencoded() {
 }
 
 #[test]
+fn a_response_without_content_is_not_encoded() {
+    // RFC 9110 sections 15.3.5 and 15.3.6: 204 and 205 have no content. The
+    // headers stay as the backend sent them.
+    for status in [StatusCode::NO_CONTENT, StatusCode::RESET_CONTENT] {
+        let (stage, mut ctx) = request_through_stage(&[("accept-encoding", "gzip")]);
+        let mut response = http::Response::new(empty_body());
+        *response.status_mut() = status;
+        ctx.res = Some(HttpResponse::Custom(response));
+        block_on(stage.run_inverse(&mut ctx)).unwrap();
+        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+            panic!("no custom response");
+        };
+        assert_eq!(content_encoding(&response), None, "{status}");
+        let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+        assert_eq!(body, Bytes::new(), "{status}");
+    }
+}
+
+#[test]
 fn the_same_response_with_status_200_is_encoded() {
     // Control for the partial response: only the status differs. A server
     // may ignore `Range` and send 200, and that body is encoded as usual.
