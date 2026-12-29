@@ -202,8 +202,7 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
             #[cfg(unix)]
             group: ProcessGroup::of(&process)?,
             process: RefCell::new(process),
-            has_ended: Cell::new(false),
-            is_stopping: Cell::new(false),
+            phase: Cell::new(Phase::Running),
         });
         if let Some(finished) = self.finished.take() {
             let program = Rc::clone(&program);
@@ -249,12 +248,35 @@ struct Program {
     process: RefCell<zincio::process::Child>,
     #[cfg(unix)]
     group: ProcessGroup,
-    /// Set as soon as the program is reaped and its group is empty.
-    has_ended: Cell<bool>,
-    is_stopping: Cell<bool>,
+    phase: Cell<Phase>,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Running,
+    /// Somebody has called [`Program::stop`].
+    Stopping,
+    /// The program is reaped and its group is empty.
+    Ended,
 }
 
 impl Program {
+    /// Enters `next` if that is a later phase, and returns whether it was.
+    fn advance_to(&self, next: Phase) -> bool {
+        let is_later = match (self.phase.get(), next) {
+            (Phase::Running, Phase::Stopping | Phase::Ended) | (Phase::Stopping, Phase::Ended) => {
+                true
+            }
+            (Phase::Running, Phase::Running)
+            | (Phase::Stopping, Phase::Running | Phase::Stopping)
+            | (Phase::Ended, Phase::Running | Phase::Stopping | Phase::Ended) => false,
+        };
+        if is_later {
+            self.phase.set(next);
+        }
+        is_later
+    }
+
     /// Stops the program and waits until all of its processes are gone.
     #[expect(
         clippy::future_not_send,
@@ -263,7 +285,7 @@ impl Program {
     async fn stop(&self) {
         // Only the first caller sends signals, so that nothing interrupts a program that
         // cleans up.
-        if self.is_stopping.replace(true) || self.look_for_end() {
+        if !self.advance_to(Phase::Stopping) || self.look_for_end() {
             self.wait_for_end(STOP_LIMIT).await;
             return;
         }
@@ -272,8 +294,9 @@ impl Program {
             self.group.request_exit();
             self.wait_for_end(TERMINATION_GRACE).await;
         }
-        if !self.has_ended.get() {
-            self.kill();
+        match self.phase.get() {
+            Phase::Running | Phase::Stopping => self.kill(),
+            Phase::Ended => {}
         }
         self.wait_for_end(TERMINATION_GRACE).await;
     }
@@ -289,8 +312,9 @@ impl Program {
 
     /// Whether all processes of the program are gone.
     fn look_for_end(&self) -> bool {
-        if self.has_ended.get() {
-            return true;
+        match self.phase.get() {
+            Phase::Ended => return true,
+            Phase::Running | Phase::Stopping => {}
         }
         if matches!(self.process.borrow_mut().try_wait(), Ok(None)) {
             return false;
@@ -302,7 +326,7 @@ impl Program {
             }
             self.group.forget();
         }
-        self.has_ended.set(true);
+        self.advance_to(Phase::Ended);
         true
     }
 
