@@ -239,15 +239,13 @@ fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
     }
 }
 
-// FIXME: an extension that is not UTF-8 is replaced by `ext`, not extended,
-// so the sidecar gets the wrong name.
+/// The path of `asset` with `.<ext>` added, which is where the static file module
+/// looks for a sidecar.
 fn sidecar_path(asset: &Path, ext: &str) -> PathBuf {
-    asset.with_extension(
-        asset
-            .extension()
-            .and_then(|existing| existing.to_str())
-            .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
-    )
+    let mut sidecar = asset.as_os_str().to_owned();
+    sidecar.push(".");
+    sidecar.push(ext);
+    PathBuf::from(sidecar)
 }
 
 /// Writes the sidecar of `asset` with the extension `ext`, which `encode` writes
@@ -789,6 +787,24 @@ mod tests {
             ("dist/LICENSE", "dist/LICENSE.br"),
         ] {
             assert_eq!(sidecar_path(Path::new(asset), "br"), Path::new(sidecar));
+        }
+    }
+
+    // Requirement: two assets never share a sidecar, whatever bytes are in their names.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_is_extended_too() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        for (asset, sidecar) in [
+            (&b"dist/app.\xff"[..], &b"dist/app.\xff.br"[..]),
+            (b"dist/\xff.js", b"dist/\xff.js.br"),
+        ] {
+            assert_eq!(
+                sidecar_path(Path::new(OsStr::from_bytes(asset)), "br"),
+                Path::new(OsStr::from_bytes(sidecar))
+            );
         }
     }
 
