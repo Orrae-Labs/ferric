@@ -1,15 +1,17 @@
-#[cfg(windows)]
-use std::ffi::c_void;
 use std::io;
 use std::mem;
+#[cfg(windows)]
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(unix)]
+use std::os::fd::RawFd;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinSock::{
-    self as WinSock, AF_INET, AF_INET6, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKET, SOCKET_ERROR,
-    SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, WSAEADDRINUSE, WSAEALREADY, WSAEINPROGRESS, WSAEINVAL,
+    self as WinSock, ADDRESS_FAMILY, AF_INET, AF_INET6, SOCKADDR, SOCKET, SOL_SOCKET, SO_ERROR,
+    SO_UPDATE_CONNECT_CONTEXT, WSAEADDRINUSE, WSAEALREADY, WSAEINPROGRESS, WSAEINVAL,
     WSAEWOULDBLOCK, WSAID_CONNECTEX, WSA_IO_PENDING,
 };
 #[cfg(windows)]
@@ -22,84 +24,75 @@ use crate::fd_inner::RawOsHandle;
 use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
-use crate::sys::AddressLen;
+use crate::sys::{address_len, completion_result, AddressLen};
 #[cfg(unix)]
 use crate::sys::{empty_address, ADDRESS_STORAGE_LEN};
+#[cfg(windows)]
+use crate::sys::{
+    extension_function, last_socket_error, socket_addr_to_raw, socket_result, to_socket,
+};
 
 #[cfg(unix)]
 type Sockaddr = libc::sockaddr;
 #[cfg(windows)]
 type Sockaddr = SOCKADDR;
 
+/// `true` if the code says that the socket is still connecting.
 #[cfg(unix)]
-fn start_nonblocking_connect(
-    fd: std::os::fd::RawFd,
-    raw_addr: *const libc::sockaddr,
-    raw_addr_len: libc::socklen_t,
-) -> Result<(), io::Error> {
-    let connect_result = unsafe { libc::connect(fd, raw_addr, raw_addr_len) };
+const fn is_connecting(code: i32) -> bool {
+    matches!(code, libc::EINPROGRESS | libc::EALREADY | libc::EWOULDBLOCK)
+}
 
-    if connect_result == -1 {
-        let err = io::Error::last_os_error();
-        if !matches!(
-            err.raw_os_error(),
-            Some(libc::EINPROGRESS | libc::EWOULDBLOCK | libc::EALREADY)
-        ) {
-            return Err(err);
-        }
+/// `true` if the code says that the socket is still connecting.
+#[cfg(windows)]
+const fn is_connecting(code: i32) -> bool {
+    matches!(code, WSAEINPROGRESS | WSAEALREADY | WSAEWOULDBLOCK)
+}
+
+/// Takes the error of the connection off the socket. It is 0 if there is none.
+#[cfg(unix)]
+fn take_socket_error(socket: RawFd) -> io::Result<i32> {
+    let mut code: libc::c_int = 0;
+    let mut code_len = address_len::<libc::c_int>();
+    // SAFETY: `code` has room for `code_len` bytes, which the call writes at most.
+    let result = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            (&raw mut code).cast(),
+            &raw mut code_len,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(code)
+}
 
-    Ok(())
+/// Takes the error of the connection off the socket. It is 0 if there is none.
+#[cfg(windows)]
+fn take_socket_error(socket: SOCKET) -> io::Result<i32> {
+    let mut code: i32 = 0;
+    let mut code_len = address_len::<i32>();
+    // SAFETY: `code` has room for `code_len` bytes, which the call writes at most.
+    socket_result(unsafe {
+        WinSock::getsockopt(
+            socket,
+            SOL_SOCKET,
+            SO_ERROR,
+            (&raw mut code).cast(),
+            &raw mut code_len,
+        )
+    })?;
+    Ok(code)
 }
 
 #[cfg(windows)]
-fn start_nonblocking_connect(
-    socket: std::os::windows::io::RawSocket,
-    raw_addr: *const SOCKADDR,
-    raw_addr_len: i32,
-) -> Result<(), io::Error> {
-    let connect_result = unsafe { WinSock::connect(socket as SOCKET, raw_addr, raw_addr_len) };
-
-    if connect_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        if !matches!(err_code, WSAEINPROGRESS | WSAEWOULDBLOCK | WSAEALREADY) {
-            return Err(io::Error::from_raw_os_error(err_code));
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(windows)]
-fn ensure_connectex_bound(socket: SOCKET, addr: *const SOCKADDR) -> Result<(), io::Error> {
-    let family = unsafe { i32::from((*addr).sa_family) };
-    let bind_result = match family {
-        x if x == i32::from(AF_INET) => {
-            let local = SOCKADDR_IN {
-                sin_family: AF_INET,
-                ..Default::default()
-            };
-            unsafe {
-                WinSock::bind(
-                    socket,
-                    (&raw const local).cast::<SOCKADDR>(),
-                    std::mem::size_of::<SOCKADDR_IN>() as i32,
-                )
-            }
-        }
-        x if x == i32::from(AF_INET6) => {
-            let local = SOCKADDR_IN6 {
-                sin6_family: AF_INET6,
-                ..Default::default()
-            };
-            unsafe {
-                WinSock::bind(
-                    socket,
-                    (&raw const local).cast::<SOCKADDR>(),
-                    std::mem::size_of::<SOCKADDR_IN6>() as i32,
-                )
-            }
-        }
+fn ensure_connectex_bound(socket: SOCKET, family: ADDRESS_FAMILY) -> Result<(), io::Error> {
+    let unspecified = match family {
+        AF_INET => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        AF_INET6 => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -107,55 +100,53 @@ fn ensure_connectex_bound(socket: SOCKET, addr: *const SOCKADDR) -> Result<(), i
             ))
         }
     };
-
-    if bind_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        if !matches!(err_code, WSAEINVAL | WSAEADDRINUSE) {
-            return Err(io::Error::from_raw_os_error(err_code));
+    let (_, local, local_len) = socket_addr_to_raw(SocketAddr::new(unspecified, 0));
+    // SAFETY: the first `local_len` bytes of `local` are a socket address.
+    let bound = socket_result(unsafe {
+        WinSock::bind(socket, (&raw const local).cast::<SOCKADDR>(), local_len)
+    });
+    match bound {
+        Err(error) if !matches!(error.raw_os_error(), Some(WSAEINVAL | WSAEADDRINUSE)) => {
+            Err(error)
         }
+        _ => Ok(()),
     }
-
-    Ok(())
 }
 
+/// Returns whether the handshake is over, without a wait.
+///
+/// `getpeername` cannot tell: it already succeeds while the socket is in `SYN_SENT`, with the
+/// peer that `connect` has recorded, and the first `WSARecv` on such a socket fails with
+/// `WSAENOTCONN`. The socket is writable once the handshake has completed or failed.
 #[cfg(windows)]
-fn load_connect_ex(socket: SOCKET) -> Result<WinSock::LPFN_CONNECTEX, io::Error> {
-    let mut bytes_returned: u32 = 0;
-    let mut connect_ex: WinSock::LPFN_CONNECTEX = None;
-    let mut guid = WSAID_CONNECTEX;
-
-    let ioctl_result = unsafe {
-        WinSock::WSAIoctl(
-            socket,
-            WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
-            (&raw mut guid).cast::<c_void>(),
-            std::mem::size_of_val(&guid) as u32,
-            (&raw mut connect_ex).cast::<c_void>(),
-            std::mem::size_of_val(&connect_ex) as u32,
-            &raw mut bytes_returned,
+fn is_writable(socket: SOCKET) -> io::Result<bool> {
+    let mut write_set = WinSock::FD_SET {
+        fd_count: 1,
+        ..Default::default()
+    };
+    write_set.fd_array[0] = socket;
+    let timeout = WinSock::TIMEVAL {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    // SAFETY: the set names one socket, and both pointers are valid for the call.
+    let writable = unsafe {
+        WinSock::select(
+            0,
             std::ptr::null_mut(),
-            None,
+            &raw mut write_set,
+            std::ptr::null_mut(),
+            &raw const timeout,
         )
     };
-
-    if ioctl_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
-
-    if connect_ex.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "ConnectEx extension function is unavailable",
-        ));
-    }
-
-    Ok(connect_ex)
+    socket_result(writable)?;
+    Ok(writable != 0)
 }
 
 #[cfg(windows)]
 fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
-    let result = unsafe {
+    // SAFETY: the option takes no value.
+    socket_result(unsafe {
         WinSock::setsockopt(
             socket,
             SOL_SOCKET,
@@ -163,12 +154,7 @@ fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
             std::ptr::null(),
             0,
         )
-    };
-    if result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
-    Ok(())
+    })
 }
 
 /// `A` is the type of the address.
@@ -178,7 +164,7 @@ pub(crate) struct ConnectOp<'a, A: 'static> {
     addr: Held<Box<A>>,
     addr_len: AddressLen,
     #[cfg(windows)]
-    connect_ex: Option<WinSock::LPFN_CONNECTEX>,
+    connect_ex: WinSock::LPFN_CONNECTEX,
     #[cfg(windows)]
     completion_bound: bool,
     in_flight: Option<InFlight>,
@@ -187,7 +173,8 @@ pub(crate) struct ConnectOp<'a, A: 'static> {
 }
 
 impl<'a, A: 'static> ConnectOp<'a, A> {
-    /// Connects to the socket address in the first `addr_len` bytes of `addr`.
+    /// Connects to the socket address in the first `addr_len` bytes of `addr`, which is one of
+    /// the address types of the system.
     ///
     /// # Panics
     /// Panics if `addr` is shorter.
@@ -212,212 +199,120 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
         std::ptr::from_ref::<A>(self.addr.get()).cast()
     }
 
+    /// Starts to connect in the background.
+    #[cfg(unix)]
+    fn start(&self) -> io::Result<()> {
+        // SAFETY: the first `addr_len` bytes of the address are initialized, see `new`.
+        let result = unsafe { libc::connect(self.handle.handle, self.addr(), self.addr_len) };
+        if result != -1 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error().is_some_and(is_connecting) {
+            return Ok(());
+        }
+        Err(error)
+    }
+
+    /// Starts to connect in the background.
+    #[cfg(windows)]
+    fn start(&self) -> io::Result<()> {
+        let socket = self.socket("invalid raw handle")?;
+        // SAFETY: the first `addr_len` bytes of the address are initialized, see `new`.
+        let started =
+            socket_result(unsafe { WinSock::connect(socket, self.addr(), self.addr_len) });
+        match started {
+            Err(error) if !error.raw_os_error().is_some_and(is_connecting) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns the socket, or an error with this message if the handle is another one.
+    #[cfg(windows)]
+    fn socket(&self, error: &'static str) -> io::Result<SOCKET> {
+        match self.handle.handle {
+            RawOsHandle::Socket(socket) => Ok(to_socket(socket)),
+            RawOsHandle::Handle(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+        }
+    }
+
+    fn wait_writable(&self, driver: &AnyDriver, cx: &Context<'_>) -> Poll<io::Result<()>> {
+        match driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE) {
+            Ok(()) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
     #[cfg(unix)]
     #[inline]
-    fn connect_poll_unix(&self, driver: &AnyDriver, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut socket_error: libc::c_int = 0;
-        let mut socket_error_len =
-            u32::try_from(mem::size_of::<libc::c_int>()).expect("c_int size fits in u32");
-        let getsockopt_result = unsafe {
-            libc::getsockopt(
-                self.handle.handle,
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                (&raw mut socket_error).cast(),
-                &raw mut socket_error_len,
-            )
-        };
-        if getsockopt_result == -1 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::WouldBlock {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
+    fn poll_connected(&self, driver: &AnyDriver, cx: &Context<'_>) -> Poll<io::Result<()>> {
+        match take_socket_error(self.handle.handle) {
+            Ok(0) => {}
+            Ok(code) if is_connecting(code) => return self.wait_writable(driver, cx),
+            Ok(code) => return Poll::Ready(Err(io::Error::from_raw_os_error(code))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return self.wait_writable(driver, cx)
             }
-            return Poll::Ready(Err(error));
-        }
-
-        if socket_error != 0 {
-            if matches!(
-                socket_error,
-                libc::EINPROGRESS | libc::EALREADY | libc::EWOULDBLOCK
-            ) {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
-            }
-            return Poll::Ready(Err(io::Error::from_raw_os_error(socket_error)));
+            Err(error) => return Poll::Ready(Err(error)),
         }
 
         let mut peer = empty_address();
         let mut peer_len = ADDRESS_STORAGE_LEN;
-        let getpeername_result = unsafe {
+        // SAFETY: `peer` has room for `peer_len` bytes.
+        let result = unsafe {
             libc::getpeername(
                 self.handle.handle,
                 (&raw mut peer).cast::<libc::sockaddr>(),
                 &raw mut peer_len,
             )
         };
-
-        if getpeername_result == -1 {
-            let err = io::Error::last_os_error();
-            if matches!(
-                err.raw_os_error(),
-                Some(libc::EINPROGRESS | libc::EALREADY | libc::EWOULDBLOCK | libc::ENOTCONN)
-            ) {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
-            }
-
-            return Poll::Ready(Err(err));
+        if result != -1 {
+            return Poll::Ready(Ok(()));
         }
 
-        Poll::Ready(Ok(()))
+        let error = io::Error::last_os_error();
+        let is_connecting = error
+            .raw_os_error()
+            .is_some_and(|code| code == libc::ENOTCONN || is_connecting(code));
+        if is_connecting {
+            return self.wait_writable(driver, cx);
+        }
+        Poll::Ready(Err(error))
     }
 
     #[cfg(windows)]
     #[inline]
-    fn connect_poll_windows(
-        &self,
-        driver: &AnyDriver,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
-        let RawOsHandle::Socket(socket) = self.handle.handle else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid raw handle",
-            )));
-        };
-        let socket = socket as SOCKET;
+    fn poll_connected(&self, driver: &AnyDriver, cx: &Context<'_>) -> Poll<io::Result<()>> {
+        let socket = self.socket("invalid raw handle")?;
 
-        let mut socket_error: i32 = 0;
-        let mut socket_error_len = std::mem::size_of::<i32>() as i32;
-        let getsockopt_result = unsafe {
-            WinSock::getsockopt(
-                socket,
-                SOL_SOCKET,
-                WinSock::SO_ERROR,
-                (&raw mut socket_error).cast(),
-                &raw mut socket_error_len,
-            )
-        };
-        if getsockopt_result == SOCKET_ERROR {
-            let error = io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() });
-            if error.kind() == io::ErrorKind::WouldBlock {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
+        match take_socket_error(socket) {
+            Ok(0) => {}
+            Ok(code) if is_connecting(code) => return self.wait_writable(driver, cx),
+            Ok(code) => return Poll::Ready(Err(io::Error::from_raw_os_error(code))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return self.wait_writable(driver, cx)
             }
-            return Poll::Ready(Err(error));
+            Err(error) => return Poll::Ready(Err(error)),
         }
 
-        if socket_error != 0 {
-            if matches!(socket_error, WSAEINPROGRESS | WSAEALREADY | WSAEWOULDBLOCK) {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
+        match is_writable(socket) {
+            Ok(true) => {}
+            Ok(false) => return self.wait_writable(driver, cx),
+            Err(error) if error.raw_os_error().is_some_and(is_connecting) => {
+                return self.wait_writable(driver, cx)
             }
-            return Poll::Ready(Err(io::Error::from_raw_os_error(socket_error)));
+            Err(error) => return Poll::Ready(Err(error)),
         }
 
-        // On Windows, getpeername() succeeds even while the socket is still
-        // in SYN_SENT (it reports the peer recorded by connect()), so it
-        // cannot serve as the connect-completion signal: a socket treated as
-        // connected this early fails its first WSARecv with WSAENOTCONN
-        // (10057). Use select() writability instead - it fires when the
-        // handshake completes or fails - confirmed by a final SO_ERROR read.
-        let mut write_set = WinSock::FD_SET {
-            fd_count: 1,
-            ..Default::default()
-        };
-        write_set.fd_array[0] = socket;
-        let timeout = WinSock::TIMEVAL {
-            tv_sec: 0,
-            tv_usec: 0,
-        };
-        // SAFETY: the set names one socket, and both pointers are valid for the call.
-        let select_result = unsafe {
-            WinSock::select(
-                0,
-                std::ptr::null_mut(),
-                &raw mut write_set,
-                std::ptr::null_mut(),
-                &raw const timeout,
-            )
-        };
-
-        if select_result == SOCKET_ERROR {
-            let err_code = unsafe { WinSock::WSAGetLastError() };
-            if matches!(err_code, WSAEINPROGRESS | WSAEALREADY | WSAEWOULDBLOCK) {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
+        // A socket whose handshake has failed is writable too.
+        match take_socket_error(socket) {
+            Ok(0) => Poll::Ready(Ok(())),
+            Ok(code) => Poll::Ready(Err(io::Error::from_raw_os_error(code))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.wait_writable(driver, cx)
             }
-
-            return Poll::Ready(Err(io::Error::from_raw_os_error(err_code)));
+            Err(error) => Poll::Ready(Err(error)),
         }
-
-        if select_result == 0 {
-            // Still not writable: the handshake is in progress. Wait for the
-            // AFD driver to report writability, then re-check.
-            if let Err(err) =
-                driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-            {
-                return Poll::Ready(Err(err));
-            }
-            return Poll::Pending;
-        }
-
-        // Writable: the handshake completed or failed. A failed connect also
-        // makes the socket writable, so confirm the outcome via SO_ERROR.
-        let mut socket_error: i32 = 0;
-        let mut socket_error_len = std::mem::size_of::<i32>() as i32;
-        // SAFETY: `SO_ERROR` writes one `i32`, and the pointers are valid for the call.
-        let getsockopt_result = unsafe {
-            WinSock::getsockopt(
-                socket,
-                SOL_SOCKET,
-                WinSock::SO_ERROR,
-                (&raw mut socket_error).cast(),
-                &raw mut socket_error_len,
-            )
-        };
-        if getsockopt_result == SOCKET_ERROR {
-            let error = io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() });
-            if error.kind() == io::ErrorKind::WouldBlock {
-                if let Err(err) =
-                    driver.submit_poll(self.handle, cx.waker().clone(), Interest::WRITABLE)
-                {
-                    return Poll::Ready(Err(err));
-                }
-                return Poll::Pending;
-            }
-            return Poll::Ready(Err(error));
-        }
-        if socket_error != 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(socket_error)));
-        }
-
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -432,33 +327,10 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
         if !self.poll_connect_started {
-            #[cfg(unix)]
-            let handle = self.handle.handle;
-            #[cfg(windows)]
-            let crate::fd_inner::RawOsHandle::Socket(handle) = self.handle.handle
-            else {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid raw handle",
-                )));
-            };
-
-            if let Err(err) = start_nonblocking_connect(handle, self.addr(), self.addr_len) {
-                return Poll::Ready(Err(err));
-            }
-
+            self.start()?;
             self.poll_connect_started = true;
         }
-
-        #[cfg(unix)]
-        {
-            self.connect_poll_unix(driver, cx)
-        }
-
-        #[cfg(windows)]
-        {
-            self.connect_poll_windows(driver, cx)
-        }
+        self.poll_connected(driver, cx)
     }
 
     #[cfg(any(unix, windows))]
@@ -468,24 +340,10 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
         cx: &mut Context<'_>,
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
+        completion_result(ready!(poll_submitted(self, cx, driver))?)?;
 
         #[cfg(windows)]
-        {
-            let RawOsHandle::Socket(socket) = self.handle.handle else {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "ConnectEx can be used only with socket handles",
-                )));
-            };
-
-            if let Err(err) = set_connect_context(socket as SOCKET) {
-                return Poll::Ready(Err(err));
-            }
-        }
+        set_connect_context(self.socket("ConnectEx can be used only with socket handles")?)?;
 
         Poll::Ready(Ok(()))
     }
@@ -493,37 +351,28 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
     #[cfg(windows)]
     #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
-        let RawOsHandle::Socket(socket) = self.handle.handle else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ConnectEx can be used only with socket handles",
-            ));
-        };
-
-        let socket = socket as SOCKET;
+        let socket = self.socket("ConnectEx can be used only with socket handles")?;
 
         if !self.completion_bound {
-            ensure_connectex_bound(socket, self.addr())?;
+            // SAFETY: the type of the address is one of the system, see `new`. All of them start
+            // with the family.
+            let family = unsafe { (*self.addr()).sa_family };
+            ensure_connectex_bound(socket, family)?;
             self.completion_bound = true;
         }
 
         let connect_ex = if let Some(connect_ex) = self.connect_ex {
             connect_ex
         } else {
-            let connect_ex = load_connect_ex(socket)?;
-            self.connect_ex = Some(connect_ex);
-            connect_ex
+            // SAFETY: the field has the type of the function that the GUID stands for.
+            let loaded = unsafe { extension_function(socket, WSAID_CONNECTEX, "ConnectEx")? };
+            *self.connect_ex.insert(loaded)
         };
 
-        let Some(connect_ex_fn) = connect_ex else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "ConnectEx extension function is unavailable",
-            ));
-        };
-
-        let connect_result = unsafe {
-            connect_ex_fn(
+        // SAFETY: the first `addr_len` bytes of the address are initialized, see `new`. This
+        // operation, or the driver after `abandon`, keeps them until the system is done.
+        let connected = unsafe {
+            connect_ex(
                 socket,
                 self.addr(),
                 self.addr_len,
@@ -533,17 +382,15 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
                 overlapped,
             )
         };
-
-        if connect_result != 0 {
+        if connected != 0 {
             return Ok(());
         }
 
-        let err = unsafe { WinSock::WSAGetLastError() };
-        if err == WSA_IO_PENDING {
-            Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(err))
+        let error = last_socket_error();
+        if error.raw_os_error() == Some(WSA_IO_PENDING) {
+            return Ok(());
         }
+        Err(error)
     }
 
     #[cfg(target_os = "linux")]

@@ -7,6 +7,7 @@ use std::task::{ready, Context, Poll};
 use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
+use crate::sys::completion_result;
 
 pub(super) type OpenRawHandle = RawFd;
 
@@ -39,12 +40,8 @@ impl Op for OpenOp {
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         let result = ready!(poll_submitted(self, cx, driver))?;
-
-        if result < 0 {
-            Poll::Ready(Err(io::Error::from_raw_os_error(-result)))
-        } else {
-            Poll::Ready(Ok(result as RawFd))
-        }
+        completion_result(result)?;
+        Poll::Ready(Ok(result))
     }
 
     #[inline]

@@ -4,9 +4,7 @@ use std::task::{ready, Context, Poll};
 
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{ERROR_HANDLE_EOF, ERROR_IO_PENDING, HANDLE},
-    Storage::FileSystem::ReadFile,
-    System::IO::OVERLAPPED,
+    Foundation::HANDLE, Storage::FileSystem::ReadFile, System::IO::OVERLAPPED,
 };
 
 use crate::driver::{AnyDriver, LateResult};
@@ -18,6 +16,9 @@ use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
+use crate::sys::read_completion_result;
+#[cfg(windows)]
+use crate::sys::{read_submitted, set_offset};
 
 pub(crate) struct ReadAtOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
@@ -53,16 +54,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        #[allow(unused_mut)] // Has to be for Windows
-        let mut result = ready!(poll_submitted(self, cx, driver))?;
-        #[cfg(windows)]
-        if -result == ERROR_HANDLE_EOF as i32 {
-            result = 0; // Treat it as nothing read
-        }
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
-        let read = usize::try_from(result).expect("bytes read fits in usize");
+        let read = read_completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
         unsafe { buf.set_buf_init(read) };
         Poll::Ready(Ok(read))
@@ -86,12 +78,11 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
             )
         })?;
 
-        unsafe {
-            (*overlapped).Anonymous.Anonymous.Offset = self.offset as u32;
-            (*overlapped).Anonymous.Anonymous.OffsetHigh = (self.offset >> 32) as u32;
-        }
-
-        let read_result = unsafe {
+        // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
+        // driver after `abandon`, keeps the buffer until the system is done, and the driver has
+        // made `overlapped` for this operation.
+        read_submitted(unsafe {
+            set_offset(overlapped, self.offset);
             ReadFile(
                 handle as HANDLE,
                 buf.as_buf_mut_ptr().cast(),
@@ -99,22 +90,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
                 std::ptr::null_mut(),
                 overlapped,
             )
-        };
-
-        if read_result != 0 {
-            return Ok(());
-        }
-
-        let err = io::Error::last_os_error();
-        // On Windows, read beyond EOF is an error unlike on Unix-like systems,
-        // which would just do nothing.
-        if err.raw_os_error() == Some(ERROR_IO_PENDING as i32)
-            || err.raw_os_error() == Some(ERROR_HANDLE_EOF as i32)
-        {
-            Ok(())
-        } else {
-            Err(err)
-        }
+        })
     }
 
     #[cfg(target_os = "linux")]

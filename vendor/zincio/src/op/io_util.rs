@@ -2,9 +2,14 @@ use std::io;
 use std::task::{Context, Poll};
 
 use mio::Interest;
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::WSABUF;
 
 use crate::driver::AnyDriver;
 use crate::fd_inner::InnerRawHandle;
+use crate::io::IoVec;
+#[cfg(windows)]
+use crate::sys::socket_buffer;
 
 pub(crate) enum CompletionBuffer<B> {
     Inline(B),
@@ -65,4 +70,52 @@ pub(crate) fn poll_result_or_wait(
         }
         Err(err) => Poll::Ready(Err(err)),
     }
+}
+
+/// The buffers in the form that the system takes them.
+#[cfg(unix)]
+#[inline]
+pub(crate) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
+    bufs.iter()
+        .map(|buf| libc::iovec {
+            iov_base: buf.ptr.cast(),
+            iov_len: buf.len,
+        })
+        .collect()
+}
+
+/// The number of buffers in the type that `readv` and `writev` take it in.
+#[cfg(unix)]
+#[inline]
+pub(crate) fn iovec_count(iovecs: &[libc::iovec]) -> io::Result<libc::c_int> {
+    libc::c_int::try_from(iovecs.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many buffers"))
+}
+
+/// The buffers in the form that Winsock takes them.
+#[cfg(windows)]
+#[inline]
+pub(crate) fn socket_buffers(bufs: &[IoVec]) -> io::Result<Box<[WSABUF]>> {
+    bufs.iter()
+        .map(|buf| {
+            socket_buffer(
+                buf.ptr,
+                buf.len,
+                "writev buffer is too large for Windows socket I/O",
+            )
+        })
+        .collect()
+}
+
+/// The sum of the lengths, for a file call that takes one buffer. `error` is the message if it is
+/// too large.
+#[cfg(windows)]
+pub(crate) fn total_len(bufs: &[IoVec], error: &'static str) -> io::Result<u32> {
+    let total = bufs
+        .iter()
+        .try_fold(0usize, |total, buf| total.checked_add(buf.len))
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "writev buffer length overflow")
+        })?;
+    u32::try_from(total).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, error))
 }

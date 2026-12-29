@@ -16,18 +16,18 @@ use std::net::{SocketAddr, TcpListener as StdTcpListener, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsRawSocket, FromRawSocket};
+use std::os::windows::io::AsRawSocket;
 
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinSock::{
-    self as WinSock, AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR, SOCK_STREAM, SOMAXCONN, WSADATA,
+    self as WinSock, AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR, SOMAXCONN,
 };
 
 use crate::op::AcceptOp;
-#[cfg(unix)]
-use crate::sys::address_len;
-use crate::sys::socket_addr_to_raw;
+use crate::sys::{address_len, socket_addr_to_raw};
+#[cfg(windows)]
+use crate::sys::{new_stream_socket, socket_result, to_socket};
 use crate::{fd_inner::InnerRawHandle, net::TcpStream};
 
 #[cfg(unix)]
@@ -86,58 +86,38 @@ fn set_option(
 
 #[cfg(windows)]
 fn bind_one(address: SocketAddr) -> Result<StdTcpListener, io::Error> {
-    // 0x202 = MAKEWORD(2, 2)
-    let mut wsadata = WSADATA::default();
-    if unsafe { WinSock::WSAStartup(0x202, &raw mut wsadata) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-
+    const BACKLOG: i32 = SOMAXCONN.cast_signed();
     let (domain, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
-    let socket = unsafe { WinSock::socket(domain, SOCK_STREAM, 0) };
-    if socket == WinSock::INVALID_SOCKET {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
+    let listener = StdTcpListener::from(new_stream_socket(domain)?);
+    let socket = to_socket(listener.as_raw_socket());
 
     if domain == i32::from(AF_INET6) {
         let ipv6_only: i32 = 0;
-        let ipv6_only_result = unsafe {
+        // SAFETY: the system reads `ipv6_only`, which has the length that is given.
+        socket_result(unsafe {
             WinSock::setsockopt(
                 socket,
                 IPPROTO_IPV6,
                 IPV6_V6ONLY,
                 (&raw const ipv6_only).cast(),
-                std::mem::size_of_val(&ipv6_only) as i32,
+                address_len::<i32>(),
             )
-        };
-        if ipv6_only_result == WinSock::SOCKET_ERROR {
-            let err_code = unsafe { WinSock::WSAGetLastError() };
-            let _ = unsafe { WinSock::closesocket(socket) };
-            return Err(io::Error::from_raw_os_error(err_code));
-        }
+        })?;
     }
 
-    let bind_result = unsafe {
+    // SAFETY: the first `raw_addr_len` bytes of `raw_addr` are a socket address.
+    socket_result(unsafe {
         WinSock::bind(
             socket,
             (&raw const raw_addr).cast::<SOCKADDR>(),
             raw_addr_len,
         )
-    };
-    if bind_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        let _ = unsafe { WinSock::closesocket(socket) };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
+    })?;
 
-    let listen_result = unsafe { WinSock::listen(socket, SOMAXCONN as i32) };
-    if listen_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        let _ = unsafe { WinSock::closesocket(socket) };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
+    // SAFETY: the socket is open, and `listen` takes no pointer.
+    socket_result(unsafe { WinSock::listen(socket, BACKLOG) })?;
 
-    Ok(unsafe { StdTcpListener::from_raw_socket(socket as std::os::windows::io::RawSocket) })
+    Ok(listener)
 }
 
 /// An async TCP listener that can use either completion-based or poll-based I/O.

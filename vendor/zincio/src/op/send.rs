@@ -4,10 +4,7 @@ use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
-use windows_sys::Win32::{
-    Networking::WinSock::{self as WinSock, SOCKET, WSABUF, WSA_IO_PENDING},
-    System::IO::OVERLAPPED,
-};
+use windows_sys::Win32::{Networking::WinSock::WSABUF, System::IO::OVERLAPPED};
 
 use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
@@ -18,44 +15,11 @@ use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
-
+use crate::sys::completion_result;
+#[cfg(unix)]
+use crate::sys::syscall_result;
 #[cfg(windows)]
-#[inline]
-fn socket_send<B: IoBuf>(socket: SOCKET, buf: &B) -> io::Result<usize> {
-    use windows_sys::Win32::Networking::WinSock::{self as WinSock, SOCKET_ERROR, WSABUF};
-
-    let len = u32::try_from(buf.buf_len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "write buffer is too large for Windows socket I/O",
-        )
-    })?;
-
-    let wsabuf = WSABUF {
-        len,
-        buf: buf.as_buf_ptr().cast_mut().cast(),
-    };
-    let mut bytes: u32 = 0;
-
-    let send_result = unsafe {
-        WinSock::WSASend(
-            socket,
-            &raw const wsabuf,
-            1,
-            &raw mut bytes,
-            0,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if send_result == SOCKET_ERROR {
-        return Err(io::Error::from_raw_os_error(unsafe {
-            WinSock::WSAGetLastError()
-        }));
-    }
-
-    Ok(bytes as usize)
-}
+use crate::sys::{socket_buffer, socket_send, start_socket_send, to_socket};
 
 pub(crate) struct SendOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
@@ -105,16 +69,20 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
                     0,
                 )
             };
-            if written == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(usize::try_from(written).expect("bytes written fits in usize"))
-            }
+            syscall_result(written)
         };
 
         #[cfg(windows)]
         let result = match self.handle.handle {
-            RawOsHandle::Socket(socket) => socket_send(socket as SOCKET, buf),
+            RawOsHandle::Socket(socket) => {
+                let buffer = socket_buffer(
+                    buf.as_buf_ptr(),
+                    buf.buf_len(),
+                    "write buffer is too large for Windows socket I/O",
+                )?;
+                // SAFETY: an `IoBuf` is valid for reads of its length.
+                unsafe { socket_send(to_socket(socket), &[buffer]) }
+            }
             RawOsHandle::Handle(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "poll-based send currently supports sockets only on Windows",
@@ -136,11 +104,7 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
-        let written = usize::try_from(result).expect("bytes written fits in usize");
-        Poll::Ready(Ok(written))
+        Poll::Ready(completion_result(result))
     }
 
     #[cfg(windows)]
@@ -154,43 +118,19 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
             ));
         };
 
-        let write_len = u32::try_from(buf.buf_len()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "write buffer is too large for Windows socket I/O",
-            )
-        })?;
-
-        let wsabuf = self.socket_buf.get_or_insert_with(|| {
-            Box::new(WSABUF {
-                len: 0,
-                buf: std::ptr::null_mut(),
-            })
-        });
-        wsabuf.len = write_len;
-        wsabuf.buf = buf.as_buf_ptr().cast_mut().cast();
-
-        let send_result = unsafe {
-            WinSock::WSASend(
-                socket as SOCKET,
-                std::ptr::from_mut::<WSABUF>(wsabuf.as_mut()),
-                1,
-                std::ptr::null_mut(),
-                0,
+        let buffer = self.socket_buf.insert(Box::new(socket_buffer(
+            buf.as_buf_ptr(),
+            buf.buf_len(),
+            "write buffer is too large for Windows socket I/O",
+        )?));
+        // SAFETY: an `IoBuf` is valid for reads of its length. This operation, or the driver
+        // after `abandon`, keeps both buffers until the system is done.
+        unsafe {
+            start_socket_send(
+                to_socket(socket),
+                std::slice::from_ref(buffer.as_ref()),
                 overlapped,
-                None,
             )
-        };
-
-        if send_result == 0 {
-            return Ok(());
-        }
-
-        let err = unsafe { WinSock::WSAGetLastError() };
-        if err == WSA_IO_PENDING {
-            Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(err))
         }
     }
 

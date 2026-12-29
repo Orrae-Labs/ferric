@@ -5,7 +5,7 @@ use std::task::{ready, Context, Poll};
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Networking::WinSock::{self, MSG_PEEK, SOCKET, WSABUF, WSA_IO_PENDING},
+    Networking::WinSock::{MSG_PEEK, WSABUF},
     System::IO::OVERLAPPED,
 };
 
@@ -18,47 +18,11 @@ use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
-
+use crate::sys::completion_result;
+#[cfg(unix)]
+use crate::sys::syscall_result;
 #[cfg(windows)]
-#[inline]
-fn socket_recv(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<usize> {
-    use windows_sys::Win32::Networking::WinSock::{
-        self as WinSock, MSG_PEEK, SOCKET_ERROR, WSABUF,
-    };
-
-    let len = u32::try_from(buf.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "read buffer is too large for Windows socket I/O",
-        )
-    })?;
-
-    let wsabuf = WSABUF {
-        len,
-        buf: buf.as_mut_ptr().cast(),
-    };
-    let mut bytes: u32 = 0;
-    let mut flags: u32 = if peek { MSG_PEEK as u32 } else { 0 };
-
-    let recv_result = unsafe {
-        WinSock::WSARecv(
-            socket,
-            &raw const wsabuf,
-            1,
-            &raw mut bytes,
-            &raw mut flags,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if recv_result == SOCKET_ERROR {
-        return Err(io::Error::from_raw_os_error(unsafe {
-            WinSock::WSAGetLastError()
-        }));
-    }
-
-    Ok(bytes as usize)
-}
+use crate::sys::{socket_buffer, socket_recv, start_socket_recv, to_socket};
 
 pub(crate) struct RecvOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
@@ -121,20 +85,25 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
                     if self.peek { libc::MSG_PEEK } else { 0 },
                 )
             };
-            if read == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(usize::try_from(read).expect("bytes received fits in usize"))
-            }
+            syscall_result(read)
         };
 
         #[cfg(windows)]
         let result = match self.handle.handle {
             RawOsHandle::Socket(socket) => {
-                let slice = unsafe {
-                    std::slice::from_raw_parts_mut(buf.as_buf_mut_ptr(), buf.buf_capacity())
-                };
-                socket_recv(socket as SOCKET, slice, self.peek)
+                let buffer = socket_buffer(
+                    buf.as_buf_mut_ptr(),
+                    buf.buf_capacity(),
+                    "read buffer is too large for Windows socket I/O",
+                )?;
+                // SAFETY: an `IoBufMut` is valid for writes of its capacity.
+                unsafe {
+                    socket_recv(
+                        to_socket(socket),
+                        &[buffer],
+                        if self.peek { MSG_PEEK } else { 0 },
+                    )
+                }
             }
             RawOsHandle::Handle(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -158,11 +127,7 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
-        let read = usize::try_from(result).expect("bytes received fits in usize");
+        let read = completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
         unsafe { buf.set_buf_init(read) };
         Poll::Ready(Ok(read))
@@ -179,44 +144,20 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
             ));
         };
 
-        let read_len = u32::try_from(buf.buf_capacity()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "read buffer is too large for Windows socket I/O",
-            )
-        })?;
-
-        let wsabuf = self.socket_buf.get_or_insert_with(|| {
-            Box::new(WSABUF {
-                len: 0,
-                buf: std::ptr::null_mut(),
-            })
-        });
-        wsabuf.len = read_len;
-        wsabuf.buf = buf.as_buf_mut_ptr().cast();
-
-        let mut flags: u32 = if self.peek { MSG_PEEK as u32 } else { 0 };
-        let recv_result = unsafe {
-            WinSock::WSARecv(
-                socket as SOCKET,
-                std::ptr::from_mut::<WSABUF>(wsabuf.as_mut()),
-                1,
-                std::ptr::null_mut(),
-                &raw mut flags,
+        let buffer = self.socket_buf.insert(Box::new(socket_buffer(
+            buf.as_buf_mut_ptr(),
+            buf.buf_capacity(),
+            "read buffer is too large for Windows socket I/O",
+        )?));
+        // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
+        // driver after `abandon`, keeps both buffers until the system is done.
+        unsafe {
+            start_socket_recv(
+                to_socket(socket),
+                std::slice::from_ref(buffer.as_ref()),
+                if self.peek { MSG_PEEK } else { 0 },
                 overlapped,
-                None,
             )
-        };
-
-        if recv_result == 0 {
-            return Ok(());
-        }
-
-        let err = unsafe { WinSock::WSAGetLastError() };
-        if err == WSA_IO_PENDING {
-            Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(err))
         }
     }
 

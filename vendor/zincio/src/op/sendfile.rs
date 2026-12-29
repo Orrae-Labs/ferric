@@ -8,6 +8,7 @@ use crate::driver::AnyDriver;
 use crate::fd_inner::InnerRawHandle;
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
+use crate::sys::syscall_result;
 
 pub(crate) struct SendfileOp<'a> {
     fd_in: BorrowedFd<'a>,
@@ -64,11 +65,7 @@ impl Op for SendfileOp<'_> {
                 }
             };
 
-            if returned == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(usize::try_from(returned).expect("bytes transferred fit in usize"))
-            }
+            syscall_result(returned)
         };
 
         poll_result_or_wait(result, self.fd_out, cx, driver, Interest::WRITABLE)

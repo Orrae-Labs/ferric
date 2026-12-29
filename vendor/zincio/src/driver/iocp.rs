@@ -21,7 +21,7 @@ use windows_sys::Win32::Foundation::{
     OBJ_CASE_INSENSITIVE, UNICODE_STRING, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Networking::WinSock::{
-    self as WinSock, INVALID_SOCKET, SIO_BASE_HANDLE, SIO_BSP_HANDLE_POLL, SOCKET, SOCKET_ERROR,
+    self as WinSock, INVALID_SOCKET, SIO_BASE_HANDLE, SIO_BSP_HANDLE_POLL, SOCKET,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     SetFileCompletionNotificationModes, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -32,6 +32,7 @@ use windows_sys::Win32::System::IO::{
 };
 
 use crate::driver::{Interruptor, LateResult};
+use crate::sys::{os_error_code, size_u32, socket_result, to_socket};
 use crate::{
     driver::{Driver, RegistrationMode},
     fd_inner::{InnerRawHandle, RawOsHandle},
@@ -209,12 +210,18 @@ impl IocpDriver {
 
     #[inline]
     fn ntstatus_to_io_error(status: NTSTATUS) -> io::Error {
-        // SAFETY: NT status -> DOS error code, which takes no pointers nor I/O handles
-        let mapped = unsafe { RtlNtStatusToDosError(status) } as i32;
-        if mapped != 0 {
-            io::Error::from_raw_os_error(mapped)
+        io::Error::from_raw_os_error(Self::ntstatus_to_os_error(status))
+    }
+
+    /// The error code of Windows for the status, or the status itself if it has none.
+    #[inline]
+    fn ntstatus_to_os_error(status: NTSTATUS) -> i32 {
+        // SAFETY: the call only looks the number up.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        if code == 0 {
+            status
         } else {
-            io::Error::from_raw_os_error(status)
+            os_error_code(code)
         }
     }
 
@@ -229,7 +236,7 @@ impl IocpDriver {
     #[inline]
     fn raw_os_handle_to_socket(handle: RawOsHandle) -> Result<SOCKET, io::Error> {
         match handle {
-            RawOsHandle::Socket(socket) => Ok(socket as SOCKET),
+            RawOsHandle::Socket(socket) => Ok(to_socket(socket)),
             RawOsHandle::Handle(_) => Err(io::Error::new(
                 ErrorKind::Unsupported,
                 "poll mode currently supports sockets only on Windows",
@@ -254,15 +261,8 @@ impl IocpDriver {
             return entry.dwNumberOfBytesTransferred as i32;
         }
 
-        let ntstatus = entry.Internal as i32;
-        // SAFETY: NT status -> DOS error code, which takes no pointers nor I/O handles
-        let win32_error = unsafe { RtlNtStatusToDosError(ntstatus) } as i32;
-        let mapped_error = if win32_error == 0 {
-            ntstatus
-        } else {
-            win32_error
-        };
-        -mapped_error
+        let status = entry.Internal as NTSTATUS;
+        -Self::ntstatus_to_os_error(status)
     }
 
     #[inline]
@@ -287,25 +287,20 @@ impl IocpDriver {
     fn get_base_socket(socket: SOCKET, ioctl: u32) -> Result<SOCKET, io::Error> {
         let mut base_socket: SOCKET = INVALID_SOCKET;
         let mut bytes: u32 = 0;
-        let result = unsafe {
+        // SAFETY: `base_socket` has room for the length that is given.
+        socket_result(unsafe {
             WinSock::WSAIoctl(
                 socket,
                 ioctl,
                 ptr::null_mut(),
                 0,
                 (&raw mut base_socket).cast(),
-                std::mem::size_of::<SOCKET>() as u32,
+                size_u32::<SOCKET>(),
                 &raw mut bytes,
                 ptr::null_mut(),
                 None,
             )
-        };
-
-        if result == SOCKET_ERROR {
-            // SAFETY: gets an error after just-done Winsock ioctl
-            let err = unsafe { WinSock::WSAGetLastError() };
-            return Err(io::Error::from_raw_os_error(err));
-        }
+        })?;
 
         Ok(base_socket)
     }
@@ -343,7 +338,7 @@ impl IocpDriver {
             Buffer: device_name_utf16.as_mut_ptr(),
         };
         let object_attributes = OBJECT_ATTRIBUTES {
-            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+            Length: size_u32::<OBJECT_ATTRIBUTES>(),
             RootDirectory: ptr::null_mut(),
             ObjectName: &raw const object_name,
             Attributes: OBJ_CASE_INSENSITIVE,
@@ -495,9 +490,9 @@ impl IocpDriver {
                 io_status_ptr,
                 IOCTL_AFD_POLL,
                 input_ptr,
-                std::mem::size_of::<AfdPollInfo>() as u32,
+                size_u32::<AfdPollInfo>(),
                 output_ptr,
-                std::mem::size_of::<AfdPollInfo>() as u32,
+                size_u32::<AfdPollInfo>(),
             )
         };
 
@@ -555,7 +550,7 @@ impl IocpDriver {
                 windows_handle,
                 &raw mut status,
                 (&raw const info).cast::<c_void>(),
-                std::mem::size_of::<FILE_COMPLETION_INFORMATION>() as u32,
+                size_u32::<FILE_COMPLETION_INFORMATION>(),
                 FileReplaceCompletionInformation,
             )
         };
@@ -638,9 +633,11 @@ impl IocpDriver {
         if !success {
             let err = io::Error::last_os_error();
             if matches!(
-                err.raw_os_error(),
-                Some(code) if code == WAIT_TIMEOUT as i32 || code == ERROR_ABANDONED_WAIT_0 as i32
-            ) {
+                           err.raw_os_error(),
+                           Some(code) if code == os_error_code(WAIT_TIMEOUT)
+            || code == os_error_code(ERROR_ABANDONED_WAIT_0)
+                       )
+            {
                 return Ok(0);
             }
             return Err(err);

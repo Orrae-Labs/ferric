@@ -7,6 +7,7 @@ use std::task::{ready, Context, Poll};
 use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
+use crate::sys::completion_result;
 
 pub(crate) struct StatxOp {
     dirfd: libc::c_int,
@@ -47,14 +48,14 @@ impl Op for StatxOp {
     ) -> Poll<io::Result<Self::Output>> {
         let result = ready!(poll_submitted(self, cx, driver))?;
 
-        if result < 0 {
-            Poll::Ready(Err(io::Error::from_raw_os_error(-result)))
-        } else {
-            // SAFETY: kernel fills the statx struct on success.
-            let statxbuf = self.statxbuf.take().expect("statxbuf is None");
-            let st = unsafe { *statxbuf.assume_init() };
-            Poll::Ready(Ok(st))
-        }
+        completion_result(result)?;
+        let statxbuf = self
+            .statxbuf
+            .take()
+            .ok_or_else(|| io::Error::other("statx completion missing its buffer"))?;
+        // SAFETY: the kernel has filled the whole structure, because the operation has succeeded.
+        let statx = unsafe { *statxbuf.assume_init() };
+        Poll::Ready(Ok(statx))
     }
 
     #[inline]

@@ -36,96 +36,24 @@ use crate::op::Op;
 use crate::sys::set_cloexec;
 #[cfg(windows)]
 use crate::sys::AddressStorage;
+#[cfg(windows)]
+use crate::sys::{
+    address_len, extension_function, last_socket_error, size_u32, socket_result, to_socket,
+};
 use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
-
-#[cfg(windows)]
-fn load_accept_ex(socket: SOCKET) -> Result<WinSock::LPFN_ACCEPTEX, io::Error> {
-    let mut bytes_returned: u32 = 0;
-    let mut accept_ex: WinSock::LPFN_ACCEPTEX = None;
-    let mut guid = WSAID_ACCEPTEX;
-
-    let ioctl_result = unsafe {
-        WinSock::WSAIoctl(
-            socket,
-            WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
-            (&raw mut guid).cast::<c_void>(),
-            std::mem::size_of_val(&guid) as u32,
-            (&raw mut accept_ex).cast::<c_void>(),
-            std::mem::size_of_val(&accept_ex) as u32,
-            &raw mut bytes_returned,
-            ptr::null_mut(),
-            None,
-        )
-    };
-
-    if ioctl_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
-
-    if accept_ex.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "AcceptEx extension function is unavailable",
-        ));
-    }
-
-    Ok(accept_ex)
-}
-
-#[cfg(windows)]
-fn load_get_accept_ex_sockaddrs(
-    socket: SOCKET,
-) -> Result<WinSock::LPFN_GETACCEPTEXSOCKADDRS, io::Error> {
-    let mut bytes_returned: u32 = 0;
-    let mut get_accept_ex_sockaddrs: WinSock::LPFN_GETACCEPTEXSOCKADDRS = None;
-    let mut guid = WSAID_GETACCEPTEXSOCKADDRS;
-
-    let ioctl_result = unsafe {
-        WinSock::WSAIoctl(
-            socket,
-            WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
-            (&raw mut guid).cast::<c_void>(),
-            std::mem::size_of_val(&guid) as u32,
-            (&raw mut get_accept_ex_sockaddrs).cast::<c_void>(),
-            std::mem::size_of_val(&get_accept_ex_sockaddrs) as u32,
-            &raw mut bytes_returned,
-            ptr::null_mut(),
-            None,
-        )
-    };
-
-    if ioctl_result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
-
-    if get_accept_ex_sockaddrs.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "GetAcceptExSockaddrs extension function is unavailable",
-        ));
-    }
-
-    Ok(get_accept_ex_sockaddrs)
-}
 
 #[cfg(windows)]
 fn listener_socket_family(listener_socket: SOCKET) -> Result<i32, io::Error> {
     let mut addr = SOCKADDR_IN6::default();
-    let mut addr_len = std::mem::size_of::<SOCKADDR_IN6>() as i32;
-    let result = unsafe {
+    let mut addr_len = address_len::<SOCKADDR_IN6>();
+    // SAFETY: `addr` has room for `addr_len` bytes.
+    socket_result(unsafe {
         WinSock::getsockname(
             listener_socket,
             (&raw mut addr).cast::<SOCKADDR>(),
             &raw mut addr_len,
         )
-    };
-
-    if result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
+    })?;
 
     Ok(i32::from(addr.sin6_family))
 }
@@ -140,6 +68,7 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
         ));
     }
 
+    // SAFETY: the call takes no protocol information, which is its only pointer.
     let accept_socket = unsafe {
         WinSock::WSASocketW(
             family,
@@ -151,8 +80,7 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
         )
     };
     if accept_socket == INVALID_SOCKET {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
+        return Err(last_socket_error());
     }
 
     Ok(accept_socket)
@@ -160,26 +88,30 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<SOCKET, io::Error> {
 
 #[cfg(windows)]
 fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Result<(), io::Error> {
-    let result = unsafe {
+    // SAFETY: the option is a socket, and the call reads it from `listener_socket`.
+    socket_result(unsafe {
         WinSock::setsockopt(
             accepted_socket,
             SOL_SOCKET,
             SO_UPDATE_ACCEPT_CONTEXT,
             (&raw const listener_socket).cast(),
-            std::mem::size_of::<SOCKET>() as i32,
+            address_len::<SOCKET>(),
         )
-    };
-    if result == WinSock::SOCKET_ERROR {
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        return Err(io::Error::from_raw_os_error(err_code));
-    }
-    Ok(())
+    })
+}
+
+/// Closes a socket that is not going to be used.
+///
+/// # Safety
+///
+/// `socket` must be open, and nothing may use it afterwards.
+#[cfg(windows)]
+unsafe fn close_socket(socket: SOCKET) {
+    let _there_is_nobody_to_tell_about_a_failed_close = WinSock::closesocket(socket);
 }
 
 #[cfg(windows)]
-const ACCEPTEX_ADDR_LEN: usize = std::mem::size_of::<AddressStorage>() + 16;
-#[cfg(windows)]
-const ACCEPTEX_OUTPUT_BUFFER_LEN: usize = ACCEPTEX_ADDR_LEN;
+const ACCEPTEX_ADDR_LEN: u32 = size_u32::<AddressStorage>() + 16;
 
 #[cfg(unix)]
 type AcceptedSocket = OwnedFd;
@@ -189,9 +121,9 @@ type AcceptedSocket = OwnedSocket;
 pub(crate) struct AcceptOp<'a> {
     handle: &'a InnerRawHandle,
     #[cfg(windows)]
-    accept_ex: Option<WinSock::LPFN_ACCEPTEX>,
+    accept_ex: WinSock::LPFN_ACCEPTEX,
     #[cfg(windows)]
-    get_accept_ex_sockaddrs: Option<WinSock::LPFN_GETACCEPTEXSOCKADDRS>,
+    get_accept_ex_sockaddrs: WinSock::LPFN_GETACCEPTEXSOCKADDRS,
     #[cfg(windows)]
     accept_socket: Option<SOCKET>,
     #[cfg(windows)]
@@ -277,10 +209,11 @@ fn accept_poll_windows(
         )));
     };
 
+    // SAFETY: the call may leave out the address of the peer.
     let accepted_socket =
-        unsafe { WinSock::accept(listener_socket as SOCKET, ptr::null_mut(), ptr::null_mut()) };
+        unsafe { WinSock::accept(to_socket(listener_socket), ptr::null_mut(), ptr::null_mut()) };
     if accepted_socket == INVALID_SOCKET {
-        let error = io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() });
+        let error = last_socket_error();
         if error.kind() == io::ErrorKind::WouldBlock {
             if let Err(err) = driver.submit_poll(handle, cx.waker().clone(), Interest::READABLE) {
                 return Poll::Ready(Err(err));
@@ -292,23 +225,19 @@ fn accept_poll_windows(
 
     let mut peer = empty_address();
     let mut peer_len = ADDRESS_STORAGE_LEN;
-    let getpeername_result = unsafe {
+    // SAFETY: `peer` has room for `peer_len` bytes.
+    let named = socket_result(unsafe {
         WinSock::getpeername(
             accepted_socket,
             (&raw mut peer).cast::<SOCKADDR>(),
             &raw mut peer_len,
         )
-    };
-    if getpeername_result == WinSock::SOCKET_ERROR {
-        let error = io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() });
-        unsafe { WinSock::closesocket(accepted_socket) };
-        return Poll::Ready(Err(error));
-    }
-
-    let address = match socket_addr_from_raw(&peer) {
+    });
+    let address = match named.and_then(|()| socket_addr_from_raw(&peer)) {
         Ok(address) => address,
         Err(err) => {
-            unsafe { WinSock::closesocket(accepted_socket) };
+            // SAFETY: `accept` has returned this socket, and nothing else has it.
+            unsafe { close_socket(accepted_socket) };
             return Poll::Ready(Err(err));
         }
     };
@@ -354,7 +283,8 @@ impl Op for AcceptOp<'_> {
         if result < 0 {
             #[cfg(windows)]
             if let Some(accept_socket) = self.accept_socket.take() {
-                unsafe { WinSock::closesocket(accept_socket) };
+                // SAFETY: the operation has opened this socket, and has just given it up.
+                unsafe { close_socket(accept_socket) };
             }
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -379,68 +309,65 @@ impl Op for AcceptOp<'_> {
                 "AcceptEx can be used only with listening sockets",
             ));
         };
-        let listener_socket = listener_socket as SOCKET;
+        let listener_socket = to_socket(listener_socket);
 
-        if self.accept_ex.is_none() {
-            self.accept_ex = Some(load_accept_ex(listener_socket)?);
-        }
+        let accept_ex = if let Some(accept_ex) = self.accept_ex {
+            accept_ex
+        } else {
+            // SAFETY: the field has the type of the function that the GUID stands for.
+            let loaded =
+                unsafe { extension_function(listener_socket, WSAID_ACCEPTEX, "AcceptEx")? };
+            *self.accept_ex.insert(loaded)
+        };
         if self.get_accept_ex_sockaddrs.is_none() {
-            self.get_accept_ex_sockaddrs = Some(load_get_accept_ex_sockaddrs(listener_socket)?);
+            // SAFETY: the field has the type of the function that the GUID stands for.
+            self.get_accept_ex_sockaddrs = Some(unsafe {
+                extension_function(
+                    listener_socket,
+                    WSAID_GETACCEPTEXSOCKADDRS,
+                    "GetAcceptExSockaddrs",
+                )?
+            });
         }
-        let accept_ex = self.accept_ex.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "AcceptEx extension function is unavailable",
-            )
-        })?;
 
-        if self.accept_socket.is_none() {
-            self.accept_socket = Some(create_accept_socket(listener_socket)?);
-        }
-        let accept_socket = self
-            .accept_socket
-            .expect("accept_socket must be initialized");
-        if self.accept_output_buffer.is_none() {
-            self.accept_output_buffer =
-                Some(vec![0u8; ACCEPTEX_OUTPUT_BUFFER_LEN].into_boxed_slice());
-        }
+        let accept_socket = match self.accept_socket {
+            Some(accept_socket) => accept_socket,
+            None => *self
+                .accept_socket
+                .insert(create_accept_socket(listener_socket)?),
+        };
         let accept_output_buffer = self
             .accept_output_buffer
-            .as_mut()
-            .expect("accept_output_buffer must be initialized");
+            .get_or_insert_with(|| vec![0u8; ACCEPTEX_ADDR_LEN as usize].into_boxed_slice());
 
-        let Some(accept_ex_fn) = accept_ex else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "AcceptEx extension function is unavailable",
-            ));
-        };
-
-        let accept_result = unsafe {
-            accept_ex_fn(
+        // SAFETY: the output buffer has room for no data, no local address and a peer address of
+        // `ACCEPTEX_ADDR_LEN` bytes. This operation, or the driver after `abandon`, keeps the
+        // buffer until the system is done.
+        let accepted = unsafe {
+            accept_ex(
                 listener_socket,
                 accept_socket,
                 accept_output_buffer.as_mut_ptr().cast::<c_void>(),
                 0,
                 0,
-                ACCEPTEX_ADDR_LEN as u32,
+                ACCEPTEX_ADDR_LEN,
                 &raw mut self.bytes_received,
                 overlapped,
             )
         };
-        if accept_result != 0 {
+        if accepted != 0 {
             return Ok(());
         }
 
-        let err_code = unsafe { WinSock::WSAGetLastError() };
-        if err_code == WSA_IO_PENDING {
-            Ok(())
-        } else {
-            if let Some(socket) = self.accept_socket.take() {
-                unsafe { WinSock::closesocket(socket) };
-            }
-            Err(io::Error::from_raw_os_error(err_code))
+        let error = last_socket_error();
+        if error.raw_os_error() == Some(WSA_IO_PENDING) {
+            return Ok(());
         }
+        if let Some(socket) = self.accept_socket.take() {
+            // SAFETY: the operation has opened this socket, and has just given it up.
+            unsafe { close_socket(socket) };
+        }
+        Err(error)
     }
 
     #[cfg(target_os = "linux")]
@@ -518,47 +445,40 @@ fn poll_completion_windows(
         )));
     };
 
-    if let Err(err) = set_accept_context(listener_socket as SOCKET, accept_socket) {
-        unsafe { WinSock::closesocket(accept_socket) };
+    if let Err(err) = set_accept_context(to_socket(listener_socket), accept_socket) {
+        // SAFETY: the operation has opened this socket, and has just given it up.
+        unsafe { close_socket(accept_socket) };
         return Poll::Ready(Err(err));
     }
 
-    let peer = match op.accept_output_buffer.take() {
-        Some(buf) => buf,
-        None => {
-            return Poll::Ready(Err(io::Error::other(
-                "AcceptEx completion missing peer address",
-            )));
-        }
+    let Some(peer) = op.accept_output_buffer.take() else {
+        return Poll::Ready(Err(io::Error::other(
+            "AcceptEx completion missing peer address",
+        )));
     };
 
-    let mut local_sockaddr: *mut AddressStorage = std::ptr::null_mut();
+    let mut local_sockaddr: *mut SOCKADDR = ptr::null_mut();
     let mut local_sockaddr_len: i32 = 0;
-    let mut remote_sockaddr: *mut AddressStorage = std::ptr::null_mut();
+    let mut remote_sockaddr: *mut SOCKADDR = ptr::null_mut();
     let mut remote_sockaddr_len: i32 = 0;
 
-    let get_accept_ex_sockaddrs = op.get_accept_ex_sockaddrs.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "GetAcceptExSockaddrs extension function is unavailable",
-        )
-    })?;
-    let Some(get_accept_ex_sockaddrs_fn) = get_accept_ex_sockaddrs else {
+    let Some(get_accept_ex_sockaddrs) = op.get_accept_ex_sockaddrs else {
         return Poll::Ready(Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "GetAcceptExSockaddrs extension function is unavailable",
         )));
     };
 
-    let () = unsafe {
-        get_accept_ex_sockaddrs_fn(
+    // SAFETY: `AcceptEx` has filled `peer`, and the lengths are those that it was called with.
+    unsafe {
+        get_accept_ex_sockaddrs(
             peer.as_ptr().cast::<c_void>(),
             0,
             0,
-            ACCEPTEX_ADDR_LEN as _,
-            (&raw mut local_sockaddr).cast::<*mut SOCKADDR>(),
+            ACCEPTEX_ADDR_LEN,
+            &raw mut local_sockaddr,
             &raw mut local_sockaddr_len,
-            (&raw mut remote_sockaddr).cast::<*mut SOCKADDR>(),
+            &raw mut remote_sockaddr,
             &raw mut remote_sockaddr_len,
         );
     };
@@ -567,12 +487,23 @@ fn poll_completion_windows(
         return Poll::Ready(Err(io::Error::other("can't obtain remote socket address")));
     }
 
-    let address = match socket_addr_from_raw(
-        &(unsafe { std::ptr::read_unaligned(remote_sockaddr.cast_const()) }),
-    ) {
+    let mut remote = empty_address();
+    let remote_len = usize::try_from(remote_sockaddr_len)
+        .unwrap_or(0)
+        .min(size_of::<AddressStorage>());
+    // SAFETY: the call has found an address of this length in `peer`, and `remote` has room for it.
+    unsafe {
+        ptr::copy_nonoverlapping(
+            remote_sockaddr.cast::<u8>(),
+            (&raw mut remote).cast::<u8>(),
+            remote_len,
+        );
+    };
+    let address = match socket_addr_from_raw(&remote) {
         Ok(address) => address,
         Err(err) => {
-            unsafe { WinSock::closesocket(accept_socket) };
+            // SAFETY: the operation has opened this socket, and has just given it up.
+            unsafe { close_socket(accept_socket) };
             return Poll::Ready(Err(err));
         }
     };
@@ -603,7 +534,7 @@ impl Drop for AcceptOp<'_> {
         #[cfg(windows)]
         if let Some(socket) = self.accept_socket.take() {
             // SAFETY: the socket is open, and only this operation has it.
-            unsafe { WinSock::closesocket(socket) };
+            unsafe { close_socket(socket) };
         }
     }
 }

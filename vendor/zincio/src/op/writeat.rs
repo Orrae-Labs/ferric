@@ -4,9 +4,7 @@ use std::task::{ready, Context, Poll};
 
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{ERROR_IO_PENDING, HANDLE},
-    Storage::FileSystem::WriteFile,
-    System::IO::OVERLAPPED,
+    Foundation::HANDLE, Storage::FileSystem::WriteFile, System::IO::OVERLAPPED,
 };
 
 use crate::driver::{AnyDriver, LateResult};
@@ -18,6 +16,9 @@ use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
+use crate::sys::completion_result;
+#[cfg(windows)]
+use crate::sys::{file_submitted, set_offset};
 
 pub(crate) struct WriteAtOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
@@ -54,11 +55,7 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
-        let written = usize::try_from(result).expect("bytes written fits in usize");
-        Poll::Ready(Ok(written))
+        Poll::Ready(completion_result(result))
     }
 
     #[cfg(windows)]
@@ -79,12 +76,11 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
             )
         })?;
 
-        unsafe {
-            (*overlapped).Anonymous.Anonymous.Offset = self.offset as u32;
-            (*overlapped).Anonymous.Anonymous.OffsetHigh = (self.offset >> 32) as u32;
-        }
-
-        let write_result = unsafe {
+        // SAFETY: an `IoBuf` is valid for reads of its length. This operation, or the driver
+        // after `abandon`, keeps the buffer until the system is done, and the driver has made
+        // `overlapped` for this operation.
+        file_submitted(unsafe {
+            set_offset(overlapped, self.offset);
             WriteFile(
                 handle as HANDLE,
                 buf.as_buf_ptr().cast(),
@@ -92,18 +88,7 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
                 std::ptr::null_mut(),
                 overlapped,
             )
-        };
-
-        if write_result != 0 {
-            return Ok(());
-        }
-
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
-            Ok(())
-        } else {
-            Err(err)
-        }
+        })
     }
 
     #[cfg(target_os = "linux")]

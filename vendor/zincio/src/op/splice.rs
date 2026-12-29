@@ -10,6 +10,8 @@ use crate::fd_inner::InnerRawHandle;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
+use crate::sys::completion_result;
+use crate::sys::syscall_result;
 
 pub(crate) struct SpliceOp<'a> {
     fd_in: BorrowedFd<'a>,
@@ -54,11 +56,7 @@ impl Op for SpliceOp<'_> {
                     libc::SPLICE_F_NONBLOCK,
                 )
             };
-            if returned == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(usize::try_from(returned).expect("bytes transferred fit in usize"))
-            }
+            syscall_result(returned)
         };
 
         poll_result_or_wait(result, self.fd_out, cx, driver, Interest::WRITABLE)
@@ -71,14 +69,7 @@ impl Op for SpliceOp<'_> {
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         let result = ready!(poll_submitted(self, cx, driver))?;
-
-        if result < 0 {
-            Poll::Ready(Err(io::Error::from_raw_os_error(-result)))
-        } else {
-            Poll::Ready(Ok(
-                usize::try_from(result).expect("bytes transferred fit in usize")
-            ))
-        }
+        Poll::Ready(completion_result(result))
     }
 
     #[inline]

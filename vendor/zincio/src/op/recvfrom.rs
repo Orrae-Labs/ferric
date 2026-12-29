@@ -6,7 +6,7 @@ use std::task::{ready, Context, Poll};
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Networking::WinSock::{self as WinSock, MSG_PEEK, SOCKADDR, SOCKET, WSABUF, WSA_IO_PENDING},
+    Networking::WinSock::{self as WinSock, MSG_PEEK, SOCKADDR, SOCKET, WSABUF},
     System::IO::OVERLAPPED,
 };
 
@@ -19,56 +19,45 @@ use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
+use crate::sys::completion_result;
+#[cfg(unix)]
+use crate::sys::syscall_result;
 #[cfg(windows)]
 use crate::sys::AddressLen;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::sys::AddressStorage;
 use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
+#[cfg(windows)]
+use crate::sys::{socket_buffer, socket_result, socket_submitted, to_socket};
 
+/// # Safety
+///
+/// `buffer` must be valid for writes of its length.
 #[cfg(windows)]
 #[inline]
-fn socket_recvfrom(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<(usize, SocketAddr)> {
-    use windows_sys::Win32::Networking::WinSock::{
-        self as WinSock, MSG_PEEK, SOCKADDR, SOCKET_ERROR, WSABUF,
-    };
-
-    let len = u32::try_from(buf.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "read buffer is too large for Windows socket I/O",
-        )
-    })?;
-
-    let wsabuf = WSABUF {
-        len,
-        buf: buf.as_mut_ptr().cast(),
-    };
-    let mut bytes: u32 = 0;
-    let mut flags: u32 = if peek { MSG_PEEK as u32 } else { 0 };
+unsafe fn socket_recvfrom(
+    socket: SOCKET,
+    buffer: &WSABUF,
+    flags: i32,
+) -> io::Result<(usize, SocketAddr)> {
+    let mut received: u32 = 0;
+    let mut flags = flags.cast_unsigned();
     let mut addr = empty_address();
     let mut addr_len = ADDRESS_STORAGE_LEN;
 
-    let recv_result = unsafe {
-        WinSock::WSARecvFrom(
-            socket,
-            &raw const wsabuf,
-            1,
-            &raw mut bytes,
-            &raw mut flags,
-            (&raw mut addr).cast::<SOCKADDR>(),
-            &raw mut addr_len,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if recv_result == SOCKET_ERROR {
-        return Err(io::Error::from_raw_os_error(unsafe {
-            WinSock::WSAGetLastError()
-        }));
-    }
+    socket_result(WinSock::WSARecvFrom(
+        socket,
+        std::ptr::from_ref(buffer),
+        1,
+        &raw mut received,
+        &raw mut flags,
+        (&raw mut addr).cast::<SOCKADDR>(),
+        &raw mut addr_len,
+        std::ptr::null_mut(),
+        None,
+    ))?;
 
-    let address = socket_addr_from_raw(&addr)?;
-    Ok((bytes as usize, address))
+    Ok((received as usize, socket_addr_from_raw(&addr)?))
 }
 
 #[cfg(windows)]
@@ -159,24 +148,28 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 )
             };
 
-            if read == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                let address = socket_addr_from_raw(&addr)?;
-                Ok((
-                    usize::try_from(read).expect("bytes received fits in usize"),
-                    address,
-                ))
+            match syscall_result(read) {
+                Ok(read) => Ok((read, socket_addr_from_raw(&addr)?)),
+                Err(error) => Err(error),
             }
         };
 
         #[cfg(windows)]
         let result = match self.handle.handle {
             RawOsHandle::Socket(socket) => {
-                let slice = unsafe {
-                    std::slice::from_raw_parts_mut(buf.as_buf_mut_ptr(), buf.buf_capacity())
-                };
-                socket_recvfrom(socket as SOCKET, slice, self.peek)
+                let buffer = socket_buffer(
+                    buf.as_buf_mut_ptr(),
+                    buf.buf_capacity(),
+                    "read buffer is too large for Windows socket I/O",
+                )?;
+                // SAFETY: an `IoBufMut` is valid for writes of its capacity.
+                unsafe {
+                    socket_recvfrom(
+                        to_socket(socket),
+                        &buffer,
+                        if self.peek { MSG_PEEK } else { 0 },
+                    )
+                }
             }
             RawOsHandle::Handle(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -206,13 +199,9 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
-        let read = usize::try_from(result).expect("bytes received fits in usize");
+        let read = completion_result(ready!(poll_submitted(self, cx, driver))?)?;
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let address = self
                 .completion_state
@@ -231,18 +220,6 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 "completion-based recvfrom is unsupported on this Unix platform",
             )));
         }
-
-        #[cfg(windows)]
-        {
-            let address = self
-                .completion_state
-                .as_ref()
-                .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
-                .and_then(|state| socket_addr_from_raw(&state.addr));
-            let buf = self.buf.get_mut().as_mut();
-            unsafe { buf.set_buf_init(read) };
-            Poll::Ready(address.map(|address| (read, address)))
-        }
     }
 
     #[cfg(windows)]
@@ -256,33 +233,26 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
             ));
         };
 
-        let read_len = u32::try_from(buf.buf_capacity()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "read buffer is too large for Windows socket I/O",
-            )
-        })?;
-
-        let completion = self.completion_state.get_or_insert_with(|| {
-            Box::new(RecvfromWindowsCompletion {
-                socket_buf: WSABUF {
-                    len: 0,
-                    buf: std::ptr::null_mut(),
-                },
+        let flags = if self.peek { MSG_PEEK } else { 0 };
+        let completion = self
+            .completion_state
+            .insert(Box::new(RecvfromWindowsCompletion {
+                socket_buf: socket_buffer(
+                    buf.as_buf_mut_ptr(),
+                    buf.buf_capacity(),
+                    "read buffer is too large for Windows socket I/O",
+                )?,
                 addr: empty_address(),
-                addr_len: 0,
-                flags: 0,
-            })
-        });
-        completion.socket_buf.len = read_len;
-        completion.socket_buf.buf = buf.as_buf_mut_ptr().cast();
-        completion.addr_len = ADDRESS_STORAGE_LEN;
-        completion.flags = if self.peek { MSG_PEEK as u32 } else { 0 };
+                addr_len: ADDRESS_STORAGE_LEN,
+                flags: flags.cast_unsigned(),
+            }));
 
-        let recv_result = unsafe {
+        // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
+        // driver after `abandon`, keeps the buffer and `completion` until the system is done.
+        let result = socket_submitted(unsafe {
             WinSock::WSARecvFrom(
-                socket as SOCKET,
-                &raw mut completion.socket_buf,
+                to_socket(socket),
+                &raw const completion.socket_buf,
                 1,
                 std::ptr::null_mut(),
                 &raw mut completion.flags,
@@ -291,19 +261,11 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 overlapped,
                 None,
             )
-        };
-
-        if recv_result == 0 {
-            return Ok(());
-        }
-
-        let err = unsafe { WinSock::WSAGetLastError() };
-        if err == WSA_IO_PENDING {
-            Ok(())
-        } else {
+        });
+        if result.is_err() {
             self.completion_state = None;
-            Err(io::Error::from_raw_os_error(err))
         }
+        result
     }
 
     #[cfg(target_os = "linux")]

@@ -3,12 +3,13 @@
 mod address;
 #[cfg(unix)]
 mod descriptor;
+mod result;
+#[cfg(windows)]
+mod windows;
 
-#[cfg(unix)]
-pub(crate) use address::address_len;
 pub(crate) use address::{
-    empty_address, socket_addr_from_raw, socket_addr_to_raw, AddressLen, AddressStorage,
-    ADDRESS_STORAGE_LEN,
+    address_len, empty_address, socket_addr_from_raw, socket_addr_to_raw, AddressLen,
+    AddressStorage, ADDRESS_STORAGE_LEN,
 };
 #[cfg(unix)]
 pub(crate) use descriptor::set_cloexec;
@@ -20,3 +21,14 @@ pub(crate) use descriptor::set_cloexec;
 ))]
 #[cfg(unix)]
 pub(crate) use descriptor::set_nonblocking;
+#[cfg(unix)]
+pub(crate) use result::syscall_result;
+pub(crate) use result::{completion_result, read_completion_result};
+#[cfg(all(windows, feature = "fs"))]
+pub(crate) use windows::set_offset;
+#[cfg(windows)]
+pub(crate) use windows::{
+    extension_function, file_submitted, last_socket_error, new_stream_socket, os_error_code,
+    read_submitted, size_u32, socket_buffer, socket_recv, socket_result, socket_send,
+    socket_submitted, start_socket_recv, start_socket_send, to_socket,
+};

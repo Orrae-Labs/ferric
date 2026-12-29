@@ -1,15 +1,11 @@
 use std::io;
-#[cfg(unix)]
-use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{ERROR_HANDLE_EOF, ERROR_IO_PENDING, HANDLE},
-    Networking::WinSock::{self as WinSock, SOCKET, WSABUF, WSA_IO_PENDING},
-    Storage::FileSystem::ReadFile,
+    Foundation::HANDLE, Networking::WinSock::WSABUF, Storage::FileSystem::ReadFile,
     System::IO::OVERLAPPED,
 };
 
@@ -17,70 +13,32 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
-#[cfg(unix)]
-use crate::io::IoVec;
 use crate::io::IoVectoredBufMut;
 use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
-use crate::op::Op;
-
-/// Converts a slice of `IoSlice` to a system iovec buffer.
 #[cfg(unix)]
-#[inline]
-fn iovec_to_system(bufs: &mut [IoVec]) -> Box<[libc::iovec]> {
-    let mut iovecs_maybeuninit: Box<[MaybeUninit<libc::iovec>]> = Box::new_uninit_slice(bufs.len());
-    for (index, s) in bufs.iter_mut().enumerate() {
-        let iov = libc::iovec {
-            iov_base: s.ptr.cast::<libc::c_void>(),
-            iov_len: s.len,
-        };
-        iovecs_maybeuninit[index].write(iov);
-    }
-    // SAFETY: The boxed slice would have all values initialized after interating over original array
-    unsafe { iovecs_maybeuninit.assume_init() }
-}
-
+use crate::op::io_util::{iovec_count, system_iovecs};
 #[cfg(windows)]
-#[inline]
-fn socket_read_vectored<B: IoVectoredBufMut>(socket: SOCKET, bufs: &mut B) -> io::Result<usize> {
-    use windows_sys::Win32::Networking::WinSock::{self as WinSock, SOCKET_ERROR, WSABUF};
+use crate::op::io_util::{socket_buffers, total_len};
+use crate::op::Op;
+use crate::sys::read_completion_result;
+#[cfg(unix)]
+use crate::sys::syscall_result;
+#[cfg(windows)]
+use crate::sys::{read_submitted, socket_recv, start_socket_recv, to_socket};
 
-    let iovecs = bufs.as_iovecs_mut();
-    let mut wsabufs = Vec::with_capacity(iovecs.len());
-    for iovec in iovecs {
-        let len = u32::try_from(iovec.len).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "writev buffer is too large for Windows socket I/O",
-            )
-        })?;
-        wsabufs.push(WSABUF {
-            len,
-            buf: iovec.ptr.cast(),
-        });
+/// Copies `bytes` into the buffers, one after the other.
+#[cfg(windows)]
+fn fill_buffers<B: IoVectoredBufMut>(bufs: &mut B, bytes: &[u8]) {
+    let mut rest = bytes;
+    for buffer in bufs.as_iovecs_mut() {
+        let (chunk, tail) = rest.split_at(rest.len().min(buffer.len));
+        // SAFETY: the buffer has room for `buffer.len` bytes, and `bytes` are in a buffer of the
+        // operation, not in one of the caller.
+        unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), buffer.ptr, chunk.len()) };
+        rest = tail;
     }
-
-    let mut bytes: u32 = 0;
-    let mut flags: u32 = 0;
-    let recv_result = unsafe {
-        WinSock::WSARecv(
-            socket,
-            wsabufs.as_mut_ptr(),
-            wsabufs.len() as u32,
-            &raw mut bytes,
-            &raw mut flags,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if recv_result == SOCKET_ERROR {
-        return Err(io::Error::from_raw_os_error(unsafe {
-            WinSock::WSAGetLastError()
-        }));
-    }
-
-    Ok(bytes as usize)
 }
 
 pub(crate) struct ReadvOp<'a, B: IoVectoredBufMut> {
@@ -130,24 +88,24 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         let bufs = self.bufs.get_mut();
         #[cfg(unix)]
         let result = {
-            let mut iovecs = iovec_to_system(&mut bufs.as_iovecs_mut());
+            let mut iovecs = system_iovecs(&bufs.as_iovecs_mut());
             let read = unsafe {
                 libc::readv(
                     self.handle.handle,
                     iovecs.as_mut_ptr(),
-                    i32::try_from(iovecs.len()).expect("iovec count fits in i32"),
+                    iovec_count(&iovecs)?,
                 )
             };
-            if read == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(usize::try_from(read).expect("bytes read fits in usize"))
-            }
+            syscall_result(read)
         };
 
         #[cfg(windows)]
         let result = match self.handle.handle {
-            RawOsHandle::Socket(socket) => socket_read_vectored(socket as SOCKET, bufs),
+            RawOsHandle::Socket(socket) => {
+                let buffers = socket_buffers(&bufs.as_iovecs_mut())?;
+                // SAFETY: the entries of `as_iovecs_mut` are valid for writes of their length.
+                unsafe { socket_recv(to_socket(socket), &buffers, 0) }
+            }
             RawOsHandle::Handle(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "poll-based readv currently supports sockets only on Windows",
@@ -164,49 +122,19 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        #[allow(unused_mut)] // Has to be for Windows
-        let mut result = ready!(poll_submitted(self, cx, driver))?;
-        #[cfg(windows)]
-        if -result == ERROR_HANDLE_EOF as i32 {
-            result = 0; // Treat it as nothing read
-        }
-        if result < 0 {
-            #[cfg(windows)]
-            {
-                self.completion_wsabufs = None;
-                self.completion_staging = None;
-            }
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
-        }
+        let result = read_completion_result(ready!(poll_submitted(self, cx, driver))?);
 
         #[cfg(windows)]
         {
-            let bufs = self.bufs.get_mut();
-            if let Some(staging) = self.completion_staging.take() {
-                let mut src_offset = 0usize;
-                let mut remaining = result as usize;
-                let iovecs = bufs.as_iovecs_mut();
-                for dst in iovecs {
-                    if remaining == 0 {
-                        break;
-                    }
-                    let chunk = remaining.min(dst.len);
-                    if chunk == 0 {
-                        continue;
-                    }
-
-                    let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst.ptr, dst.len) };
-                    dst_slice[..chunk].copy_from_slice(&staging[src_offset..src_offset + chunk]);
-                    src_offset += chunk;
-                    remaining -= chunk;
-                }
-            }
             self.completion_wsabufs = None;
+            let staging = self.completion_staging.take();
+            if let (Ok(read), Some(mut staging)) = (&result, staging) {
+                staging.truncate(*read);
+                fill_buffers(self.bufs.get_mut(), &staging);
+            }
         }
 
-        Poll::Ready(Ok(
-            usize::try_from(result).expect("bytes read fits in usize")
-        ))
+        Poll::Ready(result)
     }
 
     #[cfg(windows)]
@@ -215,97 +143,36 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         let bufs = self.bufs.get_mut();
         match self.handle.handle {
             RawOsHandle::Socket(socket) => {
-                let iovecs = bufs.as_iovecs();
-                let mut wsabufs = Vec::with_capacity(iovecs.len());
-                for iovec in iovecs {
-                    let len = u32::try_from(iovec.len).map_err(|_| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "writev buffer is too large for Windows socket I/O",
-                        )
-                    })?;
-                    wsabufs.push(WSABUF {
-                        len,
-                        buf: iovec.ptr.cast(),
-                    });
-                }
-
-                let mut wsabufs = wsabufs.into_boxed_slice();
-                let mut flags = 0u32;
-                let recv_result = unsafe {
-                    WinSock::WSARecv(
-                        socket as SOCKET,
-                        wsabufs.as_mut_ptr(),
-                        wsabufs.len() as u32,
-                        std::ptr::null_mut(),
-                        &raw mut flags,
-                        overlapped,
-                        None,
-                    )
-                };
-
-                if recv_result == 0 {
-                    self.completion_wsabufs = Some(wsabufs);
-                    self.completion_staging = None;
-                    return Ok(());
-                }
-
-                let err = unsafe { WinSock::WSAGetLastError() };
-                if err == WSA_IO_PENDING {
-                    self.completion_wsabufs = Some(wsabufs);
-                    self.completion_staging = None;
-                    Ok(())
-                } else {
-                    self.completion_wsabufs = None;
-                    self.completion_staging = None;
-                    Err(io::Error::from_raw_os_error(err))
-                }
+                let buffers = socket_buffers(&bufs.as_iovecs_mut())?;
+                // SAFETY: the entries of `as_iovecs_mut` are valid for writes of their length.
+                // This operation, or the driver after `abandon`, keeps `bufs` and `buffers` until
+                // the system is done.
+                let result =
+                    unsafe { start_socket_recv(to_socket(socket), &buffers, 0, overlapped) };
+                self.completion_wsabufs = result.is_ok().then_some(buffers);
+                self.completion_staging = None;
+                result
             }
             RawOsHandle::Handle(handle) => {
-                let iovecs = bufs.as_iovecs();
-                let total_len = (iovecs.iter()).try_fold(0usize, |acc, iovec| {
-                    acc.checked_add(iovec.len).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "writev buffer length overflow")
-                    })
-                })?;
-                let total_len_u32 = u32::try_from(total_len).map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "readv total length is too large for Windows file I/O",
-                    )
-                })?;
-
-                let mut staging = vec![0u8; total_len];
-                let read_result = unsafe {
+                let total_len = total_len(
+                    &bufs.as_iovecs_mut(),
+                    "readv total length is too large for Windows file I/O",
+                )?;
+                let mut staging = vec![0u8; total_len as usize];
+                // SAFETY: `staging` has `total_len` bytes. This operation, or the driver after
+                // `abandon`, keeps it until the system is done.
+                let result = read_submitted(unsafe {
                     ReadFile(
                         handle as HANDLE,
                         staging.as_mut_ptr().cast(),
-                        total_len_u32,
+                        total_len,
                         std::ptr::null_mut(),
                         overlapped,
                     )
-                };
-
-                if read_result != 0 {
-                    self.completion_wsabufs = None;
-                    self.completion_staging = Some(staging);
-                    return Ok(());
-                }
-
-                let err = io::Error::last_os_error();
-                // On Windows, read beyond EOF is an error unlike on Unix-like systems,
-                // which would just do nothing.
-                if err.raw_os_error() == Some(ERROR_IO_PENDING as i32)
-                    || err.raw_os_error() == Some(ERROR_HANDLE_EOF as i32)
-                {
-                    self.completion_wsabufs = None;
-                    self.completion_staging = Some(staging);
-                    Ok(())
-                } else {
-                    self.completion_wsabufs = None;
-                    self.completion_staging = None;
-                    Err(err)
-                }
+                });
+                self.completion_wsabufs = None;
+                self.completion_staging = result.is_ok().then_some(staging);
+                result
             }
         }
     }
@@ -323,7 +190,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         let mut iovecs = if let Some(iovecs) = self.completion_system_iovecs.take() {
             iovecs
         } else {
-            iovec_to_system(&mut bufs.as_iovecs_mut())
+            system_iovecs(&bufs.as_iovecs_mut())
         };
 
         let entry = opcode::Readv::new(
