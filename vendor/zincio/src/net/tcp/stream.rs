@@ -24,17 +24,17 @@ use std::os::windows::io::{AsRawSocket, FromRawSocket};
 use mio::Interest;
 
 #[cfg(windows)]
-use windows_sys::Win32::Networking::WinSock::{self, SOCKADDR_STORAGE, SOCK_STREAM, WSADATA};
+use windows_sys::Win32::Networking::WinSock::{self, SOCK_STREAM, WSADATA};
 
 use crate::driver::RegistrationMode;
 use crate::io::{IoBufMut, IoBufTemporaryPoll};
-use crate::net::socket_addr_to_raw;
 use crate::op::{ConnectOp, RecvOp};
+use crate::sys::{socket_addr_to_raw, AddressLen, AddressStorage};
 
 #[cfg(unix)]
 fn new_socket(
     address: SocketAddr,
-) -> Result<(std::net::TcpStream, libc::sockaddr_storage, libc::socklen_t), io::Error> {
+) -> Result<(std::net::TcpStream, AddressStorage, AddressLen), io::Error> {
     let (domain, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
     let socket_fd = crate::net::new_stream_socket(domain)?;
     let stream =
@@ -45,7 +45,7 @@ fn new_socket(
 #[cfg(windows)]
 fn new_socket(
     address: SocketAddr,
-) -> Result<(std::net::TcpStream, SOCKADDR_STORAGE, i32), io::Error> {
+) -> Result<(std::net::TcpStream, AddressStorage, AddressLen), io::Error> {
     // 0x202 = MAKEWORD(2, 2)
     let mut wsadata = WSADATA::default();
     if unsafe { WinSock::WSAStartup(0x202, &raw mut wsadata) } != 0 {

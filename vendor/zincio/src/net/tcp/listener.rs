@@ -25,8 +25,8 @@ use windows_sys::Win32::Networking::WinSock::{
     self as WinSock, AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR, SOCK_STREAM, SOMAXCONN, WSADATA,
 };
 
-use crate::net::socket_addr_to_raw;
 use crate::op::AcceptOp;
+use crate::sys::socket_addr_to_raw;
 use crate::{fd_inner::InnerRawHandle, net::TcpStream};
 
 #[cfg(unix)]

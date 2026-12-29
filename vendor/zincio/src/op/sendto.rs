@@ -1,6 +1,4 @@
 use std::io;
-#[cfg(unix)]
-use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
@@ -8,10 +6,7 @@ use std::task::{ready, Context, Poll};
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Networking::WinSock::{
-        self as WinSock, AF_INET, AF_INET6, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE,
-        SOCKET, WSABUF, WSA_IO_PENDING,
-    },
+    Networking::WinSock::{self as WinSock, SOCKADDR, SOCKET, WSABUF, WSA_IO_PENDING},
     System::IO::OVERLAPPED,
 };
 
@@ -23,131 +18,9 @@ use crate::io::IoBuf;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
-
-#[cfg(unix)]
-#[inline]
-fn socket_addr_to_raw(address: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
-    match address {
-        SocketAddr::V4(address) => {
-            let sockaddr = libc::sockaddr_in {
-                sin_family: libc::sa_family_t::try_from(libc::AF_INET)
-                    .expect("AF_INET fits in sa_family_t"),
-                sin_port: address.port().to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(address.ip().octets()),
-                },
-                sin_zero: [0; 8],
-                #[cfg(any(
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "freebsd",
-                    target_os = "openbsd",
-                    target_os = "dragonfly",
-                    target_os = "netbsd",
-                    target_os = "haiku",
-                    target_os = "aix",
-                    target_os = "hurd",
-                ))]
-                sin_len: 0,
-            };
-
-            let mut storage = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-            unsafe {
-                storage
-                    .as_mut_ptr()
-                    .cast::<libc::sockaddr_in>()
-                    .write(sockaddr);
-                (
-                    storage.assume_init(),
-                    u32::try_from(std::mem::size_of::<libc::sockaddr_in>())
-                        .expect("sockaddr_in size fits in u32"),
-                )
-            }
-        }
-        SocketAddr::V6(address) => {
-            let sockaddr = libc::sockaddr_in6 {
-                sin6_family: libc::sa_family_t::try_from(libc::AF_INET6)
-                    .expect("AF_INET6 fits in sa_family_t"),
-                sin6_port: address.port().to_be(),
-                sin6_flowinfo: address.flowinfo(),
-                sin6_addr: libc::in6_addr {
-                    s6_addr: address.ip().octets(),
-                },
-                sin6_scope_id: address.scope_id(),
-                #[cfg(any(
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "freebsd",
-                    target_os = "openbsd",
-                    target_os = "dragonfly",
-                    target_os = "netbsd",
-                    target_os = "haiku",
-                    target_os = "aix",
-                    target_os = "hurd",
-                ))]
-                sin6_len: 0,
-            };
-
-            let mut storage = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-            unsafe {
-                storage
-                    .as_mut_ptr()
-                    .cast::<libc::sockaddr_in6>()
-                    .write(sockaddr);
-                (
-                    storage.assume_init(),
-                    u32::try_from(std::mem::size_of::<libc::sockaddr_in6>())
-                        .expect("sockaddr_in6 size fits in u32"),
-                )
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-#[inline]
-fn socket_addr_to_raw(address: SocketAddr) -> (SOCKADDR_STORAGE, i32) {
-    match address {
-        SocketAddr::V4(address) => {
-            let mut sockaddr = SOCKADDR_IN {
-                sin_family: AF_INET,
-                sin_port: address.port().to_be(),
-                ..SOCKADDR_IN::default()
-            };
-            sockaddr.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.ip().octets());
-
-            let mut storage = SOCKADDR_STORAGE::default();
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    (&raw const sockaddr).cast::<u8>(),
-                    (&raw mut storage).cast::<u8>(),
-                    std::mem::size_of::<SOCKADDR_IN>(),
-                );
-            }
-            (storage, std::mem::size_of::<SOCKADDR_IN>() as i32)
-        }
-        SocketAddr::V6(address) => {
-            let mut sockaddr = SOCKADDR_IN6 {
-                sin6_family: AF_INET6,
-                sin6_port: address.port().to_be(),
-                sin6_flowinfo: address.flowinfo(),
-                ..SOCKADDR_IN6::default()
-            };
-            sockaddr.sin6_addr.u.Byte = address.ip().octets();
-            sockaddr.Anonymous.sin6_scope_id = address.scope_id();
-
-            let mut storage = SOCKADDR_STORAGE::default();
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    (&raw const sockaddr).cast::<u8>(),
-                    (&raw mut storage).cast::<u8>(),
-                    std::mem::size_of::<SOCKADDR_IN6>(),
-                );
-            }
-            (storage, std::mem::size_of::<SOCKADDR_IN6>() as i32)
-        }
-    }
-}
+use crate::sys::socket_addr_to_raw;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::sys::{empty_address, AddressLen, AddressStorage};
 
 #[cfg(windows)]
 #[inline]
@@ -165,7 +38,7 @@ fn socket_sendto<B: IoBuf>(socket: SOCKET, buf: &B, addr: SocketAddr) -> io::Res
         len,
         buf: buf.as_buf_ptr().cast_mut().cast(),
     };
-    let (raw_addr, raw_addr_len) = socket_addr_to_raw(addr);
+    let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(addr);
     let mut bytes: u32 = 0;
 
     let send_result = unsafe {
@@ -193,14 +66,14 @@ fn socket_sendto<B: IoBuf>(socket: SOCKET, buf: &B, addr: SocketAddr) -> io::Res
 #[cfg(windows)]
 struct SendtoWindowsCompletion {
     socket_buf: WSABUF,
-    addr: SOCKADDR_STORAGE,
-    addr_len: i32,
+    addr: AddressStorage,
+    addr_len: AddressLen,
 }
 
 #[cfg(target_os = "linux")]
 struct SendtoLinuxCompletion {
-    addr: libc::sockaddr_storage,
-    addr_len: libc::socklen_t,
+    addr: AddressStorage,
+    addr_len: AddressLen,
     iovec: libc::iovec,
     msghdr: libc::msghdr,
 }
@@ -258,7 +131,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
 
         #[cfg(unix)]
         let result = {
-            let (raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
+            let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
             let written = unsafe {
                 libc::sendto(
                     self.handle.handle,
@@ -329,14 +202,14 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
             )
         })?;
 
-        let (raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
+        let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
         let completion = self.completion_state.get_or_insert_with(|| {
             Box::new(SendtoWindowsCompletion {
                 socket_buf: WSABUF {
                     len: 0,
                     buf: std::ptr::null_mut(),
                 },
-                addr: SOCKADDR_STORAGE::default(),
+                addr: empty_address(),
                 addr_len: 0,
             })
         });
@@ -380,7 +253,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let (raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
+        let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
         let buf = self
             .buf
             .as_ref()
@@ -388,7 +261,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
             .as_ref();
         let completion = self.completion_state.get_or_insert_with(|| {
             Box::new(SendtoLinuxCompletion {
-                addr: unsafe { std::mem::zeroed() },
+                addr: empty_address(),
                 addr_len: 0,
                 iovec: libc::iovec {
                     iov_base: std::ptr::null_mut(),

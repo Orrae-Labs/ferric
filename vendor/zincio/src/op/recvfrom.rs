@@ -1,6 +1,4 @@
 use std::io;
-#[cfg(unix)]
-use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
@@ -8,10 +6,7 @@ use std::task::{ready, Context, Poll};
 use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Networking::WinSock::{
-        self as WinSock, AF_INET, AF_INET6, MSG_PEEK, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
-        SOCKADDR_STORAGE, SOCKET, WSABUF, WSA_IO_PENDING,
-    },
+    Networking::WinSock::{self as WinSock, MSG_PEEK, SOCKADDR, SOCKET, WSABUF, WSA_IO_PENDING},
     System::IO::OVERLAPPED,
 };
 
@@ -23,75 +18,17 @@ use crate::io::IoBufMut;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
-
-#[cfg(unix)]
-#[inline]
-fn sockaddr_storage_to_socketaddr(
-    storage: &libc::sockaddr_storage,
-) -> Result<SocketAddr, io::Error> {
-    let family = libc::c_int::from(storage.ss_family);
-
-    if family == libc::AF_INET {
-        let addr_in: &libc::sockaddr_in =
-            unsafe { &*std::ptr::from_ref(storage).cast::<libc::sockaddr_in>() };
-        let port = u16::from_be(addr_in.sin_port);
-        let ip_u32 = u32::from_be(addr_in.sin_addr.s_addr);
-        let ip = std::net::Ipv4Addr::from(ip_u32);
-        Ok(SocketAddr::V4(std::net::SocketAddrV4::new(ip, port)))
-    } else if family == libc::AF_INET6 {
-        let addr_in6: &libc::sockaddr_in6 =
-            unsafe { &*std::ptr::from_ref(storage).cast::<libc::sockaddr_in6>() };
-        let port = u16::from_be(addr_in6.sin6_port);
-        let ip = std::net::Ipv6Addr::from(addr_in6.sin6_addr.s6_addr);
-        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
-            ip,
-            port,
-            addr_in6.sin6_flowinfo,
-            addr_in6.sin6_scope_id,
-        )))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported socket family",
-        ))
-    }
-}
-
 #[cfg(windows)]
-#[inline]
-fn sockaddr_storage_to_socketaddr(storage: &SOCKADDR_STORAGE) -> Result<SocketAddr, io::Error> {
-    let family = storage.ss_family;
-
-    if family == AF_INET {
-        let addr_in: &SOCKADDR_IN = unsafe { &*std::ptr::from_ref(storage).cast::<SOCKADDR_IN>() };
-        let port = u16::from_be(addr_in.sin_port);
-        let ip_u32 = u32::from_be(unsafe { addr_in.sin_addr.S_un.S_addr });
-        let ip = std::net::Ipv4Addr::from(ip_u32);
-        Ok(SocketAddr::V4(std::net::SocketAddrV4::new(ip, port)))
-    } else if family == AF_INET6 {
-        let addr_in6: &SOCKADDR_IN6 =
-            unsafe { &*std::ptr::from_ref(storage).cast::<SOCKADDR_IN6>() };
-        let port = u16::from_be(addr_in6.sin6_port);
-        let ip = std::net::Ipv6Addr::from(unsafe { addr_in6.sin6_addr.u.Byte });
-        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
-            ip,
-            port,
-            addr_in6.sin6_flowinfo,
-            unsafe { addr_in6.Anonymous.sin6_scope_id },
-        )))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported socket family",
-        ))
-    }
-}
+use crate::sys::AddressLen;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::sys::AddressStorage;
+use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
 
 #[cfg(windows)]
 #[inline]
 fn socket_recvfrom(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<(usize, SocketAddr)> {
     use windows_sys::Win32::Networking::WinSock::{
-        self as WinSock, MSG_PEEK, SOCKADDR, SOCKADDR_STORAGE, SOCKET_ERROR, WSABUF,
+        self as WinSock, MSG_PEEK, SOCKADDR, SOCKET_ERROR, WSABUF,
     };
 
     let len = u32::try_from(buf.len()).map_err(|_| {
@@ -107,8 +44,8 @@ fn socket_recvfrom(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<(us
     };
     let mut bytes: u32 = 0;
     let mut flags: u32 = if peek { MSG_PEEK as u32 } else { 0 };
-    let mut addr = SOCKADDR_STORAGE::default();
-    let mut addr_len = std::mem::size_of::<SOCKADDR_STORAGE>() as i32;
+    let mut addr = empty_address();
+    let mut addr_len = ADDRESS_STORAGE_LEN;
 
     let recv_result = unsafe {
         WinSock::WSARecvFrom(
@@ -129,21 +66,21 @@ fn socket_recvfrom(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<(us
         }));
     }
 
-    let address = sockaddr_storage_to_socketaddr(&addr)?;
+    let address = socket_addr_from_raw(&addr)?;
     Ok((bytes as usize, address))
 }
 
 #[cfg(windows)]
 struct RecvfromWindowsCompletion {
     socket_buf: WSABUF,
-    addr: SOCKADDR_STORAGE,
-    addr_len: i32,
+    addr: AddressStorage,
+    addr_len: AddressLen,
     flags: u32,
 }
 
 #[cfg(target_os = "linux")]
 struct RecvfromLinuxCompletion {
-    addr: libc::sockaddr_storage,
+    addr: AddressStorage,
     iovec: libc::iovec,
     msghdr: libc::msghdr,
 }
@@ -215,16 +152,15 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
         #[cfg(unix)]
         let result = {
-            let mut addr = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-            let mut addr_len = u32::try_from(std::mem::size_of::<libc::sockaddr_storage>())
-                .expect("sockaddr_storage size fits in u32");
+            let mut addr = empty_address();
+            let mut addr_len = ADDRESS_STORAGE_LEN;
             let read = unsafe {
                 libc::recvfrom(
                     self.handle.handle,
                     buf.as_buf_mut_ptr().cast::<libc::c_void>(),
                     buf.buf_capacity(),
                     if self.peek { libc::MSG_PEEK } else { 0 },
-                    addr.as_mut_ptr().cast::<libc::sockaddr>(),
+                    (&raw mut addr).cast::<libc::sockaddr>(),
                     &raw mut addr_len,
                 )
             };
@@ -232,7 +168,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
             if read == -1 {
                 Err(io::Error::last_os_error())
             } else {
-                let address = sockaddr_storage_to_socketaddr(unsafe { &addr.assume_init() })?;
+                let address = socket_addr_from_raw(&addr)?;
                 Ok((
                     usize::try_from(read).expect("bytes received fits in usize"),
                     address,
@@ -288,7 +224,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .completion_state
                 .as_ref()
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
-                .and_then(|state| sockaddr_storage_to_socketaddr(&state.addr));
+                .and_then(|state| socket_addr_from_raw(&state.addr));
             let buf = self
                 .buf
                 .as_mut()
@@ -312,7 +248,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .completion_state
                 .as_ref()
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
-                .and_then(|state| sockaddr_storage_to_socketaddr(&state.addr));
+                .and_then(|state| socket_addr_from_raw(&state.addr));
             let buf = self
                 .buf
                 .as_mut()
@@ -351,14 +287,14 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                     len: 0,
                     buf: std::ptr::null_mut(),
                 },
-                addr: SOCKADDR_STORAGE::default(),
+                addr: empty_address(),
                 addr_len: 0,
                 flags: 0,
             })
         });
         completion.socket_buf.len = read_len;
         completion.socket_buf.buf = buf.as_buf_mut_ptr().cast();
-        completion.addr_len = std::mem::size_of::<SOCKADDR_STORAGE>() as i32;
+        completion.addr_len = ADDRESS_STORAGE_LEN;
         completion.flags = if self.peek { MSG_PEEK as u32 } else { 0 };
 
         let recv_result = unsafe {
@@ -403,7 +339,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
             .as_mut();
         let completion = self.completion_state.get_or_insert_with(|| {
             Box::new(RecvfromLinuxCompletion {
-                addr: unsafe { std::mem::zeroed() },
+                addr: empty_address(),
                 iovec: libc::iovec {
                     iov_base: std::ptr::null_mut(),
                     iov_len: 0,
@@ -411,20 +347,14 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 msghdr: unsafe { std::mem::zeroed() },
             })
         });
-        completion.addr = unsafe { std::mem::zeroed() };
+        completion.addr = empty_address();
         completion.iovec = libc::iovec {
             iov_base: buf.as_buf_mut_ptr().cast::<libc::c_void>(),
             iov_len: buf.buf_capacity(),
         };
         completion.msghdr = unsafe { std::mem::zeroed::<libc::msghdr>() };
         completion.msghdr.msg_name = (&raw mut completion.addr).cast::<libc::c_void>();
-        completion.msghdr.msg_namelen =
-            u32::try_from(std::mem::size_of::<libc::sockaddr_storage>()).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "integer conversion out of range",
-                )
-            })?;
+        completion.msghdr.msg_namelen = ADDRESS_STORAGE_LEN;
         completion.msghdr.msg_iov = &raw mut completion.iovec;
         completion.msghdr.msg_iovlen = 1;
         completion.msghdr.msg_control = std::ptr::null_mut();

@@ -2,8 +2,6 @@
 use std::ffi::c_void;
 use std::io;
 use std::mem;
-#[cfg(unix)]
-use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
@@ -23,15 +21,14 @@ use crate::fd_inner::InnerRawHandle;
 use crate::fd_inner::RawOsHandle;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
+use crate::sys::AddressLen;
+#[cfg(unix)]
+use crate::sys::{empty_address, ADDRESS_STORAGE_LEN};
 
 #[cfg(unix)]
 type Sockaddr = libc::sockaddr;
-#[cfg(unix)]
-type SockaddrLen = libc::socklen_t;
 #[cfg(windows)]
 type Sockaddr = SOCKADDR;
-#[cfg(windows)]
-type SockaddrLen = i32;
 
 #[cfg(unix)]
 fn start_nonblocking_connect(
@@ -178,7 +175,7 @@ pub(crate) struct ConnectOp<'a, A: 'static> {
     handle: &'a InnerRawHandle,
     /// The first `addr_len` bytes are a socket address. `None` once the operation is dropped.
     addr: Option<Box<A>>,
-    addr_len: SockaddrLen,
+    addr_len: AddressLen,
     #[cfg(windows)]
     connect_ex: Option<WinSock::LPFN_CONNECTEX>,
     #[cfg(windows)]
@@ -194,7 +191,7 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
     /// # Panics
     /// Panics if `addr` is shorter.
     #[inline]
-    pub(crate) fn new(handle: &'a InnerRawHandle, addr: A, addr_len: SockaddrLen) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, addr: A, addr_len: AddressLen) -> Self {
         assert!(usize::try_from(addr_len).is_ok_and(|length| length <= mem::size_of::<A>()));
         Self {
             handle,
@@ -258,13 +255,12 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
             return Poll::Ready(Err(io::Error::from_raw_os_error(socket_error)));
         }
 
-        let mut peer = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-        let mut peer_len = u32::try_from(mem::size_of::<libc::sockaddr_storage>())
-            .expect("sockaddr_storage size fits in u32");
+        let mut peer = empty_address();
+        let mut peer_len = ADDRESS_STORAGE_LEN;
         let getpeername_result = unsafe {
             libc::getpeername(
                 self.handle.handle,
-                peer.as_mut_ptr().cast::<libc::sockaddr>(),
+                (&raw mut peer).cast::<libc::sockaddr>(),
                 &raw mut peer_len,
             )
         };

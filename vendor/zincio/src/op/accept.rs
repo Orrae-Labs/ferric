@@ -1,8 +1,6 @@
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::io;
-#[cfg(unix)]
-use std::mem::{self, MaybeUninit};
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -15,9 +13,9 @@ use mio::Interest;
 #[cfg(windows)]
 use windows_sys::Win32::{
     Networking::WinSock::{
-        self as WinSock, AF_INET, AF_INET6, INVALID_SOCKET, IPPROTO_TCP, SOCKADDR, SOCKADDR_IN,
-        SOCKADDR_IN6, SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
-        WSAID_ACCEPTEX, WSAID_GETACCEPTEXSOCKADDRS, WSA_FLAG_OVERLAPPED, WSA_IO_PENDING,
+        self as WinSock, AF_INET, AF_INET6, INVALID_SOCKET, IPPROTO_TCP, SOCKADDR, SOCKADDR_IN6,
+        SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, WSAID_ACCEPTEX,
+        WSAID_GETACCEPTEXSOCKADDRS, WSA_FLAG_OVERLAPPED, WSA_IO_PENDING,
     },
     System::IO::OVERLAPPED,
 };
@@ -30,6 +28,9 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 #[cfg(target_os = "linux")]
 use crate::op::late_accept::LateAcceptWaiter;
 use crate::op::Op;
+#[cfg(windows)]
+use crate::sys::AddressStorage;
+use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
 
 #[cfg(unix)]
 fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
@@ -46,71 +47,6 @@ fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
     }
 
     Ok(())
-}
-
-#[cfg(unix)]
-fn sockaddr_storage_to_socketaddr(
-    storage: &libc::sockaddr_storage,
-) -> Result<SocketAddr, io::Error> {
-    // Determine family. ss_family field is platform-dependent type; cast to c_uchar then to c_int for comparison.
-    let family = libc::c_int::from(storage.ss_family);
-
-    if family == libc::AF_INET {
-        let addr_in: &libc::sockaddr_in =
-            unsafe { &*std::ptr::from_ref(storage).cast::<libc::sockaddr_in>() };
-        let port = u16::from_be(addr_in.sin_port);
-        // s_addr is in network byte order
-        let ip_u32 = u32::from_be(addr_in.sin_addr.s_addr);
-        let ip = std::net::Ipv4Addr::from(ip_u32);
-        Ok(SocketAddr::V4(std::net::SocketAddrV4::new(ip, port)))
-    } else if family == libc::AF_INET6 {
-        let addr_in6: &libc::sockaddr_in6 =
-            unsafe { &*std::ptr::from_ref(storage).cast::<libc::sockaddr_in6>() };
-        let port = u16::from_be(addr_in6.sin6_port);
-        let ip = std::net::Ipv6Addr::from(addr_in6.sin6_addr.s6_addr);
-        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
-            ip,
-            port,
-            addr_in6.sin6_flowinfo,
-            addr_in6.sin6_scope_id,
-        )))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported socket family",
-        ))
-    }
-}
-
-#[cfg(windows)]
-fn sockaddr_storage_to_socketaddr(storage: &SOCKADDR_STORAGE) -> Result<SocketAddr, io::Error> {
-    // Determine family. ss_family field is platform-dependent type; cast to c_uchar then to c_int for comparison.
-    let family = storage.ss_family;
-
-    if family == AF_INET {
-        let addr_in: &SOCKADDR_IN = unsafe { &*std::ptr::from_ref(storage).cast::<SOCKADDR_IN>() };
-        let port = u16::from_be(addr_in.sin_port);
-        // s_addr is in network byte order
-        let ip_u32 = u32::from_be(unsafe { addr_in.sin_addr.S_un.S_addr });
-        let ip = std::net::Ipv4Addr::from(ip_u32);
-        Ok(SocketAddr::V4(std::net::SocketAddrV4::new(ip, port)))
-    } else if family == AF_INET6 {
-        let addr_in6: &SOCKADDR_IN6 =
-            unsafe { &*std::ptr::from_ref(storage).cast::<SOCKADDR_IN6>() };
-        let port = u16::from_be(addr_in6.sin6_port);
-        let ip = std::net::Ipv6Addr::from(unsafe { addr_in6.sin6_addr.u.Byte });
-        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
-            ip,
-            port,
-            addr_in6.sin6_flowinfo,
-            unsafe { addr_in6.Anonymous.sin6_scope_id },
-        )))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported socket family",
-        ))
-    }
 }
 
 #[cfg(windows)]
@@ -252,7 +188,7 @@ fn set_accept_context(listener_socket: SOCKET, accepted_socket: SOCKET) -> Resul
 }
 
 #[cfg(windows)]
-const ACCEPTEX_ADDR_LEN: usize = std::mem::size_of::<SOCKADDR_STORAGE>() + 16;
+const ACCEPTEX_ADDR_LEN: usize = std::mem::size_of::<AddressStorage>() + 16;
 #[cfg(windows)]
 const ACCEPTEX_OUTPUT_BUFFER_LEN: usize = ACCEPTEX_ADDR_LEN;
 
@@ -360,8 +296,8 @@ fn accept_poll_windows(
         return Poll::Ready(Err(error));
     }
 
-    let mut peer = SOCKADDR_STORAGE::default();
-    let mut peer_len = std::mem::size_of::<SOCKADDR_STORAGE>() as i32;
+    let mut peer = empty_address();
+    let mut peer_len = ADDRESS_STORAGE_LEN;
     let getpeername_result = unsafe {
         WinSock::getpeername(
             accepted_socket,
@@ -375,7 +311,7 @@ fn accept_poll_windows(
         return Poll::Ready(Err(error));
     }
 
-    let address = match sockaddr_storage_to_socketaddr(&peer) {
+    let address = match socket_addr_from_raw(&peer) {
         Ok(address) => address,
         Err(err) => {
             unsafe { WinSock::closesocket(accepted_socket) };
@@ -552,14 +488,13 @@ fn poll_completion_unix(result: i32) -> Poll<io::Result<(RawOsHandle, SocketAddr
 /// closed then: nobody else knows its descriptor.
 #[cfg(unix)]
 fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
-    let mut peer = MaybeUninit::<libc::sockaddr_storage>::zeroed();
-    let mut peer_len = u32::try_from(mem::size_of::<libc::sockaddr_storage>())
-        .expect("sockaddr_storage size fits in u32");
+    let mut peer = empty_address();
+    let mut peer_len = ADDRESS_STORAGE_LEN;
     // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
     let result = unsafe {
         libc::getpeername(
             socket.as_raw_fd(),
-            peer.as_mut_ptr().cast::<libc::sockaddr>(),
+            (&raw mut peer).cast::<libc::sockaddr>(),
             &raw mut peer_len,
         )
     };
@@ -567,9 +502,7 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(RawOsHandle, SocketAddr)> {
         return Err(io::Error::last_os_error());
     }
 
-    // SAFETY: the storage was zeroed, and zero is valid for all of its fields.
-    let peer = unsafe { peer.assume_init() };
-    let address = sockaddr_storage_to_socketaddr(&peer)?;
+    let address = socket_addr_from_raw(&peer)?;
     Ok((socket.into_raw_fd(), address))
 }
 
@@ -606,9 +539,9 @@ fn poll_completion_windows(
         }
     };
 
-    let mut local_sockaddr: *mut SOCKADDR_STORAGE = std::ptr::null_mut();
+    let mut local_sockaddr: *mut AddressStorage = std::ptr::null_mut();
     let mut local_sockaddr_len: i32 = 0;
-    let mut remote_sockaddr: *mut SOCKADDR_STORAGE = std::ptr::null_mut();
+    let mut remote_sockaddr: *mut AddressStorage = std::ptr::null_mut();
     let mut remote_sockaddr_len: i32 = 0;
 
     let get_accept_ex_sockaddrs = op.get_accept_ex_sockaddrs.ok_or_else(|| {
@@ -641,7 +574,7 @@ fn poll_completion_windows(
         return Poll::Ready(Err(io::Error::other("can't obtain remote socket address")));
     }
 
-    let address = match sockaddr_storage_to_socketaddr(
+    let address = match socket_addr_from_raw(
         &(unsafe { std::ptr::read_unaligned(remote_sockaddr.cast_const()) }),
     ) {
         Ok(address) => address,

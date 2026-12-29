@@ -24,8 +24,8 @@ use std::time::Duration;
 use crate::driver::RegistrationMode;
 use crate::fd_inner::InnerRawHandle;
 use crate::io::{IoBuf, IoBufMut};
-use crate::net::socket_addr_to_raw;
 use crate::op::{ConnectOp, RecvOp, RecvfromOp, SendOp, SendtoOp};
+use crate::sys::socket_addr_to_raw;
 use mio::Interest;
 
 mod poll;
