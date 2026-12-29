@@ -3160,3 +3160,54 @@ fn stale_if_error_has_its_own_window() {
         });
     }
 }
+
+#[test]
+fn a_stale_if_error_window_that_is_off_is_not_stored() {
+    use std::time::Duration;
+
+    // `None` leaves the default, which is on.
+    for (enabled, expected) in [(None, Some(Duration::from_secs(100))), (Some(false), None)] {
+        block_on(async move {
+            let configuration = cache_configuration(enabled.map(|enabled| {
+                (
+                    "enable_stale_if_error",
+                    ServerConfigurationValue::Boolean(enabled, None),
+                )
+            }));
+            let context = |headers: &[(&'static str, &str)]| {
+                let mut ctx = cached_context("/page", headers);
+                ctx.configuration = configuration.clone();
+                ctx
+            };
+            let stage = test_stage();
+            let headers = [
+                ("cache-control", "public, max-age=60, stale-if-error=100"),
+                ("etag", "\"v1\""),
+            ];
+            let page = upstream_response(http::StatusCode::OK, &headers, "page");
+            let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &headers, "");
+            for (request, answer) in [
+                (&[][..], page),
+                (&[("cache-control", "no-cache")], not_modified),
+            ] {
+                assert!(exchange(&stage, &mut context(request), answer).await.0);
+
+                let mut ctx = context(&[]);
+                stage.run(&mut ctx).await.unwrap();
+                let pending = ctx.extensions.get::<super::RequestStateKey>().unwrap();
+                let candidates = pending.store.candidates(
+                    &pending.base_key,
+                    &pending.request_headers,
+                    &pending.request_cookies,
+                    None,
+                    &pending.request_variables,
+                );
+                let windows: Vec<_> = candidates
+                    .iter()
+                    .map(|(_, entry)| entry.stale_if_error)
+                    .collect();
+                assert_eq!(windows, [expected], "{enabled:?}");
+            }
+        });
+    }
+}

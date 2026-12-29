@@ -1051,22 +1051,26 @@ fn the_most_recent_of_several_matching_responses_is_used() {
 }
 
 // Requirement: RFC 5861 sections 3 and 4: each stale window counts from the expiry
-// of the response, so the entry is kept for the longer one.
+// of the response, so the entry is kept for the longer one. RFC 9111 section
+// 5.2.2.2: `must-revalidate` allows no stale use, so nothing needs the entry then.
 #[test]
 fn an_entry_is_kept_for_the_longer_of_its_stale_windows() {
     let seconds = |value: Option<u64>| value.map(Duration::from_secs);
     // The entries live for 60 seconds and are 100 seconds old.
-    for (while_revalidate, if_error, is_kept) in [
-        (None, None, false),
-        (None, Some(60), true),
-        (Some(60), None, true),
-        (Some(10), Some(60), true),
-        (Some(60), Some(10), true),
-        (Some(10), Some(20), false),
+    for (while_revalidate, if_error, must_revalidate, is_kept) in [
+        (None, None, false, false),
+        (None, Some(60), false, true),
+        (Some(60), None, false, true),
+        (Some(10), Some(60), false, true),
+        (Some(60), Some(10), false, true),
+        (Some(10), Some(20), false, false),
+        (None, Some(60), true, false),
+        (Some(60), None, true, false),
     ] {
         let mut entry = dated_entry("body", None, 100, VaryRule::default());
         entry.stale_while_revalidate = seconds(while_revalidate);
         entry.stale_if_error = seconds(if_error);
+        entry.must_revalidate = must_revalidate;
 
         let restored = CacheStore::new(4);
         assert_eq!(

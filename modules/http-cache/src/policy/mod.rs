@@ -142,6 +142,15 @@ pub(crate) struct Freshness {
 }
 
 impl Freshness {
+    /// Leaves out the `stale-if-error` window when it is not enabled, so that it
+    /// does not keep an entry that nothing can use.
+    pub(crate) const fn with_stale_if_error(mut self, enabled: bool) -> Self {
+        if !enabled {
+            self.stale_if_error = None;
+        }
+        self
+    }
+
     /// The time from which the age of a response counts, and its freshness from
     /// then on. `age` is the one that the upstream reported.
     ///

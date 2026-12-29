@@ -1092,6 +1092,7 @@ impl UpdateTerms {
             vary: self.vary_rule.as_ref(),
             ls_control: self.ls_control.as_ref(),
             litespeed_override_cache_control: state.config.litespeed_override_cache_control,
+            enable_stale_if_error: state.config.enable_stale_if_error,
             request_time: state.request_time,
             validators,
         }
@@ -1284,7 +1285,10 @@ fn store_complete(
     } = plan;
     let scope = terms.scope;
     let age = upstream_age(&parts.headers).unwrap_or_default();
-    let (created_at, freshness) = terms.freshness.counted_from(state.request_time, age);
+    let (created_at, freshness) = terms
+        .freshness
+        .with_stale_if_error(state.config.enable_stale_if_error)
+        .counted_from(state.request_time, age);
     // An SWR leader revalidated the entry with the upstream and stores the
     // fresh response; it is served the fresh response instead of the stale
     // entry it triggered the revalidation for.
@@ -1297,18 +1301,9 @@ fn store_complete(
         stored: true,
         detail: if is_refresh { "revalidated" } else { STORABLE },
     };
-    let emit_ls_headers = state.config.emit_litespeed_headers;
     let status = parts.status;
     let mut stored_headers = parts.headers.clone();
-    let outgoing_response = if let Some(body) = body_bytes.clone() {
-        let mut response = response_from_parts(parts, body, state.head_only());
-        annotate_response_headers(response.headers_mut(), header_state, emit_ls_headers);
-        HttpResponse::Custom(response)
-    } else {
-        let mut headers = parts.headers;
-        annotate_response_headers(&mut headers, header_state, emit_ls_headers);
-        HttpResponse::BuiltinError(status.as_u16(), Some(headers))
-    };
+    let outgoing_response = buffered_response(&state, parts, body_bytes.clone(), header_state);
 
     for header_name in &state.config.ignored_store_headers {
         stored_headers.remove(header_name);
@@ -1381,6 +1376,24 @@ fn store_complete(
         },
     );
     ctx.res = Some(outgoing_response);
+}
+
+/// The answer to the request from the buffered upstream response.
+fn buffered_response(
+    state: &RequestState,
+    mut parts: http::response::Parts,
+    body: Option<Bytes>,
+    header_state: CacheHeaderState,
+) -> HttpResponse {
+    annotate_response_headers(
+        &mut parts.headers,
+        header_state,
+        state.config.emit_litespeed_headers,
+    );
+    match body {
+        Some(body) => HttpResponse::Custom(response_from_parts(parts, body, state.head_only())),
+        None => HttpResponse::BuiltinError(parts.status.as_u16(), Some(parts.headers)),
+    }
 }
 
 /// Streams a response whose body is over `cache.max_response_size` on

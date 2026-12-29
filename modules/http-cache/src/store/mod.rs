@@ -135,6 +135,7 @@ pub(crate) struct HeaderUpdate<'a> {
     pub vary: Option<&'a VaryRule>,
     pub ls_control: Option<&'a LiteSpeedCacheControl>,
     pub litespeed_override_cache_control: bool,
+    pub enable_stale_if_error: bool,
     /// When the request was sent.
     pub request_time: Instant,
     /// The validators of the entry that the answer was compared with.
@@ -820,6 +821,7 @@ impl CacheStore {
             vary,
             ls_control,
             litespeed_override_cache_control,
+            enable_stale_if_error,
             request_time,
             validators,
         } = update;
@@ -860,7 +862,9 @@ impl CacheStore {
         if !no_cache_field_names.is_empty() {
             strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
         }
-        let (created_at, freshness) = freshness.counted_from(request_time, age);
+        let (created_at, freshness) = freshness
+            .with_stale_if_error(enable_stale_if_error)
+            .counted_from(request_time, age);
         entry.created_at = created_at;
         entry.ttl = freshness.ttl;
         entry.stale_while_revalidate = freshness.stale_while_revalidate;

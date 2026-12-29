@@ -50,6 +50,7 @@ fn refresh(store: &CacheStore, key: &str, headers: HeaderMap) -> Option<Arc<Head
             vary: Some(&VaryRule::default()),
             ls_control: None,
             litespeed_override_cache_control: false,
+            enable_stale_if_error: true,
             request_time: Instant::now(),
             validators: Validators {
                 etag: entry.etag.as_ref(),
