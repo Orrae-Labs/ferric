@@ -4,7 +4,7 @@ Architecture: $ARCHITECTURE
 Essential: no
 Priority: optional
 Depends: libc6 (>= 2.31), ca-certificates
-Conflicts: ferric, ferric-lts, ferric3-fips
-Maintainer: Dorian Niemiec
+Conflicts: ferric3-fips
+Maintainer: Orrae Labs
 Section: httpd
 Description: A fast, modern web server built for production debugging.

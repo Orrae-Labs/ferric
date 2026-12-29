@@ -1,54 +1,52 @@
 ---
 title: Installation via package managers (RHEL/Fedora)
-description: "Install Ferric 3 on RHEL/Fedora/openSUSE using official RPM packages: add the yum repo, install the ferric3 package, and manage the systemd service."
+description: "Install Ferric 3 on RHEL/Fedora/openSUSE from a package that you build, and manage the systemd service."
 ---
 
-Official packages are available for Red Hat Enterprise Linux (RHEL), Fedora, openSUSE, and derivatives.
+There are no published packages of Ferric. Build one from the source code first.
 
 ## Installation steps
 
-### 1. Add the Ferric repository
+### 1. Build the package
 
-On RHEL or Fedora:
-
-```bash
-# Install packages required for adding a new repository
-sudo yum install yum-utils
-
-# Add a new RPM package repository
-sudo yum-config-manager --add-repo https://rpm.ferron.sh/ferron.repo
-```
-
-On openSUSE:
+This needs Git, Rust, [`just`](https://just.systems/) and Docker:
 
 ```bash
-sudo zypper addrepo https://rpm.ferron.sh/ferron.repo
+git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
+cd ferron
+git submodule update --init --recursive
+just build
+just package-rpm
 ```
+
+The package is then in `dist/`.
 
 ### 2. Install Ferric
 
 On RHEL or Fedora:
 
 ```bash
-sudo yum install ferric3
+sudo yum install ./dist/ferric3-3*.rpm
 ```
 
 On openSUSE:
 
 ```bash
-sudo zypper install ferric3
+sudo zypper install ./dist/ferric3-3*.rpm
 ```
 
 > [!note]
-> Keep Ferric up to date with `sudo yum update ferric3` or `sudo zypper update ferric3`.
+> The package has no signature. To update Ferric, build and install it again.
 
 #### FIPS-certified cryptography variant
 
-A FIPS-certified variant is available as the `ferric3-fips` package. Install it when you must run Ferric in a FIPS-compliant environment:
+You can also build a FIPS-certified variant, the `ferric3-fips` package. Install it when you must run Ferric in a FIPS-compliant environment:
 
 ```bash
-sudo yum install ferric3-fips # RHEL/Fedora
-sudo zypper install ferric3-fips # openSUSE
+just build true
+just package-rpm "" true
+sudo yum install ./dist/ferric3-fips-*.rpm # RHEL/Fedora
+sudo zypper install ./dist/ferric3-fips-*.rpm # openSUSE
 ```
 
 The `ferric3-fips` package conflicts with `ferric3`, so you cannot install both. A FIPS build restricts cryptography to FIPS-approved algorithms:

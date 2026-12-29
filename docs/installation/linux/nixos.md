@@ -1,9 +1,9 @@
 ---
 title: "Installation on NixOS"
-description: "Install Ferric 3 on NixOS with the official flake: pick a prebuilt or source-built package, then declare hosts with the NixOS module."
+description: "Install Ferric 3 on NixOS with the flake, then declare hosts with the NixOS module."
 ---
 
-Ferric 3 provides a Nix flake with two packages and a NixOS module. The module generates `ferric.conf` from the Nix configuration and runs the server under systemd, so you do not edit a configuration file on the host.
+Ferric 3 provides a Nix flake with a package and a NixOS module. The module generates `ferric.conf` from the Nix configuration and runs the server under systemd, so you do not edit a configuration file on the host.
 
 ## Flake setup
 
@@ -13,20 +13,20 @@ Ferric 3 provides a Nix flake with two packages and a NixOS module. The module g
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    ferric.url = "github:ferronweb/ferron/3.x";
+    ferric.url = "github:Orrae-Labs/ferron/develop-3.x";
   };
 }
 ```
 
-The `3.x` URL follows the release branch. Run `nix flake update` to move to the latest published release.
+The URL follows the `develop-3.x` branch. Run `nix flake update` to move to its latest commit.
 
-### 2. Expose the packages
+### 2. Expose the package
 
 ```nix
 nixpkgs.overlays = [ inputs.ferric.overlays.default ];
 ```
 
-The overlay adds `pkgs.ferric-bin` and `pkgs.ferric` to your package set. The module uses `pkgs.ferric-bin` as its default package, so you need the overlay unless you set `services.ferric.package` yourself. Importing the module does not need the overlay.
+The overlay adds `pkgs.ferric` to your package set. The module uses it as its default package, so you need the overlay unless you set `services.ferric.package` yourself. Importing the module does not need the overlay.
 
 ### 3. Import the module
 
@@ -36,26 +36,15 @@ The overlay adds `pkgs.ferric-bin` and `pkgs.ferric` to your package set. The mo
 }
 ```
 
-## Packages
+## Package
 
-| Package      | Use it when                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `ferric-bin` | You run a published release. It installs prebuilt binaries, so the install does not need a Rust toolchain.                           |
-| `ferric`     | You need a revision without published archives, such as a fork or an unreleased commit. It compiles the workspace from `Cargo.lock`. |
-
-Both packages install the same six binaries. See [File locations](#file-locations).
-
-Select the source build with the package option:
-
-```nix
-services.ferric.package = inputs.ferric.packages.${pkgs.stdenv.hostPlatform.system}.ferric;
-```
+The `ferric` package compiles the workspace from `Cargo.lock` and installs six binaries. See [File locations](#file-locations).
 
 > [!note]
-> The source build compiles without PGO, so it can run slower than the release archives under load. Prebuilt binaries also embed the real build date and git commit. Source builds record `1980-01-01` and an empty commit to keep builds reproducible.
+> The Nix build compiles without PGO, so it can run slower under load than a binary with PGO. It records `1980-01-01` and an empty commit to keep builds reproducible.
 
 > [!tip]
-> Pin an exact commit with `github:ferronweb/ferron/3.x?rev=<sha>`. The pinned commit must still contain the `nix/` directory.
+> Pin an exact commit with `github:Orrae-Labs/ferron/develop-3.x?rev=<sha>`. The pinned commit must still contain the `nix/` directory.
 
 ## Minimal configuration
 
@@ -243,7 +232,7 @@ See [Configuration syntax](/docs/configuration/fundamentals/syntax) for the glob
 | Option         | Default           | Purpose                                                          |
 | -------------- | ----------------- | ---------------------------------------------------------------- |
 | `enable`       | `false`           | Runs the server and opens the firewall ports.                    |
-| `package`      | `pkgs.ferric-bin` | Binary that the service runs.                                    |
+| `package`      | `pkgs.ferric` | Binary that the service runs.                                    |
 | `user`         | `"ferric"`        | System user for the service.                                     |
 | `group`        | `"ferric"`        | System group for the service.                                    |
 | `hosts`        | `{}`              | Host blocks, keyed by selector. Adds a default `*:80` demo host. |
@@ -273,4 +262,4 @@ sudo journalctl -u ferric.service # all service log entries
 
 ## Keeping versions current
 
-`nix/package-bin.nix` pins the release version and the download hashes. `nix/package.nix` pins the two git submodules that the build uses.
+`nix/package.nix` pins the two git submodules that the build uses.

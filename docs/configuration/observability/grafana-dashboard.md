@@ -3,7 +3,7 @@ title: "Grafana reference dashboard"
 description: "Reference Grafana dashboard for Ferric 3: RED and USE panels, edge cache, retry budgets, and connection pools."
 ---
 
-Ferric ships a reference Grafana dashboard: [`dashboards/ferric-3-reference.json`](https://github.com/ferronweb/ferron/blob/3.x/dashboards/ferron-3-reference.json). One layout covers a CDN edge, an API gateway, and a shared-hosting box through template variables and collapsible rows.
+Ferric ships a reference Grafana dashboard: [`dashboards/ferric-3-reference.json`](https://github.com/Orrae-Labs/ferron/blob/develop-3.x/dashboards/ferric-3-reference.json). One layout covers a CDN edge, an API gateway, and a shared-hosting box through template variables and collapsible rows.
 
 > [!note]
 > The dashboard expects a Prometheus-compatible datasource, such as [Prometheus metrics](/docs/configuration/observability/prometheus) exported by Ferric or scraped through Mimir or Cortex. It expects OpenTelemetry-style metric names converted to Prometheus snake_case. Counters gain a `_total` suffix.

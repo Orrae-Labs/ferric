@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
 
 # Refresh pinned external inputs used by the Nix packaging:
-#   - `nix/package-bin.nix`: latest published release, following the
-#      installer's `latest3.ferric` channel
-#      (see installer/src/steps/10_download.sh).
 #   - `nix/package.nix`: git submodule pins.
 #
 # Files are only rewritten when values actually change.
 #
-# Runnable locally and in CI (needs: bash, curl, git, sed, awk, nix with
+# Runnable locally and in CI (needs: bash, git, sed, awk, nix with
 # the `nix-command` experimental feature for `nix hash convert`, and
 # `nix-prefetch-url`).
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-PACKAGE_BIN="$REPO_ROOT/nix/package-bin.nix"
 PACKAGE_SRC="$REPO_ROOT/nix/package.nix"
 
 need() {
@@ -23,7 +19,6 @@ need() {
     exit 1
   }
 }
-need curl
 need git
 need sed
 need awk
@@ -46,43 +41,6 @@ note_change() {
     CHANGED=1
   fi
 }
-
-echo "==> checking latest published release..."
-LATEST_VERSION="$(curl -fsSL https://dl.ferron.sh/latest3.ferron)"
-echo "latest published: $LATEST_VERSION"
-
-SUMS="$(curl -fsSL "https://dl.ferron.sh/$LATEST_VERSION/SHA256SUMS")"
-WANT_X86=""
-WANT_A64=""
-for arch in x86_64 aarch64; do
-  triple="${arch}-unknown-linux-gnu"
-  hex="$(printf '%s\n' "$SUMS" | awk -v f="ferric-$LATEST_VERSION-$triple.tar.gz" '$2 == f {print $1}')"
-  if [ -z "$hex" ]; then
-    echo "error: no SHA256SUMS entry for ferric-$LATEST_VERSION-$triple.tar.gz" >&2
-    exit 1
-  fi
-  # shellcheck disable=SC2034
-  if [ "$arch" = x86_64 ]; then
-    WANT_X86="$($CONVERT --from base16 --to sri "$hex")"
-  else
-    WANT_A64="$($CONVERT --from base16 --to sri "$hex")"
-  fi
-done
-
-CUR_VERSION="$(sed -n 's/^  version ? "\(.*\)",$/\1/p' "$PACKAGE_BIN")"
-# NOTE: anchored on the `sha256-` prefix — the `triples` map just below
-# uses the same `*-linux` keys with triple values.
-CUR_X86="$(sed -n 's/^    x86_64-linux = "\(sha256-.*\)";$/\1/p' "$PACKAGE_BIN")"
-CUR_A64="$(sed -n 's/^    aarch64-linux = "\(sha256-.*\)";$/\1/p' "$PACKAGE_BIN")"
-note_change "package-bin version" "$CUR_VERSION" "$LATEST_VERSION"
-note_change "package-bin x86_64 hash" "$CUR_X86" "$WANT_X86"
-note_change "package-bin aarch64 hash" "$CUR_A64" "$WANT_A64"
-if [ "$CUR_VERSION" != "$LATEST_VERSION" ] || [ "$CUR_X86" != "$WANT_X86" ] || [ "$CUR_A64" != "$WANT_A64" ]; then
-  sed -i "s/^  version ? \".*\",$/  version ? \"$LATEST_VERSION\",/" "$PACKAGE_BIN"
-  sed -i "s|^    x86_64-linux = \"sha256-[^\"]*\";|    x86_64-linux = \"$WANT_X86\";|" "$PACKAGE_BIN"
-  sed -i "s|^    aarch64-linux = \"sha256-[^\"]*\";|    aarch64-linux = \"$WANT_A64\";|" "$PACKAGE_BIN"
-  echo "patched $PACKAGE_BIN"
-fi
 
 # When adding new Git submodules, update that file too
 echo "==> checking git submodules..."

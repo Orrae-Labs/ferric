@@ -165,4 +165,3 @@ For other guidelines for writing documentation, see [docs/README.md](./docs/READ
 ## Questions and discussion
 
 - Open a GitHub issue for bugs or feature requests.
-- For general help and discussion, use the project community channels listed on the [Ferric website](https://ferron.sh/support).

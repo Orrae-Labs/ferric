@@ -102,7 +102,7 @@ rustPlatform.buildRustPackage {
 
   meta = with lib; {
     description = "Ferric web server";
-    homepage = "https://ferron.sh";
+    homepage = "https://github.com/Orrae-Labs/ferron";
     license = licenses.mit;
     maintainers = [ ];
     platforms = [

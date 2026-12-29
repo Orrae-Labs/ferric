@@ -23,17 +23,12 @@
         in
         {
           ferric = pkgs.callPackage ./nix/package.nix { };
-          ferric-bin = pkgs.callPackage ./nix/package-bin.nix { };
-          # Prebuilt release binaries by default: fast install,
-          # PGO-optimized, version-pinned (see nix/package-bin.nix).
-          # Use `.#ferric` for the source build.
-          default = self.packages.${system}.ferric-bin;
+          default = self.packages.${system}.ferric;
         }
       );
 
       overlays.default = final: prev: {
         ferric = final.callPackage ./nix/package.nix { };
-        ferric-bin = final.callPackage ./nix/package-bin.nix { };
       };
 
       nixosModules.default = import ./nix/module.nix;

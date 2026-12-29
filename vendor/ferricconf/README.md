@@ -1,6 +1,6 @@
 # `ferricconf`
 
-A Rust library for parsing `ferric.conf` configuration files — a domain-specific language for [Ferric web server](https://ferron.sh) configurations.
+A Rust library for parsing `ferric.conf` configuration files — a domain-specific language for [Ferric web server](https://github.com/Orrae-Labs/ferron) configurations.
 
 ## Overview
 

@@ -6,7 +6,7 @@ description: "Quick checks for Ferric 3 when a site, listener, proxy, TLS setup,
 Start with the service state, then check networking, TLS, routing, permissions, and configuration.
 
 > [!tip]
-> If you ask for help, include the Ferric version, your deployment type, a minimal config snippet, and the error log lines. If you suspect a Ferric bug, open an issue on [GitHub](https://github.com/ferronweb/ferron/issues).
+> If you ask for help, include the Ferric version, your deployment type, a minimal config snippet, and the error log lines. If you suspect a Ferric bug, open an issue on [GitHub](https://github.com/Orrae-Labs/ferron/issues).
 
 ## First checks
 

@@ -38,6 +38,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Ferron is now Ferric**: the programs, packages, service, user, directories, metrics, headers, log targets and the `ferronconf` configuration adapter have new names, such as `ferric`, `/etc/ferric` and `ferric_*`. Ferric does not read the old directories and does not accept the old names. Move the files and update dashboards as described in the [migration guide](docs/migration/from-ferron-3.md) before you upgrade.
 
+#### Installation
+
+- **The Linux installer installs an archive that you built**: it downloaded packages and archives of the Ferron project, which has none of Ferric. `FERRIC_ARCHIVE_PATH` is the path to the archive. The variables `FERRON_VERSION` and `FERRON_INSTALL_METHOD` are gone, and so is the Nix package with prebuilt binaries.
+
 #### CGI
 
 - **CGI scripts no longer get the environment of Ferron**: a script got every environment variable of the Ferron process, including secrets that are meant for the configuration, such as an API token for ACME. It now gets only `PATH`, `TZ`, the library path (`LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` on macOS), on Windows also `SystemRoot`, `COMSPEC`, `PATHEXT` and `WINDIR`, then the CGI variables and what `environment` sets. Check your scripts before you update: a script that reads another variable, `HOME` and `LANG` included, needs a line such as `environment APP_SECRET "{{env.APP_SECRET}}"` in the `cgi` block.

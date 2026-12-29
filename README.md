@@ -1,18 +1,11 @@
-<a href="https://ferron.sh" target="_blank">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="wwwroot/assets/logodark.svg">
-    <img alt="Ferric logo" src="wwwroot/assets/logo.svg" width="192">
-  </picture>
-</a>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="wwwroot/assets/logodark.svg">
+  <img alt="Ferric logo" src="wwwroot/assets/logo.svg" width="192">
+</picture>
 
 # **Ferric** - a fast, modern web server built for production debugging.
 
-[![Static Badge](https://img.shields.io/badge/Documentation-orange?style=flat-square)](https://ferron.sh/docs)
-[![Website](https://img.shields.io/website?url=https%3A%2F%2Fferron.sh&style=flat-square)](https://ferron.sh)
-[![Chat](https://img.shields.io/matrix/ferronweb%3Amatrix.org?style=flat-square)](https://matrix.to/#/#ferronweb:matrix.org)
-[![X (formerly Twitter) Follow](https://img.shields.io/twitter/follow/ferron_web?style=flat-square)](https://x.com/ferron_web)
-[![Docker Pulls](https://img.shields.io/docker/pulls/ferronserver/ferron?style=flat-square)](https://hub.docker.com/r/ferronserver/ferron)
-[![GitHub Repo stars](https://img.shields.io/github/stars/ferronweb/ferron?style=flat-square)](https://github.com/ferronweb/ferron)
+Ferric is a fork of [Ferron](https://github.com/ferronweb/ferron) 3 and is not affiliated with the Ferron project. If you come from Ferron 3, see the [migration guide](docs/migration/from-ferron-3.md).
 
 English | [Polski](./README.pl.md)
 
@@ -51,23 +44,17 @@ api.example.com {
 }
 ```
 
-More examples are available in the [configuration documentation](https://ferron.sh/docs/configuration/fundamentals/syntax).
+More examples are available in the [configuration documentation](docs/configuration/fundamentals/syntax.md).
 
-## Installing Ferric (pre-built)
+## Installing Ferric
 
-The most convenient way to get started with Ferric is to use the installer script for Linux:
-
-```sh
-sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
-```
-
-See the full instructions in the [Linux installation documentation](https://ferron.sh/docs/installation/linux/installer).
+There are no published packages. Build one from the source code: see the guides for [Debian/Ubuntu](docs/installation/linux/debian-ubuntu.md), [RHEL/Fedora](docs/installation/linux/rhel-fedora.md), [Docker](docs/installation/docker.md) and [other systems](docs/index.md).
 
 ## Building from source
 
 ```sh
-git clone https://github.com/ferronweb/ferron -b develop-3.x
-cd ferric
+git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
+cd ferron
 git submodule update --init --recursive
 cargo build --workspace
 ```
@@ -113,7 +100,7 @@ just cross-build
 
 ## Configuration
 
-The full directive reference is in [docs/configuration/](https://ferron.sh/docs/configuration/fundamentals/syntax).
+The full directive reference is in [docs/configuration/](docs/configuration).
 
 ## Contributing
 
@@ -121,4 +108,4 @@ Feedback, bug reports, and testing are welcome. When reporting issues, include y
 
 ## License
 
-MIT. See `LICENSE` for details.
+MIT. See `LICENSE` for details, including the copyright of the Ferron project.

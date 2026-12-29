@@ -13,7 +13,7 @@ make -C installer
 ## Running
 
 ```
-sudo ./dist/install.sh
+sudo FERRIC_ARCHIVE_PATH=<archive built with just package> ./dist/install.sh
 ```
 
-See the [Ferric documentation](https://ferron.sh/docs/installation/linux/installer) for usage.
+See the [installation guide](../docs/installation/linux/installer.md) for usage.

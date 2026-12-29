@@ -61,12 +61,12 @@ package-sbom target="" fips="false":
 installer:
     cd installer && make
 
-# Build the Ferric Nix packages (prebuilt binaries by default, `ferric` for source)
+# Build the Ferric Nix packages from source
 [unix]
 package-nix package="default":
     nix build .#{{ package }}
 
-# Refresh Nix pins (latest published release and git submodule hashes)
+# Refresh the Nix pins of the git submodules
 [unix]
 update-nix-pins:
     bash nix/update-pins.sh

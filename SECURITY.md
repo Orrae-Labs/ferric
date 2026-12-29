@@ -8,16 +8,13 @@ Ferric supports the latest stable release and provides security updates for the 
 
 Ferric supports following versions:
 
-| Major version | Status                                                              |
-| ------------- | ------------------------------------------------------------------- |
-| Ferric 3      | Supported (release candidate)                                       |
-| Ferron 2 LTS  | Supported (long term support)                                       |
-| Ferron 2      | Supported (stable)                                                  |
-| Ferron 1.x    | [End of Life (July 1, 2026)](https://ferron.sh/blog/ferron-1-x-eol) |
+| Major version | Status                        |
+| ------------- | ----------------------------- |
+| Ferric 3      | Supported (release candidate) |
 
 ## Reporting security issues
 
-Security is very important for Ferric. If you discover a vulnerability, please report it responsibly by sending an email message to [security@ferron.sh](mailto:security@ferron.sh), or [reporting it privately via GitHub](https://github.com/ferronweb/ferron/security/advisories/new).
+Security is very important for Ferric. If you discover a vulnerability, please [report it privately via GitHub](https://github.com/Orrae-Labs/ferron/security/advisories/new).
 
 We strongly discourage public disclosure of vulnerabilities before a fix is released.
 
@@ -40,6 +37,6 @@ Ferric follows industry best practices to maintain a secure development lifecycl
 
 ## Contact information
 
-For any security concerns, contact us at [security@ferron.sh](mailto:security@ferron.sh). Stay updated on security patches via [our website](https://ferron.sh).
+For any security concerns, use the private report on GitHub.
 
 By following this policy, we make sure Ferric remains a secure and trustworthy web server for everyone.

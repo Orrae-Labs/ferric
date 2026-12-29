@@ -1,9 +1,9 @@
 ---
 title: Installation via Windows installer
-description: "Install Ferric 3 on Windows using the official setup installer: download, run the setup wizard, and manage the Windows service."
+description: "Install Ferric 3 on Windows with the setup installer: build it, run the setup wizard, and manage the Windows service."
 ---
 
-An official Windows installer supports x64 and ARM64 on Windows and Windows Server.
+The Windows installer supports x64 and ARM64 on Windows and Windows Server.
 
 ## Prerequisites
 
@@ -11,11 +11,21 @@ Before installing Ferric, check that you have:
 
 - Windows 10 or later, or Windows Server 2016 or later.
 - Administrator privileges to install the Windows service and modify the system PATH.
-- A web browser to download the installer.
+- Git, Rust, [`just`](https://just.systems/) and [Inno Setup](https://jrsoftware.org/isinfo.php) to build the installer.
 
-## Downloading the installer
+## Building the installer
 
-Download the installer for your architecture from the [Ferric downloads page](/download):
+There is no published installer. Build it on Windows:
+
+```powershell
+git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
+cd ferron
+git submodule update --init --recursive
+just build
+just package-windows
+```
+
+The installer is then in `dist`. Its name depends on the architecture:
 
 - x64: `ferric-<version>-x86_64-pc-windows-msvc-setup.exe`
 - ARM64: `ferric-<version>-aarch64-pc-windows-msvc-setup.exe`
@@ -27,7 +37,7 @@ Download the installer for your architecture from the [Ferric downloads page](/d
 
 ### 1. Run the installer
 
-Double-click the downloaded `.exe` file to start the setup wizard.
+Double-click the `.exe` file to start the setup wizard.
 
 > [!tip]
 > If Windows SmartScreen shows a warning, click "More info" and then "Run anyway".

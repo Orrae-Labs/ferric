@@ -136,4 +136,4 @@ The `Event` enum has these variants:
 
 - The source files listed above. Each has module-level docs and examples.
 - Generated Rust docs via `cargo doc --no-deps`. See [Obtaining API docs](/docs/module-development/guides/obtaining-api-docs).
-- Runnable examples in the `ferric3-example-modules` repository at `https://github.com/ferronweb/ferron3-example-modules`. Each crate is about 150 lines and has inline comments.
+- Runnable examples in the `ferron3-example-modules` repository at `https://github.com/ferronweb/ferron3-example-modules`. Each crate is about 150 lines and has inline comments.

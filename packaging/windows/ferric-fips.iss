@@ -4,8 +4,8 @@
 #define MyAppVersion "3.0.0"
 #endif
 #define MyAppPublisher "Ferric"
-#define MyAppURL "https://ferron.sh"
-#define MyAppSupportURL "https://ferron.sh/support"
+#define MyAppURL "https://github.com/Orrae-Labs/ferron"
+#define MyAppSupportURL "https://github.com/Orrae-Labs/ferron"
 #define MyAppExeName "ferric.exe"
 
 #if "x86_64-pc-windows-msvc" == MyAppTargetTriple
@@ -23,7 +23,7 @@
 #endif
 
 [Setup]
-AppId={{5A931C09-B9FD-44AF-8CDE-C86A88E06CA6}
+AppId={{6D170421-4B10-423E-8745-652314CE0938}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}

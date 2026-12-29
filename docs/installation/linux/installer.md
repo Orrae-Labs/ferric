@@ -1,24 +1,37 @@
 ---
 title: Installation via Linux installer
-description: "Install Ferric 3 on Linux using the installer script: run the command, choose your install method, and manage the service."
+description: "Install Ferric 3 on Linux with the installer script: build it, run it, and manage the service."
 ---
 
-An interactive installer script installs Ferric on Linux. It detects the distribution, architecture, and C library, then offers a package manager install or a standalone archive.
+An installer script installs Ferric on Linux from an archive. There are no published archives of Ferric, so you build both from the source code.
 
 ## Installation steps
 
-### 1. Run the installer
+### 1. Build the archive and the installer
+
+This needs Git, Rust and [`just`](https://just.systems/):
 
 ```bash
-sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
+git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
+cd ferron
+git submodule update --init --recursive
+just build
+just package
+just installer
 ```
 
-The installer asks for the installation type. When packages exist for the distribution, it offers the package manager install. Otherwise it installs the archive directly.
+The archive and `install.sh` are then in `dist/`.
+
+### 2. Run the installer
+
+```bash
+sudo FERRIC_ARCHIVE_PATH="$(ls "$PWD"/dist/ferric-*-linux-gnu.tar.gz)" ./dist/install.sh
+```
 
 > [!note]
 > On RHEL/Fedora, the installer configures SELinux contexts and booleans for Ferric. If permission errors appear, check the SELinux configuration.
 
-### 2. Access the web server
+### 3. Access the web server
 
 Ferric serves content from `/var/www/ferric` by default. Open `http://localhost` in a browser to check that the server serves the default `index.html`.
 
@@ -44,13 +57,7 @@ The Linux installer creates these files:
 
 ## Updating Ferric
 
-Run the installer script again to update Ferric:
-
-```bash
-sudo bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
-```
-
-The installer detects an existing installation and offers to update it.
+Build a new archive, and run the installer script with it. The installer detects an existing installation and offers to update it.
 
 ## Managing the Ferric service
 
@@ -81,32 +88,17 @@ Set these variables before running the installer to automate the install or chan
 
 | Variable                | Description                                                                                                                                 | Example                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `FERRIC_ARCHIVE_PATH`   | Path to a locally downloaded Ferric archive for offline installation. The installer will validate the archive and skip the download step.   | `/tmp/ferric-3.0.0-x86_64-unknown-linux-gnu.tar.gz` |
-| `FERRIC_VERSION`        | Specify a particular Ferric version to install. If not set, the installer fetches the latest stable version from `dl.ferron.sh`.            | `3.0.0`                                             |
-| `FERRIC_INSTALL_METHOD` | Override the detected install method. Valid values: `archive`, `debian`, `rhel`. Useful when the auto-detection fails.                      | `archive`                                           |
-| `FERRIC_INSTALL_MODE`   | Set to `update` or `uninstall` to skip the interactive mode selection. It only applies when the installer detects an existing installation. | `update`                                            |
+| `FERRIC_ARCHIVE_PATH` | Path to the Ferric archive. Without it, the installer asks for the path. | `/tmp/ferric-3.0.0-x86_64-unknown-linux-gnu.tar.gz` |
+| `FERRIC_INSTALL_MODE` | Set to `update` or `uninstall` to skip the interactive mode selection. It only applies when the installer detects an existing installation. | `update` |
 | `FERRIC_REMOVE_USER`    | During uninstall, set to `yes` to automatically remove the `ferric` system user and group without prompting.                                | `yes`                                               |
 | `NO_COLOR`              | Set to any value to disable colored terminal output. Follows the [NO_COLOR standard](https://no-color.org/).                                | `1`                                                 |
 
-### Examples
-
-Install from a locally downloaded archive:
-
-```bash
-sudo FERRIC_ARCHIVE_PATH=/tmp/ferric-3.0.0-x86_64-unknown-linux-gnu.tar.gz \
-    bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
-```
-
-Install a specific version:
-
-```bash
-sudo FERRIC_VERSION=3.0.0 \
-    bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
-```
+### Example
 
 Update without prompts:
 
 ```bash
 sudo FERRIC_INSTALL_MODE=update \
-    bash -c "$(curl -fsSL https://get.ferron.sh/v3)"
+    FERRIC_ARCHIVE_PATH=/tmp/ferric-3.0.0-x86_64-unknown-linux-gnu.tar.gz \
+    ./dist/install.sh
 ```

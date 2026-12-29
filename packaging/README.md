@@ -11,7 +11,7 @@ Run one of these:
 - `package.sh`: Unix. Produces `dist/ferric-<version>-<triple>.tar.gz` (or `.zip` for Windows targets).
 - `package.ps1`: PowerShell equivalent, using 7-Zip (with a `Compress-Archive` fallback) for Windows targets.
 
-This is the payload that the installer script for Linux fetches from `dl.ferron.sh`.
+The installer script for Linux installs this archive.
 
 ## `deb/`
 
@@ -46,7 +46,7 @@ Output: `dist/ferric-<version>-<triple>-setup.exe`.
 
 Nix packaging lives outside this directory, next to the root `flake.nix`.
 
-See the [NixOS installation guide](https://ferron.sh/docs/installation/linux/nixos) for usage. Justfile shortcuts: `just package-nix [package]`, `just update-nix-pins`.
+See the [NixOS installation guide](../docs/installation/linux/nixos.md) for usage. Justfile shortcuts: `just package-nix [package]`, `just update-nix-pins`.
 
 ## Justfile shortcuts (run from project root)
 

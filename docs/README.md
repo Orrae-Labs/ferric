@@ -1,6 +1,6 @@
 # Ferric 3 documentation
 
-User-facing documentation for Ferric 3. Synced to the documentation website on pushes to `3.x`.
+User-facing documentation for Ferric 3. Read it in this directory, because Ferric has no documentation website.
 
 ## Style guide
 

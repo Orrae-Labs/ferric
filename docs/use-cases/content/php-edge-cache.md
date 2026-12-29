@@ -59,7 +59,7 @@ Ferric 3 + Apache setups can be configured to work with web hosting control pane
 The additional configuration would be responsible for some aspects like TLS termination. The `.htaccess` setup (used by Apache) does not have to be modified in most cases.
 
 > [!tip]
-> Ferric provides a demo for integrating HestiaCP (an open source web hosting control panel) with a Ferric 3 + Apache setup (replacing NGINX + Apache in the stack). To learn more, see [the HestiaCP demo repository on GitHub](https://github.com/ferronweb/hestiacp-demo).
+> The Ferron project provides a demo for integrating HestiaCP (an open source web hosting control panel) with a Ferron 3 + Apache setup (replacing NGINX + Apache in the stack). To learn more, see [the HestiaCP demo repository on GitHub](https://github.com/ferronweb/hestiacp-demo).
 
 ## Cache exclusion for admin paths
 

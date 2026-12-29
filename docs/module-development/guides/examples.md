@@ -3,19 +3,21 @@ title: "Example modules"
 description: "Runnable Ferric 3 module examples that cover each extension point, with links to the example repository."
 ---
 
-The Ferric team maintains a repository of runnable example modules. Each crate is small (about 150 lines), has inline comments, and covers one extension point.
+The Ferron project maintains a repository of runnable example modules. Each crate is small (about 150 lines), has inline comments, and covers one extension point.
 
 ## Repository
 
 - GitHub: `https://github.com/ferronweb/ferron3-example-modules`
-- Branch: `main`. The examples fetch upstream Ferric from `https://github.com/ferronweb/ferron` branch `3.x`.
+- Branch: `main`
 - Workspace: `members = ["modules/*"]` and `exclude = ["e2e", "fixture"]`.
+
+The example modules are made for Ferron 3. To build them with Ferric, change `ferron` to `ferric` in the names of the dependencies and imports, and use `https://github.com/Orrae-Labs/ferron` with the branch `develop-3.x`.
 
 Clone and build:
 
 ```bash
 git clone https://github.com/ferronweb/ferron3-example-modules
-cd ferric3-example-modules
+cd ferron3-example-modules
 cargo build --workspace
 cargo test --workspace
 ```
@@ -24,14 +26,14 @@ cargo test --workspace
 
 | Crate                         | Extension point                    | Config                              |
 | ----------------------------- | ---------------------------------- | ----------------------------------- |
-| `ferric-http-header-append`   | `Stage<HttpContext>`               | `example_header <value>`            |
-| `ferric-http-hello`           | `Stage<HttpContext>` short-circuit | `hello_path`, `hello_message`       |
-| `ferric-echo-server`          | `Module` + `Runtime`               | `echo_server { listen <addr> }`     |
-| `ferric-observability-memory` | `Provider<ObservabilityContext>`   | `observability { provider memory }` |
-| `ferric-tls-selfsigned`       | `Provider<TlsContext>`             | `tls { provider selfsigned }`       |
-| `ferric-dns-memory`           | `Provider<DnsContext>`             | `dns { provider memory }`           |
-| `ferric-config-toml`          | `ConfigurationAdapter`             | `--config-adapter toml`             |
-| `ferric-logformat-csv`        | `Provider<LogFormatterContext>`    | `format csv`                        |
+| `ferron-http-header-append`   | `Stage<HttpContext>`               | `example_header <value>`            |
+| `ferron-http-hello`           | `Stage<HttpContext>` short-circuit | `hello_path`, `hello_message`       |
+| `ferron-echo-server`          | `Module` + `Runtime`               | `echo_server { listen <addr> }`     |
+| `ferron-observability-memory` | `Provider<ObservabilityContext>`   | `observability { provider memory }` |
+| `ferron-tls-selfsigned`       | `Provider<TlsContext>`             | `tls { provider selfsigned }`       |
+| `ferron-dns-memory`           | `Provider<DnsContext>`             | `dns { provider memory }`           |
+| `ferron-config-toml`          | `ConfigurationAdapter`             | `--config-adapter toml`             |
+| `ferron-logformat-csv`        | `Provider<LogFormatterContext>`    | `format csv`                        |
 
 Each `src/lib.rs` starts with a doc comment that shows the `ferric` config block, explains the flow, and points to the related Ferric source file.
 
@@ -48,7 +50,7 @@ cargo run -p ferric-example-fixture -- directives | jq .
 The fixture `Cargo.toml` depends on `ferric-entrypoint` through git:
 
 ```toml
-ferric-entrypoint = { git = "https://github.com/ferronweb/ferron", branch = "3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferron", branch = "develop-3.x", features = ["profile-default"] }
 ```
 
 When the example repository lives inside the upstream checkout for local development, the parent `Cargo.toml` patches git dependencies to the local path, so builds work offline.

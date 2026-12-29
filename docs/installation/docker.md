@@ -1,27 +1,30 @@
 ---
 title: Installation via Docker
-description: "Run Ferric in Docker or Docker Compose: pull the image, start a container, verify, manage containers, and see image tags."
+description: "Run Ferric in Docker or Docker Compose: build the image, start a container, verify, and manage containers."
 ---
 
-Ferric ships as a Docker image for containerized deployments.
+Ferric runs in Docker from an image that you build. There are no published images.
 
 ## Prerequisites
 
 - Docker on the host. See the official [Docker installation guide](https://docs.docker.com/get-started/get-docker/) if you need it.
-- Internet access to pull the Ferric image.
+- Git, and Internet access for the build.
 
 ## Installation steps
 
-### 1. Pull the Ferric Docker image
+### 1. Build the Ferric Docker image
 
 ```sh
-docker pull ferronserver/ferron:3
+git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
+cd ferron
+git submodule update --init --recursive
+docker build -t ferric:3 .
 ```
 
 ### 2. Run the Ferric container
 
 ```sh
-docker run --name myferric -d -p 80:80 --restart=always ferronserver/ferron:3
+docker run --name myferric -d -p 80:80 --restart=always ferric:3
 ```
 
 The flags:
@@ -98,7 +101,7 @@ Define a Ferric service in `docker-compose.yml`:
 ```yaml
 services:
   ferric:
-    image: ferronserver/ferron:3
+    image: ferric:3
     ports:
       - "80:80"
     restart: always
@@ -117,7 +120,7 @@ This `docker-compose.yml` serves HTTPS with automatic TLS:
 ```yaml
 services:
   ferric:
-    image: ferronserver/ferron:3
+    image: ferric:3
     ports:
       - "80:80"
       - "443:443"
@@ -147,39 +150,29 @@ Start it:
 docker compose up -d
 ```
 
-## Ferric image tags
+## Other base images
 
-The Ferric 3 image has these tags:
+The repository has three Dockerfiles:
 
-- `3`: Distroless base, statically linked binaries.
-- `3-alpine`: Alpine Linux base, statically linked binaries.
-- `3-debian`: Debian GNU/Linux base, dynamically linked binaries that need GNU libc.
+- `Dockerfile`: Distroless base, statically linked binaries.
+- `Dockerfile.alpine`: Alpine Linux base, statically linked binaries.
+- `Dockerfile.debian`: Debian GNU/Linux base, dynamically linked binaries that need GNU libc.
+
+To use another one, add for example `-f Dockerfile.alpine -t ferric:3-alpine` to the build.
 
 ## Images with FIPS-certified cryptography
 
-FIPS-certified image variants use the same base images with a `-fips` suffix:
-
-- `3-fips`
-- `3-alpine-fips`
-- `3-debian-fips`
-
-Pull and run them the same way:
+To build an image with FIPS-certified cryptography, pass the `FIPS=1` build argument:
 
 ```sh
-docker pull ferronserver/ferron:3-fips
-docker run --name myferric -d -p 80:80 --restart=always ferronserver/ferron:3-fips
+docker build --build-arg FIPS=1 -t ferric:3-fips .
+docker run --name myferric -d -p 80:80 --restart=always ferric:3-fips
 ```
 
 FIPS images restrict cryptography to FIPS-approved algorithms:
 
 - OCSP stapling, TLS cipher suites, and key exchange groups are filtered.
 - HTTP basic auth password verification accepts only PBKDF2 hashes. Argon2, scrypt, and bcrypt are rejected.
-
-To build a FIPS image yourself, pass the `FIPS=1` build argument:
-
-```sh
-docker build --build-arg FIPS=1 -t ferronserver/ferron:3-fips .
-```
 
 > [!note]
 > Use a FIPS image when you must run Ferric in a FIPS-compliant environment. Standard images support more algorithms and are not FIPS-certified.

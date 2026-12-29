@@ -6,13 +6,12 @@
 #   FERRIC_DISTRO_CODENAME   distro codename or version
 #   FERRIC_ARCH              normalized architecture (x86_64, aarch64, armv7, …)
 #   FERRIC_LIBC              libc variant for Linux (gnu, musl, or empty)
-#   FERRIC_TARGET_TRIPLE     full triple used in download URLs
+#   FERRIC_TARGET_TRIPLE     full triple used in archive names
 #   FERRIC_HAS_SYSTEMD       1 if systemd is active, 0 otherwise
 #   FERRIC_HAS_OPENRC        1 if OpenRC is active, 0 otherwise
-#   FERRIC_INSTALL_METHOD    archive, debian, rhel, alpine, freebsd
+#   FERRIC_INSTALL_METHOD    archive, debian, rhel, uninstall, skip
 #   FERRIC_INSTALL_MODE      install, update, uninstall
-#   FERRIC_INSTALL_LTS       1 if LTS channel is requested
-#   FERRIC_ARCHIVE_PATH      path to downloaded or local archive (archive mode)
+#   FERRIC_ARCHIVE_PATH      path to the archive (archive mode)
 
 step_preflight() {
     # The installer might not work if it isn't run as root!
@@ -224,12 +223,11 @@ step_preflight() {
             fi
         elif [ "$FERRIC_EXISTING_METHOD" = "debian" ] || [ "$FERRIC_EXISTING_METHOD" = "rhel" ]; then
             if ask_choice FERRIC_INSTALL_MODE \
-                "Ferric is already installed via the package manager. Manage via package manager?" \
-                "update" "uninstall" "skip"; then
+                "Ferric is already installed as a package. To update it, install the new package. What would you like to do?" \
+                "skip" "uninstall"; then
                 log_write "user chose: $FERRIC_INSTALL_MODE"
                 # If they chose to manage via package manager, set the method.
-                if [ "${FERRIC_INSTALL_MODE:-}" = "update" ] || \
-                   [ "${FERRIC_INSTALL_MODE:-}" = "uninstall" ]; then
+                if [ "${FERRIC_INSTALL_MODE:-}" = "uninstall" ]; then
                     FERRIC_INSTALL_METHOD="$FERRIC_EXISTING_METHOD"
                     log_write "using existing package method: $FERRIC_INSTALL_METHOD"
                 fi
@@ -252,7 +250,7 @@ step_preflight() {
             return 0
         fi
 
-        # If they chose update/uninstall for a package-based install, we can
+        # If they chose uninstall for a package-based install, we can
         # short-circuit: set the method and skip the rest of preflight.
         if [ "$FERRIC_EXISTING_METHOD" = "debian" ] || \
            [ "$FERRIC_EXISTING_METHOD" = "rhel" ]; then
@@ -262,21 +260,8 @@ step_preflight() {
         fi
     fi
 
-    # Fresh install: only ask for method if we haven't already set it.
-    if [ -z "${FERRIC_INSTALL_METHOD:-}" ]; then
-        AVAILABLE_METHODS="archive"
-        if [ "$FERRIC_DISTRO" = "debian" ] || \
-           [ "$FERRIC_DISTRO" = "rhel" ]; then
-            AVAILABLE_METHODS="$AVAILABLE_METHODS $FERRIC_DISTRO"
-        fi
-        ui_spinner_pause
-        if ask_choice FERRIC_INSTALL_METHOD \
-            "Choose your install method" \
-            $AVAILABLE_METHODS; then
-            log_write "user chose install method: $FERRIC_INSTALL_METHOD"
-        fi
-        ui_spinner_resume
-
+    if [ "$FERRIC_EXISTING_INSTALL" = 0 ]; then
+        FERRIC_INSTALL_METHOD="archive"
         FERRIC_INSTALL_MODE="install"
     else
         # Existing installer-managed install (update/uninstall chosen).
@@ -291,32 +276,6 @@ step_preflight() {
             log_write "update mode: defaulting to archive method for existing $FERRIC_EXISTING_METHOD install"
         fi
     fi
-
-    if [ "$FERRIC_INSTALL_METHOD" = "archive" ]; then
-        if [ -z "${FERRIC_VERSION:-}" ]; then
-            # These lines would be uncommented, once the LTS channel is available.
-
-            #ui_spinner_pause
-            #if ask_choice FERRIC_INSTALL_CHANNEL \
-            #    "Which release channel?" \
-            #    "stable" "lts"; then
-            #    log_write "user chose channel: $FERRIC_INSTALL_CHANNEL"
-            #fi
-            #ui_spinner_resume
-
-            #case "${FERRIC_INSTALL_CHANNEL:-stable}" in
-            #    lts) FERRIC_INSTALL_LTS=1 ;;
-            #    *)   FERRIC_INSTALL_LTS=0 ;;
-            #esac
-
-            FERRIC_INSTALL_LTS=0
-        else
-            log_write "using user-specified version: $FERRIC_VERSION"
-            FERRIC_INSTALL_LTS=0
-        fi
-    fi
-
-    # Package manager setup (repo + install) is handled by 15_package_install.sh.
 
     log_write "preflight complete: method=$FERRIC_INSTALL_METHOD"
 }

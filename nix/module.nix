@@ -2,11 +2,11 @@
 #
 # Importable as `inputs.ferric.nixosModules.default` (see flake.nix):
 #
-#   inputs.ferric.url = "github:ferronweb/ferron/3.x"; # release branch
+#   inputs.ferric.url = "github:Orrae-Labs/ferron/develop-3.x";
 #   modules = [ inputs.ferric.nixosModules.default ];
 #
 #   services.ferric = {
-#     enable = true; # prebuilt release binaries by default
+#     enable = true;
 #     hosts."*:80" = {
 #       root = "/var/www/ferric";
 #       spaFallback = true;
@@ -115,15 +115,12 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.ferric-bin;
-      defaultText = lib.literalExpression "pkgs.ferric-bin";
+      default = pkgs.ferric;
+      defaultText = lib.literalExpression "pkgs.ferric";
       description = ''
-        Ferric package to run. Defaults to the prebuilt release binaries
-        (fast install, PGO-optimized); use
-        `inputs.ferric.packages.''${system}.ferric` for the source build
-        instead (unpublished revs, forks, arches without published
-        archives). Works out of the box when the flake overlay is applied;
-        otherwise set explicitly.
+        Ferric package to run. The default needs the flake overlay;
+        without it, set
+        `inputs.ferric.packages.''${system}.ferric` explicitly.
       '';
     };
 

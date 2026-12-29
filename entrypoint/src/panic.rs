@@ -31,7 +31,7 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
 
     ferric_core::log_error!(
         "If you believe it's a bug, please report it at \
-        https://github.com/ferronweb/ferron/issues/new. Consider sharing the build \
+        https://github.com/Orrae-Labs/ferron. Consider sharing the build \
         information (as shown above)."
     );
 }

@@ -4,15 +4,13 @@ Release:        1%{?dist}
 Summary:        A fast, modern web server built for production debugging (with FIPS-certified cryptography).
 
 License:        MIT
-URL:            https://ferron.sh
+URL:            https://github.com/Orrae-Labs/ferron
 
 Requires:       glibc >= 2.31
 Requires:       ca-certificates
 Requires(post): systemd
 Requires(pre):  shadow-utils
 Requires(postun): systemd
-Conflicts:      ferric
-Conflicts:      ferric-lts
 Conflicts:      ferric3
 
 Provides:       webserver

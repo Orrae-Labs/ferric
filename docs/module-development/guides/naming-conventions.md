@@ -78,7 +78,7 @@ The name returned by `Provider::name()` must match the value that users write in
 
 ## Versioning
 
-Keep the crate version in sync with the Ferric core version when possible, for example `3.0.0-beta.11`. Example modules in `https://github.com/ferronweb/ferron3-example-modules` track the upstream `3.x` branch through `branch = "3.x"` in `Cargo.toml`. When upstream releases a stable version, update the git dependency or publish a versioned crate.
+Keep the crate version in sync with the Ferric core version when possible, for example `3.0.0-beta.11`.
 
 ## Documentation
 
