@@ -171,7 +171,7 @@ let config = Config::from_str(input)?;
 for listed in &config.statements {
     if let Statement::HostBlock(host_block) = &listed.statement {
         for host in &host_block.hosts {
-            println!("{}", host.as_str());
+            println!("{}", host.to_host_and_port());
         }
     }
 }

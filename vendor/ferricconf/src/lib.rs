@@ -16,7 +16,7 @@
 //! let Statement::HostBlock(host_block) = &config.statements[0].statement else {
 //!     panic!("not a host block");
 //! };
-//! assert_eq!(host_block.hosts[0].as_str(), "example.com:8080");
+//! assert_eq!(host_block.hosts[0].to_host_and_port(), "example.com:8080");
 //! assert_eq!(host_block.block.to_string(), "    root \"/var/www/example\"\n");
 //! ```
 

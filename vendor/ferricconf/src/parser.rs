@@ -100,8 +100,7 @@ impl Parser {
         }
     }
 
-    /// Returns whether there was a semicolon.
-    fn skip_semicolons(&mut self) -> bool {
+    fn try_skip_semicolons(&mut self) -> bool {
         let count = self.tokens.len();
         while self
             .take_if(|token| token.kind == TokenKind::Semicolon)
@@ -120,7 +119,7 @@ impl Parser {
         let mut statements: Vec<ListedStatement> = Vec::new();
         let mut possible_host = None;
         loop {
-            if self.skip_semicolons() {
+            if self.try_skip_semicolons() {
                 possible_host = None;
             }
             if self.check(end) {
@@ -144,7 +143,7 @@ impl Parser {
             {
                 return Err(error);
             }
-            let is_ended = self.skip_semicolons();
+            let is_ended = self.try_skip_semicolons();
             possible_host = missing_comma(&statement).filter(|_| !is_ended);
             let trailing_comment = self
                 .take_if(|token| token.kind == TokenKind::TrailingComment)
@@ -235,7 +234,7 @@ impl Parser {
 
         let mut expr = Vec::new();
         loop {
-            self.skip_semicolons();
+            self.try_skip_semicolons();
             if let Some(comment) = self.take_comment() {
                 comments.push(comment);
             } else if self.check(TokenKind::RBrace) {

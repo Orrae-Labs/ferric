@@ -170,9 +170,8 @@ pub enum StringPart {
 }
 
 impl StringPart {
-    /// The part as it is written between quotes, but without escapes.
     #[must_use]
-    pub fn as_str(&self) -> String {
+    pub fn to_unescaped_source(&self) -> String {
         match self {
             Self::Literal(text) => text.clone(),
             Self::Expression(path) => format!("{{{{{}}}}}", path.join(".")),
@@ -190,9 +189,8 @@ pub enum HostLabels {
 }
 
 impl HostLabels {
-    /// The host without the brackets of an IPv6 address.
     #[must_use]
-    pub fn as_str(&self) -> String {
+    pub fn to_text_without_brackets(&self) -> String {
         match self {
             Self::Hostname(labels) => labels.join("."),
             Self::IpAddr(ip) => ip.to_string(),
@@ -211,10 +209,10 @@ pub struct HostPattern {
 }
 
 impl HostPattern {
-    /// The host and its port, without the brackets of an IPv6 address.
+    /// Without the brackets of an IPv6 address.
     #[must_use]
-    pub fn as_str(&self) -> String {
-        let host = self.labels.as_str();
+    pub fn to_host_and_port(&self) -> String {
+        let host = self.labels.to_text_without_brackets();
         match self.port {
             Some(port) => format!("{host}:{port}"),
             None => host,

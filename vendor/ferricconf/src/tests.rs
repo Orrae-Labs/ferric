@@ -122,7 +122,9 @@ impl HostBlock {
     }
 
     fn matches_host(&self, host: &str) -> bool {
-        self.hosts.iter().any(|pattern| pattern.as_str() == host)
+        self.hosts
+            .iter()
+            .any(|pattern| pattern.to_host_and_port() == host)
     }
 }
 
@@ -131,7 +133,7 @@ impl HostPattern {
         self.protocol
             .iter()
             .cloned()
-            .chain([self.as_str()])
+            .chain([self.to_host_and_port()])
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -540,7 +542,7 @@ fn test_host_patterns() {
         .iter()
         .find_map(|s| {
             if let Statement::HostBlock(hb) = &s.statement {
-                if hb.hosts[0].as_str() == "127.0.0.1" {
+                if hb.hosts[0].to_host_and_port() == "127.0.0.1" {
                     Some(hb)
                 } else {
                     None
@@ -587,7 +589,7 @@ fn test_top_level_ambiguity() {
         // then it sees protocol is None.
         // "dir_bare" becomes protocol. "arg" stays in labels.
         // Correct.
-        assert_eq!(hb.hosts[0].as_str(), "arg");
+        assert_eq!(hb.hosts[0].to_host_and_port(), "arg");
     } else {
         panic!("dir_bare did not parse as HostBlock");
     }
@@ -794,7 +796,7 @@ fn test_ast_hostpattern_as_str_without_port() {
     let input = "example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
-    assert_eq!(hb.hosts[0].as_str(), "example.com");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "example.com");
 }
 
 #[test]
@@ -802,7 +804,7 @@ fn test_ast_hostpattern_as_str_with_port() {
     let input = "example.com:8080 {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
-    assert_eq!(hb.hosts[0].as_str(), "example.com:8080");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "example.com:8080");
 }
 
 #[test]
@@ -828,7 +830,7 @@ fn test_ast_stringpart_literal_as_str() {
     let d = config.find_directives("directive")[0];
     if let Value::String(s, _) = &d.args[0] {
         let sp = StringPart::Literal(s.clone());
-        assert_eq!(sp.as_str(), "hello world");
+        assert_eq!(sp.to_unescaped_source(), "hello world");
     } else {
         panic!("Expected string value");
     }
@@ -842,7 +844,7 @@ fn test_ast_stringpart_expression_as_str() {
     if let Value::InterpolatedString(parts, _) = &d.args[0] {
         if let StringPart::Expression(ref v) = parts[0] {
             let sp = StringPart::Expression(v.clone());
-            assert_eq!(sp.as_str(), "{{app.root}}");
+            assert_eq!(sp.to_unescaped_source(), "{{app.root}}");
         } else {
             panic!("Expected expression part");
         }
@@ -856,7 +858,7 @@ fn test_ast_hostlabels_wildcard_as_str() {
     let input = "* {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
-    assert_eq!(hb.hosts[0].labels.as_str(), "*");
+    assert_eq!(hb.hosts[0].labels.to_text_without_brackets(), "*");
 }
 
 #[test]
@@ -864,7 +866,7 @@ fn test_ast_hostlabels_hostname_as_str() {
     let input = "example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
-    assert_eq!(hb.hosts[0].labels.as_str(), "example.com");
+    assert_eq!(hb.hosts[0].labels.to_text_without_brackets(), "example.com");
 }
 
 #[test]
@@ -872,7 +874,7 @@ fn test_ast_hostlabels_ipaddr_as_str() {
     let input = "127.0.0.1 {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
-    assert_eq!(hb.hosts[0].labels.as_str(), "127.0.0.1");
+    assert_eq!(hb.hosts[0].labels.to_text_without_brackets(), "127.0.0.1");
 }
 
 #[test]
@@ -1152,8 +1154,8 @@ fn test_edge_multiple_comma_separated_hosts() {
     let config = Config::from_str(input).expect("multi-host block should parse");
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts.len(), 2);
-    assert_eq!(hb.hosts[0].as_str(), "a.com");
-    assert_eq!(hb.hosts[1].as_str(), "b.com:8080");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "a.com");
+    assert_eq!(hb.hosts[1].to_host_and_port(), "b.com:8080");
 }
 
 #[test]
@@ -1170,7 +1172,7 @@ fn test_edge_protocol_with_bare_string() {
     let config = Config::from_str(input).expect("protocol with bare string should parse");
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].protocol.as_deref(), Some("http"));
-    assert_eq!(hb.hosts[0].as_str(), "example.com");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "example.com");
 }
 
 #[test]
@@ -1179,7 +1181,7 @@ fn test_edge_protocol_with_number() {
     let config = Config::from_str(input).expect("protocol with number should parse");
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].protocol.as_deref(), Some("123"));
-    assert_eq!(hb.hosts[0].as_str(), "example.com");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "example.com");
 }
 
 #[test]
@@ -1301,7 +1303,7 @@ fn test_display_simple_host_block() {
     let reparsed = Config::from_str(&formatted).expect("round-trip");
     assert_eq!(reparsed.statements.len(), 1);
     assert_eq!(
-        reparsed.find_host_blocks()[0].hosts[0].as_str(),
+        reparsed.find_host_blocks()[0].hosts[0].to_host_and_port(),
         "example.com"
     );
 }
@@ -1354,8 +1356,8 @@ fn test_display_multi_host_block() {
     let reparsed = Config::from_str(&formatted).expect("round-trip");
     let hb = reparsed.find_host_blocks()[0];
     assert_eq!(hb.hosts.len(), 2);
-    assert_eq!(hb.hosts[0].as_str(), "a.com");
-    assert_eq!(hb.hosts[1].as_str(), "b.com:8080");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "a.com");
+    assert_eq!(hb.hosts[1].to_host_and_port(), "b.com:8080");
 }
 
 #[test]
@@ -1477,7 +1479,7 @@ fn test_display_host_block_with_protocol() {
     let reparsed = Config::from_str(&formatted).expect("round-trip");
     let hb = reparsed.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].protocol.as_deref(), Some("http"));
-    assert_eq!(hb.hosts[0].as_str(), "example.com");
+    assert_eq!(hb.hosts[0].to_host_and_port(), "example.com");
 }
 
 #[test]
@@ -2666,7 +2668,7 @@ fn the_name_of_a_variable_has_no_whitespace() {
         let [part @ StringPart::Expression(path)] = value.as_interpolated_string().unwrap() else {
             panic!("no variable in {text}");
         };
-        assert_eq!(part.as_str(), name);
+        assert_eq!(part.to_unescaped_source(), name);
         assert_eq!(path.len(), name.split('.').count(), "{path:?}");
         let read_back = Config::from_str(&config.to_string()).unwrap();
         assert_equal_except_layout(&config, &read_back, text);

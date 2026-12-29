@@ -89,7 +89,11 @@ fn check_host(host: &HostBlock) -> Result<(), UnusableName> {
                 && read.hosts.iter().zip(&host.hosts).all(is_same)
     );
     if !is_read_back {
-        let names: Vec<_> = host.hosts.iter().map(|host| host.labels.as_str()).collect();
+        let names: Vec<_> = host
+            .hosts
+            .iter()
+            .map(|host| host.labels.to_text_without_brackets())
+            .collect();
         return Err(UnusableName(names.join(",")));
     }
     check(&host.block.statements)

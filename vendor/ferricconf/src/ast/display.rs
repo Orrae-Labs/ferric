@@ -227,11 +227,13 @@ impl fmt::Display for Value {
             // Only a raw string can have braces that are not a variable.
             // FIXME: a raw string can't have quotes, so text with `{{` and a quote is written as a
             // quoted string, which is read as a variable or an error.
-            Self::String(s, _) if s.contains("{{") && !s.contains('"') => write!(f, "r\"{s}\""),
-            Self::String(s, _) => write_quoted(f, s),
-            Self::Integer(i, _) => write!(f, "{i}"),
+            Self::String(text, _) if text.contains("{{") && !text.contains('"') => {
+                write!(f, "r\"{text}\"")
+            }
+            Self::String(text, _) => write_quoted(f, text),
+            Self::Integer(integer, _) => write!(f, "{integer}"),
             Self::Float(number, _) => write_float(f, *number),
-            Self::Boolean(b, _) => write!(f, "{b}"),
+            Self::Boolean(boolean, _) => write!(f, "{boolean}"),
             Self::InterpolatedString(parts, _) => {
                 f.write_char('"')?;
                 for part in parts {
@@ -286,8 +288,8 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identifier(parts, _) => f.write_str(&parts.join(".")),
-            Self::String(s, _) => write_quoted(f, s),
-            Self::Integer(i, _) => write!(f, "{i}"),
+            Self::String(text, _) => write_quoted(f, text),
+            Self::Integer(integer, _) => write!(f, "{integer}"),
             Self::Float(number, _) => write_float(f, *number),
         }
     }

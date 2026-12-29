@@ -181,7 +181,7 @@ fn host_names(statement: &Statement) -> String {
         return String::new();
     };
     let names = host.hosts.iter().map(|pattern| {
-        let name = pattern.labels.as_str();
+        let name = pattern.labels.to_text_without_brackets();
         match pattern.port {
             Some(port) => format!("{name}:{port}"),
             None => name,

@@ -3572,7 +3572,10 @@ fn condition_operand(
                     ferricconf::Operand::String(text, span)
                 }
                 Err(parts) => ferricconf::Operand::String(
-                    parts.into_iter().map(|p| p.as_str()).collect::<String>(),
+                    parts
+                        .into_iter()
+                        .map(|p| p.to_unescaped_source())
+                        .collect::<String>(),
                     span,
                 ),
             })
