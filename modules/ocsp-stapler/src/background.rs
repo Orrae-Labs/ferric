@@ -185,7 +185,9 @@ fn finish_fetch(
             cache
                 .write()
                 .insert(key, Some(CachedResponse::new(response_der, next_update)));
-            Phase::Due(refresh_at)
+            // An HTTP cache or a slow responder can send a response that is
+            // already due for a refresh.
+            Phase::Due(refresh_at.max(SystemTime::now() + REFRESH_CHECK_INTERVAL))
         }
         Ok(FetchOutcome::NotApplicable) => {
             report_fetch_skipped(event_sink, cert, host);
@@ -272,6 +274,12 @@ fn register_chain(
     let Entry::Vacant(slot) = tracked_certs.entry(leaf.to_vec()) else {
         return;
     };
+    let expires_at = cert::expiry(&chain);
+    // Each handshake with a certificate that is still used after its expiry
+    // comes here, because `forget_expired` leaves nothing in the cache.
+    if expires_at.is_some_and(|expires_at| expires_at < SystemTime::now()) {
+        return;
+    }
     let ident = cert::cert_identifier(&chain);
     emit_log(
         event_sink,
@@ -289,7 +297,7 @@ fn register_chain(
     });
     // A time in the past makes the next refresh check fetch it.
     slot.insert(TrackedCert {
-        expires_at: cert::expiry(&chain),
+        expires_at,
         chain,
         responder,
         phase: Phase::Due(SystemTime::now() - Duration::from_secs(1)),
@@ -525,6 +533,64 @@ mod tests {
         }
         assert!(tracked_certs.contains_key(&long_lived_key));
         assert_eq!(responders.len(), 1);
+
+        let (_, expired) = pki.delegate(now - 2 * hour, now - hour);
+        let expired = CertificateDer::from(rasn::der::encode(&expired).unwrap());
+        register_chain(
+            &event_sink,
+            vec![expired],
+            &mut tracked_certs,
+            &mut responders,
+        );
+        assert_eq!(tracked_certs.len(), 1);
+    }
+
+    // Requirement: a response that is due for a refresh when it arrives does
+    // not make Ferric ask again and again.
+    #[tokio::test]
+    async fn an_old_response_is_not_refreshed_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let pki = TestPki::with_responder(&url);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        sender.send(leaf_and_issuer(&pki)).unwrap();
+        let cache = OcspCache::default();
+        let task = tokio::spawn(background_ocsp_task(
+            receiver,
+            Arc::clone(&cache),
+            OcspHostMap::default(),
+            CancellationToken::new(),
+            Arc::new(CompositeEventSink::new(Vec::new())),
+        ));
+
+        let mut requests = 0;
+        let responder = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                requests += 1;
+                assert_ne!(stream.read(&mut [0; 4096]).await.unwrap(), 0);
+                let entry = Entry {
+                    hash: CertIdHash::Sha256,
+                    age: Duration::from_mins(55),
+                    ..Entry::good(&pki.leaf)
+                };
+                let body = pki.response(&[entry], SystemTime::now());
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), responder)
+                .await
+                .is_err()
+        );
+        assert_eq!(cache.read().values().flatten().count(), 1);
+        assert_eq!(requests, 1);
+        task.abort();
     }
 
     // Requirement: a responder that never answers does not delay the responses
