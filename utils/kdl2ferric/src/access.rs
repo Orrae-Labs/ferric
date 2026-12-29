@@ -131,11 +131,11 @@ impl ServerAccess {
             self.globals.extend(nodes.iter().cloned());
             return;
         }
-        self.has_login_in_host |= has_login(nodes);
+        self.has_login_in_host |= has_login_at_any_depth(nodes);
         for EveryHost { port } in name.split(',').filter_map(parse_every_host) {
             self.every_host.push((port, nodes.to_vec()));
         }
-        self.trusts_forwarded_addresses |= trusts_forwarded_addresses(nodes);
+        self.trusts_forwarded_addresses |= trusts_forwarded_addresses_at_any_depth(nodes);
         add_used_conditions(nodes, &mut self.used_conditions);
         let has_access = !access_settings(nodes).is_empty();
         let hosts = name.split(',').map(|name| (name.to_owned(), has_access));
@@ -191,7 +191,7 @@ impl ServerAccess {
         let every_host = self.every_host.iter().map(|(_, nodes)| nodes.as_slice());
         access.trusts_forwarded_addresses = every_host
             .chain([self.globals.as_slice(), nodes.as_slice()])
-            .any(trusts_forwarded_addresses);
+            .any(trusts_forwarded_addresses_at_any_depth);
         add_used_conditions(&nodes, &mut access.used_conditions);
         if name == "globals" {
             access.trusts_forwarded_addresses = self.trusts_forwarded_addresses;
@@ -248,7 +248,8 @@ impl ServerAccess {
             access.users = users(&from_every_host);
         }
         if is_every_host && ports == [None] {
-            if self.has_login_in_host && !has_login(&nodes) && access.logins.is_empty() {
+            if self.has_login_in_host && !has_login_at_any_depth(&nodes) && access.logins.is_empty()
+            {
                 nodes.retain(|node| node.name() != "user");
             }
             return (nodes, access);
@@ -340,7 +341,7 @@ impl Access {
             inner
                 .admitted
                 .extend(accepted_users(&inner.logins, &inner.users));
-        } else if has_own_users && !has_login(nodes) {
+        } else if has_own_users && !has_login_at_any_depth(nodes) {
             // Ferron 2 did not use these users. Whoever wrote them expects a login.
             diagnostics.report(
                 "There is no `status 401` for the `user` directives of a block. Ferric 3 asks for \
@@ -469,13 +470,14 @@ fn description(node: &Node<'static>) -> String {
     format!("{} {entries:?} {children:?}", node.name())
 }
 
-/// Whether `trust_x_forwarded_for` is on somewhere in `nodes`.
-fn trusts_forwarded_addresses(nodes: &[Node<'static>]) -> bool {
+fn trusts_forwarded_addresses_at_any_depth(nodes: &[Node<'static>]) -> bool {
     nodes.iter().any(|node| {
         let is_off = matches!(first_value(node), Some(kdlite::dom::Value::Bool(false)));
         let is_on = node.name() == "trust_x_forwarded_for" && !is_off;
         let children = node.children.as_ref();
-        is_on || children.is_some_and(|children| trusts_forwarded_addresses(&children.nodes))
+        is_on
+            || children
+                .is_some_and(|children| trusts_forwarded_addresses_at_any_depth(&children.nodes))
     })
 }
 
@@ -696,11 +698,11 @@ fn login(node: &Node<'static>) -> Option<Login> {
     })
 }
 
-/// Whether the block with these `nodes`, or a block in it, asks for a login.
-fn has_login(nodes: &[Node<'static>]) -> bool {
+fn has_login_at_any_depth(nodes: &[Node<'static>]) -> bool {
     nodes.iter().any(|node| {
         let children = Scope::of(node).and(node.children.as_ref());
-        login(node).is_some() || children.is_some_and(|children| has_login(&children.nodes))
+        login(node).is_some()
+            || children.is_some_and(|children| has_login_at_any_depth(&children.nodes))
     })
 }
 
@@ -1014,7 +1016,7 @@ fn report_redirect_of_inner_logins(
             }
             Scope::If(_) | Scope::IfNot(_) => true,
         };
-        if can_be_inside && has_status_login(&children.nodes) {
+        if can_be_inside && has_status_login_at_any_depth(&children.nodes) {
             diagnostics.report(&format!(
                 "Ferric 3 answers with the `status {code}` around {scope} before it asks for the \
                  login of `status 401` in this block. Ferron 2 did not use this `status {code}` \
@@ -1024,12 +1026,11 @@ fn report_redirect_of_inner_logins(
     }
 }
 
-/// Whether the block with these `nodes`, or a block in it, has a `status 401`.
-fn has_status_login(nodes: &[Node<'static>]) -> bool {
+fn has_status_login_at_any_depth(nodes: &[Node<'static>]) -> bool {
     nodes.iter().any(|node| {
         let children = Scope::of(node).and(node.children.as_ref());
         login(node).is_some_and(|login| login.kind == LoginKind::Status)
-            || children.is_some_and(|children| has_status_login(&children.nodes))
+            || children.is_some_and(|children| has_status_login_at_any_depth(&children.nodes))
     })
 }
 
