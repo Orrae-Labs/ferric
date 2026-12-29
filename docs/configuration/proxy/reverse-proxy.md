@@ -617,6 +617,8 @@ If the backend only needs the address of the client, `X-Forwarded-For` avoids th
 
 ### Request headers
 
+An `OPTIONS` or `TRACE` request can say in `Max-Forwards` how many servers may forward it (RFC 9110 section 7.6.2). Ferric lowers the number by one. At `0` it does not ask the backend and answers itself: `200` without content for `OPTIONS`, and `501` for `TRACE`.
+
 Ferric does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferric removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferric ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Early-Data`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it. An `Upgrade` in the response of a backend only reaches the client with the status `101` or `426`, because it otherwise offers something for the connection to the backend.
 
 > [!warning]

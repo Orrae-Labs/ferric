@@ -5,10 +5,11 @@ use ferric_core::cast::usize_to_u64;
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::pipeline::StageOutcome;
-use ferric_http::HttpContext;
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::forwarding::{NextHop, count_down_max_forwards};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::{HttpContext, HttpRequest, HttpResponse};
 use ferric_observability::TraceAttributeValue;
 use ferric_observability::{
     Measurement, MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
@@ -75,6 +76,11 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
                 return Ok(StageOutcome::Stop);
             }
         };
+
+        if let Some(response) = ctx.req.as_mut().and_then(answer_as_last_recipient) {
+            ctx.res = Some(response);
+            return Ok(StageOutcome::Stop);
+        }
 
         self.state
             .ensure_health_check_task(&config_key, &config, ctx);
@@ -160,6 +166,28 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         _ctx: &mut HttpContext,
     ) -> Result<(), ferric_core::pipeline::PipelineError> {
         Ok(())
+    }
+}
+
+/// The response to a request whose `Max-Forwards` does not allow it to be sent
+/// on (RFC 9110 section 7.6.2). Counts the field of others down.
+///
+/// The response to `OPTIONS` names no methods, because only the backend knows
+/// them. Ferric does not do `TRACE`, which would show the client what others
+/// added to its request.
+fn answer_as_last_recipient(request: &mut HttpRequest) -> Option<HttpResponse> {
+    let method = request.method().clone();
+    match count_down_max_forwards(&method, request.headers_mut()) {
+        NextHop::Allowed => None,
+        NextHop::Refused if method == http::Method::OPTIONS => {
+            let mut response = http::Response::new(crate::send_request::empty_body());
+            response.headers_mut().insert(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from_static("0"),
+            );
+            Some(HttpResponse::Custom(response))
+        }
+        NextHop::Refused => Some(HttpResponse::BuiltinError(501, None)),
     }
 }
 

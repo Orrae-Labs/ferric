@@ -298,3 +298,37 @@ fn only_a_426_keeps_the_upgrade_of_a_backend() {
         });
     }
 }
+
+// Requirement: the backend gets no `TRACE` or `OPTIONS` request with `Max-Forwards: 0`, and one
+// less of any other number (RFC 9110 section 7.6.2).
+#[test]
+fn max_forwards_limits_how_far_a_request_goes() {
+    let address = backend(|mut stream| {
+        while let Some(head) = read_until(&mut stream, "\r\n\r\n") {
+            let field = head.lines().find(|line| line.starts_with("max-forwards"));
+            let field = field.unwrap_or("none");
+            let length = field.len();
+            let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n{field}");
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let proxy = Proxy::new(&format!("http://{address}"), &[]);
+    run(async move {
+        for (method, value, status, body) in [
+            ("OPTIONS", "0", 200, ""),
+            ("TRACE", "0", 501, ""),
+            ("OPTIONS", "3", 200, "max-forwards: 2"),
+            ("TRACE", "1", 200, "max-forwards: 0"),
+            ("GET", "0", 200, "max-forwards: 0"),
+        ] {
+            let request = Request::builder().method(method).header("host", "a");
+            let request = request.header("max-forwards", value).body("").unwrap();
+            let (received, _, content) = proxy.send(proxy.context(request)).await;
+            assert_eq!(
+                (received, content.as_str()),
+                (status, body),
+                "{method} {value}"
+            );
+        }
+    });
+}
