@@ -1160,6 +1160,8 @@ pub(crate) fn translate_address_status(
     }
     let code = match first_value(node) {
         Some(kdlite::dom::Value::Integer(code)) => code.to_string(),
+        // FIXME: `translate_status` also takes a code from a property, as in
+        // `status code=403`. The report below then names an empty code.
         _ => String::new(),
     };
     if code == "401" {
