@@ -69,8 +69,7 @@ enum OnClose {
 /// The output of an application as a stream of bytes.
 pub struct FcgiOutput {
     records: mpsc::Receiver<Output>,
-    /// The rest of the current record.
-    data: Bytes,
+    rest_of_record: Bytes,
     on_close: OnClose,
     has_ended: bool,
 }
@@ -80,7 +79,7 @@ impl FcgiOutput {
         let (sender, records) = mpsc::channel(WAITING_RECORDS);
         let output = Self {
             records,
-            data: Bytes::new(),
+            rest_of_record: Bytes::new(),
             on_close,
             has_ended: false,
         };
@@ -95,9 +94,9 @@ impl AsyncRead for FcgiOutput {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = &mut *self;
-        while this.data.is_empty() && !this.has_ended {
+        while this.rest_of_record.is_empty() && !this.has_ended {
             match (ready!(this.records.poll_recv(cx)), this.on_close) {
-                (Some(Output::Data(data)), _) => this.data = data,
+                (Some(Output::Data(data)), _) => this.rest_of_record = data,
                 (Some(Output::End), _) | (None, OnClose::End) => this.has_ended = true,
                 (Some(Output::Failed(error)), _) => return Poll::Ready(Err(error)),
                 (None, OnClose::Fail) => {
@@ -108,8 +107,8 @@ impl AsyncRead for FcgiOutput {
                 }
             }
         }
-        let length = this.data.len().min(buf.remaining());
-        buf.put_slice(&this.data.split_to(length));
+        let length = this.rest_of_record.len().min(buf.remaining());
+        buf.put_slice(&this.rest_of_record.split_to(length));
         Poll::Ready(Ok(()))
     }
 }
