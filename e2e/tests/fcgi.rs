@@ -255,7 +255,9 @@ echo "Hello after sleep";
     common::poll_until(async || started_marker.exists().then_some(()))
         .await
         .expect("PHP did not start the request");
-    php_fpm.stop_with_timeout(Some(0)).await.unwrap();
+    // The removal kills PHP at once. A stop would send SIGQUIT first, on which a worker ends the
+    // `sleep` and answers if SIGTERM does not follow fast enough.
+    php_fpm.rm().await.unwrap();
 
     let response = tokio::time::timeout(Duration::from_secs(10), req_future)
         .await
