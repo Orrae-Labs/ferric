@@ -747,6 +747,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "async-channel",
  "ferric-core",
+ "parking_lot",
  "rustc-hash",
  "tokio-util",
  "urlencoding",
@@ -760,6 +761,7 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "bytes",
+ "chrono",
  "crossbeam-queue",
  "dashmap",
  "ferric-core",
@@ -2902,6 +2904,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
