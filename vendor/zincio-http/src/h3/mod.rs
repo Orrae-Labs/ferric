@@ -1262,9 +1262,7 @@ where
     fn poll_accept_requests(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
         loop {
             let stream = match ready!(self.conn.poll_accept(cx)) {
-                Ok(Some(stream)) => stream,
-                // The connection closed: nothing left to do.
-                Ok(None) => return Poll::Ready(Ok(())),
+                Ok(stream) => stream,
                 Err(error) if error.is_orderly_close() => return Poll::Ready(self.take_outcome()),
                 Err(error) => return Poll::Ready(Err(h3_transport_error_to_io(error))),
             };

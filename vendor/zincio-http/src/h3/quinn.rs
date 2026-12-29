@@ -91,9 +91,8 @@ impl Connection {
 
     /// The reason the connection was closed, if it has been.
     ///
-    /// Exposes the raw `quinn` close reason; the transport traits only report
-    /// a closed connection via [`Accept::poll_accept`], so this is used to
-    /// observe the application close code directly (diagnostics, tests).
+    /// Exposes the raw `quinn` close reason, of which [`TransportError`] keeps
+    /// only the application close code (diagnostics, tests).
     #[inline]
     #[must_use]
     pub fn close_reason(&self) -> Option<quinn::ConnectionError> {
@@ -126,16 +125,14 @@ impl Accept for Connection {
     fn poll_accept(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn BidiStreamTrait>>, TransportError>> {
+    ) -> Poll<Result<Box<dyn BidiStreamTrait>, TransportError>> {
         match ready!(self.accept_bi.as_mut().poll_next_unpin(cx)) {
-            Some(Ok((send, recv))) => Poll::Ready(Ok(Some(Box::new(BidiStream {
+            Some(Ok((send, recv))) => Poll::Ready(Ok(Box::new(BidiStream {
                 send: Send::new(send),
                 recv: Recv::new(recv),
-            })))),
-            // The accept stream yields `Err` once the connection is closed
-            // and every already-received stream has been drained; the trait
-            // contract says that is `Ok(None)`.
-            Some(Err(_)) | None => Poll::Ready(Ok(None)),
+            }))),
+            Some(Err(err)) => Poll::Ready(Err(map_connection_error(err))),
+            None => Poll::Ready(Err(TransportError::Other)),
         }
     }
 
@@ -143,10 +140,11 @@ impl Accept for Connection {
     fn poll_accept_uni(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn UniStreamTrait>>, TransportError>> {
+    ) -> Poll<Result<Box<dyn UniStreamTrait>, TransportError>> {
         match ready!(self.accept_uni.as_mut().poll_next_unpin(cx)) {
-            Some(Ok(stream)) => Poll::Ready(Ok(Some(Box::new(UniStream::Recv(Recv::new(stream)))))),
-            Some(Err(_)) | None => Poll::Ready(Ok(None)),
+            Some(Ok(stream)) => Poll::Ready(Ok(Box::new(UniStream::Recv(Recv::new(stream))))),
+            Some(Err(err)) => Poll::Ready(Err(map_connection_error(err))),
+            None => Poll::Ready(Err(TransportError::Other)),
         }
     }
 }

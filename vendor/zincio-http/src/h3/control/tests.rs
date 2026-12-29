@@ -157,7 +157,7 @@ impl Accept for MockConn {
     fn poll_accept(
         &mut self,
         _cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn crate::h3::transport::BidiStream>>, TransportError>> {
+    ) -> Poll<Result<Box<dyn crate::h3::transport::BidiStream>, TransportError>> {
         Poll::Pending
     }
 
@@ -165,8 +165,10 @@ impl Accept for MockConn {
     fn poll_accept_uni(
         &mut self,
         _cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn UniStream>>, TransportError>> {
-        Poll::Ready(Ok(self.peer_unis.pop_front()))
+    ) -> Poll<Result<Box<dyn UniStream>, TransportError>> {
+        self.peer_unis
+            .pop_front()
+            .map_or(Poll::Pending, |stream| Poll::Ready(Ok(stream)))
     }
 }
 

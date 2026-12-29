@@ -495,6 +495,7 @@
 - **HTTP/3 requests with a reset body count as cancelled**: a client can also cancel a request by resetting its unfinished body, without refusing the response. The limit on cancelled HTTP/3 requests missed that, so a client could start such requests without end. They now count, once each, if the response has not started.
 - **`RST_STREAM` for ended HTTP/2 requests is limited**: a client could cancel a request that had already ended millions of times, which kept a worker thread busy. These frames now count toward the limit on frames without an effect.
 - **HTTP/2 and HTTP/3 allow the same number of cancelled requests**: a client could cancel 100 requests at once over HTTP/2, and 200 over HTTP/3, before Ferron closed the connection. A proxy in front of Ferron that sends the requests of many users over one connection can reach that. Both now allow 1,000 at once, and 33 a second after that.
+- **Errors that end an HTTP/3 connection are always reported**: when a client closed an HTTP/3 connection with an error code, Ferron could take it for an ordinary end, depending on the moment at which the close arrived. The error log then had no line, and the connection counted as successful in the metrics.
 
 #### HTTP basic authentication
 

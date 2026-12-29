@@ -112,21 +112,25 @@ pub trait OpenStreams {
 pub trait Accept {
     /// Polls for the next accepted bidirectional (request) stream.
     ///
-    /// `Ok(None)` means no more streams will be accepted (the connection is
-    /// closing or closed).
+    /// # Errors
+    ///
+    /// Fails with the reason of the close once the connection is closed and
+    /// every stream that arrived before was accepted.
     fn poll_accept(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn BidiStream>>, TransportError>>;
+    ) -> Poll<Result<Box<dyn BidiStream>, TransportError>>;
 
     /// Polls for the next accepted unidirectional stream (the peer's
     /// control stream and QPACK streams).
     ///
-    /// `Ok(None)` means no more streams will be accepted.
+    /// # Errors
+    ///
+    /// Fails like [`poll_accept`](Self::poll_accept).
     fn poll_accept_uni(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Box<dyn UniStream>>, TransportError>>;
+    ) -> Poll<Result<Box<dyn UniStream>, TransportError>>;
 }
 
 /// A QUIC connection as seen by the HTTP/3 layer.

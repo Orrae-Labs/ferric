@@ -170,30 +170,16 @@ async fn poll_open_uni(conn: &mut QuinnConnection) -> Box<dyn UniStream> {
         .expect("open uni")
 }
 
-/// Polls `conn.poll_accept_uni` until a stream arrives or the connection
-/// closes (`Ok(None)`), which is then an error.
 async fn poll_accept_uni(conn: &mut QuinnConnection) -> Box<dyn UniStream> {
-    loop {
-        if let Some(stream) = std::future::poll_fn(|cx| conn.poll_accept_uni(cx))
-            .await
-            .expect("accept uni")
-        {
-            return stream;
-        }
-        tokio::task::yield_now().await;
-    }
+    std::future::poll_fn(|cx| conn.poll_accept_uni(cx))
+        .await
+        .expect("accept uni")
 }
 
 async fn poll_accept(conn: &mut QuinnConnection) -> Box<dyn BidiStream> {
-    loop {
-        if let Some(stream) = std::future::poll_fn(|cx| conn.poll_accept(cx))
-            .await
-            .expect("accept bidi")
-        {
-            return stream;
-        }
-        tokio::task::yield_now().await;
-    }
+    std::future::poll_fn(|cx| conn.poll_accept(cx))
+        .await
+        .expect("accept bidi")
 }
 
 /// The 2-bit stream-type discriminator of RFC 9000 Section 2.1.
@@ -414,18 +400,41 @@ async fn shutdown_closes_both_sides_gracefully() {
                 }
             }
 
-            // ... and stream acceptance ends in Ok(None).
-            assert!(
-                std::future::poll_fn(|cx| client.poll_accept(cx))
-                    .await
-                    .expect("accept after close")
-                    .is_none()
+            // ... and so does whoever accepts streams.
+            let accepted = std::future::poll_fn(|cx| client.poll_accept(cx)).await;
+            assert_eq!(
+                accepted.err(),
+                Some(TransportError::Closed { code: H3_NO_ERROR })
             );
             client
         });
 
         let _endpoints = pair.endpoints;
         let (_server, _client) = tokio::join!(server_task, client_task);
+    })
+    .await
+    .expect("scenario must finish in time");
+}
+
+// Requirement: whoever accepts streams learns why the connection closed, also
+// when that is the first call to notice it (RFC 9114 Section 8).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accepting_reports_why_the_connection_closed() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        const H3_INTERNAL_ERROR: u64 = 0x0102;
+        let mut pair = loopback_pair().await;
+        pair.client_raw
+            .close(VarInt::from_u64(H3_INTERNAL_ERROR).unwrap(), b"");
+        while pair.server.close_reason().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let expected = Some(TransportError::Closed {
+            code: H3_INTERNAL_ERROR,
+        });
+        let request = std::future::poll_fn(|cx| pair.server.poll_accept(cx)).await;
+        assert_eq!(request.err(), expected);
+        let unidirectional = std::future::poll_fn(|cx| pair.server.poll_accept_uni(cx)).await;
+        assert_eq!(unidirectional.err(), expected);
     })
     .await
     .expect("scenario must finish in time");

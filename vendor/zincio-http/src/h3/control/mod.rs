@@ -489,7 +489,7 @@ impl ControlStreams {
         if self.pending_uni.is_some() {
             return Ok(false);
         }
-        let Poll::Ready(Some(stream)) = conn.poll_accept_uni(cx)? else {
+        let Poll::Ready(stream) = conn.poll_accept_uni(cx)? else {
             return Ok(false);
         };
         self.pending_uni = Some(PendingUni {
