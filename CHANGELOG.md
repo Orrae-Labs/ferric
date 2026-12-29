@@ -578,6 +578,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A URL that is too long gets `414`**: over HTTP/1.x, a request whose URL did not fit into the 16 KiB for the headers got `400 Bad Request`. It now gets `414 URI Too Long`, and the error log names it `uri_too_long`.
 - **`Expect` with several values is understood**: a client can send `Expect: 100-continue` together with another expectation. Over HTTP/1.1, Ferric then missed it, and a client that waits for `100 Continue` did not send its body. Ferric now finds it anywhere in the list.
 - **HTTP/1.1 responses keep their `Date`**: Ferric replaced the `Date` of responses from backends and from the cache with the current time over HTTP/1.x, which changed how long a cache behind it kept a response with `Expires`. It now adds a `Date` only when there is none, as it already did over HTTP/2 and HTTP/3.
+- **HTTP/3 headers that need a missing compression table are refused**: without `h3_qpack_max_table_capacity`, a client could send compressed headers that claimed to need entries of the table, and Ferric served the request. It now closes such a connection with `QPACK_DECOMPRESSION_FAILED`, as with a table.
 
 #### HTTP basic authentication
 

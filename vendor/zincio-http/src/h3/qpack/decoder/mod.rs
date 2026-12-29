@@ -671,7 +671,7 @@ impl Decoder {
         let mut off = 1;
         let enc_ric = integer::decode(buf, &mut off, 8, header).map_err(dec_failed)?;
         let max_entries = self.max_capacity / 32;
-        let ric = if enc_ric == 0 || max_entries == 0 {
+        let ric = if enc_ric == 0 {
             0
         } else {
             let full_range = 2 * max_entries;

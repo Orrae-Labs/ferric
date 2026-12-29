@@ -882,6 +882,28 @@ fn static_index_out_of_range() {
     );
 }
 
+// Requirement: the Required Insert Count is not encoded larger than twice the
+// number of entries that the table can hold (RFC 9204 Section 4.5.1.1). A table
+// for less than one entry, of 32 octets, allows only zero.
+#[test]
+fn a_table_without_entries_allows_no_required_insert_count() {
+    for capacity in [0, 31] {
+        let mut decoder = Decoder::new(capacity, 8);
+        // `:method: GET` from the static table.
+        assert_eq!(
+            decoder.decode_block(b"\x00\x00\xd1", 0),
+            Ok(Some(vec![Header::new(":method", "GET")]))
+        );
+        for prefix in [1, 2, 5] {
+            assert_eq!(
+                decoder.decode_block(&[prefix, 0x00, 0xd1], 4),
+                Err(QpackError::DecompressionFailed),
+                "capacity {capacity}, prefix {prefix}"
+            );
+        }
+    }
+}
+
 #[test]
 fn relative_index_out_of_range() {
     // Base is 0, so no dynamic relative index is valid.
