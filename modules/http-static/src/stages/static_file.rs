@@ -437,7 +437,8 @@ fn precondition_reply(
             || if_none_match_reply(if_none_match, etag, is_get_or_head, rep),
             |delta| delta_if_none_match_reply(headers, etag, delta, is_get_or_head, rep),
         ),
-        _ => if_modified_since_reply(headers, rep),
+        _ if is_get_or_head => if_modified_since_reply(headers, rep),
+        _ => None,
     }
 }
 
@@ -567,7 +568,7 @@ fn if_none_match_reply(
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
-/// Evaluates If-Modified-Since. A date that does not parse is ignored
+/// Evaluates If-Modified-Since for a GET or HEAD request. A date that does not parse is ignored
 /// (RFC 9110 section 13.1.3).
 fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<Reply> {
     let if_modified_since = headers

@@ -46,6 +46,10 @@ fn page() -> Vec<u8> {
     b"<p>text</p>".iter().copied().cycle().take(1000).collect()
 }
 
+fn http_date(secs: u64) -> String {
+    httpdate::fmt_http_date(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+}
+
 impl Site {
     /// `page.html`, whose entity tag is `W/"abc"`, served with `settings`.
     fn new(settings: &[(&'static str, bool)]) -> Self {
@@ -189,5 +193,17 @@ fn only_get_requests_ranges() {
             method == "GET",
             "{method} {range}"
         );
+    }
+}
+
+// Requirement: a method other than GET and HEAD ignores `If-Modified-Since`
+// (RFC 9110 section 13.1.3).
+#[test]
+fn only_get_and_head_evaluate_if_modified_since() {
+    let site = Site::new(&[("compressed", false)]);
+    let later = http_date(MODIFIED_SECS + 60);
+    for (method, status) in [("GET", 304), ("HEAD", 304), ("POST", 200)] {
+        let served = site.request(method, &[("if-modified-since", &later)]);
+        assert_eq!(served.status, status, "{method}");
     }
 }
