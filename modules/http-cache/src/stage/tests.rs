@@ -785,6 +785,13 @@ fn propagation_secret_must_match_configured_secret() {
         HeaderValue::from_static(""),
     );
     assert!(!propagation_secret_verified(&headers, Some("")));
+
+    // The configuration allows a secret that is not ASCII, and the webhook sends it.
+    headers.insert(
+        super::purge::PURGE_SECRET_HEADER,
+        HeaderValue::from_str("höchst geheim").unwrap(),
+    );
+    assert!(propagation_secret_verified(&headers, Some("höchst geheim")));
 }
 
 #[test]

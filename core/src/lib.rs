@@ -46,6 +46,7 @@ pub mod pipeline;
 pub mod providers;
 pub mod registry;
 pub mod runtime;
+pub mod secret;
 pub mod shutdown;
 pub mod tcp;
 

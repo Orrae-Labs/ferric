@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use cidr::IpCidr;
+use ferric_core::secret::secrets_match;
 use ferric_http::entity_tag::{EntityTag, EntityTagCondition};
 use http::{HeaderMap, HeaderValue, Method, header};
 
@@ -100,24 +101,17 @@ pub(super) fn resolve_zone_id(
 ///
 /// The secret is required: when none is configured, or an empty one, a
 /// propagation claim is indistinguishable from a replay and is rejected.
-/// Comparison is constant-time.
 #[inline]
 pub(super) fn propagation_secret_verified(
     request_headers: &HeaderMap,
     shared_secret: Option<&str>,
 ) -> bool {
-    use subtle::ConstantTimeEq;
-
     let Some(configured) = shared_secret.filter(|secret| !secret.is_empty()) else {
         return false;
     };
-    let Some(received) = request_headers
+    request_headers
         .get(&PURGE_SECRET_HEADER)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    configured.as_bytes().ct_eq(received.as_bytes()).into()
+        .is_some_and(|received| secrets_match(received.as_bytes(), configured.as_bytes()))
 }
 
 /// Whether a `PURGE` request is authorized to invalidate this cache.

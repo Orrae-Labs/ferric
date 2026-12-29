@@ -1090,7 +1090,6 @@ dependencies = [
 name = "ferric-admin-api"
 version = "3.0.0-rc.11"
 dependencies = [
- "aws-lc-rs",
  "chrono",
  "ferric-core",
  "ferric-observability",
@@ -1150,6 +1149,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
+ "aws-lc-rs",
  "chrono",
  "core_affinity",
  "parking_lot",
@@ -1383,7 +1383,6 @@ dependencies = [
  "quick_cache",
  "rustc-hash",
  "serde_json",
- "subtle",
  "tempfile",
  "tokio",
  "typemap_rev",
@@ -1972,7 +1971,6 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-channel",
- "aws-lc-rs",
  "ferric-core",
  "ferric-observability",
  "http",

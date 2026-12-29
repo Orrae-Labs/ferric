@@ -3,9 +3,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::constant_time::verify_slices_are_equal;
-use aws_lc_rs::digest::{SHA256, digest};
 use ferric_core::listeners::listen_when_released;
+use ferric_core::secret::secrets_match;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
@@ -108,19 +107,11 @@ fn bearer_challenge(headers: &http::HeaderMap, required_token: &str) -> Option<h
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
         .map(|(_, token)| token.trim_start_matches(' '));
     let challenge = match token {
-        Some(token) if tokens_match(token, required_token) => return None,
+        Some(token) if secrets_match(token.as_bytes(), required_token.as_bytes()) => return None,
         Some(_wrong) => r#"Bearer realm="metrics", error="invalid_token""#,
         None => r#"Bearer realm="metrics""#,
     };
     Some(http::HeaderValue::from_static(challenge))
-}
-
-/// Compares digests, which have one length, so that the time tells a client neither how much of
-/// its token is right nor how long the required one is.
-fn tokens_match(token: &str, required_token: &str) -> bool {
-    let [token, required_token] =
-        [token, required_token].map(|text| digest(&SHA256, text.as_bytes()));
-    verify_slices_are_equal(token.as_ref(), required_token.as_ref()).is_ok()
 }
 
 #[expect(
