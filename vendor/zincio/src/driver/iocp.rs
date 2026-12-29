@@ -1016,7 +1016,6 @@ impl Driver for IocpDriver {
                     .as_ref()
                     .map(|context| &raw const context.overlapped);
                 drop(state);
-                drop(waiter);
                 if let Some(overlapped) = overlapped {
                     // SAFETY: the operation still borrows its handle, so this is open. The
                     // completion keeps `overlapped` until the system is done.
@@ -1024,6 +1023,8 @@ impl Driver for IocpDriver {
                     let _an_operation_that_has_ended_cannot_be_canceled =
                         unsafe { CancelIoEx(handle, overlapped) };
                 }
+                // The code of the waker can let the driver free `overlapped`.
+                drop(waiter);
             }
             Some(_) | None => {
                 let finished = state.completions.try_remove(token);

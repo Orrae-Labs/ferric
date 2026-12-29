@@ -788,6 +788,51 @@ mod tests {
         }
     }
 
+    /// A waker that runs the driver when it is dropped, and counts an entry if the operation with
+    /// the buffer has ended then.
+    #[cfg(windows)]
+    struct DrivingWaker(std::sync::Weak<()>);
+
+    #[cfg(windows)]
+    impl std::task::Wake for DrivingWaker {
+        fn wake(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for DrivingWaker {
+        fn drop(&mut self) {
+            ENTERED.with_borrow(|entered| {
+                let (driver, _) = entered.as_ref().expect("the test has set a driver");
+                driver.wait(Some(Duration::from_secs(5)));
+            });
+            ENTRIES.set(ENTRIES.get() + usize::from(self.0.strong_count() == 0));
+        }
+    }
+
+    // Requirement: a dropped operation is canceled before any other code runs, which could end it
+    // and start another one at the same address.
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_operation_is_canceled_before_its_waker_goes() {
+        let driver = Rc::new(AnyDriver::new_iocp().expect("a driver"));
+        let bind = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let receiver = bind();
+        ENTERED.set(Some((Rc::clone(&driver), bind())));
+        let handle = register(&driver, &receiver, RegistrationMode::Completion);
+        let held = Arc::new(());
+        let waker = Waker::from(Arc::new(DrivingWaker(Arc::downgrade(&held))));
+        let mut operation = RecvOp::new(&handle, CountedBuffer(vec![0; 4], held));
+        let started = operation.poll_completion(&mut Context::from_waker(&waker), &driver);
+        assert!(started.is_pending());
+        // The driver has the last one now.
+        drop(waker);
+        expect_entries(1, || drop(operation));
+        drop(handle);
+        ENTERED.set(None);
+    }
+
     /// Requirement: an operation that is dropped ends. It takes nothing that arrives later, and
     /// what it held is freed when the driver goes, also if its socket stays open.
     #[cfg(any(windows, target_os = "linux"))]
