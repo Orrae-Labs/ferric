@@ -115,6 +115,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`q=0` refuses a compression algorithm**: with `Accept-Encoding: gzip;q=0`, Ferron still compressed dynamic responses and static files with gzip, or sent a pre-compressed file, although the weight 0 means that the client doesn't accept it. Such an algorithm is no longer used.
 - **No dictionary pattern for `//` paths**: with `url_sanitize false`, a versioned file requested with a path such as `//js/app.3f9a1c2b.js` got a `Use-As-Dictionary` pattern that starts with `//`, which a browser can read as another host. Such a response has no pattern now, as a configured one is refused, too.
 - **`deflate` responses use the zlib format**: Ferron sent raw DEFLATE data with `Content-Encoding: deflate`, for dynamic responses and static files, and `ferron-precompress` wrote it to `.deflate` files. RFC 9110 section 8.4.1.2 defines the coding as the zlib format, so a strict client could not read the response. All three now use the zlib format. Run `ferron-precompress` again, because Ferron sends existing `.deflate` files as they are.
+- **`304 Not Modified` only for the coding a client gets now**: `If-None-Match` with the ETag of another coding or dictionary than the request would get could give `304`, so a client kept content that it may no longer be able to decode. The backend now gets such an ETag as sent and answers with the full response (RFC 9110 section 13.1.2).
 
 #### HTTP response control
 

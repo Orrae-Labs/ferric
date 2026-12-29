@@ -779,6 +779,35 @@ fn the_dictionary_is_not_served_while_dynamic_compression_is_off() {
     }
 }
 
+/// The `If-None-Match` that the backend gets for a request with `tags` that
+/// offers the fixture's dictionary with `accept_encoding` and
+/// `sec_fetch_site`, in `cors` mode.
+fn forwarded_tags(
+    fixture: &Fixture,
+    accept_encoding: &str,
+    sec_fetch_site: &str,
+    tags: &str,
+) -> HeaderValue {
+    let offer = fixture.offer();
+    let mut ctx = fixture.context(
+        "/articles/1",
+        &[
+            ("available-dictionary", &offer),
+            ("accept-encoding", accept_encoding),
+            ("sec-fetch-site", sec_fetch_site),
+            ("sec-fetch-mode", "cors"),
+            ("origin", "https://app.example"),
+            ("if-none-match", tags),
+        ],
+        true,
+    );
+    assert_eq!(
+        block_on(fixture.stage.run(&mut ctx)).unwrap(),
+        StageOutcome::Continue
+    );
+    ctx.req.unwrap().headers()[header::IF_NONE_MATCH].clone()
+}
+
 #[test]
 fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
     // The client revalidates a delta with the tag Ferric gave it. The
@@ -786,34 +815,51 @@ fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
     let fixture = Fixture::new();
     for coding in DictionaryCoding::ALL {
         let sent = format!("W/\"v1-dynamic-{}-{}\"", coding.token(), fixture.hash);
-        let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
         assert_eq!(
-            block_on(fixture.stage.run(&mut ctx)).unwrap(),
-            StageOutcome::Continue
-        );
-        let request = ctx.req.as_ref().unwrap();
-        assert_eq!(
-            request.headers()[header::IF_NONE_MATCH],
+            forwarded_tags(&fixture, coding.token(), "same-origin", &sent),
             "W/\"v1\"",
             "{sent}"
         );
     }
-    // A hash that is not 64 lowercase hexadecimal digits was not made by
-    // Ferric.
-    let short = format!("W/\"v1-dynamic-dcz-{}\"", &fixture.hash.to_string()[1..]);
-    let upper = format!(
-        "W/\"v1-dynamic-dcz-{}\"",
-        fixture.hash.to_string().to_ascii_uppercase()
-    );
-    for sent in [short, upper] {
-        let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
+}
+
+#[test]
+fn only_the_tag_of_the_offered_delta_is_mapped() {
+    // A tag of another dictionary, of another coding, or in a form that
+    // Ferric does not make stays as sent: the client may no longer hold what
+    // decodes that content.
+    let fixture = Fixture::new();
+    let hash = fixture.hash.to_string();
+    let other = DictionaryHash::of_content(b"another dictionary").to_string();
+    for suffix in [
+        format!("dcz-{other}"),
+        format!("dcb-{hash}"),
+        format!("dcz-{}", &hash[1..]),
+        format!("dcz-{}", hash.to_ascii_uppercase()),
+        "zstd".to_owned(),
+    ] {
+        let sent = format!("W/\"v1-dynamic-{suffix}\"");
         assert_eq!(
-            block_on(fixture.stage.run(&mut ctx)).unwrap(),
-            StageOutcome::Continue
+            forwarded_tags(&fixture, "zstd, dcz", "same-origin", &sent),
+            sent.as_str()
         );
-        let request = ctx.req.as_ref().unwrap();
-        assert_eq!(request.headers()[header::IF_NONE_MATCH], sent.as_str());
     }
+}
+
+#[test]
+fn both_tags_are_mapped_when_the_response_decides_about_the_delta() {
+    // RFC 9842 section 9.3.3: the `Access-Control-Allow-Origin` of the
+    // response decides whether a cross-origin `cors` request gets the delta
+    // or the plain coding, so the 200 can have either tag.
+    let fixture = Fixture::new();
+    let tags = format!(
+        "W/\"a-dynamic-dcz-{}\", W/\"b-dynamic-zstd\", W/\"c-dynamic-br\"",
+        fixture.hash
+    );
+    assert_eq!(
+        forwarded_tags(&fixture, "zstd, dcz", "cross-site", &tags),
+        "W/\"a\", W/\"b\", W/\"c-dynamic-br\""
+    );
 }
 
 #[test]

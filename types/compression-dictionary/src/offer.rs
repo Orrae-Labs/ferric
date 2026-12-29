@@ -172,6 +172,11 @@ impl UncheckedOffer {
     pub const fn hash(&self) -> &DictionaryHash {
         self.offer.hash()
     }
+
+    #[must_use]
+    pub const fn best_coding(&self) -> DictionaryCoding {
+        self.offer.best_coding()
+    }
 }
 
 /// `Sec-Fetch-*` and `Origin` request headers, as RFC 9842 section 9.3.3

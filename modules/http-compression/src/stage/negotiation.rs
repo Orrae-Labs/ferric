@@ -62,26 +62,33 @@ impl DictionaryRequest {
 
     /// Decides whether the response may be compressed against a
     /// dictionary the client holds.
-    pub(super) fn delta(self, access_control_allow_origin: Option<&HeaderValue>) -> DeltaDecision {
-        let unchecked = match self.offer {
+    pub(super) fn delta(&self, access_control_allow_origin: Option<&HeaderValue>) -> DeltaDecision {
+        let unchecked = match &self.offer {
             None => return DeltaDecision::NoOffer,
             Some(Ok(unchecked)) => unchecked,
-            Some(Err(refusal)) => return DeltaDecision::refused(refusal),
+            Some(Err(refusal)) => return DeltaDecision::refused(*refusal),
         };
-        let Some(dictionary) = self
-            .matching
-            .into_dictionaries()
-            .find(|dictionary| dictionary.dictionary().hash() == unchecked.hash())
-        else {
+        let Some(delta) = self.offered_delta() else {
             return DeltaDecision::Skip(DeltaSkip::UnknownDictionary);
         };
-        match unchecked.check_origin(access_control_allow_origin) {
-            Ok(offer) => DeltaDecision::Delta(Delta {
-                dictionary,
-                coding: offer.best_coding(),
-            }),
+        match unchecked.clone().check_origin(access_control_allow_origin) {
+            Ok(_) => DeltaDecision::Delta(delta),
             Err(refusal) => DeltaDecision::refused(refusal),
         }
+    }
+
+    /// The delta that the request offers to take, before the cross-origin
+    /// check of RFC 9842 section 9.3.3, which needs the response.
+    pub(super) fn offered_delta(&self) -> Option<Delta> {
+        let unchecked = self.offer.as_ref()?.as_ref().ok()?;
+        let dictionary = self
+            .matching
+            .iter()
+            .find(|dictionary| dictionary.dictionary().hash() == unchecked.hash())?;
+        Some(Delta {
+            dictionary: Arc::clone(dictionary),
+            coding: unchecked.best_coding(),
+        })
     }
 
     pub(super) fn unchecked_offer_hash(&self) -> Option<String> {
@@ -115,10 +122,6 @@ impl MatchingDictionaries {
 
     fn iter(&self) -> impl Iterator<Item = &Arc<ConfiguredDictionary>> {
         std::iter::once(&self.first).chain(&self.rest)
-    }
-
-    fn into_dictionaries(self) -> impl Iterator<Item = Arc<ConfiguredDictionary>> {
-        std::iter::once(self.first).chain(self.rest)
     }
 }
 

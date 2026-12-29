@@ -407,18 +407,37 @@ fn a_compressed_tag_reaches_the_backend_as_the_backend_tag() {
         ]),
         [b"W/\"v1\"".to_vec()]
     );
-    // Each coding's suffix, in a list with a tag Ferric did not make.
+    // On several lines, next to a tag Ferric did not make.
     assert_eq!(
         forwarded_if_none_match(&[
             ("accept-encoding", "gzip"),
-            ("if-none-match", "W/\"a-dynamic-br\", \"b\""),
-            (
-                "if-none-match",
-                "W/\"c-dynamic-zstd\", W/\"d-dynamic-deflate\""
-            ),
+            ("if-none-match", "W/\"a-dynamic-gzip\", \"b\""),
+            ("if-none-match", "W/\"c-dynamic-gzip\""),
         ]),
-        [b"W/\"a\", \"b\", W/\"c\", W/\"d\"".to_vec()]
+        [b"W/\"a\", \"b\", W/\"c\"".to_vec()]
     );
+}
+
+#[test]
+fn only_the_tag_of_the_selected_coding_is_mapped() {
+    // RFC 9110 section 13.1.2 compares with the selected representation. A
+    // 304 for the tag of another coding would make the client use content
+    // that it may no longer be able to decode, so the backend gets that tag
+    // as sent. This test once expected every coding's tag to be mapped.
+    let codings = ["gzip", "br", "zstd", "deflate"];
+    for accepted in codings.into_iter().chain(["identity"]) {
+        for held in codings {
+            let sent = format!("W/\"v1-dynamic-{held}\"");
+            let expected = if held == accepted { "W/\"v1\"" } else { &sent };
+            assert_eq!(
+                forwarded_if_none_match(
+                    &[("accept-encoding", accepted), ("if-none-match", &sent),]
+                ),
+                [expected.as_bytes().to_vec()],
+                "{accepted} {held}"
+            );
+        }
+    }
 }
 
 #[test]

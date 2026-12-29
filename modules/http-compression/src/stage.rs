@@ -15,7 +15,6 @@ use async_compression::brotli::EncoderParams;
 use async_compression::tokio::bufread::{BrotliEncoder, GzipEncoder, ZlibEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
-use ferric_compression_dictionary::{DictionaryCoding, HASH_LEN};
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint as CoreStageConstraint;
@@ -209,7 +208,8 @@ struct RevalidatedTag {
 
 /// State captured during `run()` and used in `run_inverse()`.
 struct CapturedState {
-    accept_encoding: Option<String>,
+    /// The coding for a response that is not a dictionary delta.
+    compression: Compression,
     user_agent: Option<String>,
     /// The tags `run()` mapped back in `If-None-Match`, so a 304 can carry
     /// the compressed tag again.
@@ -262,11 +262,9 @@ fn not_modified_response<B>(
             DeltaDecision::NoOffer | DeltaDecision::Skip(_) => None,
         }
     });
-    let preferred = delta_suffix.as_deref().or_else(|| {
-        match determine_compression(state.accept_encoding.as_deref()) {
-            Compression::Coded(coding) => Some(coding.etag_suffix()),
-            Compression::Identity => None,
-        }
+    let preferred = delta_suffix.as_deref().or_else(|| match state.compression {
+        Compression::Coded(coding) => Some(coding.etag_suffix()),
+        Compression::Identity => None,
     });
     restore_revalidated_tag(
         response.headers_mut(),
@@ -329,13 +327,6 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let accept_encoding = ctx
-            .req
-            .as_ref()
-            .and_then(|r| r.headers().get(header::ACCEPT_ENCODING))
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-
         let user_agent = ctx
             .req
             .as_ref()
@@ -347,10 +338,12 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(StageOutcome::Continue);
         }
 
-        let revalidated = ctx
-            .req
-            .as_mut()
-            .map_or_else(Vec::new, |request| map_if_none_match(request.headers_mut()));
+        let compression = determine_compression(
+            ctx.req
+                .as_ref()
+                .and_then(|r| r.headers().get(header::ACCEPT_ENCODING))
+                .and_then(|v| v.to_str().ok()),
+        );
 
         let configured = self.dictionaries.load().for_request(&ctx.configuration);
         let dictionaries = if configured.is_empty() {
@@ -368,8 +361,13 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             })
         };
 
+        let suffixes = expected_etag_suffixes(compression, dictionaries.as_ref());
+        let revalidated = ctx.req.as_mut().map_or_else(Vec::new, |request| {
+            map_if_none_match(request.headers_mut(), &suffixes)
+        });
+
         ctx.extensions.insert::<CapturedStateKey>(CapturedState {
-            accept_encoding,
+            compression,
             user_agent,
             revalidated,
             dictionaries,
@@ -455,8 +453,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             NegotiatedOn::AcceptEncoding
         };
 
-        let compression = determine_compression(state.accept_encoding.as_deref());
-        let body = match compression {
+        let body = match state.compression {
             Compression::Identity => {
                 // The request headers chose the identity body as much as
                 // any other, so a cache must key on them here too.
@@ -476,22 +473,48 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
             parts, body,
         )));
-        log_algorithm(ctx, compression.accept_token());
+        log_algorithm(ctx, state.compression.accept_token());
 
         Ok(())
     }
 }
 
-/// Maps each tag in `If-None-Match` that Ferric gave a compressed response,
-/// such as `W/"v1-dynamic-gzip"`, back to the backend's tag, `W/"v1"`, and
-/// returns what it mapped.
+/// The suffixes that the entity tag of a 200 response to this request can
+/// get. There are two when the response decides whether it can be a delta
+/// (RFC 9842 section 9.3.3), and none when it stays unencoded.
+fn expected_etag_suffixes(
+    compression: Compression,
+    dictionaries: Option<&DictionaryRequest>,
+) -> Vec<String> {
+    let plain = match compression {
+        Compression::Coded(coding) => Some(coding.etag_suffix().to_owned()),
+        Compression::Identity => None,
+    };
+    let offered = dictionaries.and_then(DictionaryRequest::offered_delta);
+    let is_certain = dictionaries
+        .is_some_and(|dictionaries| matches!(dictionaries.delta(None), DeltaDecision::Delta(_)));
+    offered
+        .as_ref()
+        .map(delta_etag_suffix)
+        .into_iter()
+        .chain(plain.filter(|_| !is_certain))
+        .collect()
+}
+
+/// Maps each tag in `If-None-Match` that Ferric gave a compressed response
+/// with one of `suffixes`, such as `W/"v1-dynamic-gzip"`, back to the
+/// backend's tag, `W/"v1"`, and returns what it mapped.
+///
+/// A tag with another suffix names content in a coding that this request
+/// would not get, and which the client may not be able to decode any more.
+/// It stays as sent, so the backend does not answer 304 for it.
 ///
 /// The backend only knows its own tag, so without this it never answers a
 /// revalidation of a compressed response with 304. `If-None-Match` uses
 /// weak comparison (RFC 9110 section 13.1.2), so `W/"v1"` matches the
 /// backend's `"v1"`. Ferric's tags are always weak, so a strong tag is not
 /// one of them and is left alone, as is a value that is not a tag list.
-fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
+fn map_if_none_match(headers: &mut http::HeaderMap, suffixes: &[String]) -> Vec<RevalidatedTag> {
     let mut revalidated = Vec::new();
     let mapped = {
         let Ok(Some(EntityTagCondition::Tags(tags))) =
@@ -501,7 +524,7 @@ fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
         };
         let mut elements = Vec::with_capacity(tags.len());
         for tag in &tags {
-            let found = backend_tag(tag);
+            let found = backend_tag(tag, suffixes);
             elements.push(found.as_ref().map_or_else(
                 || {
                     let weak: &[u8] = if tag.is_weak() { b"W/" } else { b"" };
@@ -528,39 +551,17 @@ fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
 }
 
 /// The backend tag and suffix of `tag`, when `tag` is a weak tag Ferric
-/// made by adding a coding's suffix or a delta's.
-fn backend_tag(tag: &EntityTag<'_>) -> Option<RevalidatedTag> {
+/// made by adding one of `suffixes`.
+fn backend_tag(tag: &EntityTag<'_>, suffixes: &[String]) -> Option<RevalidatedTag> {
     if !tag.is_weak() {
         return None;
     }
-    let opaque = tag.opaque();
-    let suffix_len = ContentCoding::ALL
-        .iter()
-        .map(|coding| coding.etag_suffix())
-        .find(|suffix| opaque.ends_with(suffix.as_bytes()))
-        .map_or_else(|| delta_suffix_len(opaque), |suffix| Some(suffix.len()))?;
-    let (backend_opaque, suffix) = opaque.split_at(opaque.len().checked_sub(suffix_len)?);
-    Some(RevalidatedTag {
-        backend_opaque: backend_opaque.to_vec(),
-        suffix: suffix.to_vec(),
-    })
-}
-
-/// The length of the delta suffix [`delta_etag_suffix`] makes, when
-/// `opaque` ends with one.
-fn delta_suffix_len(opaque: &[u8]) -> Option<usize> {
-    let hex_len = HASH_LEN * 2;
-    let (head, hex) = opaque.split_at(opaque.len().checked_sub(hex_len)?);
-    if !hex
-        .iter()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-    {
-        return None;
-    }
-    DictionaryCoding::ALL.into_iter().find_map(|coding| {
-        let prefix = format!("-dynamic-{}-", coding.token());
-        head.ends_with(prefix.as_bytes())
-            .then(|| prefix.len() + hex_len)
+    suffixes.iter().find_map(|suffix| {
+        let backend_opaque = tag.opaque().strip_suffix(suffix.as_bytes())?;
+        Some(RevalidatedTag {
+            backend_opaque: backend_opaque.to_vec(),
+            suffix: suffix.as_bytes().to_vec(),
+        })
     })
 }
 
@@ -575,9 +576,9 @@ fn delta_etag_suffix(delta: &Delta) -> String {
 }
 
 /// Gives a backend 304 for a mapped tag the encoded tag and `Vary` a 200
-/// would have had (RFC 9110 section 15.4.5). When the client sent tags for
-/// several codings or dictionaries, the one with the `preferred` suffix,
-/// the one Ferric would choose now, wins.
+/// would have had (RFC 9110 section 15.4.5). When the client sent the tag of
+/// a delta and the one of a plain coding, the one with the `preferred`
+/// suffix, the one Ferric would choose now, wins.
 fn restore_revalidated_tag(
     headers: &mut http::HeaderMap,
     revalidated: &[RevalidatedTag],
