@@ -97,7 +97,7 @@ impl Value {
 
     const fn as_f64(&self) -> Option<f64> {
         if let Self::Float(value, _) = self {
-            Some(*value)
+            Some(value.get())
         } else {
             None
         }
@@ -168,7 +168,7 @@ impl Operand {
 
     const fn as_f64(&self) -> Option<f64> {
         if let Self::Float(value, _) = self {
-            Some(*value)
+            Some(value.get())
         } else {
             None
         }
@@ -2338,6 +2338,21 @@ fn an_operand_is_a_variable_or_text() {
         error_kind("match a { x == \"{{b..c}}\" }"),
         ParseErrorKind::EmptyVariablePart { name }
     );
+}
+
+// Requirement: only a number that a file can have (section 5.2) can be in a configuration.
+#[test]
+fn a_decimal_number_is_finite() {
+    for number in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert_eq!(FiniteFloat::new(number), None, "{number}");
+    }
+    let span = crate::Span { line: 1, column: 1 };
+    for number in [0.0, -0.0, 1.5, f64::MAX, f64::MIN_POSITIVE] {
+        let number = FiniteFloat::new(number).unwrap();
+        let config = Config::from_str(&format!("a {}", Value::Float(number, span))).unwrap();
+        let read = config.find_directives("a")[0].args[0].as_f64().unwrap();
+        assert_eq!(read.to_bits(), number.get().to_bits());
+    }
 }
 
 // Requirement: each text can be written, whatever braces and quotes it has.

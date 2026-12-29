@@ -28,8 +28,8 @@ mod parser;
 mod tests;
 
 pub use ast::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
-    MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, FiniteFloat, HostBlock, HostLabels, HostPattern, ListedStatement,
+    MatchBlock, MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 pub use error::{ParseError, ParseErrorKind};
 pub use lexer::{Gap, Lexer, Span, Token, TokenKind};

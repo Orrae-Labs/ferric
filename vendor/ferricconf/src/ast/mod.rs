@@ -128,11 +128,27 @@ pub struct Block {
     pub span: Span,
 }
 
+/// A decimal number. Infinity and NaN have no form in a file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FiniteFloat(f64);
+
+impl FiniteFloat {
+    #[must_use]
+    pub fn new(number: f64) -> Option<Self> {
+        number.is_finite().then_some(Self(number))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     String(String, Span),
     Integer(i64, Span),
-    Float(f64, Span),
+    Float(FiniteFloat, Span),
     Boolean(bool, Span),
     /// Text with variables, such as `"{{app.root}}/www"`.
     InterpolatedString(Vec<StringPart>, Span),
@@ -236,7 +252,7 @@ pub enum Operand {
     Placeholder(Vec<String>, Span),
     String(String, Span),
     Integer(i64, Span),
-    Float(f64, Span),
+    Float(FiniteFloat, Span),
 }
 
 impl Operand {

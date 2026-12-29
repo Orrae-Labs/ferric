@@ -577,7 +577,7 @@ fn backend_directive_translator(name: &str) -> Option<DirectiveTranslator> {
         "user" => DirectiveTranslator::Infallible(|_, _| {}), // `Access::enter` writes it
         "block" | "allow" => DirectiveTranslator::Infallible(translate_address_list),
         "abort" => DirectiveTranslator::Infallible(translate_abort),
-        "limit" => DirectiveTranslator::Infallible(translate_limit),
+        "limit" => DirectiveTranslator::Fallible(translate_limit),
         "log" => DirectiveTranslator::Infallible(translate_log),
         "error_log" => DirectiveTranslator::Infallible(translate_error_log),
         "otlp_logs" | "otlp_metrics" | "otlp_traces" => {
@@ -1724,23 +1724,37 @@ fn translate_abort(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
     }));
 }
 
-fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
+/// The number of `key` in the `limit` in `node`.
+fn limit_number(
+    node: &kdlite::dom::Node<'static>,
+    key: &str,
+) -> Result<Option<ferricconf::FiniteFloat>, anyhow::Error> {
+    let entry = node.entries.iter().find(|entry| entry.key() == Some(key));
+    let Some(number) = entry.and_then(|entry| kdl_f64(&entry.value)) else {
+        return Ok(None);
+    };
+    ferricconf::FiniteFloat::new(number)
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "`{key}` of `limit` is {number}, which is no number in Ferric 3. Write a finite \
+                 number in the Ferron 2 configuration first, or remove the `limit` for no limit"
+            )
+        })
+}
+
+fn translate_limit(
+    node: &kdlite::dom::Node<'static>,
+    ctx: &mut BlockContext<'_>,
+) -> Result<(), anyhow::Error> {
     let BlockContext { statements, .. } = ctx;
     let enabled = node
         .entries
         .first()
         .is_none_or(|e| kdl_bool(&e.value).unwrap_or(true));
     if enabled {
-        let rate: Option<f64> = node
-            .entries
-            .iter()
-            .find(|e| e.key() == Some("rate"))
-            .and_then(|e| kdl_f64(&e.value));
-        let burst: Option<f64> = node
-            .entries
-            .iter()
-            .find(|e| e.key() == Some("burst"))
-            .and_then(|e| kdl_f64(&e.value));
+        let rate = limit_number(node, "rate")?;
+        let burst = limit_number(node, "burst")?;
 
         let mut rl_block = ferricconf::Block {
             statements: vec![],
@@ -1791,6 +1805,7 @@ fn translate_limit(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>
             span: ferricconf::Span { line: 0, column: 0 },
         }));
     }
+    Ok(())
 }
 
 fn translate_log(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
@@ -4535,6 +4550,23 @@ mod tests {
             r#"header "Z" "\{{path}{{request.method}}""#,
         ] {
             assert!(output.contains(expected), "{expected}: {output}");
+        }
+    }
+
+    // Requirement: a number that Ferric 3 can't read is an error, not a broken file.
+    #[test]
+    fn a_limit_that_is_not_finite_is_refused() {
+        for (values, message) in [
+            ("rate=#inf burst=1", "`rate` of `limit` is inf"),
+            ("rate=1 burst=#nan", "`burst` of `limit` is NaN"),
+        ] {
+            let source = format!("example.com {{\n  limit {values}\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            let error = translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(message), "{error}");
         }
     }
 

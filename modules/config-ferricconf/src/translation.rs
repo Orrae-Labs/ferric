@@ -805,7 +805,7 @@ fn translate_operand(operand: &Operand) -> ServerConfigurationMatcherOperand {
         }
         Operand::String(value, _) => ServerConfigurationMatcherOperand::String(value.clone()),
         Operand::Integer(value, _) => ServerConfigurationMatcherOperand::Integer(*value),
-        Operand::Float(value, _) => ServerConfigurationMatcherOperand::Float(*value),
+        Operand::Float(value, _) => ServerConfigurationMatcherOperand::Float(value.get()),
     }
 }
 
@@ -818,9 +818,10 @@ fn translate_value(value: &Value, file: &Path) -> ServerConfigurationValue {
         Value::Integer(value, span) => {
             ServerConfigurationValue::Number(*value, Some(span_from(file, span.line, span.column)))
         }
-        Value::Float(value, span) => {
-            ServerConfigurationValue::Float(*value, Some(span_from(file, span.line, span.column)))
-        }
+        Value::Float(value, span) => ServerConfigurationValue::Float(
+            value.get(),
+            Some(span_from(file, span.line, span.column)),
+        ),
         Value::Boolean(value, span) => {
             ServerConfigurationValue::Boolean(*value, Some(span_from(file, span.line, span.column)))
         }

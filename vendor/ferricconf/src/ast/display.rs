@@ -18,8 +18,8 @@ use std::fmt::{self, Write as _};
 use std::net::IpAddr;
 
 use super::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
-    MatcherExpression, Operand, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, FiniteFloat, HostBlock, HostLabels, HostPattern, ListedStatement,
+    MatchBlock, MatcherExpression, Operand, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::placeholder_name;
 
@@ -171,10 +171,8 @@ fn write_escaped_literal(
 }
 
 /// Writes a number that is read as a float again, also if it is a whole one.
-// FIXME: infinity and NaN, which only a tree that was not read can have, are written as `inf.0`
-// and `NaN.0`.
-fn write_float(f: &mut fmt::Formatter<'_>, number: f64) -> fmt::Result {
-    let text = number.to_string();
+fn write_float(f: &mut fmt::Formatter<'_>, number: FiniteFloat) -> fmt::Result {
+    let text = number.get().to_string();
     f.write_str(&text)?;
     if text.contains('.') {
         Ok(())

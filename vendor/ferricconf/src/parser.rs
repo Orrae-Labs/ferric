@@ -4,8 +4,8 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use crate::ast::{
-    Block, Config, Directive, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock,
-    MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
+    Block, Config, Directive, FiniteFloat, HostBlock, HostLabels, HostPattern, ListedStatement,
+    MatchBlock, MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::{Gap, Lexer, Span, Token, TokenKind};
@@ -18,7 +18,7 @@ pub const MAX_BLOCK_DEPTH: usize = 100;
 
 enum ParsedNumber {
     Integer(i64),
-    Float(f64),
+    Float(FiniteFloat),
 }
 
 impl FromStr for Config {
@@ -475,7 +475,7 @@ impl Parser {
                 .map_err(|_| ParseErrorKind::InvalidNumber.at(integer.span));
         };
         let text = format!("{}{}", integer.lexeme, fraction.lexeme);
-        let number = text.parse().ok().filter(|number: &f64| number.is_finite());
+        let number = text.parse().ok().and_then(FiniteFloat::new);
         if let Some(number) = number
             && fraction.lexeme != "."
         {
