@@ -231,6 +231,11 @@ fn sums_refuse_other_instruments_and_value_kinds() {
             sample: UnsignedOrFloat::F64(2.0)
         }
     ));
+    // OTLP `Sum.is_monotonic`: a monotonic sum never decreases.
+    assert!(!apply(
+        &mut counter,
+        &Measurement::UpDownCounter(SignedOrFloat::F64(-0.5))
+    ));
     assert_eq!(sum_value(&counter), Some(Scalar::Double(1.0)));
     assert!(apply(
         &mut counter,
@@ -270,6 +275,14 @@ fn sums_refuse_other_instruments_and_value_kinds() {
         &Measurement::UpDownCounter(SignedOrFloat::I64(-7))
     ));
     assert_eq!(sum_value(&up_down), Some(Scalar::Int(-2)));
+    let mut up_down = Aggregate::Sum {
+        value: Scalar::Double(5.0),
+        monotonic: false,
+    };
+    assert!(!apply(
+        &mut up_down,
+        &Measurement::Counter(UnsignedOrFloat::F64(1.0))
+    ));
 }
 
 #[test]
@@ -315,7 +328,8 @@ async fn rejected_first_sample_does_not_create_phantom_series() {
     let (pipeline, cancel) = spawn_pipeline(mock.clone(), Duration::from_secs(3600));
 
     let mut tracker = DistinctValueTracker::new();
-    // Every sample is rejected: negative deltas on a monotonic counter. A
+    // Every sample is rejected: negative deltas on a monotonic counter, and
+    // histogram samples that are no finite numbers. A
     // rejected first observation must not create the series, or a zero-valued
     // point with no start time would be exported on every interval forever.
     for delta in [-1.0, -2.0, -3.0] {
@@ -324,6 +338,12 @@ async fn rejected_first_sample_does_not_create_phantom_series() {
             &[],
             &mut tracker,
         );
+    }
+    let sample = UnsignedOrFloat::F64(f64::NAN);
+    for buckets in [None, Some(std::borrow::Cow::Borrowed(&[1.0][..]))] {
+        let measurement = Measurement::Histogram { buckets, sample };
+        let event = event("duration", measurement);
+        pipeline.store.record(&event, &[], &mut tracker);
     }
 
     cancel.cancel();
@@ -571,6 +591,9 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
     let mut second = event("hits", Measurement::Counter(UnsignedOrFloat::U64(3)));
     second.trace_context = Some(ctx("cccccccccccccccccccccccccccccccc", "dddddddddddddddd"));
     pipeline.store.record(&second, &[], &mut tracker);
+    let mut gauge = event("level", Measurement::Gauge(MetricValue::I64(7)));
+    gauge.trace_context = second.trace_context;
+    pipeline.store.record(&gauge, &[], &mut tracker);
 
     cancel.cancel();
     pipeline.wait_done().await;
@@ -586,6 +609,17 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
     );
     assert_eq!(hex::encode(&exemplar.span_id), "dddddddddddddddd");
     assert_eq!(exemplar.value, Some(exemplar::Value::AsInt(3)));
+
+    let gauge = metrics.iter().find(|metric| metric.name == "level");
+    let Some(metric::Data::Gauge(gauge)) = gauge.and_then(|metric| metric.data.as_ref()) else {
+        panic!("the gauge is exported");
+    };
+    let values: Vec<_> = gauge.data_points[0]
+        .exemplars
+        .iter()
+        .map(|exemplar| exemplar.value)
+        .collect();
+    assert_eq!(values, [Some(exemplar::Value::AsInt(7))]);
 }
 
 #[tokio::test]

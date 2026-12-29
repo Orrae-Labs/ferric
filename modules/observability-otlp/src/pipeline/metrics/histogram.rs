@@ -66,11 +66,11 @@ impl ExplicitHistogram {
     /// Record one measurement into the bucket that holds it. NaN and infinite
     /// measurements are dropped: they cannot be assigned to a bucket, and they
     /// would corrupt the count, sum, and min/max (mirroring
-    /// [`ExpoHistogram::record`]).
+    /// [`ExpoHistogram::record`]). Returns whether the measurement was kept.
     #[inline]
-    pub(super) fn record(&mut self, value: f64) {
+    pub(super) fn record(&mut self, value: f64) -> bool {
         if !value.is_finite() {
-            return;
+            return false;
         }
         self.count += 1;
         if value < self.min {
@@ -86,6 +86,7 @@ impl ExplicitHistogram {
         if let Some(bucket_count) = self.bucket_counts.get_mut(index) {
             *bucket_count += 1;
         }
+        true
     }
 
     /// Export the histogram as an OTLP data point.
@@ -174,7 +175,7 @@ impl ExpoHistogram {
     /// a bucket, and they would corrupt the count, sum, and min/max. A
     /// finite measurement that cannot fit even at the minimum scale is
     /// silently dropped too. Neither kind affects the count, sum, or
-    /// min/max.
+    /// min/max. Returns whether the measurement was kept.
     #[inline]
     #[cfg_attr(
         not(feature = "fuzz"),
@@ -183,9 +184,9 @@ impl ExpoHistogram {
             reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
         )
     )]
-    pub fn record(&mut self, value: f64) {
+    pub fn record(&mut self, value: f64) -> bool {
         if !value.is_finite() {
-            return;
+            return false;
         }
         let abs = value.abs();
         if abs == 0.0 {
@@ -210,7 +211,7 @@ impl ExpoHistogram {
                 let Some(scale) = self.scale.reduced_by(delta) else {
                     // The measurement cannot fit even at the minimum scale;
                     // drop it.
-                    return;
+                    return false;
                 };
                 self.scale = scale;
                 self.positive.downscale(delta);
@@ -233,6 +234,7 @@ impl ExpoHistogram {
             self.max = value;
         }
         self.sum += value;
+        true
     }
 
     /// The index of the bucket `value` belongs to at a given scale.

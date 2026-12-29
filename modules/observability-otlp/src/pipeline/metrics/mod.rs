@@ -19,7 +19,7 @@
 //! Exemplars: a ring buffer of capacity 1 per series keeps the last
 //! measurement whose trace context is not marked unsampled. Its trace and
 //! span IDs are decoded from hex to raw bytes and attached to the exported
-//! sum or histogram data point.
+//! data point.
 
 mod bin;
 #[expect(
@@ -131,7 +131,7 @@ enum HistogramAgg {
 
 impl HistogramAgg {
     #[inline]
-    fn record(&mut self, value: f64) {
+    fn record(&mut self, value: f64) -> bool {
         match self {
             Self::Expo(histogram) => histogram.record(value),
             Self::Explicit(histogram) => histogram.record(value),
@@ -179,31 +179,49 @@ impl Aggregate {
 
 /// Apply one measurement to a series aggregate. Returns `false`, leaving the
 /// aggregate untouched, when the instrument type does not match the
-/// aggregate, or when the sum refuses the delta (see [`add_to_counter`] and
-/// [`add_to_up_down_counter`]). A gauge takes any value kind.
+/// aggregate, or when the aggregate refuses the value (see [`add_to_counter`],
+/// [`add_to_up_down_counter`] and [`HistogramAgg::record`]). A gauge takes any value kind.
 #[inline]
 fn apply(aggregate: &mut Aggregate, measurement: &Measurement) -> bool {
     match (measurement, aggregate) {
-        (Measurement::Counter(delta), Aggregate::Sum { value: sum, .. }) => {
-            add_to_counter(sum, *delta)
-        }
-        (Measurement::UpDownCounter(delta), Aggregate::Sum { value: sum, .. }) => {
-            add_to_up_down_counter(sum, *delta)
-        }
+        (
+            Measurement::Counter(delta),
+            Aggregate::Sum {
+                value: sum,
+                monotonic: true,
+            },
+        ) => add_to_counter(sum, *delta),
+        (
+            Measurement::UpDownCounter(delta),
+            Aggregate::Sum {
+                value: sum,
+                monotonic: false,
+            },
+        ) => add_to_up_down_counter(sum, *delta),
         (Measurement::Gauge(level), Aggregate::Gauge { value: last }) => {
             *last = Scalar::of(*level);
             true
         }
-        (Measurement::Histogram { sample, .. }, Aggregate::Histogram(histogram)) => {
-            histogram.record(match sample {
+        (Measurement::Histogram { sample, .. }, Aggregate::Histogram(histogram)) => histogram
+            .record(match sample {
                 UnsignedOrFloat::F64(sample) => *sample,
                 UnsignedOrFloat::U64(sample) => u64_to_f64(*sample),
-            });
-            true
-        }
+            }),
         (
-            Measurement::Counter(_) | Measurement::UpDownCounter(_),
-            Aggregate::Gauge { .. } | Aggregate::Histogram(_),
+            Measurement::Counter(_),
+            Aggregate::Sum {
+                monotonic: false, ..
+            }
+            | Aggregate::Gauge { .. }
+            | Aggregate::Histogram(_),
+        )
+        | (
+            Measurement::UpDownCounter(_),
+            Aggregate::Sum {
+                monotonic: true, ..
+            }
+            | Aggregate::Gauge { .. }
+            | Aggregate::Histogram(_),
         )
         | (Measurement::Gauge(_), Aggregate::Sum { .. } | Aggregate::Histogram(_))
         | (Measurement::Histogram { .. }, Aggregate::Sum { .. } | Aggregate::Gauge { .. }) => false,
@@ -238,9 +256,6 @@ fn add_to_counter(sum: &mut Scalar, delta: UnsignedOrFloat) -> bool {
 /// Add an up-down counter delta to a sum. Returns `false`, leaving the sum
 /// untouched, for a value kind other than the one the sum was created with
 /// or an `I64` overflow.
-// FIXME: the sum's own `monotonic` flag is not checked, so an up-down
-// counter event that shares a counter series' name and attributes adds a
-// negative delta to a monotonic sum.
 #[inline]
 fn add_to_up_down_counter(sum: &mut Scalar, delta: SignedOrFloat) -> bool {
     match (sum, delta) {
@@ -277,8 +292,8 @@ struct Series {
 impl Series {
     /// Record one measurement, updating the aggregate and, when `capture` is
     /// enabled, the exemplar ring. Returns `false` when the measurement does not
-    /// apply to the series aggregate (a type mismatch, or a negative delta on
-    /// a monotonic counter); the series is left untouched.
+    /// apply to the series aggregate (a type mismatch, a negative delta on a
+    /// monotonic counter, or a histogram sample that is not finite); the series is left untouched.
     #[inline]
     fn record(&mut self, event: &MetricEvent, now: u64, capture: ExemplarCapture) -> bool {
         if !apply(&mut self.aggregate, &event.measurement) {
@@ -334,7 +349,7 @@ impl Series {
                 attributes,
                 start_time_unix_nano: self.start_time,
                 time_unix_nano: now,
-                exemplars: Vec::new(),
+                exemplars,
                 flags: 0,
                 value: Some(number_value(*value)),
             }),
