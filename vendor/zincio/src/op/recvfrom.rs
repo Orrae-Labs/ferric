@@ -15,6 +15,7 @@ use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
@@ -87,7 +88,7 @@ struct RecvfromLinuxCompletion {
 
 pub(crate) struct RecvfromOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
-    buf: Option<CompletionBuffer<B>>,
+    buf: Held<CompletionBuffer<B>>,
     in_flight: Option<InFlight>,
     #[cfg(windows)]
     completion_state: Option<Box<RecvfromWindowsCompletion>>,
@@ -101,7 +102,7 @@ impl<'a, B: IoBufMut> RecvfromOp<'a, B> {
     pub(crate) fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
-            buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
+            buf: Held::new(CompletionBuffer::new(buf, handle.uses_completion())),
             in_flight: None,
             #[cfg(windows)]
             completion_state: None,
@@ -115,7 +116,7 @@ impl<'a, B: IoBufMut> RecvfromOp<'a, B> {
     pub(crate) fn new_peek(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
-            buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
+            buf: Held::new(CompletionBuffer::new(buf, handle.uses_completion())),
             in_flight: None,
             #[cfg(windows)]
             completion_state: None,
@@ -127,10 +128,7 @@ impl<'a, B: IoBufMut> RecvfromOp<'a, B> {
 
     #[inline]
     pub(crate) fn take_bufs(mut self) -> B {
-        self.buf
-            .take()
-            .expect("recvfrom op buffer must be present to take")
-            .into_inner()
+        self.buf.take().into_inner()
     }
 }
 
@@ -144,11 +142,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("recvfrom op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
 
         #[cfg(unix)]
         let result = {
@@ -225,11 +219,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .as_ref()
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
                 .and_then(|state| socket_addr_from_raw(&state.addr));
-            let buf = self
-                .buf
-                .as_mut()
-                .expect("recvfrom op buffer must be present while polling")
-                .as_mut();
+            let buf = self.buf.get_mut().as_mut();
             unsafe { buf.set_buf_init(read) };
             Poll::Ready(address.map(|address| (read, address)))
         }
@@ -249,11 +239,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .as_ref()
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
                 .and_then(|state| socket_addr_from_raw(&state.addr));
-            let buf = self
-                .buf
-                .as_mut()
-                .expect("recvfrom op buffer must be present while polling")
-                .as_mut();
+            let buf = self.buf.get_mut().as_mut();
             unsafe { buf.set_buf_init(read) };
             Poll::Ready(address.map(|address| (read, address)))
         }
@@ -262,11 +248,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
     #[cfg(windows)]
     #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("recvfrom op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
         let RawOsHandle::Socket(socket) = self.handle.handle else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -332,11 +314,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("recvfrom op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
         let completion = self.completion_state.get_or_insert_with(|| {
             Box::new(RecvfromLinuxCompletion {
                 addr: empty_address(),
@@ -385,7 +363,7 @@ impl<B: IoBufMut> Drop for RecvfromOp<'_, B> {
             let state = self.completion_state.take();
             #[cfg(not(any(windows, target_os = "linux")))]
             let state = ();
-            in_flight.abandon(LateResult::Nothing, (state, self.buf.take()));
+            in_flight.abandon(LateResult::Nothing, (state, self.buf.release()));
         }
     }
 }

@@ -19,6 +19,7 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 use crate::sys::AddressLen;
@@ -173,8 +174,8 @@ fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
 /// `A` is the type of the address.
 pub(crate) struct ConnectOp<'a, A: 'static> {
     handle: &'a InnerRawHandle,
-    /// The first `addr_len` bytes are a socket address. `None` once the operation is dropped.
-    addr: Option<Box<A>>,
+    /// The first `addr_len` bytes are a socket address.
+    addr: Held<Box<A>>,
     addr_len: AddressLen,
     #[cfg(windows)]
     connect_ex: Option<WinSock::LPFN_CONNECTEX>,
@@ -195,7 +196,7 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
         assert!(usize::try_from(addr_len).is_ok_and(|length| length <= mem::size_of::<A>()));
         Self {
             handle,
-            addr: Some(Box::new(addr)),
+            addr: Held::new(Box::new(addr)),
             addr_len,
             in_flight: None,
             #[cfg(windows)]
@@ -208,8 +209,7 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
 
     #[inline]
     fn addr(&self) -> *const Sockaddr {
-        let addr = self.addr.as_deref().expect("only `drop` takes the address");
-        std::ptr::from_ref(addr).cast()
+        std::ptr::from_ref::<A>(self.addr.get()).cast()
     }
 
     #[cfg(unix)]
@@ -573,7 +573,7 @@ impl<A: 'static> Drop for ConnectOp<'_, A> {
     #[inline]
     fn drop(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
-            in_flight.abandon(LateResult::Nothing, self.addr.take());
+            in_flight.abandon(LateResult::Nothing, self.addr.release());
         }
     }
 }

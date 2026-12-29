@@ -20,6 +20,7 @@ use crate::fd_inner::RawOsHandle;
 #[cfg(unix)]
 use crate::io::IoVec;
 use crate::io::IoVectoredBufMut;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
@@ -84,7 +85,7 @@ fn socket_read_vectored<B: IoVectoredBufMut>(socket: SOCKET, bufs: &mut B) -> io
 
 pub(crate) struct ReadvOp<'a, B: IoVectoredBufMut> {
     handle: &'a InnerRawHandle,
-    bufs: Option<B>,
+    bufs: Held<B>,
     in_flight: Option<InFlight>,
     #[cfg(windows)]
     completion_wsabufs: Option<Box<[WSABUF]>>,
@@ -99,7 +100,7 @@ impl<'a, B: IoVectoredBufMut> ReadvOp<'a, B> {
     pub(crate) const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
         Self {
             handle,
-            bufs: Some(bufs),
+            bufs: Held::new(bufs),
             in_flight: None,
             #[cfg(windows)]
             completion_wsabufs: None,
@@ -112,9 +113,7 @@ impl<'a, B: IoVectoredBufMut> ReadvOp<'a, B> {
 
     #[inline]
     pub(crate) fn take_bufs(mut self) -> B {
-        self.bufs
-            .take()
-            .expect("readv op buffers must be present to take")
+        self.bufs.take()
     }
 }
 
@@ -128,10 +127,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
-        let bufs = self
-            .bufs
-            .as_mut()
-            .expect("readv op buffers must be present while polling");
+        let bufs = self.bufs.get_mut();
         #[cfg(unix)]
         let result = {
             let mut iovecs = iovec_to_system(&mut bufs.as_iovecs_mut());
@@ -185,10 +181,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
 
         #[cfg(windows)]
         {
-            let bufs = self
-                .bufs
-                .as_mut()
-                .expect("readv op buffers must be present while polling");
+            let bufs = self.bufs.get_mut();
             if let Some(staging) = self.completion_staging.take() {
                 let mut src_offset = 0usize;
                 let mut remaining = result as usize;
@@ -219,10 +212,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
     #[cfg(windows)]
     #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
-        let bufs = self
-            .bufs
-            .as_mut()
-            .expect("readv op buffers must be present while polling");
+        let bufs = self.bufs.get_mut();
         match self.handle.handle {
             RawOsHandle::Socket(socket) => {
                 let iovecs = bufs.as_iovecs();
@@ -328,10 +318,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let bufs = self
-            .bufs
-            .as_mut()
-            .expect("readv op buffers must be present while polling");
+        let bufs = self.bufs.get_mut();
 
         let mut iovecs = if let Some(iovecs) = self.completion_system_iovecs.take() {
             iovecs
@@ -380,7 +367,7 @@ impl<B: IoVectoredBufMut> Drop for ReadvOp<'_, B> {
             );
             #[cfg(not(any(target_os = "linux", windows)))]
             let state = ();
-            in_flight.abandon(LateResult::Nothing, (state, self.bufs.take()));
+            in_flight.abandon(LateResult::Nothing, (state, self.bufs.release()));
         }
     }
 }

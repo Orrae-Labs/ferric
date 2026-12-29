@@ -14,13 +14,14 @@ use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBuf;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
 pub(crate) struct WriteAtOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
-    buf: Option<CompletionBuffer<B>>,
+    buf: Held<CompletionBuffer<B>>,
     offset: u64,
     in_flight: Option<InFlight>,
 }
@@ -30,7 +31,7 @@ impl<'a, B: IoBuf> WriteAtOp<'a, B> {
     pub(crate) fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
         Self {
             handle,
-            buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
+            buf: Held::new(CompletionBuffer::new(buf, handle.uses_completion())),
             offset,
             in_flight: None,
         }
@@ -38,10 +39,7 @@ impl<'a, B: IoBuf> WriteAtOp<'a, B> {
 
     #[inline]
     pub(crate) fn take_bufs(mut self) -> B {
-        self.buf
-            .take()
-            .expect("writeat op buffer must be present to take")
-            .into_inner()
+        self.buf.take().into_inner()
     }
 }
 
@@ -73,11 +71,7 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
             ));
         };
 
-        let buf = self
-            .buf
-            .as_ref()
-            .expect("writeat op buffer must be present while polling")
-            .as_ref();
+        let buf = self.buf.get().as_ref();
         let write_len = u32::try_from(buf.buf_len()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -120,11 +114,7 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let buf = self
-            .buf
-            .as_ref()
-            .expect("writeat op buffer must be present while polling")
-            .as_ref();
+        let buf = self.buf.get().as_ref();
         let write_len = u32::try_from(buf.buf_len()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -152,7 +142,7 @@ impl<B: IoBuf> Drop for WriteAtOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
-            in_flight.abandon(LateResult::Nothing, self.buf.take());
+            in_flight.abandon(LateResult::Nothing, self.buf.release());
         }
     }
 }

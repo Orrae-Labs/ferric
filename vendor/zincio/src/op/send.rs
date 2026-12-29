@@ -14,6 +14,7 @@ use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBuf;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
@@ -58,7 +59,7 @@ fn socket_send<B: IoBuf>(socket: SOCKET, buf: &B) -> io::Result<usize> {
 
 pub(crate) struct SendOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
-    buf: Option<CompletionBuffer<B>>,
+    buf: Held<CompletionBuffer<B>>,
     in_flight: Option<InFlight>,
     #[cfg(windows)]
     socket_buf: Option<Box<WSABUF>>,
@@ -69,7 +70,7 @@ impl<'a, B: IoBuf> SendOp<'a, B> {
     pub(crate) fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
-            buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
+            buf: Held::new(CompletionBuffer::new(buf, handle.uses_completion())),
             in_flight: None,
             #[cfg(windows)]
             socket_buf: None,
@@ -78,10 +79,7 @@ impl<'a, B: IoBuf> SendOp<'a, B> {
 
     #[inline]
     pub(crate) fn take_bufs(mut self) -> B {
-        self.buf
-            .take()
-            .expect("send op buffer must be present to take")
-            .into_inner()
+        self.buf.take().into_inner()
     }
 }
 
@@ -95,11 +93,7 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
         cx: &mut Context<'_>,
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
-        let buf = self
-            .buf
-            .as_ref()
-            .expect("send op buffer must be present while polling")
-            .as_ref();
+        let buf = self.buf.get().as_ref();
 
         #[cfg(unix)]
         let result = {
@@ -152,11 +146,7 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
     #[cfg(windows)]
     #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
-        let buf = self
-            .buf
-            .as_ref()
-            .expect("send op buffer must be present while polling")
-            .as_ref();
+        let buf = self.buf.get().as_ref();
         let RawOsHandle::Socket(socket) = self.handle.handle else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -212,11 +202,7 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let buf = self
-            .buf
-            .as_ref()
-            .expect("send op buffer must be present while polling")
-            .as_ref();
+        let buf = self.buf.get().as_ref();
         let entry = opcode::Send::new(
             types::Fd(self.handle.handle),
             buf.as_buf_ptr(),
@@ -249,7 +235,7 @@ impl<B: IoBuf> Drop for SendOp<'_, B> {
             let state = self.socket_buf.take();
             #[cfg(not(windows))]
             let state = ();
-            in_flight.abandon(LateResult::Nothing, (state, self.buf.take()));
+            in_flight.abandon(LateResult::Nothing, (state, self.buf.release()));
         }
     }
 }

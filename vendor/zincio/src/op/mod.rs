@@ -6,6 +6,7 @@ mod connect;
 mod fsync;
 #[cfg(all(target_os = "linux", feature = "fs"))]
 mod hard_link;
+mod held;
 mod in_flight;
 mod io_util;
 #[cfg(target_os = "linux")]

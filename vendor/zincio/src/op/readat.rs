@@ -14,13 +14,14 @@ use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
+use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
 pub(crate) struct ReadAtOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
-    buf: Option<CompletionBuffer<B>>,
+    buf: Held<CompletionBuffer<B>>,
     offset: u64,
     in_flight: Option<InFlight>,
 }
@@ -30,7 +31,7 @@ impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
     pub(crate) fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
         Self {
             handle,
-            buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
+            buf: Held::new(CompletionBuffer::new(buf, handle.uses_completion())),
             offset,
             in_flight: None,
         }
@@ -38,10 +39,7 @@ impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
 
     #[inline]
     pub(crate) fn take_bufs(mut self) -> B {
-        self.buf
-            .take()
-            .expect("readat op buffer must be present to take")
-            .into_inner()
+        self.buf.take().into_inner()
     }
 }
 
@@ -65,11 +63,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
         let read = usize::try_from(result).expect("bytes read fits in usize");
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("readat op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
         unsafe { buf.set_buf_init(read) };
         Poll::Ready(Ok(read))
     }
@@ -77,11 +71,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     #[cfg(windows)]
     #[inline]
     fn submit_windows(&mut self, overlapped: *mut OVERLAPPED) -> Result<(), io::Error> {
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("readat op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
         let RawOsHandle::Handle(handle) = self.handle.handle else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -135,11 +125,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let buf = self
-            .buf
-            .as_mut()
-            .expect("readat op buffer must be present while polling")
-            .as_mut();
+        let buf = self.buf.get_mut().as_mut();
         let read_len = u32::try_from(buf.buf_capacity()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -171,7 +157,7 @@ impl<B: IoBufMut> Drop for ReadAtOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
-            in_flight.abandon(LateResult::Nothing, self.buf.take());
+            in_flight.abandon(LateResult::Nothing, self.buf.release());
         }
     }
 }
