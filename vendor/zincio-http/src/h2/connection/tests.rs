@@ -154,6 +154,39 @@ fn invalid_preface_answers_goaway_protocol_error() {
     ));
 }
 
+// Requirement: the first frame of the client is a SETTINGS frame, which may be
+// empty, and anything else is a PROTOCOL_ERROR of the connection (RFC 9113
+// Section 3.4).
+#[test]
+fn the_first_frame_of_a_client_must_be_its_settings() {
+    type Script = fn(&FrameWriter, &mut Vec<u8>);
+    let request: Script = |writer, out| {
+        writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+    };
+    let settings: Script = |writer, out| writer.write_settings(out, &[]);
+    let settings_ack: Script = |writer, out| writer.write_settings_ack(out);
+    let ping: Script = |writer, out| writer.write_ping(out, &[0; 8]);
+    let unknown: Script = |_, out| out.extend_from_slice(&[0, 0, 0, 0xfa, 0, 0, 0, 0, 0]);
+    let error = Some(Reason::ProtocolError.code());
+    for (name, first, expected) in [
+        ("SETTINGS", settings, None),
+        ("HEADERS", request, error),
+        ("acknowledgement", settings_ack, error),
+        ("PING", ping, error),
+        ("unknown", unknown, error),
+    ] {
+        let writer = FrameWriter::new(DEFAULT_MAX_FRAME_SIZE);
+        let mut script = Vec::new();
+        first(&writer, &mut script);
+        settings(&writer, &mut script);
+        writer.write_headers(&mut script, 3, true, true, None, &get_block(&[]));
+        let (decoded, seen) = run_probe(&script, ConnectionOptions::default());
+        assert_eq!(goaway_code(&decoded), expected, "{name}: {decoded:?}");
+        let served = usize::from(expected.is_none());
+        assert_eq!(seen.len(), served, "{name}: requests");
+    }
+}
+
 #[test]
 fn settings_are_applied_and_acked() {
     let reply = run_connection(

@@ -203,6 +203,15 @@ enum ClosedStream {
     PeerMaySend,
 }
 
+/// How much of the client's connection preface has arrived (RFC 9113 Section
+/// 3.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientPreface {
+    /// The SETTINGS frame that has to follow the 24 octets is missing.
+    AwaitingSettings,
+    Complete,
+}
+
 /// An HTTP/2 server connection.
 ///
 /// `Io` must be a raw transport: the preface is read byte-exact, so
@@ -228,6 +237,7 @@ pub struct Connection<Io> {
     /// Bounds the wait for the client's 24-octet preface. A peer that
     /// is too slow is disconnected without a GOAWAY.
     preface_timeout: Option<Duration>,
+    client_preface: ClientPreface,
     /// Active streams, keyed by stream id (RFC 9113 Section 5.1).
     streams: FxHashMap<u32, StreamEntry>,
     /// Connection-level send window for DATA payloads (RFC 9113
@@ -344,6 +354,7 @@ where
             request_decoder: HpackDecoder::new(4096),
             peer: PeerSettings::default(),
             preface_timeout,
+            client_preface: ClientPreface::AwaitingSettings,
             header_read_timeout,
             streams: FxHashMap::default(),
             // RFC 9113 Section 6.9.1: connection send window starts at
@@ -762,6 +773,16 @@ where
         Ok(Some(magic == CLIENT_PREFACE))
     }
 
+    /// Whether `frame` may come now: the first one has to be the SETTINGS frame
+    /// of the client's preface, which is not an acknowledgement.
+    #[inline]
+    const fn check_client_preface(&mut self, frame: &Frame) -> bool {
+        if matches!(frame, Frame::Settings { ack: false, .. }) {
+            self.client_preface = ClientPreface::Complete;
+        }
+        matches!(self.client_preface, ClientPreface::Complete)
+    }
+
     /// Decodes and handles every frame currently buffered. Returns
     /// `Ok(true)` when the connection should end at once (an error we
     /// answered with GOAWAY); a peer's GOAWAY only sets `peer_goaway`.
@@ -790,6 +811,11 @@ where
                     return Ok(true);
                 }
             };
+            if !self.check_client_preface(&frame) {
+                self.goaway(Reason::ProtocolError, b"no SETTINGS after the preface");
+                self.flush().await?;
+                return Ok(true);
+            }
             let mut completed = None;
             match frame {
                 Frame::Settings {
