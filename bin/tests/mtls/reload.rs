@@ -358,6 +358,7 @@ fn a_reload_ends_a_connection_after_its_first_pipelined_request() {
 }
 
 /// Sends `start` and then `message` without a pause, until the connection ends.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn keep_sending(
     mut client: TcpStream,
     start: &'static [u8],
@@ -547,6 +548,7 @@ fn a_reload_replaces_the_prometheus_endpoint() {
 }
 
 /// An OTLP collector that keeps the `Authorization` header of each request.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn otlp_collector() -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -683,6 +685,7 @@ struct HeldLoad {
 }
 
 impl HeldLoad {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start(ferric: &Ferric, lab: &Lab, config: &str) -> Self {
         let path = lab.path().join("held.conf");
         let made = Command::new("mkfifo").arg(&path).status().unwrap();
@@ -693,6 +696,7 @@ impl HeldLoad {
         Self { path, pipe }
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn finish(self) {
         // Ferric reads an included file more than once.
         std::fs::remove_file(&self.path).unwrap();
@@ -922,6 +926,7 @@ struct Daemon {
 }
 
 impl Daemon {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start(lab: &Lab, port: u16, config: &str) -> Self {
         let (config_path, pid_path) = (lab.path().join("d.conf"), lab.path().join("d.pid"));
         std::fs::write(&config_path, config).unwrap();

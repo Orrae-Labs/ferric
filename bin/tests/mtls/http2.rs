@@ -38,6 +38,7 @@ struct Http2Backend {
 }
 
 impl Http2Backend {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start(refuses: Refuses) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -115,6 +116,7 @@ async fn answer(
         .send_data(Bytes::from_static(b"answered"), true)
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn send(port: u16, method: &str, rest: &str) -> Response {
     let request =
         format!("{method} / HTTP/1.1\r\nHost: app.example\r\nConnection: close\r\n{rest}");

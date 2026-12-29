@@ -20,6 +20,11 @@ fn content() -> Vec<u8> {
 }
 
 /// Sends `request` and reads the response slowly. Returns its header section and its body.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 fn download(mut stream: impl Read + Write, request: &str) -> (String, Vec<u8>) {
     stream.write_all(request.as_bytes()).unwrap();
     let mut response = Vec::new();

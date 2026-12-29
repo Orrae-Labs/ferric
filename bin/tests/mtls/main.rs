@@ -2,13 +2,6 @@
 //! "edge") in front of Ferric or a raw TLS server as the backend.
 
 #![cfg(unix)]
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "a failed step must fail the test"
-)]
 
 mod affinity;
 #[cfg(target_os = "linux")]
@@ -136,6 +129,7 @@ struct Lab {
 }
 
 impl Lab {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let ca = Ca::new(dir.path(), "backend-ca");
@@ -473,6 +467,7 @@ fn connections_are_not_shared_between_different_tls_settings() {
 
 /// An edge on `port` with one host for each of the `proxy` blocks, and a page
 /// that shows which `load` of the configuration is in use.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn hosts_config(port: u16, load: &str, hosts: &[(&str, String)]) -> String {
     let mut config =
         format!("{GLOBAL}\nload.example:{port} {{\nstatus 200 {{\nbody \"{load}\"\n}}\n}}\n");
@@ -566,6 +561,7 @@ fn a_failing_probe_affects_only_the_hosts_that_configure_it() {
 
 /// Starts a cleartext backend that keeps connections open and answers with the
 /// head of the request, including a PROXY protocol header before it.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn cleartext_backend() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -592,6 +588,7 @@ fn answer_with_heads(mut stream: TcpStream) -> std::io::Result<()> {
 
 /// The value of `proxy_concurrent_conns` that allows each thread `per_thread`
 /// connections.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn concurrent_conns(per_thread: usize) -> usize {
     per_thread * std::thread::available_parallelism().unwrap().get()
 }
@@ -642,6 +639,7 @@ fn idle_connections_make_room_for_other_upstreams() {
 
 /// Sends the first line of each of the `connections` to `lines`, and never
 /// answers. Returns the connections, which stay open until then.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn report_first_lines<S: Read + Send + 'static>(
     connections: impl Iterator<Item = std::io::Result<S>>,
     lines: &mpsc::Sender<String>,
@@ -743,6 +741,7 @@ fn active_health_checks_accept_what_answers_requests() {
 
 /// Starts a cleartext backend that answers each request after `finish` got a
 /// message.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn slow_backend() -> (u16, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -799,6 +798,7 @@ fn a_request_waits_only_briefly_for_a_connection() {
 
 /// Starts a backend that takes 20 ms for each request. Returns its port and the
 /// most requests that it has had at once.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn counting_backend() -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -928,6 +928,7 @@ fn active_health_checks_present_the_client_certificate() {
 }
 
 /// Answers every request on `socket` with a 200 and the requested path.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn serve_unix(socket: &Path) {
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
@@ -1097,6 +1098,7 @@ fn a_client_ca_without_a_value_stops_the_load() {
 }
 
 /// Files that hold no usable CA certificate, and the error for each.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn unusable_ca_files(dir: &Path) -> Vec<(std::path::PathBuf, &'static str)> {
     let no_ca = "no PEM certificate";
     let mut files = vec![

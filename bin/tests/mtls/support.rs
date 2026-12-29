@@ -33,6 +33,7 @@ pub struct Identity {
 }
 
 impl Identity {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn chain(&self) -> Vec<CertificateDer<'static>> {
         CertificateDer::pem_file_iter(&self.cert)
             .unwrap()
@@ -40,11 +41,13 @@ impl Identity {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn private_key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::from_pem_file(&self.key).unwrap()
     }
 
     /// Replaces the files of `self` with those of `other`.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn replace_with(&self, other: &Self) {
         std::fs::copy(&other.cert, &self.cert).unwrap();
         std::fs::copy(&other.key, &self.key).unwrap();
@@ -66,6 +69,7 @@ pub struct Ca {
 }
 
 impl Ca {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn new(dir: &Path, name: &'static str) -> Self {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -91,6 +95,7 @@ impl Ca {
         self.issue(cn, &PKCS_ECDSA_P256_SHA256, Validity::Current)
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn issue(
         &self,
         cn: &str,
@@ -123,6 +128,7 @@ impl Ca {
         identity
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn roots(&self) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
         roots
@@ -134,6 +140,7 @@ impl Ca {
 
 /// A port that nothing listens on and that no other test gets. It is below the
 /// ports that the system picks for outgoing connections.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn free_port() -> u16 {
     static USED: AtomicU16 = AtomicU16::new(0);
     let offset = u16::try_from(std::process::id() % 100).unwrap() * 100;
@@ -184,17 +191,18 @@ impl Ferric {
     }
 
     /// Waits until the new process is `ready`.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn wait_for(mut self, what: &str, mut ready: impl FnMut() -> bool) -> Self {
         wait_until(what, || {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                panic!("ended with {status}:\n{}", self.log());
-            }
+            let ended = self.child.try_wait().unwrap();
+            assert_eq!(ended, None, "{}", self.log());
             ready()
         });
         self
     }
 
     /// Starts Ferric with a `config` it must refuse, and returns its log.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn refused(dir: &Path, name: &str, config: &str) -> String {
         let mut ferric = Self::spawn(dir, name, config, None);
         wait_until(&format!("{name} refuses its configuration"), || {
@@ -207,6 +215,7 @@ impl Ferric {
         ferric.log()
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn spawn(dir: &Path, name: &str, config: &str, roots: Option<&Path>) -> Self {
         let config_path = dir.join(format!("{name}.conf"));
         std::fs::write(&config_path, config).unwrap();
@@ -234,12 +243,14 @@ impl Ferric {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
     /// The number of files and sockets that the process has open.
     #[cfg(target_os = "linux")]
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn open_files(&self) -> usize {
         std::fs::read_dir(format!("/proc/{}/fd", self.child.id()))
             .unwrap()
@@ -264,10 +275,12 @@ impl Ferric {
         self.signal("-CONT");
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn has_ended(&mut self) -> bool {
         self.child.try_wait().unwrap().is_some()
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn signal(&self, name: &str) {
         let sent = Command::new("kill")
             .args([name, &self.child.id().to_string()])
@@ -277,6 +290,7 @@ impl Ferric {
     }
 
     /// Tells the process to load `config`.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn reload_with(&self, config: &str) {
         std::fs::write(&self.config, config).unwrap();
         self.reload();
@@ -373,6 +387,7 @@ pub fn read_until_closed(mut stream: impl Read) -> std::io::Result<Vec<u8>> {
 
 /// Sends `bytes` and returns the status of each response, once the server has
 /// ended the connection.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn statuses(port: u16, bytes: &str) -> Vec<String> {
     let mut stream = connect(port).unwrap();
     stream.write_all(bytes.as_bytes()).unwrap();
@@ -388,6 +403,7 @@ pub fn statuses(port: u16, bytes: &str) -> Vec<String> {
 }
 
 /// Whether `ferric validate` accepts `config`, and what it prints.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn validate(dir: &Path, config: &str) -> (bool, String) {
     let path = dir.join("validated.conf");
     std::fs::write(&path, config).unwrap();
@@ -408,6 +424,7 @@ pub fn connect(port: u16) -> std::io::Result<TcpStream> {
 }
 
 /// Sends a request over cleartext HTTP.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn get(port: u16, host: &str, headers: &[(&str, &str)]) -> Response {
     let request = request_text(host, "/", headers);
     exchange(connect(port).unwrap(), &request).unwrap()
@@ -440,6 +457,7 @@ pub fn get_unix(socket: &Path, host: &str) -> std::io::Result<Response> {
 pub struct SlowPost(TcpStream);
 
 impl SlowPost {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn start(port: u16, host: &str) -> Self {
         let mut stream = connect(port).unwrap();
         write!(
@@ -450,6 +468,7 @@ impl SlowPost {
         Self(stream)
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn finish(&mut self) -> Response {
         exchange(&mut self.0, "b").unwrap()
     }
@@ -471,6 +490,7 @@ pub fn get_tls(
 
 /// The TLS alert with which the server on `port` refuses a client certificate,
 /// or the lack of one.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn tls_refusal(
     port: u16,
     roots: &Arc<RootCertStore>,
@@ -489,6 +509,7 @@ pub fn tls_refusal(
 }
 
 /// A TLS client on `stream`. The handshake starts with the first read or write.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn tls_client(
     stream: TcpStream,
     roots: &Arc<RootCertStore>,
@@ -531,6 +552,7 @@ pub struct RawBackend {
 }
 
 impl RawBackend {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn start(bind: &str, ca: &Ca, server: &Identity, response: &'static str) -> Self {
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
             ca.roots(),
@@ -623,6 +645,7 @@ pub fn upgrade_and_echo(port: u16, message: &str) -> String {
 }
 
 /// Like [`upgrade_and_echo`], with the `Connection` lines in `connection`.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
     let mut stream = connect(port).unwrap();
     stream
@@ -647,6 +670,7 @@ pub fn websocket_accept(key: &str) -> String {
         .encode(aws_lc_rs::digest::digest(algorithm, input.as_bytes()))
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
     let length = u8::try_from(payload.len()).unwrap();
     let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
@@ -655,6 +679,11 @@ pub fn http2_frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Runs a client that has [`DEADLINE`] to finish.
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -666,6 +695,7 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 pub type Http3Client = h3::client::SendRequest<h3_quinn::OpenStreams, bytes::Bytes>;
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub async fn http3_client(roots: Arc<RootCertStore>, port: u16) -> Http3Client {
     use h3_quinn::quinn;
 

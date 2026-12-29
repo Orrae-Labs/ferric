@@ -33,10 +33,12 @@ struct Backend {
 }
 
 impl Backend {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start(upload: Upload) -> Self {
         Self::start_on(TcpListener::bind("127.0.0.1:0").unwrap(), upload)
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start_on(listener: TcpListener, upload: Upload) -> Self {
         let address = listener.local_addr().unwrap();
         let uploads = Arc::new(AtomicUsize::new(0));
@@ -96,6 +98,7 @@ const CHUNKED_POST: &str = "POST / HTTP/1.1\r\nHost: app.example\r\nConnection: 
      Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
 
 /// Sends the start of an upload over HTTP/1.1, and no more.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn break_off_http1(
     port: u16,
     start: &str,
@@ -111,6 +114,7 @@ fn break_off_http1(
 const END_STREAM: u8 = 1;
 
 /// Starts an upload over HTTP/2 with the first `start` of its 10 bytes.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn start_http2(port: u16, start: &[u8]) -> TcpStream {
     const HEADERS: u8 = 1;
     const SETTINGS: u8 = 4;
@@ -138,6 +142,7 @@ fn start_http2(port: u16, start: &[u8]) -> TcpStream {
 
 /// Sends the start of an upload over HTTP/2, and cancels the stream. The
 /// connection stays open until the result is dropped.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn cancel_http2(port: u16, wait_for_backend: impl FnOnce()) -> TcpStream {
     const RST_STREAM: u8 = 3;
     const CANCEL: [u8; 4] = [0, 0, 0, 8];

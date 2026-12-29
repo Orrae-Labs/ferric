@@ -14,6 +14,7 @@ struct Client {
 }
 
 /// 40 clients for each type of affinity.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn clients(edge_port: u16) -> Vec<Client> {
     let cookie = |_| {
         let answer = get(edge_port, "cookie.example", &[]).text;
@@ -35,6 +36,7 @@ fn clients(edge_port: u16) -> Vec<Client> {
 }
 
 /// The backend that answers each of the clients.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn backends_of(edge_port: u16, clients: &[Client]) -> Vec<String> {
     let backend = |client: &Client| {
         let (name, value) = &client.header;

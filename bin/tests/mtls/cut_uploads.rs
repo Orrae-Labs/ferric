@@ -63,6 +63,7 @@ enum Event {
 }
 
 /// An application that tells what it gets of each request, and does not answer.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn start_application(protocol: Protocol) -> (SocketAddr, mpsc::Receiver<Event>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -77,6 +78,11 @@ fn start_application(protocol: Protocol) -> (SocketAddr, mpsc::Receiver<Event>) 
     (address, event_rx)
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 fn record(mut stream: TcpStream, protocol: Protocol, events: &mpsc::Sender<Event>) {
     let mut received = Vec::new();
     let mut chunk = [0; 4096];
@@ -131,6 +137,11 @@ enum Length {
 }
 
 /// Uploads with HTTP/2. `wait` returns once the part has arrived.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 fn upload_http2(port: u16, path: &str, length: Length, end: End, wait: impl FnOnce()) {
     const DATA: u8 = 0;
     const HEADERS: u8 = 1;
@@ -174,6 +185,11 @@ fn upload_http2(port: u16, path: &str, length: Length, end: End, wait: impl FnOn
 }
 
 /// Like [`upload_http2`], with HTTP/3.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 fn upload_http3(lab: &Lab, port: u16, path: &str, length: Length, end: End, wait: impl FnOnce()) {
     block_on(async {
         let mut client = http3_client(lab.ca.roots(), port).await;
@@ -221,6 +237,7 @@ struct Edge {
 const CGI_PATH: &str = "/cgi-bin/up.cgi";
 
 impl Edge {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn new() -> Self {
         let lab = Lab::new();
         let cgi_dir = lab.path().join("cgi-bin");

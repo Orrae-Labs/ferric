@@ -15,6 +15,7 @@ const SCRIPT: &str = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\n\
                       ls -l /proc/self/fd | sed -n 's/^.* \\([0-9]* -> .*\\)$/fd \\1/p'\n";
 
 /// Writes `script` to the CGI programs of `root`.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn add_program(root: &Path, name: &str, script: &str) {
     let programs = root.join("cgi-bin");
     std::fs::create_dir_all(&programs).unwrap();

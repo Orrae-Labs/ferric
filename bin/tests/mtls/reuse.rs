@@ -117,6 +117,7 @@ struct HastyBackend {
 }
 
 impl HastyBackend {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start(closes: Closes) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -131,6 +132,7 @@ impl HastyBackend {
         Self { address, bodies }
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn serve(
         stream: &TcpStream,
         closes: Closes,

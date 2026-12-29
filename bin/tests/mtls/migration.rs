@@ -13,6 +13,7 @@ use crate::support::{
 };
 use crate::{GLOBAL, Lab};
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
     let path = lab.path().join("ferron.kdl");
     std::fs::write(&path, kdl).unwrap();
@@ -275,6 +276,7 @@ const BOB: Option<&str> = Some("Authorization: Basic Ym9iOmZha2U=");
 /// Sends each request, with an optional header line, to the converted configuration, in which `PORT`, `ALICE`
 /// and `BOB` stand for the port and for two `user` directives. Returns the
 /// warnings.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn check_requests(lab: &Lab, kdl: &str, requests: &[(&str, Option<&str>, u16)]) -> Vec<String> {
     let port = free_port();
     let kdl = kdl
@@ -770,6 +772,7 @@ impl Backend {
     }
 
     /// Answers requests for other paths than `path` with 404.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start_for(path: Option<&'static str>, status: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

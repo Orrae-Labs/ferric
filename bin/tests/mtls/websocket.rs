@@ -50,12 +50,14 @@ async fn send_all(stream: &mut SendStream<Bytes>, mut bytes: Bytes) -> Result<()
     Ok(())
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn receive(stream: &mut RecvStream) -> Option<Bytes> {
     let chunk = stream.data().await?.unwrap();
     stream.flow_control().release_capacity(chunk.len()).unwrap();
     Some(chunk)
 }
 
+#[expect(clippy::expect_used, reason = "a failed step must fail the test")]
 async fn receive_exact(stream: &mut RecvStream, length: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     while bytes.len() < length {
@@ -94,6 +96,7 @@ impl TunnelBackend {
         Self::with_max_streams(tls, does_extended_connect, None)
     }
 
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn with_max_streams(
         tls: Option<rustls::ServerConfig>,
         does_extended_connect: bool,
@@ -185,6 +188,7 @@ impl Serve {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn answer(
     request: Request<RecvStream>,
     mut respond: SendResponse<Bytes>,
@@ -239,6 +243,7 @@ fn http2_edge_config(port: u16, proxy: &str) -> String {
 type Tunnel = (Response<RecvStream>, SendStream<Bytes>);
 
 /// Asks the edge for a tunnel over HTTP/2.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn open(port: u16, protocol: &'static str, path: &str) -> Tunnel {
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
@@ -262,6 +267,7 @@ async fn open(port: u16, protocol: &'static str, path: &str) -> Tunnel {
 }
 
 /// Echoes messages in both directions, and ends the tunnel from the client.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn use_tunnel((response, mut to_edge): Tunnel, goodbye: &[u8]) {
     let mut from_edge = response.into_body();
     for length in [1, 125, 70_000, LARGE] {
@@ -281,6 +287,7 @@ async fn use_tunnel((response, mut to_edge): Tunnel, goodbye: &[u8]) {
 }
 
 /// Sends an upgrade over HTTP/1.1, and returns the head of the response.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn upgrade(port: u16, protocol: &str, path: &str, fields: &str) -> (String, TcpStream) {
     let mut stream = connect(port).unwrap();
     write!(
@@ -293,6 +300,7 @@ fn upgrade(port: u16, protocol: &str, path: &str, fields: &str) -> (String, TcpS
 }
 
 /// Reads the head of a message in lower case, and nothing of what follows it.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn read_lowercase_head(stream: &mut TcpStream) -> String {
     let head = String::from_utf8(read_head(stream).unwrap()).unwrap();
     head.to_lowercase()
@@ -303,6 +311,7 @@ fn websocket(port: u16, path: &str) -> (String, TcpStream) {
     upgrade(port, "websocket", path, &fields)
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn echo(stream: &mut TcpStream, message: &[u8]) {
     let mut sender = stream.try_clone().unwrap();
     std::thread::scope(|scope| {
@@ -313,6 +322,7 @@ fn echo(stream: &mut TcpStream, message: &[u8]) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn mtls_server(lab: &Lab, alpn: &[&[u8]]) -> rustls::ServerConfig {
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         lab.ca.roots(),
@@ -482,6 +492,7 @@ fn an_http2_websocket_reaches_an_http1_backend() {
     });
 }
 
+#[expect(clippy::expect_used, reason = "a failed step must fail the test")]
 fn websocket_key(head: &str) -> &str {
     head.lines()
         .find_map(|line| {
@@ -624,6 +635,11 @@ struct AlpnSwitch {
 }
 
 impl AlpnSwitch {
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        reason = "a failed step must fail the test"
+    )]
     fn start(http2: SocketAddr, http1: SocketAddr) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -800,6 +816,7 @@ fn tunnels_do_not_use_up_the_streams_of_other_requests() {
 
 /// An HTTP/1.1 backend that accepts every upgrade, and answers other requests
 /// with `name`.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn http1_backend(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -889,6 +906,7 @@ fn a_silent_tunnel_ends() {
 const LATE_BYTES: usize = 10;
 const LATE_INTERVAL: Duration = Duration::from_millis(300);
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn send_late_bytes(stream: &mut TcpStream) {
     for _ in 0..LATE_BYTES {
         stream.write_all(b"x").unwrap();
@@ -899,6 +917,7 @@ fn send_late_bytes(stream: &mut TcpStream) {
 /// An HTTP/1.1 backend that never closes the connection of a tunnel. It ends its
 /// side of `/ended` at once. In other tunnels it sends some bytes after the
 /// client has ended its side. It counts the bytes that it gets.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn stubborn_backend() -> (SocketAddr, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -978,6 +997,7 @@ fn a_half_closed_tunnel_ends_once_it_is_silent() {
 }
 
 /// The status of a request over an HTTP/2 connection of its own.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http2_status(port: u16) -> u16 {
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await

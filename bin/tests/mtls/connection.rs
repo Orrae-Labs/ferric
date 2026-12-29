@@ -127,6 +127,7 @@ fn a_backend_learns_over_http2_that_the_client_takes_trailers() {
 
 /// Opens a connection to `port` and resets it at once.
 #[cfg(target_os = "linux")]
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn connect_and_reset(port: u16) {
     tokio::runtime::Builder::new_current_thread()
         .enable_io()

@@ -9,6 +9,7 @@ use super::support::{Ferric, free_port, get, get_path, wait_until};
 use super::{GLOBAL, Lab};
 
 /// Answers every request to `listener` on a connection of its own.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn serve(listener: TcpListener) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -52,6 +53,7 @@ impl Edge {
 
     /// How many circuits the metrics count in `state`, or `None` if the
     /// endpoint does not answer. No gauge may be negative.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn circuits(&self, state: &str) -> Option<i64> {
         let response = get_path(self.metrics, "/metrics").ok()?;
         let mut count = 0;

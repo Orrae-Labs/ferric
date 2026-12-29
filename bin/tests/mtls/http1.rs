@@ -19,6 +19,7 @@ struct Server {
 }
 
 impl Server {
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let port = free_port();
@@ -106,6 +107,7 @@ fn an_answer_does_not_wait_for_the_body() {
 }
 
 /// A backend that announces ten bytes, but sends only three.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn start_broken_backend() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -245,6 +247,7 @@ fn a_last_response_arrives_whole() {
 }
 
 /// A backend that never answers. Tells when Ferric ends the connection.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn start_silent_backend() -> (u16, mpsc::Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -347,6 +350,11 @@ fn a_transfer_coding_overrides_the_length_of_a_backend_response() {
 }
 
 /// A backend that answers each request with `body` in one chunk.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a failed step must fail the test"
+)]
 fn start_chunked_backend(body: &str) -> u16 {
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\

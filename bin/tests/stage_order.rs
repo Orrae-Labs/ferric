@@ -1,7 +1,5 @@
 //! The order of the pipeline stages in builds without some of the modules.
 
-#![allow(clippy::unwrap_used, reason = "a failed step must fail the test")]
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

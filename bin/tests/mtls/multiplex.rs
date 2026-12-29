@@ -26,6 +26,7 @@ fn pattern() -> Bytes {
 /// An HTTP/1.1 backend. It takes nothing of a `POST /stall`, answers `/raw`
 /// with all that it got, sends other requests back while it reads them, and does
 /// the same for a tunnel.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn start_backend() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -37,6 +38,7 @@ fn start_backend() -> SocketAddr {
     address
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     let head = String::from_utf8(read_head(&mut stream)?).unwrap();
     if head.starts_with("POST /stall") {
@@ -99,6 +101,7 @@ fn edge(lab: &Lab) -> (u16, u16, Ferric) {
 
 type Http2Client = h2::client::SendRequest<Bytes>;
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http2_client(port: u16) -> Http2Client {
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
@@ -112,6 +115,7 @@ async fn http2_client(port: u16) -> Http2Client {
 }
 
 /// Sends all of `data`, or waits forever for the room to do so.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http2_send(mut stream: SendStream<Bytes>, mut data: Bytes) {
     while !data.is_empty() {
         stream.reserve_capacity(data.len());
@@ -127,6 +131,7 @@ async fn http2_send(mut stream: SendStream<Bytes>, mut data: Bytes) {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http2_receive(mut stream: RecvStream) -> Vec<u8> {
     let mut received = Vec::new();
     while let Some(chunk) = stream.data().await {
@@ -138,6 +143,7 @@ async fn http2_receive(mut stream: RecvStream) -> Vec<u8> {
 }
 
 /// Sends `data` with one request while it reads the response.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http2_echo(mut client: Http2Client, request: Request<()>, data: Bytes) -> Vec<u8> {
     let (response, stream) = client.send_request(request, data.is_empty()).unwrap();
     let send = async {
@@ -153,6 +159,7 @@ async fn http2_echo(mut client: Http2Client, request: Request<()>, data: Bytes) 
     tokio::join!(send, receive).1
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn http3_echo(mut client: Http3Client, request: Request<()>, data: Bytes) -> Vec<u8> {
     let (mut send, mut receive) = client.send_request(request).await.unwrap().split();
     let send = async {
@@ -172,6 +179,7 @@ async fn http3_echo(mut client: Http3Client, request: Request<()>, data: Bytes) 
     tokio::join!(send, receive).1
 }
 
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn post(uri: &str) -> Request<()> {
     Request::post(uri)
         .header("content-length", LARGE)
@@ -180,6 +188,7 @@ fn post(uri: &str) -> Request<()> {
 }
 
 /// `requests` at the same time, whose bodies all have to come back.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 async fn all_echo(
     requests: impl IntoIterator<Item = impl Future<Output = Vec<u8>> + Send + 'static>,
 ) {
@@ -267,6 +276,7 @@ fn a_late_end_of_a_get_does_not_count_as_latency() {
 }
 
 /// Checks what the backend got for a `GET` without a body, and with "hello".
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 fn check_raw(without_body: Vec<u8>, with_body: Vec<u8>) {
     let without_body = String::from_utf8(without_body).unwrap();
     assert!(!without_body.contains("chunked"), "{without_body}");
