@@ -1093,7 +1093,10 @@ fn update_from_head(state: &RequestState, forward: ForwardReason, response: &Ups
             Some(_) | None => HeadMatch::Different,
         };
         match comparison {
-            HeadMatch::Same if state.request_policy.allow_store => {
+            HeadMatch::Same
+                if state.request_policy.allow_store
+                    && (entry.scope == CacheScope::Private || updated.is_shareable(state)) =>
+            {
                 state
                     .store
                     .update_entry_headers_by_key(&cache_key, updated.for_entry(state, validators));
@@ -1134,6 +1137,18 @@ impl UpdateTerms {
         }
     }
 
+    /// Whether a shared cache may store the header fields of a complete answer:
+    /// the same conditions as for the answer to a `GET`.
+    fn is_shareable(&self, state: &RequestState) -> bool {
+        let is_permitted = !state.has_authorization
+            || crate::policy::permits_authorized_reuse(
+                &self.headers,
+                self.ls_control.as_ref(),
+                state.config.litespeed_override_cache_control,
+            );
+        is_permitted && !self.headers.contains_key(header::SET_COOKIE)
+    }
+
     fn for_entry<'a>(
         &'a self,
         state: &RequestState,
@@ -1145,6 +1160,7 @@ impl UpdateTerms {
             ls_control: self.ls_control.as_ref(),
             litespeed_override_cache_control: state.config.litespeed_override_cache_control,
             enable_stale_if_error: state.config.enable_stale_if_error,
+            has_authorization: state.has_authorization,
             request_time: state.request_time,
             validators,
         }

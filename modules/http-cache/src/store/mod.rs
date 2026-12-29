@@ -138,6 +138,8 @@ pub(crate) struct HeaderUpdate<'a> {
     pub ls_control: Option<&'a LiteSpeedCacheControl>,
     pub litespeed_override_cache_control: bool,
     pub enable_stale_if_error: bool,
+    /// Whether the request had `Authorization`.
+    pub has_authorization: bool,
     /// When the request was sent.
     pub request_time: Instant,
     /// The validators of the entry that the answer was compared with.
@@ -759,10 +761,14 @@ impl CacheStore {
 
     /// Makes the entry stale and keeps it.
     pub(crate) fn expire(&self, cache_key: &str) {
+        self.change_entry(cache_key, |entry| entry.ttl = Duration::ZERO);
+    }
+
+    fn change_entry(&self, cache_key: &str, change: impl FnOnce(&mut StoredEntry)) {
         let Some(mut entry) = self.entries.get(cache_key) else {
             return;
         };
-        entry.ttl = Duration::ZERO;
+        change(&mut entry);
         if self
             .entries
             .replace(cache_key.to_owned(), entry.clone(), false)
@@ -828,6 +834,9 @@ impl CacheStore {
     /// Returns the merged headers in both cases: the revalidated response
     /// still answers the request that asked for it. Returns `None` when the
     /// entry is gone, or was replaced by one with other validators.
+    ///
+    /// Header fields that may be meant for one client must not get into a public
+    /// entry. It then stays as it was, and the result is `None` too.
     #[inline]
     pub(crate) fn update_entry_headers_by_key(
         &self,
@@ -840,9 +849,11 @@ impl CacheStore {
             ls_control,
             litespeed_override_cache_control,
             enable_stale_if_error,
+            has_authorization,
             request_time,
             validators,
         } = update;
+        let has_set_cookie = new_headers.contains_key(header::SET_COOKIE);
         let mut entry = self.entry_with_validators(cache_key, validators)?;
         let age = upstream_age(&new_headers).unwrap_or_default();
         strip_store_headers(&mut new_headers);
@@ -877,6 +888,22 @@ impl CacheStore {
             }
             return Some(merged_headers);
         };
+        let answers_authorized = crate::policy::permits_authorized_reuse(
+            &merged_headers,
+            ls_control,
+            litespeed_override_cache_control,
+        );
+        if entry.scope == CacheScope::Public {
+            // RFC 9111 section 3.5: a shared cache must not store the answer to such
+            // a request without this permission.
+            let lost_permission = has_authorization && !answers_authorized;
+            if lost_permission {
+                self.change_entry(cache_key, |entry| entry.answers_authorized = false);
+            }
+            if lost_permission || has_set_cookie {
+                return None;
+            }
+        }
         if !no_cache_field_names.is_empty() {
             strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
         }
@@ -888,11 +915,7 @@ impl CacheStore {
         entry.stale_while_revalidate = freshness.stale_while_revalidate;
         entry.stale_if_error = freshness.stale_if_error;
         entry.must_revalidate = freshness.must_revalidate;
-        entry.answers_authorized = crate::policy::permits_authorized_reuse(
-            &merged_headers,
-            ls_control,
-            litespeed_override_cache_control,
-        );
+        entry.answers_authorized = answers_authorized;
 
         let replaced = self
             .entries

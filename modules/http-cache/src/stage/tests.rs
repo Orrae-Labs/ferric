@@ -3318,3 +3318,110 @@ fn a_page_that_a_write_overtook_is_not_stored() {
         });
     }
 }
+
+// Requirement: RFC 9111 section 3.5: a shared cache stores the answer to a request
+// with `Authorization` only if the answer allows it. Ferric also stores no public
+// response with `Set-Cookie`, since it can be meant for one client. An answer that
+// updates an entry stores its fields, so the same rules apply.
+#[test]
+fn an_answer_for_one_client_does_not_update_a_public_entry() {
+    use http::{Method, StatusCode};
+
+    const PUBLIC: &str = "public, max-age=600";
+    const AUTHORIZED: &[(&str, &str)] = &[
+        ("cache-control", "no-cache"),
+        ("authorization", "Basic abc"),
+    ];
+    const ANONYMOUS: &[(&str, &str)] = &[("cache-control", "no-cache")];
+
+    for (request, cache_control, cookie, is_updated) in [
+        (ANONYMOUS, PUBLIC, None, true),
+        (ANONYMOUS, PUBLIC, Some("session=alice"), false),
+        (AUTHORIZED, PUBLIC, None, true),
+        (AUTHORIZED, "max-age=600", None, false),
+    ] {
+        for (method, status) in [
+            (Method::GET, StatusCode::NOT_MODIFIED),
+            (Method::HEAD, StatusCode::OK),
+        ] {
+            block_on(async move {
+                let stage = test_stage();
+                let stored = [("cache-control", PUBLIC), ("etag", "\"v1\"")];
+                let page = upstream_response(StatusCode::OK, &stored, "page");
+                exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+                let mut fields = vec![
+                    ("cache-control", cache_control),
+                    ("etag", "\"v1\""),
+                    ("x-user", "alice"),
+                ];
+                fields.extend(cookie.map(|cookie| ("set-cookie", cookie)));
+                let mut ctx = method_context(method.clone(), "/page", request);
+                let answer = upstream_response(status, &fields, "");
+                let (_, own) = exchange_response(&stage, &mut ctx, answer).await;
+                // The client itself gets the new fields.
+                assert_eq!(own.headers()["x-user"], "alice");
+
+                let unused = upstream_response(StatusCode::OK, &[], "unused");
+                let mut ctx = cached_context("/page", &[]);
+                let (asked_upstream, hit) = exchange_response(&stage, &mut ctx, unused).await;
+                assert!(!asked_upstream, "{method} {cache_control} {cookie:?}");
+                assert_eq!(hit.headers().contains_key("x-user"), is_updated);
+                assert!(!hit.headers().contains_key("set-cookie"));
+            });
+        }
+    }
+}
+
+// Requirement: RFC 9111 section 3.5, for a stored response whose permission the
+// upstream withdraws.
+#[test]
+fn a_304_that_withdraws_the_permission_ends_authorized_reuse() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [("cache-control", "public, max-age=600"), ("etag", "\"v1\"")];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        let authorized = [("authorization", "Basic abc")];
+        assert!(is_stored(&stage, cached_context("/page", &authorized)).await);
+
+        let reload = [authorized[0], ("cache-control", "no-cache")];
+        let update = [("cache-control", "max-age=600"), ("etag", "\"v1\"")];
+        let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &update, "");
+        exchange(&stage, &mut cached_context("/page", &reload), not_modified).await;
+
+        assert!(!is_stored(&stage, cached_context("/page", &authorized)).await);
+        assert!(is_stored(&stage, cached_context("/page", &[])).await);
+    });
+}
+
+// Requirement: RFC 9111 section 3.5. The answer to `HEAD` is complete, so its own
+// `Cache-Control` counts, not the stored one.
+#[test]
+fn a_head_answer_without_the_permission_does_not_update_a_public_entry() {
+    for (request, is_updated) in [
+        (&[][..], true),
+        (&[("authorization", "Basic abc")][..], false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=600"), ("etag", "\"v1\"")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let mut headers = vec![("cache-control", "no-cache")];
+            headers.extend(request);
+            let mut head = method_context(http::Method::HEAD, "/page", &headers);
+            let fields = [("etag", "\"v1\""), ("x-user", "alice")];
+            let answer = upstream_response(http::StatusCode::OK, &fields, "");
+            exchange(&stage, &mut head, answer).await;
+
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let mut ctx = cached_context("/page", &[]);
+            let (_, hit) = exchange_response(&stage, &mut ctx, unused).await;
+            assert_eq!(hit.body(), "page");
+            assert_eq!(hit.headers().contains_key("x-user"), is_updated);
+        });
+    }
+}

@@ -191,7 +191,6 @@ fn update_entry_headers_replaces_not_appends_field_values() {
         CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=120"),
     );
-    new_headers.insert(http::header::SET_COOKIE, HeaderValue::from_static("b=2"));
 
     let result = refresh(
         &store,
@@ -206,8 +205,6 @@ fn update_entry_headers_replaces_not_appends_field_values() {
         .filter_map(|value| value.to_str().ok())
         .collect();
     assert_eq!(cache_control, vec!["public, max-age=120"]);
-    // A 304 `Set-Cookie` must not merge into the stored entry.
-    assert!(!updated.contains_key(http::header::SET_COOKIE));
 
     let LookupOutcome { entry: lookup, .. } = store.lookup(
         "https://example.com/page",
@@ -218,7 +215,17 @@ fn update_entry_headers_replaces_not_appends_field_values() {
     );
     let (lookup, _, _) = lookup.expect("expected cache hit");
     assert_eq!(lookup.ttl, Duration::from_secs(120));
-    assert!(!lookup.headers.contains_key(http::header::SET_COOKIE));
+
+    // This test once expected the other fields of a 304 with `Set-Cookie` in the
+    // public entry. They can be meant for one client, like the cookie.
+    let mut personal = HeaderMap::new();
+    personal.insert(CACHE_CONTROL, HeaderValue::from_static("public, max-age=5"));
+    personal.insert(http::header::SET_COOKIE, HeaderValue::from_static("b=2"));
+    let key = "https://example.com/page\nscope=public";
+    assert_eq!(refresh(&store, key, personal), None);
+    let entry = store.entries.get(key).unwrap();
+    assert_eq!(entry.ttl, Duration::from_secs(120));
+    assert!(!entry.headers.contains_key(http::header::SET_COOKIE));
 }
 
 #[test]
