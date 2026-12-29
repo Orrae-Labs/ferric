@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::io::{self, ErrorKind};
-use std::os::fd::RawFd;
-use std::sync::Arc as StdArc;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
@@ -25,26 +25,23 @@ const POLL_READ_KEY_KIND: u8 = 0;
 const COMPLETION_KEY_KIND: u8 = 1;
 const POLL_WRITE_KEY_KIND: u8 = 2;
 
+/// Holds the event descriptor open, because another thread can use it while the runtime goes.
 pub struct UringInterruptor {
-    eventfd: std::sync::Weak<RawFd>,
+    eventfd: Arc<OwnedFd>,
 }
 
 impl Interruptor for UringInterruptor {
     #[inline]
     fn interrupt(&self) {
-        if let Some(eventfd) = self.eventfd.upgrade() {
-            let value: u64 = 1;
-            // SAFETY:
-            // 1. eventfd is valid as long as async runtime isn't shut down
-            // 2. value pointer is correct and size matches
-            let _ = unsafe {
-                libc::write(
-                    *eventfd,
-                    (&raw const value).cast::<std::ffi::c_void>(),
-                    std::mem::size_of::<u64>(),
-                )
-            };
-        }
+        let value: u64 = 1;
+        // SAFETY: `value` is valid for reads of its size, and the descriptor is open.
+        let _woken_already = unsafe {
+            libc::write(
+                self.eventfd.as_raw_fd(),
+                (&raw const value).cast::<std::ffi::c_void>(),
+                std::mem::size_of::<u64>(),
+            )
+        };
     }
 }
 
@@ -75,22 +72,12 @@ struct DriverState {
 pub struct UringDriver {
     ring: RefCell<IoUring>,
     state: RefCell<DriverState>,
-    interrupt_eventfd: Option<StdArc<RawFd>>,
+    interrupt_eventfd: Arc<OwnedFd>,
     interrupt_buffer: RefCell<Box<[u8; 8]>>,
     pending_submissions: RefCell<bool>,
     ext_arg: bool,
     no_iowait: bool,
     timespec: RefCell<Box<Timespec>>,
-}
-
-impl Drop for UringDriver {
-    fn drop(&mut self) {
-        if let Some(eventfd) = self.interrupt_eventfd.take() {
-            // SAFETY: The eventfd closure is done only one time, and the raw fd
-            //         isn't going to be used again.
-            unsafe { libc::close(*eventfd) };
-        }
-    }
 }
 
 impl UringDriver {
@@ -101,6 +88,9 @@ impl UringDriver {
         if eventfd < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: the kernel has just opened this descriptor for the caller, and nothing else
+        // knows it.
+        let eventfd = unsafe { OwnedFd::from_raw_fd(eventfd) };
 
         let ring = builder.build(entries)?;
         let ext_arg = ring.params().is_feature_ext_arg();
@@ -115,7 +105,7 @@ impl UringDriver {
                 registrations: Slab::with_capacity(entries as usize),
                 completions: Slab::with_capacity(entries as usize),
             }),
-            interrupt_eventfd: Some(StdArc::new(eventfd)),
+            interrupt_eventfd: Arc::new(eventfd),
             interrupt_buffer: RefCell::new(Box::new([0; 8])),
             pending_submissions: RefCell::new(false),
             ext_arg,
@@ -415,13 +405,7 @@ impl UringDriver {
         // Submit a read operation to the eventfd to wake up the driver
         let mut buffer = self.interrupt_buffer.borrow_mut();
         let entry = opcode::Read::new(
-            types::Fd(
-                *self
-                    .interrupt_eventfd
-                    .as_ref()
-                    .expect("interrupt_eventfd is not initialized")
-                    .as_ref(),
-            ),
+            types::Fd(self.interrupt_eventfd.as_raw_fd()),
             buffer.as_mut_ptr(),
             u32::try_from(buffer.len()).expect("buffer length fits in u32"),
         )
@@ -465,11 +449,7 @@ impl Driver for UringDriver {
     #[inline]
     fn get_interruptor(&self) -> Self::Interruptor {
         UringInterruptor {
-            eventfd: StdArc::downgrade(
-                self.interrupt_eventfd
-                    .as_ref()
-                    .expect("interrupt_eventfd is not initialized"),
-            ),
+            eventfd: Arc::clone(&self.interrupt_eventfd),
         }
     }
 
@@ -675,5 +655,51 @@ impl Driver for UringDriver {
         if let Some(c) = state.completions.get_mut(token) {
             c.ignored_data = Some(data);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    use crate::driver::{AnyDriver, AnyInterruptor};
+
+    fn driver() -> AnyDriver {
+        AnyDriver::new_uring().expect("io_uring should be available")
+    }
+
+    // Requirement: a thread that wakes a runtime while it goes must not write to a file or a
+    // connection that was opened meanwhile and got the number of the closed descriptor.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn the_wakeup_descriptor_outlives_the_driver() {
+        let driver = driver();
+        let interruptor = driver.get_interruptor();
+        let AnyInterruptor::IoUring(uring) = &interruptor else {
+            panic!("the driver should be io_uring");
+        };
+        let used = uring.eventfd.as_raw_fd();
+        drop(driver);
+        let opened: Vec<File> = (0..8).map(|_| File::open("/dev/null").unwrap()).collect();
+        assert!(opened.iter().all(|file| file.as_raw_fd() != used));
+        interruptor.interrupt();
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_ring_that_cannot_be_created_leaves_no_descriptor() {
+        let count = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+                .filter(|target| target.to_string_lossy().contains("eventfd"))
+                .count()
+        };
+        let before = count();
+        for _ in 0..100 {
+            assert!(AnyDriver::new_uring_with_entries(u32::MAX).is_err());
+        }
+        assert!(count() < before + 100);
     }
 }

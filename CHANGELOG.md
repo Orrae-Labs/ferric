@@ -294,6 +294,7 @@
 #### HTTP server
 
 - **Connections that clients reset at once no longer use up the open files**: when a client reset its connection before Ferron accepted it, Ferron kept the file descriptor of that connection until it was restarted. Clients could use up all file descriptors this way, without a login, and Ferron then accepted no more connections. It now closes these connections.
+- **Stopping a worker cannot write to a foreign connection**: with `io_uring`, another thread that woke a worker while the worker stopped, for example during a reload, could write 8 bytes to a file or connection that had been opened just then. The descriptor for the wakeup now stays open until nobody can use it any more.
 - **Signals are no longer missed**: a `SIGHUP`, `SIGTERM` or `Ctrl`+`C` that arrived just while Ferron began to wait for it had no effect until the next one. Ferron now notices it at once.
 - **Modules cannot give the server unsafe buffers by accident**: for authors of Rust modules: the buffer traits of `zincio` are now `unsafe` to implement, with documented rules. A `String` can no longer be read into, because the data may not be UTF-8, and lists of raw `iovec` pointers are replaced by a `Vec` of buffers. Safe code could corrupt memory with both. Ferron itself used neither.
 - **Very long durations no longer stop the server**: a timeout or interval that is longer than the clock can express made Ferron panic when it was first used, which ended the whole process. Such a duration now means that the time never runs out.
