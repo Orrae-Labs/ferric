@@ -61,9 +61,11 @@ where
         .var_noreplace("CONTENT_LENGTH", "0".to_string())
         .build(request);
     convert_to_http_response(ScgiExchange {
-        io: Some(io),
-        unsent: construct_environment_netstring(&environment)?.into(),
-        body: Some(body),
+        phase: Phase::Sending {
+            io,
+            unsent: construct_environment_netstring(&environment)?.into(),
+            body,
+        },
     })
     .await
 }
@@ -71,13 +73,31 @@ where
 /// The output of an application. Reading it sends the request as well, because an application
 /// can answer while it reads.
 pub struct ScgiExchange<Io, B> {
-    /// `None` after an upload that broke off.
-    io: Option<Io>,
-    /// Bytes of the request to send before more of the body is read, so that a slow
-    /// application slows the client down.
-    unsent: Bytes,
-    /// `None` after its end, or when the application takes no more.
-    body: Option<CgiRequest<B>>,
+    phase: Phase<Io, B>,
+}
+
+enum Phase<Io, B> {
+    Sending {
+        io: Io,
+        /// Bytes of the request to send before more of the body is read, so that a slow
+        /// application slows the client down.
+        unsent: Bytes,
+        body: CgiRequest<B>,
+    },
+    /// The request is sent, or the application takes no more of it.
+    Receiving { io: Io },
+    /// The body of the request failed, and the connection is closed.
+    BrokenOff,
+}
+
+impl<Io, B> Phase<Io, B> {
+    /// Drops what is left of the request. A closed connection stays closed.
+    fn stop_sending(&mut self) {
+        *self = match std::mem::replace(self, Self::BrokenOff) {
+            Self::Sending { io, .. } | Self::Receiving { io } => Self::Receiving { io },
+            Self::BrokenOff => Self::BrokenOff,
+        };
+    }
 }
 
 impl<Io, B> ScgiExchange<Io, B>
@@ -93,12 +113,16 @@ where
     ///
     /// Returns an error when the body breaks off. The connection is closed then.
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        while let (Some(io), Some(body)) = (&mut self.io, &mut self.body) {
-            if self.unsent.is_empty() {
+        loop {
+            let (io, unsent, body) = match &mut self.phase {
+                Phase::Sending { io, unsent, body } => (io, unsent, body),
+                Phase::Receiving { .. } | Phase::BrokenOff => return Poll::Ready(Ok(())),
+            };
+            if unsent.is_empty() {
                 match ready!(Pin::new(body).poll_next(cx)) {
-                    Some(Ok(data)) => self.unsent = data,
+                    Some(Ok(data)) => *unsent = data,
                     Some(Err(error)) => {
-                        self.io = None;
+                        self.phase = Phase::BrokenOff;
                         return Poll::Ready(Err(Error::new(
                             error.kind(),
                             format!("the upload broke off: {error}"),
@@ -108,18 +132,17 @@ where
                         // The response shows whether the application got everything.
                         ready!(Pin::new(&mut *io).poll_flush(cx)).ok();
                         io.set_on_close(OnClose::End);
-                        self.body = None;
+                        self.phase.stop_sending();
                     }
                 }
                 continue;
             }
-            match ready!(Pin::new(io).poll_write(cx, &self.unsent)) {
-                Ok(length) if length > 0 => self.unsent.advance(length),
+            match ready!(Pin::new(io).poll_write(cx, unsent)) {
+                Ok(length) if length > 0 => unsent.advance(length),
                 // The application takes no more, but it can have sent a response.
-                Ok(_) | Err(_) => self.body = None,
+                Ok(_) | Err(_) => self.phase.stop_sending(),
             }
         }
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -138,10 +161,10 @@ where
         if let Poll::Ready(result) = self.poll_send(cx) {
             result?;
         }
-        let Some(io) = &mut self.io else {
-            return Poll::Ready(Err(Error::from(ErrorKind::NotConnected)));
-        };
-        Pin::new(io).poll_read(cx, buf)
+        match &mut self.phase {
+            Phase::Sending { io, .. } | Phase::Receiving { io } => Pin::new(io).poll_read(cx, buf),
+            Phase::BrokenOff => Poll::Ready(Err(Error::from(ErrorKind::NotConnected))),
+        }
     }
 }
 
