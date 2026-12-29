@@ -386,7 +386,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             determine_compression(request.headers())
         });
 
-        let configured = self.dictionaries.load().for_request(&ctx.configuration);
+        let configured = self.dictionaries.for_request(&ctx.configuration);
         let dictionaries = if configured.is_empty() {
             None
         } else {

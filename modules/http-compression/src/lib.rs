@@ -30,15 +30,13 @@ use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
 use ferric_http::HttpContext;
 
-use dictionary::{DictionaryTable, SharedDictionaries};
+use dictionary::SharedDictionaries;
 use stage::{DictionaryServingStage, DynamicCompressionStage};
 use validator::DynamicCompressionConfigurationValidator;
 
 #[derive(Default)]
 pub struct HttpCompressionModuleLoader {
     dictionaries: SharedDictionaries,
-    /// The dictionaries of the configuration that is being loaded.
-    prepared: Arc<DictionaryTable>,
 }
 
 impl ModuleLoader for HttpCompressionModuleLoader {
@@ -104,17 +102,9 @@ impl ModuleLoader for HttpCompressionModuleLoader {
         &mut self,
         config: &ferric_core::config::ServerConfiguration,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.prepared = Arc::new(DictionaryTable::load(config)?);
-        Ok(())
-    }
-
-    fn register_modules(
-        &mut self,
-        _registry: Arc<ferric_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
-        _config: Arc<ferric_core::config::ServerConfiguration>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.dictionaries.store(Arc::clone(&self.prepared));
+        // Only requests that use `config` see them, and none does before every
+        // module has accepted it.
+        self.dictionaries.load(config)?;
         Ok(())
     }
 }

@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Read as _};
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use base64::Engine as _;
 use bytes::Bytes;
 use ferric_compression_dictionary::{DictionaryCoding, DictionaryHash};
@@ -21,7 +20,7 @@ use http::header::{self, HeaderName, HeaderValue};
 use http_body_util::{BodyExt as _, Full};
 
 use super::{DictionaryServingStage, DynamicCompressionStage};
-use crate::dictionary::{DIRECTIVE, DictionaryTable};
+use crate::dictionary::{DIRECTIVE, SharedDictionaries};
 
 const TEMPLATE: &[u8] = b"<!doctype html><html><head><title>Articles</title>\
     <link rel=stylesheet href=/site.css></head><body><header>Site</header><main>";
@@ -83,12 +82,11 @@ impl Fixture {
             global_config: Arc::clone(&block),
             ports: BTreeMap::new(),
         };
-        let table = Arc::new(ArcSwap::from_pointee(
-            DictionaryTable::load(&config).unwrap(),
-        ));
+        let dictionaries = SharedDictionaries::default();
+        dictionaries.load(&config).unwrap();
         Self {
-            stage: DynamicCompressionStage::new(Arc::clone(&table)),
-            serving: DictionaryServingStage::new(table),
+            stage: DynamicCompressionStage::new(Arc::clone(&dictionaries)),
+            serving: DictionaryServingStage::new(dictionaries),
             block,
             hash: DictionaryHash::of_content(dictionary),
             _dir: dir,

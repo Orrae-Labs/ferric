@@ -76,7 +76,7 @@ impl Stage<HttpContext> for DictionaryServingStage {
         let Some(request) = ctx.req.as_ref() else {
             return Ok(StageOutcome::Continue);
         };
-        let configured = self.dictionaries.load().for_request(&ctx.configuration);
+        let configured = self.dictionaries.for_request(&ctx.configuration);
         let response = dictionary_response(
             &configured,
             request.method(),

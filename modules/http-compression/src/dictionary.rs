@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
@@ -323,9 +323,84 @@ impl DictionaryTable {
     }
 }
 
-/// The table, shared by the module loader, which replaces it on each
-/// configuration load, and the compression stage, which reads it.
-pub(crate) type SharedDictionaries = Arc<ArcSwap<DictionaryTable>>;
+/// The dictionaries of the configurations in use, shared by the module loader
+/// and the stages.
+///
+/// A request uses one configuration to its end, also while a reload replaces it.
+/// So it must find the files that were read for that one.
+#[derive(Debug, Default)]
+pub(crate) struct Dictionaries {
+    tables: ArcSwap<Vec<ConfigurationTable>>,
+}
+
+/// The table of one configuration.
+#[derive(Clone, Debug)]
+struct ConfigurationTable {
+    /// The global block, which is the first layer of each request that uses the
+    /// configuration. The table is of no use once it is dropped.
+    global: Weak<ServerConfigurationBlock>,
+    table: Arc<DictionaryTable>,
+}
+
+impl ConfigurationTable {
+    fn is_of(&self, global: &Arc<ServerConfigurationBlock>) -> bool {
+        std::ptr::eq(self.global.as_ptr(), Arc::as_ptr(global))
+    }
+
+    fn is_in_use(&self) -> bool {
+        self.global.strong_count() > 0
+    }
+}
+
+pub(crate) type SharedDictionaries = Arc<Dictionaries>;
+
+impl Dictionaries {
+    /// Loads the dictionaries of `config`. Requests of other configurations don't
+    /// see them.
+    ///
+    /// # Errors
+    ///
+    /// The first [`LoadError`]. Nothing changes then.
+    pub(crate) fn load(&self, config: &ServerConfiguration) -> Result<(), LoadError> {
+        let added = ConfigurationTable {
+            global: Arc::downgrade(&config.global_config),
+            table: Arc::new(DictionaryTable::load(config)?),
+        };
+        self.tables.rcu(|tables| {
+            tables
+                .iter()
+                .filter(|table| table.is_in_use() && !table.is_of(&config.global_config))
+                .chain([&added])
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        Ok(())
+    }
+
+    /// The dictionaries for a request, see [`DictionaryTable::for_request`].
+    pub(crate) fn for_request(
+        &self,
+        configuration: &LayeredConfiguration,
+    ) -> Vec<Arc<ConfiguredDictionary>> {
+        let tables = self.tables.load();
+        // The table of a replaced configuration can be large, and the next reload
+        // can be far away.
+        if !tables.iter().all(ConfigurationTable::is_in_use) {
+            self.tables.rcu(|tables| {
+                tables
+                    .iter()
+                    .filter(|table| table.is_in_use())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+        }
+        configuration
+            .layers
+            .first()
+            .and_then(|global| tables.iter().find(|table| table.is_of(global)))
+            .map_or_else(Vec::new, |table| table.table.for_request(configuration))
+    }
+}
 
 fn collect_sources<'config>(
     block: &'config ServerConfigurationBlock,
@@ -604,6 +679,52 @@ mod tests {
             read_capped("dict", &b"template"[..], 0).unwrap(),
             b"template"
         );
+    }
+
+    // Requirement: a request keeps the dictionaries of the configuration that it
+    // started with, also when a reload has read other content or no dictionary.
+    #[test]
+    fn a_reload_does_not_change_the_dictionaries_of_running_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("site.dict");
+        let path = file.to_str().unwrap();
+        let dictionaries = Dictionaries::default();
+        let load = |content: &str, entries| {
+            std::fs::write(&file, content).unwrap();
+            let config = config(block(vec![(DIRECTIVE, entries)]), block(Vec::new()));
+            dictionaries.load(&config).unwrap();
+            let mut request = LayeredConfiguration::new();
+            request.add_layer(config.global_config);
+            request
+        };
+        let contents = |request: &LayeredConfiguration| -> Vec<Bytes> {
+            dictionaries
+                .for_request(request)
+                .iter()
+                .map(|configured| configured.dictionary().content().clone())
+                .collect()
+        };
+
+        let old = load("old", vec![entry(path, "/*")]);
+        let new = load("new", vec![entry(path, "/*")]);
+        let without = load("new", Vec::new());
+        assert_eq!(contents(&old), ["old"]);
+        assert_eq!(contents(&new), ["new"]);
+        assert_eq!(contents(&without).len(), 0);
+
+        // The content of a configuration that nothing uses is freed.
+        assert_eq!(dictionaries.tables.load().len(), 3);
+        drop(old);
+        assert_eq!(contents(&new), ["new"]);
+        assert_eq!(dictionaries.tables.load().len(), 2);
+
+        // A configuration that is refused changes nothing.
+        let refused = config(
+            block(vec![(DIRECTIVE, vec![entry("/nonexistent.dict", "/*")])]),
+            block(Vec::new()),
+        );
+        assert!(dictionaries.load(&refused).is_err());
+        assert_eq!(contents(&new), ["new"]);
     }
 
     #[cfg(unix)]
