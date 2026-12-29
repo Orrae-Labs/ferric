@@ -485,15 +485,26 @@ impl TypeMapKey for RefusedByBackend {
     type Value = (ForwardedAuthConfig, u16);
 }
 
+/// Removes the header fields for the connection to the auth backend. The length of the body in
+/// front of a transfer coding does not count (RFC 9112 section 6.3), so it goes as well.
+fn remove_connection_headers_of_response(headers: &mut http::HeaderMap) {
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        headers.remove(http::header::CONTENT_LENGTH);
+    }
+    ferric_http::connection::remove_connection_fields(headers);
+    ferric_http::connection::remove_connection_headers(headers);
+}
+
 /// Answers with the auth backend's response (or its status as a built-in error page) and
 /// records the failure.
 fn on_auth_failure(
     ctx: &mut HttpContext,
     config: &ForwardedAuthConfig,
-    auth_response: http::Response<hyper::body::Incoming>,
+    mut auth_response: http::Response<hyper::body::Incoming>,
     connection: ConnpoolItem,
 ) {
     let auth_status = auth_response.status();
+    remove_connection_headers_of_response(auth_response.headers_mut());
     if config.intercept_errors {
         ctx.res = Some(ferric_http::HttpResponse::BuiltinError(
             auth_status.as_u16(),
@@ -844,7 +855,8 @@ mod tests {
                     let mut line = String::new();
                     while reader.read_line(&mut line).is_ok_and(|length| length > 0) {
                         if line == "\r\n" {
-                            let head = "HTTP/1.1 403 Forbidden\r\nContent-Length: 1000000\r\n\r\n";
+                            let head = "HTTP/1.1 403 Forbidden\r\nContent-Length: 1000000\r\n\
+                                        Keep-Alive: timeout=5\r\n\r\n";
                             let page = [head.as_bytes(), &vec![b'x'; 1_000_000]].concat();
                             if reader.get_mut().write_all(&page).is_err() {
                                 break;
@@ -914,6 +926,7 @@ mod tests {
                 let Some(HttpResponse::Custom(response)) = unread.pop() else {
                     panic!("no response");
                 };
+                assert!(!response.headers().contains_key("keep-alive"));
                 assert_eq!(
                     response
                         .into_body()
@@ -1030,6 +1043,33 @@ mod tests {
         assert_eq!(values(headers, "remote-user"), ["alice"]);
         assert_eq!(values(headers, "remote-users"), ["kept"]);
         assert_eq!(headers.len(), 2);
+    }
+
+    // Requirement: RFC 9110 section 7.6.1, the client gets no field that is only for the connection
+    // to the auth backend, neither a well-known one nor one that `Connection` names.
+    #[test]
+    fn a_refusal_has_no_connection_headers() {
+        let mut headers = auth_response(&[
+            ("connection", "close, X-Hop"),
+            ("connection", "x-other"),
+            ("x-hop", "internal"),
+            ("x-other", "internal"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "close"),
+            ("transfer-encoding", "chunked"),
+            ("content-length", "5"),
+            ("upgrade", "h2c"),
+            ("www-authenticate", "Basic"),
+        ])
+        .headers()
+        .clone();
+        remove_connection_headers_of_response(&mut headers);
+        let names: Vec<&str> = headers.keys().map(http::HeaderName::as_str).collect();
+        assert_eq!(names, ["www-authenticate"]);
+
+        let mut headers = auth_response(&[("content-length", "5")]).headers().clone();
+        remove_connection_headers_of_response(&mut headers);
+        assert_eq!(values(&headers, "content-length"), ["5"]);
     }
 
     fn auth_request_headers(ctx: &HttpContext, config: &ForwardedAuthConfig) -> http::HeaderMap {
