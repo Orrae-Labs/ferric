@@ -17,7 +17,9 @@ use crate::field_list::token_list_of_lines;
 /// - fields that are never meant for one connection, because removing them
 ///   changes where the message ends, which host it is for, or which client it
 ///   came from. A proxy in front of Ferric could pass on a `Connection` header
-///   that its client made up.
+///   that its client made up. `Early-Data` must stay as well, because only the
+///   backend can know whether a replayed request does harm (RFC 8470 section
+///   5.1).
 pub fn remove_connection_fields(headers: &mut HeaderMap) {
     let named: Vec<HeaderName> = token_list_of_lines(headers.get_all(header::CONNECTION).iter())
         .into_iter()
@@ -126,7 +128,7 @@ fn is_kept(option: &[u8]) -> bool {
         "transfer-encoding",
         "upgrade",
     ];
-    const NOT_FOR_ONE_CONNECTION: [&str; 2] = ["content-length", "host"];
+    const NOT_FOR_ONE_CONNECTION: [&str; 3] = ["content-length", "early-data", "host"];
     const FORWARDED_PREFIX: &[u8] = b"x-forwarded-";
 
     HANDLED_BY_THE_RECIPIENT
@@ -207,6 +209,7 @@ mod tests {
             ("cf-connecting-ip", b"192.0.2.1"),
             ("fastly-client-ip", b"192.0.2.1"),
             ("proxy-authorization", b"Basic eA=="),
+            ("early-data", b"1"),
         ]);
         let names: Vec<HeaderName> = protected.keys().cloned().collect();
         for name in &names {
