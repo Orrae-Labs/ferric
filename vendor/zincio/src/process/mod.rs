@@ -649,7 +649,7 @@ impl Child {
     /// Returns the OS-assigned process identifier.
     #[inline]
     #[must_use]
-    pub fn id(&self) -> u32 {
+    pub const fn id(&self) -> u32 {
         self.id
     }
 
@@ -742,7 +742,7 @@ impl Command {
     }
 
     #[inline]
-    fn inner_mut(&mut self) -> &mut std::process::Command {
+    const fn inner_mut(&mut self) -> &mut std::process::Command {
         self.inner.as_mut().expect("command has been consumed")
     }
 
@@ -923,7 +923,7 @@ impl Command {
 
     /// Get a mutable reference to the underlying `std::process::Command`.
     #[inline]
-    pub fn as_std(&mut self) -> &mut std::process::Command {
+    pub const fn as_std(&mut self) -> &mut std::process::Command {
         self.inner_mut()
     }
 

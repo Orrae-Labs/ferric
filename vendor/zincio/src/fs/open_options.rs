@@ -32,32 +32,32 @@ pub struct OpenOptionsFlags {
 
 impl OpenOptionsFlags {
     #[inline]
-    fn read(&self) -> bool {
+    const fn read(&self) -> bool {
         self.bits & OPEN_READ != 0
     }
     #[inline]
-    fn write(&self) -> bool {
+    const fn write(&self) -> bool {
         self.bits & OPEN_WRITE != 0
     }
     #[inline]
-    fn append(&self) -> bool {
+    const fn append(&self) -> bool {
         self.bits & OPEN_APPEND != 0
     }
     #[inline]
-    fn truncate(&self) -> bool {
+    const fn truncate(&self) -> bool {
         self.bits & OPEN_TRUNCATE != 0
     }
     #[inline]
-    fn create(&self) -> bool {
+    const fn create(&self) -> bool {
         self.bits & OPEN_CREATE != 0
     }
     #[inline]
-    fn create_new(&self) -> bool {
+    const fn create_new(&self) -> bool {
         self.bits & OPEN_CREATE_NEW != 0
     }
 
     #[inline]
-    fn set(&mut self, flag: u8, value: bool) {
+    const fn set(&mut self, flag: u8, value: bool) {
         if value {
             self.bits |= flag;
         } else {
@@ -66,27 +66,27 @@ impl OpenOptionsFlags {
     }
 
     #[inline]
-    fn set_read(&mut self, value: bool) {
+    const fn set_read(&mut self, value: bool) {
         self.set(OPEN_READ, value);
     }
     #[inline]
-    fn set_write(&mut self, value: bool) {
+    const fn set_write(&mut self, value: bool) {
         self.set(OPEN_WRITE, value);
     }
     #[inline]
-    fn set_append(&mut self, value: bool) {
+    const fn set_append(&mut self, value: bool) {
         self.set(OPEN_APPEND, value);
     }
     #[inline]
-    fn set_truncate(&mut self, value: bool) {
+    const fn set_truncate(&mut self, value: bool) {
         self.set(OPEN_TRUNCATE, value);
     }
     #[inline]
-    fn set_create(&mut self, value: bool) {
+    const fn set_create(&mut self, value: bool) {
         self.set(OPEN_CREATE, value);
     }
     #[inline]
-    fn set_create_new(&mut self, value: bool) {
+    const fn set_create_new(&mut self, value: bool) {
         self.set(OPEN_CREATE_NEW, value);
     }
 }

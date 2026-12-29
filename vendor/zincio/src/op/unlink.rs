@@ -15,7 +15,7 @@ pub struct UnlinkOp {
 
 impl UnlinkOp {
     #[inline]
-    pub fn new(path: CString, is_dir: bool) -> Self {
+    pub const fn new(path: CString, is_dir: bool) -> Self {
         Self {
             path,
             in_flight: None,

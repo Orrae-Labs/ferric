@@ -96,7 +96,7 @@ pub struct ReadvOp<'a, B: IoVectoredBufMut> {
 
 impl<'a, B: IoVectoredBufMut> ReadvOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
+    pub const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
         Self {
             handle,
             bufs: Some(bufs),

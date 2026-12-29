@@ -94,7 +94,7 @@ impl RuntimeBuilder {
 
     /// Sets the I/O driver for the runtime.
     #[must_use]
-    pub fn driver(mut self, driver_kind: DriverKind) -> Self {
+    pub const fn driver(mut self, driver_kind: DriverKind) -> Self {
         self.driver_kind = Some(driver_kind);
         self
     }
@@ -103,7 +103,7 @@ impl RuntimeBuilder {
     ///
     /// By default, the timer is disabled.
     #[must_use]
-    pub fn enable_timer(mut self, enable: bool) -> Self {
+    pub const fn enable_timer(mut self, enable: bool) -> Self {
         self.enable_timer = enable;
         self
     }
@@ -112,7 +112,7 @@ impl RuntimeBuilder {
     ///
     /// By default, the fs offload is disabled.
     #[must_use]
-    pub fn enable_fs_offload(mut self, enable: bool) -> Self {
+    pub const fn enable_fs_offload(mut self, enable: bool) -> Self {
         self.enable_fs_offload = enable;
         self
     }
@@ -134,7 +134,7 @@ impl RuntimeBuilder {
     /// accept/completion floods; lowering it tightens tail latency when a
     /// single task does significant synchronous work per poll.
     #[must_use]
-    pub fn batch_size(mut self, batch_size: usize) -> Self {
+    pub const fn batch_size(mut self, batch_size: usize) -> Self {
         self.batch_size = batch_size;
         self
     }

@@ -35,7 +35,7 @@ pub struct WaitPidOp {
 impl WaitPidOp {
     /// Create a new `WaitPidOp` for the given child PID.
     #[inline]
-    pub fn new(pid: u32) -> Self {
+    pub const fn new(pid: u32) -> Self {
         Self {
             pid: pid.cast_signed(),
             state: WaitPidState::Init,

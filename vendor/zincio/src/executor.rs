@@ -143,7 +143,7 @@ pub struct JoinHandle<T> {
 impl<T> JoinHandle<T> {
     /// Creates a new `JoinHandle` with the given state.
     #[inline]
-    fn new(state: Rc<RefCell<JoinState<T>>>) -> Self {
+    const fn new(state: Rc<RefCell<JoinState<T>>>) -> Self {
         Self { state }
     }
 

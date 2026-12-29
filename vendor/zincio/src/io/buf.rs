@@ -291,7 +291,7 @@ pub(crate) struct IoBufWithCursor<I: IoBuf> {
 impl<I: IoBuf> IoBufWithCursor<I> {
     /// Create a new `IoBufWithCursor` with the given buffer.
     #[inline]
-    pub(crate) fn new(buf: I) -> Self {
+    pub(crate) const fn new(buf: I) -> Self {
         Self { buf, cursor: 0 }
     }
 
@@ -364,7 +364,7 @@ impl IoBufTemporaryPoll {
     /// Until this value is dropped, nothing else changes the `len` bytes at `ptr`. They are
     /// initialized and valid for reads, or valid for writes if the value is only read into.
     #[inline]
-    pub(crate) unsafe fn new(ptr: *mut u8, len: usize) -> Self {
+    pub(crate) const unsafe fn new(ptr: *mut u8, len: usize) -> Self {
         Self { ptr, len }
     }
 }

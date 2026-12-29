@@ -95,7 +95,7 @@ pub struct WritevOp<'a, B: IoVectoredBuf> {
 
 impl<'a, B: IoVectoredBuf> WritevOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
+    pub const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
         Self {
             handle,
             bufs: Some(bufs),

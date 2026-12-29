@@ -92,7 +92,7 @@ impl InnerRawHandle {
 
     #[allow(dead_code)]
     #[inline]
-    pub(crate) fn token(&self) -> Token {
+    pub(crate) const fn token(&self) -> Token {
         self.token
     }
 
@@ -121,7 +121,7 @@ impl InnerRawHandle {
 
     #[allow(dead_code)]
     #[inline]
-    pub(crate) fn mode(&self) -> RegistrationMode {
+    pub(crate) const fn mode(&self) -> RegistrationMode {
         self.mode
     }
 

@@ -15,7 +15,7 @@ pub struct MkDirOp {
 
 impl MkDirOp {
     #[inline]
-    pub fn new(path: CString, mode: libc::mode_t) -> Self {
+    pub const fn new(path: CString, mode: libc::mode_t) -> Self {
         Self {
             path,
             mode,

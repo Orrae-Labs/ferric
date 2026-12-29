@@ -12,7 +12,7 @@ pub struct ReadinessOp<'a> {
 
 impl<'a> ReadinessOp<'a> {
     #[inline]
-    pub fn new_readable(handle: &'a InnerRawHandle) -> Self {
+    pub const fn new_readable(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             is_writable: false,
@@ -20,7 +20,7 @@ impl<'a> ReadinessOp<'a> {
     }
 
     #[inline]
-    pub fn new_writable(handle: &'a InnerRawHandle) -> Self {
+    pub const fn new_writable(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             is_writable: true,

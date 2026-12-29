@@ -18,7 +18,7 @@ pub struct MockDriver;
 
 impl MockDriver {
     #[inline]
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {}
     }
 }

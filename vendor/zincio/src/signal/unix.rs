@@ -182,7 +182,7 @@ impl Signal {
     /// Returns the signal kind being listened to.
     #[inline]
     #[must_use]
-    pub fn kind(&self) -> SignalKind {
+    pub const fn kind(&self) -> SignalKind {
         self.kind
     }
 

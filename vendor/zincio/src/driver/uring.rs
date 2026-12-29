@@ -70,7 +70,7 @@ struct PollRegistration {
 
 impl PollRegistration {
     #[inline]
-    fn side(&mut self, is_write: bool) -> &mut PollSide {
+    const fn side(&mut self, is_write: bool) -> &mut PollSide {
         if is_write {
             &mut self.write
         } else {
@@ -223,12 +223,12 @@ impl UringDriver {
     }
 
     #[inline]
-    fn encode_completion_key(token: usize) -> u64 {
+    const fn encode_completion_key(token: usize) -> u64 {
         ((token as u64) << KEY_KIND_BITS) | COMPLETION_KEY_KIND
     }
 
     #[inline]
-    fn encode_poll_key(token: Token, is_write: bool) -> u64 {
+    const fn encode_poll_key(token: Token, is_write: bool) -> u64 {
         let kind = if is_write {
             POLL_WRITE_KEY_KIND
         } else {
@@ -243,7 +243,7 @@ impl UringDriver {
     }
 
     #[inline]
-    fn interest_to_poll_mask(interest: Interest) -> u32 {
+    const fn interest_to_poll_mask(interest: Interest) -> u32 {
         let mut mask = 0;
         if interest.is_readable() {
             mask |= libc::POLLIN as u32;

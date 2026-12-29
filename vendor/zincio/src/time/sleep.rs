@@ -80,7 +80,7 @@ impl Sleep {
     /// from `Instant::now()` to the provided `deadline`.
     #[inline]
     #[must_use]
-    pub fn sleep_until(deadline: Instant) -> Self {
+    pub const fn sleep_until(deadline: Instant) -> Self {
         Self {
             handle: None,
             fired: Cell::new(false),

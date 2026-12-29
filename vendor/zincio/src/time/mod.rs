@@ -53,14 +53,14 @@ pub fn sleep_with_zero_behavior(duration: Duration, behavior: ZeroBehavior) -> S
 /// Convenience builder: returns an `Interval`.
 #[inline]
 #[must_use]
-pub fn interval(period: Duration) -> Interval {
+pub const fn interval(period: Duration) -> Interval {
     Interval::new(period)
 }
 
 /// Convenience builder: returns a `Sleep` that completes at the provided absolute `Instant`.
 #[inline]
 #[must_use]
-pub fn sleep_until(deadline: Instant) -> Sleep {
+pub const fn sleep_until(deadline: Instant) -> Sleep {
     Sleep::sleep_until(deadline)
 }
 
@@ -82,7 +82,7 @@ pub async fn timeout_at<T>(
 /// complete at `first_tick_instant` and subsequent ticks every `period`.
 #[inline]
 #[must_use]
-pub fn interval_at(first_tick_instant: Instant, period: Duration) -> Interval {
+pub const fn interval_at(first_tick_instant: Instant, period: Duration) -> Interval {
     let mut iv = Interval::new(period);
     iv.next_deadline = Some(first_tick_instant);
     iv

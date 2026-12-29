@@ -80,7 +80,7 @@ impl MioDriver {
     }
 
     #[inline]
-    fn interest_contains(current: Interest, needed: Interest) -> bool {
+    const fn interest_contains(current: Interest, needed: Interest) -> bool {
         (!needed.is_readable() || current.is_readable())
             && (!needed.is_writable() || current.is_writable())
     }

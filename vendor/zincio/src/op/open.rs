@@ -19,7 +19,7 @@ pub struct OpenOp {
 
 impl OpenOp {
     #[inline]
-    pub fn new(path: CString, flags: i32, mode: libc::mode_t) -> Self {
+    pub const fn new(path: CString, flags: i32, mode: libc::mode_t) -> Self {
         Self {
             path,
             flags,

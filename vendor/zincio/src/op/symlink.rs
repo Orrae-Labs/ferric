@@ -15,7 +15,7 @@ pub struct SymlinkOp {
 
 impl SymlinkOp {
     #[inline]
-    pub fn new(old_path: CString, new_path: CString) -> Self {
+    pub const fn new(old_path: CString, new_path: CString) -> Self {
         Self {
             old_path,
             new_path,

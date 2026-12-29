@@ -19,7 +19,7 @@ pub struct StatxOp {
 
 impl StatxOp {
     #[inline]
-    pub fn new(
+    pub const fn new(
         dirfd: libc::c_int,
         pathname: CString,
         flags: libc::c_int,

@@ -45,7 +45,7 @@ enum MetadataInner {
 impl Metadata {
     /// Creates a new `Metadata` from a standard library `std::fs::Metadata`.
     #[inline]
-    pub(crate) fn from_std(md: std::fs::Metadata) -> Self {
+    pub(crate) const fn from_std(md: std::fs::Metadata) -> Self {
         Self {
             inner: MetadataInner::Std(md),
         }
@@ -54,7 +54,7 @@ impl Metadata {
     /// Creates a new `Metadata` from a `libc::statx` structure.
     #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
     #[inline]
-    pub(crate) fn from_statx(st: libc::statx) -> Self {
+    pub(crate) const fn from_statx(st: libc::statx) -> Self {
         Self {
             inner: MetadataInner::Statx(st),
         }
@@ -371,7 +371,7 @@ impl Metadata {
     #[cfg(target_os = "linux")]
     #[inline]
     #[must_use]
-    pub fn st_subvol(&self) -> Option<u64> {
+    pub const fn st_subvol(&self) -> Option<u64> {
         match &self.inner {
             #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
             MetadataInner::Statx(st) => Some(st.stx_subvol), // u64
@@ -383,7 +383,7 @@ impl Metadata {
     #[cfg(target_os = "linux")]
     #[inline]
     #[must_use]
-    pub fn st_attributes(&self) -> Option<u64> {
+    pub const fn st_attributes(&self) -> Option<u64> {
         match &self.inner {
             #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
             MetadataInner::Statx(st) => Some(st.stx_attributes), // u64
@@ -896,7 +896,7 @@ impl FileType {
     /// ```
     #[inline]
     #[must_use]
-    pub fn is_dir(&self) -> bool {
+    pub const fn is_dir(&self) -> bool {
         self.is_dir
     }
 
@@ -914,7 +914,7 @@ impl FileType {
     /// ```
     #[inline]
     #[must_use]
-    pub fn is_file(&self) -> bool {
+    pub const fn is_file(&self) -> bool {
         self.is_file
     }
 
@@ -932,7 +932,7 @@ impl FileType {
     /// ```
     #[inline]
     #[must_use]
-    pub fn is_symlink(&self) -> bool {
+    pub const fn is_symlink(&self) -> bool {
         self.is_symlink
     }
 }

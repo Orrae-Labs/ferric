@@ -37,7 +37,7 @@ pub struct Interval {
 impl Interval {
     #[inline]
     #[must_use]
-    pub fn new(period: Duration) -> Self {
+    pub const fn new(period: Duration) -> Self {
         Self {
             period,
             next_deadline: None,
@@ -47,7 +47,7 @@ impl Interval {
 
     /// Configure how missed ticks are handled.
     #[inline]
-    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
+    pub const fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
         self.missed_tick_behavior = behavior;
     }
 
@@ -55,7 +55,7 @@ impl Interval {
     /// the time when `tick()` is next called (useful when you want to restart
     /// the cadence).
     #[inline]
-    pub fn reset(&mut self) {
+    pub const fn reset(&mut self) {
         self.next_deadline = None;
     }
 

@@ -15,7 +15,7 @@ pub struct FsyncOp<'a> {
 
 impl<'a> FsyncOp<'a> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, data_only: bool) -> Self {
+    pub const fn new(handle: &'a InnerRawHandle, data_only: bool) -> Self {
         Self {
             handle,
             data_only,

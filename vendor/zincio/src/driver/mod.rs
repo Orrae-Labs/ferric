@@ -213,7 +213,7 @@ impl AnyDriver {
     }
 
     #[inline]
-    pub(crate) fn new_mock() -> Self {
+    pub(crate) const fn new_mock() -> Self {
         Self::Mock(MockDriver::new())
     }
 

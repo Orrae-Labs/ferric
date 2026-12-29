@@ -17,7 +17,7 @@ pub struct SendfileOp<'a> {
 
 impl<'a> SendfileOp<'a> {
     #[inline]
-    pub fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self { fd_in, fd_out, len }
     }
 }
