@@ -556,6 +556,33 @@ fn a_304_and_a_206_have_the_vary_of_the_200() {
 }
 
 #[test]
+fn a_304_without_a_type_gets_vary_only_for_a_compressed_tag() {
+    // RFC 9110 section 15.4.5: a 304 has the `Vary` that the 200 would have.
+    // Without a type, only the tag shows whether that 200 was negotiated. It
+    // may be an image, whose 200 has no `Vary`.
+    for (if_none_match, expected) in [
+        ("\"v1\"", &[][..]),
+        ("W/\"v1-dynamic-gzip\"", &[&b"Accept-Encoding"[..]][..]),
+    ] {
+        let (stage, mut ctx) = request_through_stage(&[
+            ("accept-encoding", "gzip"),
+            ("if-none-match", if_none_match),
+        ]);
+        let not_modified = http::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, "\"v1\"")
+            .body(empty_body())
+            .unwrap();
+        ctx.res = Some(HttpResponse::Custom(not_modified));
+        block_on(stage.run_inverse(&mut ctx)).unwrap();
+        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+            panic!("no custom response");
+        };
+        assert_eq!(vary(&response), expected, "{if_none_match}");
+    }
+}
+
+#[test]
 fn a_304_names_the_coding_the_client_would_get_now() {
     // The client holds both a br and a gzip copy and now prefers gzip only.
     let response = respond(

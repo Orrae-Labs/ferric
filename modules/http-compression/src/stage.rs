@@ -257,8 +257,9 @@ fn compression_enabled(configuration: &LayeredConfiguration) -> bool {
 /// representation it cached, and adds the `Vary` that the 200 would have
 /// (RFC 9110 section 15.4.5).
 ///
-/// A 304 rarely has a `Content-Type`, so this one can name a request header
-/// in `Vary` that the 200 of an incompressible type would not name.
+/// A 304 rarely has a `Content-Type`. Only a restored tag then shows that the 200
+/// was negotiated. Without either, `Vary` stays as the backend sent it: a name that
+/// the 200 does not have makes a cache drop its stored response.
 fn not_modified_response<B>(
     mut response: http::Response<B>,
     state: CapturedState,
@@ -281,7 +282,9 @@ fn not_modified_response<B>(
     let is_restored =
         restore_revalidated_tag(response.headers_mut(), &state.revalidated, preferred);
     if is_restored || !headers_leave_unencoded(response.headers(), state.user_agent.as_deref()) {
-        add_negotiation_vary(response.headers_mut(), negotiated_on);
+        if is_restored || response.headers().contains_key(header::CONTENT_TYPE) {
+            add_negotiation_vary(response.headers_mut(), negotiated_on);
+        }
         if is_encoded {
             remove_digests(response.headers_mut());
         }
