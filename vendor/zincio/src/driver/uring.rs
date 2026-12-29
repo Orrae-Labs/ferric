@@ -267,6 +267,8 @@ impl UringDriver {
                     Some(libc::EBUSY | libc::EAGAIN) => {
                         let mut early = self.early.borrow_mut();
                         early.extend(ring.completion().map(|cqe| (cqe.user_data(), cqe.result())));
+                        // Memory does not come back sooner if this thread keeps a CPU busy.
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     Some(libc::EINTR) => {}
                     _ => return Err(error),
@@ -557,15 +559,17 @@ impl Driver for UringDriver {
             }
         };
 
+        let mut result = Ok(());
         // A poll holds the file, and with it the connection, open.
         if let HandleRegistration::Poll(PollRegistration { read, write, .. }) = removed {
             for (side, is_write) in [(read, false), (write, true)] {
                 if let PollSide::Armed(_waker) = side {
-                    self.cancel(Self::encode_poll_key(token, is_write))?;
+                    // The other poll has to end also if this fails.
+                    result = result.and(self.cancel(Self::encode_poll_key(token, is_write)));
                 }
             }
         }
-        Ok(())
+        result
     }
 
     #[inline]
