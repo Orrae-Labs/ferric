@@ -73,6 +73,28 @@ mod tests {
         cleanup_socket(&path);
     }
 
+    // Requirement: a stream made for readiness-based I/O works with each driver.
+    #[cfg_attr(miri, ignore)]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stream_from_std_for_polling_reads_and_writes() {
+        for driver in [AnyDriver::new_mio(), AnyDriver::new_uring()] {
+            let runtime = crate::executor::Runtime::new(driver.expect("a driver"));
+            runtime.block_on(async {
+                let (near, far) = std::os::unix::net::UnixStream::pair().expect("two streams");
+                let mut near = UnixStream::from_std_poll(near).expect("a stream");
+                let mut far = PollUnixStream::from_std(far).expect("a stream");
+                near.write_all(b"ping").await.expect("a write");
+                let mut read = [0; 4];
+                far.read_exact(&mut read).await.expect("a read");
+                assert_eq!(&read, b"ping");
+                far.write_all(b"pong").await.expect("a write");
+                near.read_exact(&mut read).await.expect("a read");
+                assert_eq!(&read, b"pong");
+            });
+        }
+    }
+
     #[cfg_attr(miri, ignore)]
     #[test]
     fn unix_listener_and_stream_exchange_data() {

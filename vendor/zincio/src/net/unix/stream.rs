@@ -266,14 +266,7 @@ impl UnixStream {
     /// Returns an error if the underlying I/O operation fails.
     #[inline]
     pub fn from_std_poll(inner: StdUnixStream) -> Result<PollUnixStream, io::Error> {
-        let handle =
-            InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE | Interest::WRITABLE)?;
-        inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(PollUnixStream {
-            stream: Self { handle, inner },
-            read_ready: RefCell::new(false),
-            write_ready: RefCell::new(false),
-        })
+        PollUnixStream::from_std(inner)
     }
 }
 
