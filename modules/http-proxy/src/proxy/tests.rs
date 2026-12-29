@@ -434,3 +434,100 @@ fn interim_responses_of_a_backend_reach_the_client() {
         );
     });
 }
+
+/// Opens a tunnel over HTTP/2 through Ferric to a backend that takes any upgrade to `test`. The
+/// tunnel sends "part" and then the reason of a reset, or `None` for a regular end.
+#[expect(
+    clippy::future_not_send,
+    reason = "the pool belongs to one thread, and `block_on` stays on it"
+)]
+async fn end_of_an_http2_tunnel(address: SocketAddr) -> Option<h2::Reason> {
+    let proxy = std::rc::Rc::new(Proxy::new(
+        &format!("http://{address}"),
+        &[&["tunnel_timeout", "1s"]],
+    ));
+    let (client, server) = tokio::io::duplex(1 << 16);
+    zincio::spawn_detached(async move {
+        let options = zincio_http::Http2Options::default().enable_connect_protocol(true);
+        let _ended = zincio_http::Http2::new(server, options)
+            .handle(move |mut request: Request<zincio_http::Incoming>| {
+                // The HTTP server gives an extended CONNECT to the stages in this form.
+                *request.method_mut() = http::Method::GET;
+                let fields = [("connection", "upgrade"), ("upgrade", "test")];
+                for (name, value) in fields {
+                    let value = http::HeaderValue::from_static(value);
+                    request.headers_mut().insert(name, value);
+                }
+                let proxy = std::rc::Rc::clone(&proxy);
+                async move {
+                    let mut ctx = proxy.context(Request::new(""));
+                    ctx.req = Some(request.map(http_body_util::BodyExt::boxed_unsync));
+                    proxy.stage.run(&mut ctx).await.unwrap();
+                    match ctx.res {
+                        Some(HttpResponse::Custom(response)) => Ok(response),
+                        _ => Err(std::io::Error::other("no response")),
+                    }
+                }
+            })
+            .await;
+    });
+    let (client, connection) = h2::client::handshake(client).await.unwrap();
+    zincio::spawn_detached(async move {
+        let _ended = connection.await;
+    });
+    let mut client = client.ready().await.unwrap();
+    while !client.is_extended_connect_protocol_enabled() {
+        zincio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut request = Request::connect("http://a.test/").body(()).unwrap();
+    let protocol = h2::ext::Protocol::from_static("test");
+    request.extensions_mut().insert(protocol);
+    let (response, mut up) = client.send_request(request, false).unwrap();
+    let mut down = response.await.unwrap().into_body();
+    assert_eq!(down.data().await.unwrap().unwrap(), "part");
+    up.send_data("x".into(), true).unwrap();
+    let end = async {
+        // The regular end can come with an empty piece of data.
+        while let Some(data) = down.data().await {
+            match data {
+                Ok(data) => assert_eq!(data, ""),
+                Err(error) => return error.reason(),
+            }
+        }
+        None
+    };
+    let end = zincio::time::timeout(Duration::from_secs(10), end).await;
+    end.unwrap()
+}
+
+// Requirement: a tunnel that breaks off or is given up ends with a reset of type CANCEL for a client
+// over HTTP/2, and one that the backend ends with END_STREAM (RFC 8441 section 5).
+#[test]
+fn only_a_tunnel_that_the_backend_ends_looks_complete() {
+    #[derive(Clone, Copy, Debug)]
+    enum Backend {
+        Ends,
+        BreaksOff,
+        IsSilent,
+    }
+    for (behaviour, reason) in [
+        (Backend::Ends, None),
+        (Backend::BreaksOff, Some(h2::Reason::CANCEL)),
+        (Backend::IsSilent, Some(h2::Reason::CANCEL)),
+    ] {
+        let address = backend(move |mut stream| {
+            read_until(&mut stream, "\r\n\r\n").unwrap();
+            let switch = "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n\
+                 upgrade: test\r\n\r\npart";
+            stream.write_all(switch.as_bytes()).unwrap();
+            match behaviour {
+                Backend::Ends => assert_eq!(stream.read(&mut [0; 2]).unwrap(), 1),
+                // A byte that is never read makes the close a reset.
+                Backend::BreaksOff => assert_eq!(stream.peek(&mut [0]).unwrap(), 1),
+                Backend::IsSilent => std::thread::sleep(Duration::from_secs(20)),
+            }
+        });
+        let end = run(end_of_an_http2_tunnel(address));
+        assert_eq!(end, reason, "{behaviour:?}");
+    }
+}

@@ -955,11 +955,17 @@ fn handle_upgrade(
                 };
                 let backend = ZincioIo::new(upgraded_backend);
                 match client.await {
-                    Some(client) => match copy_tunnel(client, backend, limits).await.cause {
-                        EndCause::Closed => return,
-                        EndCause::Silent => Ok(()),
-                        EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
-                    },
+                    Some(mut client) => {
+                        let end = copy_tunnel(&mut client, backend, limits).await;
+                        let silent = match end.cause {
+                            EndCause::Closed => return,
+                            EndCause::Silent => Ok(()),
+                            EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
+                        };
+                        // The client may not take this for the end of the data (RFC 8441 section 5).
+                        client.abort();
+                        silent
+                    }
                     None => Err(TunnelError::Client),
                 }
             }

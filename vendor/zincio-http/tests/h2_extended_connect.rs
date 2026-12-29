@@ -379,9 +379,9 @@ fn dropping_a_tunnel_cancels_the_stream() {
         });
 }
 
-// Requirement: a proxy tells the client with a reset of type CONNECT_ERROR that the connection to
-// the target broke off, whichever sides had ended before (RFC 9113 section 8.5). The data before it
-// arrives.
+// Requirement: a proxy tells the client of an extended CONNECT with a reset of type CANCEL that the
+// connection to the target broke off, whichever sides had ended before (RFC 8441 section 5). The
+// data before it arrives.
 #[test]
 fn an_aborted_tunnel_resets_the_stream() {
     for (client_ended, target_ended) in [(false, false), (true, false), (false, true)] {
@@ -413,7 +413,7 @@ fn an_aborted_tunnel_resets_the_stream() {
                 let reason = zincio::time::timeout(Duration::from_secs(5), reset).await;
                 assert_eq!(
                     reason.expect("a reset comes"),
-                    Some(h2::Reason::CONNECT_ERROR),
+                    Some(h2::Reason::CANCEL),
                     "{client_ended} {target_ended}"
                 );
             });

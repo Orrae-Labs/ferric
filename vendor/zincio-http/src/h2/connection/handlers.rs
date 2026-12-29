@@ -1213,6 +1213,10 @@ fn prepare_request(
     *request.version_mut() = http::Version::HTTP_2;
     *request.headers_mut() = parsed.headers;
     request.extensions_mut().insert(EarlyHints(link.clone()));
+    let abort_reason = match parsed.protocol {
+        None => Reason::ConnectError,
+        Some(_) => Reason::Cancel,
+    };
     if let Some(protocol) = parsed.protocol {
         request.extensions_mut().insert(protocol);
     }
@@ -1224,6 +1228,7 @@ fn prepare_request(
             sender,
             link: link.clone(),
             body,
+            abort_reason,
         }
     });
 

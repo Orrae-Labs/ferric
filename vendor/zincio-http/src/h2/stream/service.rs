@@ -6,6 +6,7 @@ use super::{
     ToConnection, VecDeque, pin_project,
 };
 use crate::content::is_without_content;
+use crate::h2::error::Reason;
 
 /// What the stream task has to know about the request.
 pub(in crate::h2) struct Exchange {
@@ -25,6 +26,8 @@ pub(in crate::h2) struct TunnelOffer {
     /// Set by the application when it takes the offer.
     pub(in crate::h2) link: Arc<RequestLink>,
     pub(in crate::h2) body: BodyReader,
+    /// How the stream is reset if the tunnel breaks off.
+    pub(in crate::h2) abort_reason: Reason,
 }
 
 /// What a poll of the response body leads to.
@@ -126,6 +129,7 @@ pin_project! {
         closed: oneshot::AsyncReceiver<()>,
         // Final once the owner has dropped the stream.
         is_aborted: Arc<AtomicBool>,
+        abort_reason: Reason,
         // Resets arrive by dropping this, so nothing is sent here. A closed
         // channel would mean a reset.
         _reset_tx: kanal::AsyncSender<u32>,
@@ -133,7 +137,11 @@ pin_project! {
 }
 
 impl Tunnel {
-    fn new(body: BodyReader, connection: ToConnection) -> (crate::Upgraded, Self) {
+    fn new(
+        body: BodyReader,
+        abort_reason: Reason,
+        connection: ToConnection,
+    ) -> (crate::Upgraded, Self) {
         let is_aborted = Arc::new(AtomicBool::new(false));
         let (incoming_tx, incoming_rx) = kanal::bounded_async(1);
         let (reset_tx, reset_rx) = kanal::bounded_async(1);
@@ -146,6 +154,7 @@ impl Tunnel {
             body: TunnelBody::Open(body),
             closed,
             is_aborted: Arc::clone(&is_aborted),
+            abort_reason,
             _reset_tx: reset_tx,
         };
         (crate::Upgraded::of_stream(io, is_aborted), tunnel)
@@ -184,7 +193,7 @@ impl Tunnel {
 /// How the owner of a tunnel ended it.
 enum TunnelEnd {
     Closed,
-    Aborted,
+    Aborted(Reason),
 }
 
 impl Future for Tunnel {
@@ -203,7 +212,7 @@ impl Future for Tunnel {
         if this.closed.poll(cx).is_ready() {
             let is_aborted = this.is_aborted.load(Ordering::Acquire);
             return Poll::Ready(if is_aborted {
-                TunnelEnd::Aborted
+                TunnelEnd::Aborted(*this.abort_reason)
             } else {
                 TunnelEnd::Closed
             });
@@ -332,9 +341,11 @@ where
                 StreamDriverProj::Upgrade { tunnel } => match tunnel.poll(cx) {
                     Poll::Ready(TunnelEnd::Closed) => {}
                     // Queued like that of a failed handler.
-                    Poll::Ready(TunnelEnd::Aborted) => this.queue.push_back(StreamMsg::Reset {
-                        error_code: crate::h2::error::Reason::ConnectError.code(),
-                    }),
+                    Poll::Ready(TunnelEnd::Aborted(reason)) => {
+                        this.queue.push_back(StreamMsg::Reset {
+                            error_code: reason.code(),
+                        });
+                    }
                     Poll::Pending => return Poll::Pending,
                 },
             }
@@ -435,7 +446,7 @@ where
         };
 
         if let Some(offer) = offer {
-            let (io, tunnel) = Tunnel::new(offer.body, connection.clone());
+            let (io, tunnel) = Tunnel::new(offer.body, offer.abort_reason, connection.clone());
             let _application_gone = offer.sender.send(io);
             return ServicePoll::Upgrade(Box::new(tunnel));
         }

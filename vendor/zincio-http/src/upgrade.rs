@@ -80,11 +80,12 @@ impl Upgraded {
         }
     }
 
-    /// Ends the tunnel of a `CONNECT` whose connection to the target broke off, after what was
-    /// written. A drop looks like a regular end of the data to the client.
+    /// Ends a tunnel whose data did not come to its regular end, such as when the connection to the
+    /// target broke off. A drop looks like a regular end to the client.
     ///
-    /// An HTTP/2 or HTTP/3 stream is reset with `CONNECT_ERROR` (RFC 9113 section 8.5, RFC 9114
-    /// section 4.4). HTTP/1 has no such signal, so that its connection is only dropped.
+    /// The stream of a `CONNECT` is reset with `CONNECT_ERROR` (RFC 9113 section 8.5, RFC 9114
+    /// section 4.4), and that of an extended `CONNECT` over HTTP/2 with `CANCEL` (RFC 8441 section
+    /// 5). HTTP/1 has no such signal, so that its connection is only dropped.
     pub fn abort(self) {
         if let Some(is_aborted) = &self.is_aborted {
             is_aborted.store(true, Ordering::Release);
