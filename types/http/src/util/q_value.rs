@@ -1,4 +1,4 @@
-//! The elements of `Accept`-style headers with their quality weights.
+//! The elements of `Accept-Encoding` with their quality weights.
 
 pub(super) struct WeightedValue<'a> {
     pub(super) value: &'a str,
@@ -7,17 +7,6 @@ pub(super) struct WeightedValue<'a> {
 }
 
 const DEFAULT_WEIGHT: u16 = 1000;
-
-/// The acceptable elements of `header`, the highest weight first. Elements of
-/// the same weight stay in order. The weight 0 means "not acceptable", so such
-/// an element is left out.
-pub(super) fn sorted_by_weight(header: &str) -> Vec<WeightedValue<'_>> {
-    let mut values: Vec<_> = weighted_values(header)
-        .filter(|value| value.weight > 0)
-        .collect();
-    values.sort_by_key(|value| std::cmp::Reverse(value.weight));
-    values
-}
 
 /// Every element of `header` with its weight, in order.
 ///
@@ -89,13 +78,8 @@ mod tests {
             ("gzip;q", 0),
             ("gzip;q=0.5;q=1", 500),
         ] {
-            let weights: Vec<_> = sorted_by_weight(element)
-                .iter()
-                .map(|value| value.weight)
-                .collect();
-            // A weight of 0 leaves the element out.
-            let expected: Vec<_> = (expected > 0).then_some(expected).into_iter().collect();
-            assert_eq!(weights, expected, "{element}");
+            let weights: Vec<_> = weighted_values(element).map(|value| value.weight).collect();
+            assert_eq!(weights, [expected], "{element}");
         }
     }
 }

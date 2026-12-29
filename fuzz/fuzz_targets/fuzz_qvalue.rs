@@ -1,32 +1,45 @@
 #![no_main]
 
-use std::collections::BTreeSet;
-
-use ferric_http::util::parse_q_value_header::parse_q_value_header;
-use ferric_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
+use ferric_http::util::accept_encoding::accepted_codings;
+use http::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|input: &[u8]| {
-    let Ok(s) = core::str::from_utf8(input) else {
+const SUPPORTED: [&str; 4] = ["zstd", "br", "gzip", "identity"];
+
+fn accepted<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Vec<&'static str>> {
+    let mut headers = HeaderMap::new();
+    for line in lines {
+        headers.append(ACCEPT_ENCODING, HeaderValue::from_bytes(line).ok()?);
+    }
+    Some(accepted_codings(&headers, SUPPORTED, |name| name))
+}
+
+fn contains(field: &[u8], name: &str) -> bool {
+    field
+        .windows(name.len())
+        .any(|part| part.eq_ignore_ascii_case(name.as_bytes()))
+}
+
+fuzz_target!(|field: &[u8]| {
+    let Some(codings) = accepted([field]) else {
         return;
     };
 
-    let values = parse_q_value_header(s);
-    let groups = parse_q_value_header_grouped(s);
-
-    for group in &groups {
+    for (index, coding) in codings.iter().enumerate() {
         assert!(
-            !group.is_empty(),
-            "parse_q_value_header_grouped must not produce empty groups"
+            contains(field, coding) || field.contains(&b'*'),
+            "{coding} is neither named nor covered by `*`"
+        );
+        assert!(
+            !codings[..index].contains(coding),
+            "{coding} is accepted twice"
         );
     }
 
-    // Both parsers split and weigh the header the same way, so the grouped
-    // result holds exactly the values of the flat result.
-    let flat: BTreeSet<&String> = values.iter().collect();
-    let grouped: BTreeSet<&String> = groups.iter().flatten().collect();
+    // All lines of the field count as one list (RFC 9110 section 5.3).
     assert_eq!(
-        flat, grouped,
-        "grouped and flat q-value parsers disagree on the values"
+        accepted(field.split(|byte| *byte == b',')),
+        Some(codings),
+        "one line and several lines disagree"
     );
 });

@@ -70,6 +70,12 @@ mod tests {
         for (field, expected) in [
             ("gzip, br", &["br", "gzip"][..]),
             ("br;q=0.5, gzip", &["gzip", "br"]),
+            (
+                "br;q=0.4, gzip;q=0.8, identity;q=0.5",
+                &["gzip", "identity", "br"],
+            ),
+            ("identity;q=0.3, br", &["br", "identity"]),
+            ("br;q=nan, gzip;q=0.5", &["gzip"]),
             ("GZIP", &["gzip"]),
             ("*", &["br", "gzip", "identity"]),
             ("gzip, *;q=0.5", &["gzip", "br", "identity"]),
