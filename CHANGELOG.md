@@ -188,6 +188,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ferric-precompress` stops at a file that it can't look at**: a file without permission or a link to a missing file was left out in silence, and the exit status was 0. The error names the file. A directory whose name ends like a compressed file, such as `v1.doc`, is no longer left out.
 - **A `--previous` directory that doesn't exist is an error**: `ferric-precompress` built no deltas against the previous build and said nothing, for example after a typing mistake.
 - **`--max-dictionaries` counts only versions that differ from the file**: an earlier version with the same content took a place, so `ferric-precompress` built fewer deltas than asked for.
+- **`--threads` given twice is an error**: `ferric-precompress` used the first value and ignored the other one.
 
 #### HTTP cache
 

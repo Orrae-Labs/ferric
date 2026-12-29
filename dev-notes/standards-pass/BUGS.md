@@ -522,7 +522,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-precompress
 
-- `utils/precompress/src/main.rs:163` (medium confidence): --threads takes one value but uses Append, and get_one returns the first occurrence (clap_builder-4.6.7 src/parser/matches/matched_arg.rs:102-103). `-t 64 -t 1` silently runs with 64.
 
 
 ## Found while fixing the bugs above

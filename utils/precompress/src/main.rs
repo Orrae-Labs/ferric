@@ -147,7 +147,7 @@ const NON_COMPRESSIBLE_EXTENSIONS: &[&str] = &[
     "zst",
 ];
 
-fn parse_arguments() -> ArgMatches {
+fn command() -> Command {
     Command::new(crate_name!())
         .version(crate_version!())
         .about("A utility that precompresses static files for Ferric")
@@ -164,7 +164,7 @@ fn parse_arguments() -> ArgMatches {
                 .short('t')
                 .help("The number of threads to use for compression")
                 .default_value("64")
-                .action(ArgAction::Append)
+                .action(ArgAction::Set)
                 .value_parser(usize::from_str),
         )
         .arg(
@@ -194,7 +194,6 @@ fn parse_arguments() -> ArgMatches {
                 .help("Write nothing; report deltas that are stale or whose header does not match their name, and note versioned assets with no deltas. Exits with status 1 if a delta is stale or mismatched")
                 .action(ArgAction::SetTrue),
         )
-        .get_matches()
 }
 
 /// The assets at `path`, which is a file or a directory.
@@ -687,7 +686,7 @@ fn collect_paths(
 }
 
 fn main() -> ExitCode {
-    let args = parse_arguments();
+    let args = command().get_matches();
 
     let options = match read_options(&args) {
         Ok(options) => options,
@@ -785,6 +784,22 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: an option that is given twice is refused, rather than used with
+    // the value that comes first.
+    #[test]
+    fn threads_is_given_at_most_once() {
+        let parse = |arguments: &[&str]| {
+            let all = ["ferric-precompress", "dist"].iter().chain(arguments);
+            command().try_get_matches_from(all)
+        };
+        let error = parse(&["-t", "64", "-t", "1"]).expect_err("refused");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        for (arguments, expected) in [(&["-t", "1"][..], 1), (&[], 64)] {
+            let matches = parse(arguments).expect("accepted");
+            assert_eq!(matches.get_one::<usize>("threads"), Some(&expected));
+        }
+    }
 
     #[test]
     fn sidecar_names_append_to_the_asset_name() {
