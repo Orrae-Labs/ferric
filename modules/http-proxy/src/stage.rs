@@ -123,7 +123,9 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             sweeper: &self.state.sweeper,
             configuration: &self.configuration,
         };
+        ctx.waits_for_backend = true;
         let result = crate::proxy::execute_proxy(ctx, &mut config, &shared).await;
+        ctx.waits_for_backend = false;
         self.state.forget_unused_backends();
 
         let (response, mut metrics) = match result {

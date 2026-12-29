@@ -208,4 +208,6 @@ Ferric has no single global debug mode. For troubleshooting visibility:
 - `404 Not Found`: wrong `root`, wrong path rewrite, or backend route mismatch.
 - `403 Forbidden`: access-control rule or filesystem permission issue.
 - `502 Bad Gateway`: upstream connection or handshake failure.
-- `504 Gateway Timeout`: upstream reachable but too slow or unresponsive.
+- `504 Gateway Timeout`: the upstream does not accept the connection in time, or does not answer within [`timeout`](/docs/configuration/server/host#timeout).
+- `408 Request Timeout`: the client did not send the whole request body within `timeout`.
+- `503 Service Unavailable`: no healthy upstream is left, or Ferric itself took longer than `timeout`.

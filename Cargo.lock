@@ -1753,6 +1753,7 @@ dependencies = [
  "ferric-tls",
  "hex",
  "http",
+ "http-body",
  "http-body-util",
  "memchr",
  "nix",

@@ -62,6 +62,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Classical TLS settings are dropped with a warning**: `ferron-kdl2ferron` no longer copies a Ferron 2 `tls_ecdh_curve`, `tls_cipher_suite`, `tls_min_version` or `tls_max_version` value that Ferron 3 rejects. It reports each dropped value as a warning.
 
+#### HTTP server
+
+- **Timeouts have a status that fits**: when `timeout` was over, the response was always `408 Request Timeout`, after which clients may repeat the request. It is now `504 Gateway Timeout` if Ferric waited for a backend of the reverse proxy, `408` if the client did not send the whole request body, and `503 Service Unavailable` otherwise. Check retry rules and alerts that name `408`.
+
 #### Reverse proxy
 
 - **Shorter TLS handshakes with `cert` or `ca`**: new connections to a backend with a client certificate or with its own `ca` now resume the TLS session of an earlier one, as other connections to backends already did. Each new connection needed a full handshake before.

@@ -161,7 +161,7 @@ async fn test_half_open_trial_timeout_releases_slot() {
         .unwrap();
     assert_eq!(
         trial.status(),
-        reqwest::StatusCode::REQUEST_TIMEOUT,
+        reqwest::StatusCode::GATEWAY_TIMEOUT,
         "the half-open trial should have been cancelled by the pipeline timeout"
     );
 

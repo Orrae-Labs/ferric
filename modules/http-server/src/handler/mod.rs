@@ -10,6 +10,7 @@ mod pipeline;
 mod request_utils;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -59,6 +60,14 @@ use self::request_utils::{
     is_options_star_request, normalize_host_header, normalize_http2_http3_request,
     remove_connection_fields, sanitize_request_url,
 };
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub use self::upload::Upload;
 
 const LOG_TARGET: &str = "ferric-http-server";
 
@@ -663,6 +672,8 @@ pub struct RequestHandlerInput<'a> {
     pub listener_port: Option<u16>,
     pub events: CompositeEventSink,
     pub timeout_duration: Option<std::time::Duration>,
+    /// Watches the body of the request, if it has one.
+    pub upload: Option<Upload>,
     pub host_control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     pub host_control_plane_span_links:
         Option<Arc<Vec<ferric_observability::control_plane::SpanLinkConfig>>>,
@@ -1547,6 +1558,7 @@ async fn run_request_pipelines(
             path_segments: &resolution.location_path.path_segments,
             request_span_key: scope.request_span_key,
             timeout_duration: scope.input.timeout_duration,
+            upload: scope.input.upload.as_ref(),
             control_plane_metadata: control_plane_metadata.clone(),
         },
     )
@@ -1601,6 +1613,7 @@ async fn run_request_pipelines(
                 path_segments: &resolution.location_path.path_segments,
                 request_span_key: scope.request_span_key,
                 timeout_duration: scope.input.timeout_duration,
+                upload: scope.input.upload.as_ref(),
                 control_plane_metadata,
             },
         )

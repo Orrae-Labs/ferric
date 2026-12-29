@@ -55,6 +55,7 @@ fuzz_target!(|input: &[u8]| {
                 listener_port: None,
                 events,
                 timeout_duration: None,
+                upload: None,
                 host_control_plane_metadata: None,
                 host_control_plane_span_links: None,
                 trace_settings: Arc::new(HttpTraceSettings::default()),

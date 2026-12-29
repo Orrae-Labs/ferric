@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
-use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse};
+use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
     AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat,
 };
@@ -15,7 +16,7 @@ use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;
 
-use super::{ConnectionSecurity, RequestHandlerInput, request_handler};
+use super::{ConnectionSecurity, RequestHandlerInput, Upload, request_handler};
 use crate::client_auth::{HostPolicies, PolicyReader, PolicySource};
 use crate::config::testing::{http_hosts, parse};
 use crate::config::{HttpTraceSettings, ThreeStageResolver, prepare_host_config};
@@ -77,6 +78,27 @@ impl Stage<HttpContext> for Guard {
             None,
         ));
         Ok(StageOutcome::Stop)
+    }
+}
+
+/// Reads the body where `test_upload` is set, and then waits forever for what it
+/// names, `backend` or nothing.
+struct WaitAfterUpload;
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for WaitAfterUpload {
+    fn name(&self) -> &'static str {
+        "test_upload"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let Some(waits_for) = ctx.configuration.get_value("test_upload", true) else {
+            return Ok(StageOutcome::Continue);
+        };
+        ctx.waits_for_backend = waits_for.as_str() == Some("backend");
+        let body = ctx.req.take().unwrap().into_body();
+        body.collect().await.unwrap();
+        std::future::pending().await
     }
 }
 
@@ -213,6 +235,7 @@ struct TestServer {
     seen_paths: Arc<Mutex<Vec<String>>>,
     seen_trace: Arc<Mutex<Option<String>>>,
     trace_settings: Arc<HttpTraceSettings>,
+    timeout: Option<std::time::Duration>,
     cancelled: Arc<Mutex<Vec<u16>>>,
     recorder: Arc<Recorder>,
 }
@@ -241,6 +264,7 @@ impl TestServer {
                 .add_stage(Arc::new(RecordPath(Arc::clone(&seen_paths))))
                 .add_stage(Arc::new(RecordTrace(Arc::clone(&seen_trace))))
                 .add_stage(Arc::new(Guard))
+                .add_stage(Arc::new(WaitAfterUpload))
                 .add_stage(Arc::new(Wait(Arc::clone(&cancelled)))),
             file_pipeline: Pipeline::new().add_stage(Arc::new(ServeFile)),
             error_pipeline: Pipeline::new(),
@@ -253,6 +277,7 @@ impl TestServer {
             seen_paths,
             seen_trace,
             trace_settings: Arc::default(),
+            timeout: None,
             cancelled,
             recorder: Arc::default(),
         }
@@ -277,13 +302,17 @@ impl TestServer {
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
     )]
-    async fn request(
+    async fn request<B>(
         &self,
-        request: HttpRequest,
+        request: http::Request<B>,
         security: &ConnectionSecurity,
         https_port: Option<u16>,
-    ) -> (u16, Vec<String>) {
+    ) -> (u16, Vec<String>)
+    where
+        B: http_body::Body<Data = Bytes, Error = std::io::Error> + Send + Unpin + 'static,
+    {
         self.seen_paths.lock().clear();
+        let (request, upload) = Upload::watch(request);
         let response = request_handler(
             request,
             RequestHandlerInput {
@@ -301,7 +330,8 @@ impl TestServer {
                 https_port,
                 listener_port: None,
                 events: CompositeEventSink::new(vec![self.recorder.clone()]),
-                timeout_duration: None,
+                timeout_duration: self.timeout,
+                upload,
                 host_control_plane_metadata: None,
                 host_control_plane_span_links: None,
                 trace_settings: Arc::clone(&self.trace_settings),
@@ -920,4 +950,67 @@ async fn a_trace_that_ferric_does_not_join_stays_sampled() {
     server.request(request(None), &security, None).await;
     let generated = server.seen_trace.lock().take().unwrap();
     assert!(generated.ends_with("-00"), "{generated}");
+}
+
+/// A body that `chunks` arrive of. The rest never comes if `is_complete` is not
+/// set.
+struct SlowBody {
+    chunks: u8,
+    is_complete: bool,
+}
+
+impl http_body::Body for SlowBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, std::io::Error>>> {
+        if self.chunks > 0 {
+            self.chunks -= 1;
+            let frame = http_body::Frame::data(Bytes::from_static(b"chunk"));
+            return std::task::Poll::Ready(Some(Ok(frame)));
+        }
+        if self.is_complete {
+            std::task::Poll::Ready(None)
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
+// Requirement: 408 says that the request did not arrive completely in time, after which a client may
+// repeat it (RFC 9110 section 15.5.9). If a backend was too slow, it is 504 (section 15.6.5), and
+// else 503 (section 15.6.4).
+#[test]
+fn the_status_of_a_timeout_names_who_was_too_slow() {
+    let runtime = zincio::RuntimeBuilder::new().enable_timer(true).build();
+    runtime.unwrap().block_on(async {
+        let (_dir, root) = web_root(&[]);
+        let mut server = TestServer::new(&format!(
+            "*:80 {{\n root {root}\n location /backend {{\n test_upload backend\n }}\n \
+             location /other {{\n test_upload other\n }}\n location /wait {{\n test_wait\n }}\n}}"
+        ));
+        server.timeout = Some(std::time::Duration::from_millis(20));
+        for (path, chunks, is_complete, status) in [
+            ("/backend", 2, true, 504),
+            ("/backend", 0, true, 504),
+            ("/backend", 2, false, 408),
+            ("/backend", 0, false, 408),
+            ("/other", 1, true, 503),
+            ("/other", 1, false, 408),
+            // Nobody asked the client for the body, so it is not to blame.
+            ("/wait", 1, false, 503),
+        ] {
+            let body = SlowBody {
+                chunks,
+                is_complete,
+            };
+            let request = http::Request::post(path).header("host", "localhost");
+            let request = request.body(body).unwrap();
+            let received = server.request(request, &ConnectionSecurity::Cleartext, None);
+            assert_eq!(received.await.0, status, "{path} {chunks} {is_complete}");
+        }
+    });
 }

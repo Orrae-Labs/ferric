@@ -122,6 +122,12 @@ pub struct HttpContext {
     pub https_port: Option<u16>,
     /// Whether to suppress the `Server` header in responses.
     pub hide_server: bool,
+    /// Whether a stage waits for a server that it sent the request to, or wants
+    /// to. The response is then 504 when the time for the request is over.
+    ///
+    /// A stage sets it before it waits and takes it back afterwards. If its
+    /// future is dropped in between, it has to stay set.
+    pub waits_for_backend: bool,
     /// Extensible per-request state. Modules store typed values here.
     pub extensions: TypeMap,
 }

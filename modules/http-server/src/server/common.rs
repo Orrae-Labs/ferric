@@ -14,13 +14,12 @@ use ferric_observability::{
     ObservabilityContext,
 };
 use http::Request;
-use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::{
-    ConnectionSecurity, RequestHandlerInput, is_last_of_connection, request_handler,
+    ConnectionSecurity, RequestHandlerInput, Upload, is_last_of_connection, request_handler,
 };
 pub(super) use crate::server::HttpServerConfig;
 use crate::server::tls_resolve::HostMap;
@@ -423,11 +422,11 @@ pub(super) fn build_request_handler(
                 // response. The connection has to notice the reload before.
                 yield_now().await;
             }
-            let request = request.map(BodyExt::boxed_unsync);
+            let (request, upload) = Upload::watch(request);
             if is_last_of_connection(&request) {
                 state.graceful_shutdown.cancel();
             }
-            handle_request(&state, request).await
+            handle_request(&state, request, upload).await
         })
     }
 }
@@ -453,6 +452,7 @@ async fn yield_now() {
 pub(super) async fn handle_request(
     state: &RequestHandlerState,
     request: HttpRequest,
+    upload: Option<Upload>,
 ) -> Result<http::Response<ResponseBody>, io::Error> {
     let hostname = request_hostname_for_lookup(&request, state.hinted_hostname.as_deref());
     // Reuse the connection-level observability sink; only re-resolve if the request
@@ -504,6 +504,7 @@ pub(super) async fn handle_request(
             listener_port: state.listener_port,
             events: request_observability,
             timeout_duration: state.timeout_duration,
+            upload,
             host_control_plane_metadata: state.host_control_plane_metadata.clone(),
             host_control_plane_span_links: state.host_control_plane_span_links.clone(),
             trace_settings,

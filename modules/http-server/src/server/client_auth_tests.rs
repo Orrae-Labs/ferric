@@ -323,7 +323,7 @@ fn answers(
     reason = "stages are `async_trait(?Send)`; the tests run on a current-thread runtime"
 )]
 async fn answer(state: &common::RequestHandlerState, request: HttpRequest) -> Answer {
-    let response = handle_request(state, request).await.unwrap();
+    let response = handle_request(state, request, None).await.unwrap();
     let header = |name: &str| {
         let value = response.headers().get(name)?;
         Some(value.to_str().unwrap().to_owned())

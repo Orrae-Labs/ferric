@@ -92,13 +92,13 @@ async fn test_pipeline_timeout() {
         .await
         .unwrap();
 
-    if response.status() != reqwest::StatusCode::REQUEST_TIMEOUT {
+    if response.status() != reqwest::StatusCode::GATEWAY_TIMEOUT {
         let stdout = e2e::common::stdout_text(&ferric).await;
         let stderr = e2e::common::stderr_text(&ferric).await;
         println!("--- Ferric stdout ---\n{stdout}\n--- Ferric stderr ---\n{stderr}\n---");
     }
 
-    assert_eq!(response.status(), reqwest::StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(response.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);
 
     ferric.stop().await.unwrap();
 }

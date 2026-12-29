@@ -16,6 +16,7 @@ use super::file_pipeline::{
     strip_matched_path_prefix,
 };
 use super::request_utils::emit_error_with_trace;
+use super::upload::Upload;
 
 /// One run of the main pipeline over a request context.
 pub(super) struct PipelineRun<'a> {
@@ -28,6 +29,7 @@ pub(super) struct PipelineRun<'a> {
     pub path_segments: &'a [String],
     pub request_span_key: Option<&'a str>,
     pub timeout_duration: Option<Duration>,
+    pub upload: Option<&'a Upload>,
     pub control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
 }
 
@@ -69,7 +71,7 @@ fn apply_file_pipeline_error(
     let status = match error {
         FilePipelineExecutionError::Resolution(ResolutionError::Forbidden { .. }) => 403,
         FilePipelineExecutionError::Resolution(ResolutionError::BadRequest { .. }) => 400,
-        FilePipelineExecutionError::Timeout => 408,
+        FilePipelineExecutionError::Timeout => timeout_status(ctx, run.upload),
         FilePipelineExecutionError::Resolution(ResolutionError::Io(error)) => {
             log_file_resolution_error(run, &error, log_trace_context);
             500
@@ -124,6 +126,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         path_segments,
         request_span_key,
         timeout_duration,
+        upload: _,
         ref control_plane_metadata,
     } = run;
     let has_traces = events.has_trace_sinks();
@@ -270,8 +273,21 @@ fn start_pipeline_span(run: &PipelineRun<'_>, pipeline_span_key: &str, request_s
     }));
 }
 
+/// The status that says what the pipeline waited for at the timeout: the client,
+/// a backend (RFC 9110 section 15.6.5) or Ferric itself.
+fn timeout_status(ctx: &mut HttpContext, upload: Option<&Upload>) -> u16 {
+    let waited_for_backend = std::mem::take(&mut ctx.waits_for_backend);
+    if upload.is_some_and(Upload::waits_for_client) {
+        408
+    } else if waited_for_backend {
+        504
+    } else {
+        503
+    }
+}
+
 /// Handles a pipeline run cut off by the timeout: records the timeout on the
-/// in-flight stage span, logs it, and sets a 408 response.
+/// in-flight stage span, logs it, and sets an error response.
 fn handle_pipeline_timeout(
     ctx: &mut HttpContext,
     run: &PipelineRun<'_>,
@@ -298,5 +314,6 @@ fn handle_pipeline_timeout(
             LogAttributeValue::String("pipeline_timeout".into()),
         )],
     );
-    ctx.res = Some(HttpResponse::BuiltinError(408, None));
+    let status = timeout_status(ctx, run.upload);
+    ctx.res = Some(HttpResponse::BuiltinError(status, None));
 }

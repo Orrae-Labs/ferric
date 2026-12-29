@@ -3,6 +3,7 @@
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ferric_core::config::{
@@ -329,6 +330,32 @@ fn max_forwards_limits_how_far_a_request_goes() {
                 (status, body),
                 "{method} {value}"
             );
+        }
+    });
+}
+
+// Requirement: a request that is given up says whether it waited for a backend, which the status
+// depends on (RFC 9110 section 15.6.5).
+#[test]
+fn a_request_that_is_given_up_waited_for_a_backend() {
+    let silent = backend(|mut stream| {
+        // The next request, which never comes.
+        while read_until(&mut stream, "\r\n\r\n").is_some() {}
+    });
+    let answering = backend(|mut stream| {
+        read_until(&mut stream, "\r\n\r\n");
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .unwrap();
+    });
+    run(async move {
+        for (address, waited) in [(silent, true), (answering, false)] {
+            let proxy = Proxy::new(&format!("http://{address}"), &[]);
+            let mut ctx = proxy.context(Request::get("/").header("host", "a").body("").unwrap());
+            let time = Duration::from_millis(if waited { 50 } else { 5000 });
+            let result = zincio::time::timeout(time, proxy.stage.run(&mut ctx)).await;
+            assert_eq!(result.is_err(), waited);
+            assert_eq!(ctx.waits_for_backend, waited);
         }
     });
 }
