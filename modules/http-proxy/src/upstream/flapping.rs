@@ -1,7 +1,7 @@
 //! Reports backends whose circuits open and close all the time.
 //!
 //! One log entry says that a backend started to flap and one that it stopped.
-//! In between, the single transitions are not logged.
+//! The single transitions after the first entry are not logged.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,8 +17,9 @@ use crate::types::upstream::ResolvedUpstream;
 
 /// Records a transition of the circuit of `upstream`.
 ///
-/// Returns whether the backend is flapping, so that the caller does not log the
-/// transition.
+/// Returns whether the backend was flapping before, so that the caller does not
+/// log the transition. The one that starts it can be the end of an outage, which
+/// has to be in the log.
 #[must_use]
 pub(super) fn record_circuit_transition(
     flapping: Option<&FlappingStateMap>,
@@ -52,7 +53,7 @@ pub(super) fn record_circuit_transition(
                 attributes,
                 trace_context,
             }));
-            true
+            false
         }
     }
 }

@@ -681,7 +681,7 @@ fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
     assert_eq!(fixture.circuits.len(), 1);
 }
 
-// Requirement: while a backend flaps, one warning replaces the logs of its
+// Requirement: once a backend flaps, one warning replaces the logs of its further
 // transitions. The end is logged and in the metrics with the next request,
 // without a further transition.
 #[test]
@@ -712,7 +712,7 @@ fn a_flapping_backend_is_logged_once_and_recovers_by_itself() {
         fixture.logs("Upstream circuit transitioned to half-open"),
         1
     );
-    assert_eq!(transitions(), [1, 0]);
+    assert_eq!(transitions(), [1, 1]);
     assert_eq!(is_flapping(), Some(true));
     assert_eq!(fixture.logs("Upstream flapping resolved"), 0);
 

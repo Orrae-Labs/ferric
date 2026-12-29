@@ -184,7 +184,7 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
         transition: CircuitTransition,
     ) {
-        let is_flapping = crate::upstream::flapping::record_circuit_transition(
+        let was_flapping = crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
             config,
             upstream,
@@ -192,7 +192,7 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             self.event_trace_context.clone(),
         );
-        if !is_flapping {
+        if !was_flapping {
             self.log_transition(config, upstream, transition);
         }
         self.count(upstream);
