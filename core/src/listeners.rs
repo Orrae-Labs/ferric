@@ -197,7 +197,7 @@ mod tests {
         (listener, address.port(), move || TcpListener::bind(address))
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_port_of_another_program_is_an_error() {
         let (_other_program, port, bind) = listener();
         let error = try_bind(port, &bind).unwrap_err();
@@ -205,7 +205,7 @@ mod tests {
         let start = Instant::now();
         let error = bind_when_released(port, &bind).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test]
