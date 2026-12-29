@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::sync::Once;
 use std::time::Duration;
 
 use ferric_core::cast::{f64_to_u64_saturating, u64_to_f64};
@@ -39,7 +40,7 @@ pub(super) enum RequestCompression {
 pub(crate) enum ExportResult {
     /// The receiver accepted the whole request.
     Success,
-    /// The receiver accepted the request partially and rejected some items.
+    /// The receiver rejected some items, or accepted all and sent a warning.
     /// Per the OTLP specification, partial success is never retried.
     PartialSuccess { rejected: u64, message: String },
     /// The request failed (the export loop already exhausted its retries).
@@ -78,6 +79,8 @@ pub(crate) enum FailureReason {
     Encode { detail: String },
     /// No response arrived, or its body could not be read.
     Transport(TransportFailure),
+    /// The TLS client does not trust the certificate of the receiver.
+    CertificateRefused,
     /// The response body exceeded `MAX_RESPONSE_SIZE`.
     ResponseTooLarge,
     /// The receiver answered with an HTTP status other than 200.
@@ -113,13 +116,15 @@ pub(super) trait ExportResponse {
 }
 
 /// A `partial_success` with a positive rejected count is a partial success.
-/// A zero count means the whole request was accepted, and a negative count
-/// is invalid and counts as nothing rejected.
+/// A zero count means the whole request was accepted, and a message is then a
+/// warning. A negative count is invalid and counts as nothing rejected.
 #[inline]
 fn partial_success_result(rejected: i64, message: String) -> ExportResult {
-    match u64::try_from(rejected) {
-        Ok(0) | Err(_) => ExportResult::Success,
-        Ok(rejected) => ExportResult::PartialSuccess { rejected, message },
+    let rejected = u64::try_from(rejected).unwrap_or(0);
+    if rejected == 0 && message.is_empty() {
+        ExportResult::Success
+    } else {
+        ExportResult::PartialSuccess { rejected, message }
     }
 }
 
@@ -243,6 +248,9 @@ pub(crate) struct OtlpTransport {
     metrics: Option<SignalTransport<MetricsSignal>>,
     traces: Option<SignalTransport<TracesSignal>>,
     retry: RetryConfig,
+    /// Whether a message of the receiver is in the log. Only the first one is,
+    /// because a log record can lead to an export that has the next one.
+    receiver_warning: Once,
 }
 
 enum SignalTransport<S: Signal> {
@@ -280,12 +288,13 @@ impl OtlpTransport {
                 config.authorization.as_deref(),
             )?,
             retry,
+            receiver_warning: Once::new(),
         })
     }
 
     #[inline]
     pub(crate) async fn export_logs(&self, request: &ExportLogsServiceRequest) -> ExportResult {
-        export_signal(self.logs.as_ref(), request, &self.retry).await
+        self.export(self.logs.as_ref(), request).await
     }
 
     #[inline]
@@ -293,12 +302,31 @@ impl OtlpTransport {
         &self,
         request: &ExportMetricsServiceRequest,
     ) -> ExportResult {
-        export_signal(self.metrics.as_ref(), request, &self.retry).await
+        self.export(self.metrics.as_ref(), request).await
     }
 
     #[inline]
     pub(crate) async fn export_traces(&self, request: &ExportTraceServiceRequest) -> ExportResult {
-        export_signal(self.traces.as_ref(), request, &self.retry).await
+        self.export(self.traces.as_ref(), request).await
+    }
+
+    async fn export<S: Signal>(
+        &self,
+        transport: Option<&SignalTransport<S>>,
+        request: &S::Request,
+    ) -> ExportResult {
+        let result = export_signal(transport, request, &self.retry).await;
+        if let ExportResult::PartialSuccess { rejected, message } = &result {
+            self.receiver_warning.call_once(|| {
+                let excerpt: String = message.chars().take(200).collect();
+                ferric_core::log_warn!(
+                    "The OTLP receiver did not accept all {} (`otlp` observability backend). \
+                     Rejected items: {rejected}. Message: {excerpt:?}",
+                    S::NAME
+                );
+            });
+        }
+        result
     }
 }
 
@@ -370,37 +398,39 @@ mod tests {
 
     // Requirement (OTLP specification, "Partial Success"): a response whose
     // `partial_success` rejects a positive number of items is a partial
-    // success; a missing `partial_success` or a zero count is full success.
-    // A negative count is invalid and counts as nothing rejected.
+    // success; a zero count with a message is a warning. A missing or empty
+    // `partial_success` is full success. A negative count is invalid and
+    // counts as nothing rejected.
     #[test]
     fn export_responses_classify_partial_success_by_rejected_count() {
-        for (rejected, expected) in [
-            (
-                3,
-                ExportResult::PartialSuccess {
-                    rejected: 3,
-                    message: "nope".to_string(),
-                },
-            ),
-            (0, ExportResult::Success),
-            (-1, ExportResult::Success),
+        let partial = |rejected, message: &str| ExportResult::PartialSuccess {
+            rejected,
+            message: message.to_string(),
+        };
+        for (rejected, message, expected) in [
+            (3, "nope", partial(3, "nope")),
+            (3, "", partial(3, "")),
+            (0, "slow", partial(0, "slow")),
+            (-1, "slow", partial(0, "slow")),
+            (0, "", ExportResult::Success),
+            (-1, "", ExportResult::Success),
         ] {
             let logs = ExportLogsServiceResponse {
                 partial_success: Some(ExportLogsPartialSuccess {
                     rejected_log_records: rejected,
-                    error_message: "nope".to_string(),
+                    error_message: message.to_string(),
                 }),
             };
             let metrics = ExportMetricsServiceResponse {
                 partial_success: Some(ExportMetricsPartialSuccess {
                     rejected_data_points: rejected,
-                    error_message: "nope".to_string(),
+                    error_message: message.to_string(),
                 }),
             };
             let traces = ExportTraceServiceResponse {
                 partial_success: Some(ExportTracePartialSuccess {
                     rejected_spans: rejected,
-                    error_message: "nope".to_string(),
+                    error_message: message.to_string(),
                 }),
             };
             assert_eq!(logs.into_export_result(), expected, "logs, {rejected}");

@@ -98,6 +98,25 @@ fn build_https_connector(
         .build())
 }
 
+/// Whether the TLS client refused the certificate of the receiver. This is a
+/// matter of configuration, so another attempt ends the same.
+pub(super) fn is_certificate_refused(error: &(dyn Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |&error| {
+        // `io::Error::source` skips the error that it was made from.
+        let wrapped = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|wrapped| wrapped as &(dyn Error + 'static));
+        wrapped.or_else(|| error.source())
+    })
+    .any(|error| {
+        matches!(
+            error.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_))
+        )
+    })
+}
+
 /// Error produced by [`HyperOtelClient::send`].
 #[derive(Debug)]
 pub(super) enum ClientError {

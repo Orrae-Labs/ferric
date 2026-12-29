@@ -689,6 +689,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OTLP attributes are no longer sent twice**: a promoted baggage key with the name of an attribute that Ferric sets, such as `http.route`, was added next to it. Ferric now keeps its own value.
 - **OTLP trace flags follow the sampling decision**: a span link to a span that was not sampled was exported as sampled, and log records without a recorded decision were not marked as sampled although their span was.
 - **OTLP gauges have exemplars**: they were sampled like those of other metrics, but not exported.
+- **Messages of an OTLP receiver are logged**: when a receiver rejected a part of the data or accepted it with a warning, Ferric dropped its message. The first one for each signal is now in the log.
+- **An untrusted OTLP certificate is not retried**: the export was tried three times, as for a receiver that cannot be reached.
+- **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
 
 #### CGI, FastCGI and SCGI
 

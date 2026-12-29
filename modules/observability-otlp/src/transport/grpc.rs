@@ -8,7 +8,7 @@ use super::client::{
     ExportFailure, ExportResponse, ExportResult, FailureReason, RequestCompression, RetryConfig,
     retry_with_backoff,
 };
-use super::http_client::build_tonic_channel;
+use super::http_client::{build_tonic_channel, is_certificate_refused};
 use super::signal::Signal;
 
 /// gRPC transport for one OTLP signal: the generated tonic client over a
@@ -95,6 +95,9 @@ fn failure_from_status(status: &tonic::Status) -> ExportResult {
     if is_oversized_response(status) {
         return ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge));
     }
+    if std::error::Error::source(status).is_some_and(is_certificate_refused) {
+        return ExportResult::Failure(ExportFailure::Permanent(FailureReason::CertificateRefused));
+    }
     let reason = FailureReason::Grpc {
         code: status.code(),
         message: status.message().to_string(),
@@ -144,10 +147,24 @@ fn failure_from_status(status: &tonic::Status) -> ExportResult {
 enum RetryInfoDetail {
     /// No (decodable) `RetryInfo` detail.
     Absent,
-    /// A `RetryInfo` detail without a positive delay.
+    /// A `RetryInfo` detail without a valid delay of more than zero.
     NoDelay,
     /// A `RetryInfo` detail with this delay.
     Delay(Duration),
+}
+
+/// The largest number of seconds of a `google.protobuf.Duration`, about 10,000
+/// years.
+const MAX_DURATION_SECONDS: u64 = 315_576_000_000;
+
+/// The delay of a `google.protobuf.Duration`, or `None` if it is negative, zero
+/// or not valid. The sign of both fields is the same in a valid duration.
+fn positive_delay(delay: &rpc::Duration) -> Option<Duration> {
+    let seconds = u64::try_from(delay.seconds).ok()?;
+    let nanos = u32::try_from(delay.nanos).ok()?;
+    let is_valid = seconds <= MAX_DURATION_SECONDS && nanos < 1_000_000_000;
+    let delay = is_valid.then(|| Duration::new(seconds, nanos))?;
+    (!delay.is_zero()).then_some(delay)
 }
 
 /// Decode `google.rpc.RetryInfo` from the `grpc-status-details-bin` value
@@ -160,7 +177,8 @@ fn decode_retry_info(details: &[u8]) -> RetryInfoDetail {
     let Some(detail) = status
         .details
         .into_iter()
-        .find(|detail| detail.type_url.ends_with("google.rpc.RetryInfo"))
+        // The type name follows the last slash (`google.protobuf.Any`).
+        .find(|detail| detail.type_url.rsplit('/').next() == Some("google.rpc.RetryInfo"))
     else {
         return RetryInfoDetail::Absent;
     };
@@ -168,14 +186,9 @@ fn decode_retry_info(details: &[u8]) -> RetryInfoDetail {
         return RetryInfoDetail::Absent;
     };
     info.retry_delay
-        .filter(|d| d.seconds > 0 || d.nanos > 0)
-        // Negative parts count as zero.
-        .map_or(RetryInfoDetail::NoDelay, |d| {
-            RetryInfoDetail::Delay(Duration::new(
-                u64::try_from(d.seconds).unwrap_or(0),
-                u32::try_from(d.nanos).unwrap_or(0),
-            ))
-        })
+        .as_ref()
+        .and_then(positive_delay)
+        .map_or(RetryInfoDetail::NoDelay, RetryInfoDetail::Delay)
 }
 
 /// Minimal `google.rpc` / `google.protobuf` types needed to decode
@@ -493,6 +506,42 @@ mod tests {
             assert_eq!(result, ExportResult::Success, "{code:?}");
             assert_eq!(state.call_count.load(Ordering::SeqCst), 2, "{code:?}");
             assert!(started.elapsed() >= retry_delay, "{code:?}");
+        }
+    }
+
+    // Requirement: `google.protobuf.Duration`: the fields have the same sign, `nanos` is at most
+    // 999,999,999 and `seconds` at most 315,576,000,000. `google.protobuf.Any`: the type name is
+    // what follows the last slash.
+    #[test]
+    fn a_malformed_retry_delay_is_no_delay() {
+        for (seconds, nanos, expected) in [
+            (1, 500_000_000, Some(Duration::from_millis(1500))),
+            (0, 1, Some(Duration::from_nanos(1))),
+            (0, 0, None),
+            (-5, 1, None),
+            (5, -1, None),
+            (-5, -1, None),
+            (0, 1_000_000_000, None),
+            (315_576_000_001, 0, None),
+        ] {
+            let delay = positive_delay(&rpc::Duration { seconds, nanos });
+            assert_eq!(delay, expected, "{seconds} {nanos}");
+        }
+
+        for (type_url, is_retry_info) in [
+            ("type.googleapis.com/google.rpc.RetryInfo", true),
+            ("type.googleapis.com/my.google.rpc.RetryInfo", false),
+        ] {
+            let status = rpc::Status {
+                details: vec![rpc::Any {
+                    type_url: type_url.to_string(),
+                    value: Vec::new(),
+                }],
+                ..rpc::Status::default()
+            };
+            let detail = decode_retry_info(&status.encode_to_vec());
+            let is_found = matches!(detail, RetryInfoDetail::NoDelay);
+            assert_eq!(is_found, is_retry_info, "{type_url}");
         }
     }
 

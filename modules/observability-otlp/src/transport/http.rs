@@ -11,7 +11,7 @@ use super::client::{
     ExportFailure, ExportResponse, ExportResult, FailureReason, MAX_REQUEST_SIZE,
     MAX_RESPONSE_SIZE, RequestCompression, RetryConfig, TransportFailure, retry_with_backoff,
 };
-use super::http_client::{ClientError, HyperOtelClient};
+use super::http_client::{ClientError, HyperOtelClient, is_certificate_refused};
 use super::json::request_to_json;
 use super::signal::Signal;
 
@@ -198,8 +198,11 @@ impl<S: Signal> HttpSignal<S> {
                         ));
                     }
                     ClientError::Timeout => TransportFailure::Timeout,
-                    // FIXME: a TLS certificate verification failure is a
-                    // `Request` error and is retried like a refused connection.
+                    ClientError::Request(error) if is_certificate_refused(&error) => {
+                        return ExportResult::Failure(ExportFailure::Permanent(
+                            FailureReason::CertificateRefused,
+                        ));
+                    }
                     ClientError::Request(error) => TransportFailure::Request {
                         detail: error.to_string(),
                     },
@@ -284,6 +287,7 @@ mod tests {
     use crate::proto::opentelemetry::proto::resource::v1::Resource;
     use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
 
+    use super::super::grpc::GrpcSignal;
     use super::super::signal::TracesSignal;
     use super::*;
 
@@ -739,6 +743,53 @@ mod tests {
             }))
         );
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    // Requirement: OTLP specification, "OTLP/HTTP Response" and "OTLP/gRPC Response": only
+    // transient errors are retried. A certificate that the client does not trust is none.
+    #[tokio::test]
+    async fn a_refused_certificate_is_not_retried() {
+        let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certified.cert.der().clone()],
+                certified.signing_key.into(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let _refused_by_the_client = acceptor.accept(stream).await;
+            }
+        });
+
+        let endpoint: Uri = format!("https://localhost:{port}").parse().unwrap();
+        let compression = RequestCompression::Identity;
+        let http = HttpSignal::<TracesSignal>::new(
+            endpoint.clone(),
+            HttpEncoding::Protobuf,
+            false,
+            None,
+            compression,
+        )
+        .unwrap();
+        let grpc = GrpcSignal::<TracesSignal>::new(endpoint, false, None, compression).unwrap();
+        let request = sample_trace_request();
+        let refused =
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::CertificateRefused));
+        assert_eq!(http.export(&request, &test_retry()).await, refused);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(grpc.export(&request, &test_retry()).await, refused);
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
     }
 
     // Requirement: OTLP specification, "OTLP/HTTP Request": a request over the limit before

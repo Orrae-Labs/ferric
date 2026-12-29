@@ -280,9 +280,13 @@ OTLP metrics do not carry per-request trace or span IDs. Correlate metrics by se
 
 Ferric sends a batch up to three times if the collector can't be reached or answers with an error that may pass: 408, 429, 502, 503 or 504 over HTTP, or the retryable status codes of OTLP over gRPC. It waits about 1 second before the second attempt and about 2 seconds before the third.
 
+An untrusted certificate is not such an error, so Ferric gives the batch up at once.
+
 If the collector says how long to wait, with `Retry-After` over HTTP or `RetryInfo` over gRPC, Ferric waits for that time instead. An export takes at most 30 seconds, including all attempts and waits. If the collector asks for a longer wait, Ferric makes no further attempt, and gives up the batch when the 30 seconds are over. No other batch of this signal is sent in the meantime.
 
 Ferric doesn't send a batch of more than 64 MiB before compression, and gives it up at once. If batches get too large, lower `export_batch_size`.
+
+If the collector rejects a part of a batch, or accepts it with a warning, Ferric logs its message as a warning. Only the first message for each signal is logged, until the `otlp` block changes or Ferric restarts.
 
 Logs and traces of a batch that Ferric gives up are lost. Metrics are cumulative, so the next export contains them. While exports fail, up to 2048 finished log records and 2048 finished spans wait, and Ferric drops new ones after that.
 
