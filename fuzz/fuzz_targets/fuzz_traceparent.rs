@@ -30,15 +30,13 @@ fuzz_target!(|input: &[u8]| {
             trace_id
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')),
-            "trace_id must be lowercase hex: {}",
-            trace_id
+            "trace_id must be lowercase hex: {trace_id}"
         );
         assert!(
             span_id
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')),
-            "span_id must be lowercase hex: {}",
-            span_id
+            "span_id must be lowercase hex: {span_id}"
         );
     }
 });

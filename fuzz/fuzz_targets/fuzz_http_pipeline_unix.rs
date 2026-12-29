@@ -30,7 +30,10 @@ fuzz_target!(|input: &[u8]| {
     let resolver: ThreeStageResolver = ThreeStageResolver::new();
     let events = CompositeEventSink::new(vec![]);
 
-    // Use a tokio runtime to execute the async handler
+    #[expect(
+        clippy::expect_used,
+        reason = "a fuzz target has no caller to return the error to, and without a runtime it checks nothing"
+    )]
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

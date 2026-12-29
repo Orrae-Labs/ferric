@@ -31,10 +31,13 @@ fuzz_target!(|input: &[u8]| {
     let resolver: ThreeStageResolver = ThreeStageResolver::new();
     let events = CompositeEventSink::new(vec![]);
 
-    let local_address: SocketAddr = "127.0.0.1:80".parse().expect("hardcoded local address");
-    let remote_address: SocketAddr = "127.0.0.1:12345".parse().expect("hardcoded remote address");
+    let local_address = SocketAddr::from(([127, 0, 0, 1], 80));
+    let remote_address = SocketAddr::from(([127, 0, 0, 1], 12345));
 
-    // Use a tokio runtime to execute the async handler
+    #[expect(
+        clippy::expect_used,
+        reason = "a fuzz target has no caller to return the error to, and without a runtime it checks nothing"
+    )]
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

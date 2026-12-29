@@ -25,13 +25,14 @@ fuzz_target!(|field: &[u8]| {
         return;
     };
 
-    for (index, coding) in codings.iter().enumerate() {
+    for coding in &codings {
         assert!(
             contains(field, coding) || field.contains(&b'*'),
             "{coding} is neither named nor covered by `*`"
         );
-        assert!(
-            !codings[..index].contains(coding),
+        assert_eq!(
+            codings.iter().filter(|other| *other == coding).count(),
+            1,
             "{coding} is accepted twice"
         );
     }

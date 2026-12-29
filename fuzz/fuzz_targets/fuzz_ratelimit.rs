@@ -9,6 +9,12 @@ use std::time::Instant;
 
 use ferric_http_ratelimit::fuzz::TokenBucketRegistry;
 
+struct KeyCounts {
+    key: String,
+    attempts: AtomicUsize,
+    successes: AtomicUsize,
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut u = Unstructured::new(data);
 
@@ -27,15 +33,19 @@ fuzz_target!(|data: &[u8]| {
     let registry =
         TokenBucketRegistry::new(u64::from(capacity), refill_rate, ttl_secs, max_buckets);
 
-    let keys: Vec<String> = (0..num_keys).map(|i| format!("key-{}", i)).collect();
-    let attempts: Vec<AtomicUsize> = (0..num_keys).map(|_| AtomicUsize::new(0)).collect();
-    let successes: Vec<AtomicUsize> = (0..num_keys).map(|_| AtomicUsize::new(0)).collect();
+    let counts: Vec<KeyCounts> = (0..num_keys)
+        .map(|index| KeyCounts {
+            key: format!("key-{index}"),
+            attempts: AtomicUsize::new(0),
+            successes: AtomicUsize::new(0),
+        })
+        .collect();
 
     let ops_per_thread = std::cmp::max(1, num_ops / threads);
 
     thread::scope(|scope| {
         for thread_id in 0..threads {
-            let (registry, keys, attempts, successes) = (&registry, &keys, &attempts, &successes);
+            let (registry, counts) = (&registry, &counts);
             let start_op = thread_id * ops_per_thread;
             let end_op = if thread_id == threads - 1 {
                 num_ops
@@ -44,14 +54,14 @@ fuzz_target!(|data: &[u8]| {
             };
 
             scope.spawn(move || {
-                for op_idx in start_op..end_op {
-                    let key_idx = op_idx % num_keys;
-                    let key = &keys[key_idx];
+                let op_count = end_op.saturating_sub(start_op);
+                let from_start = counts.iter().cycle().skip(start_op % num_keys);
+                for count in from_start.take(op_count) {
                     let now = Instant::now();
-                    if let Some(bucket) = registry.get_or_create(key, now) {
-                        attempts[key_idx].fetch_add(1, Ordering::SeqCst);
+                    if let Some(bucket) = registry.get_or_create(&count.key, now) {
+                        count.attempts.fetch_add(1, Ordering::SeqCst);
                         if bucket.try_consume(1, now) {
-                            successes[key_idx].fetch_add(1, Ordering::SeqCst);
+                            count.successes.fetch_add(1, Ordering::SeqCst);
                         }
                     }
                 }
@@ -62,9 +72,10 @@ fuzz_target!(|data: &[u8]| {
     // With no refill and room for every key's bucket, each bucket admits
     // exactly its first `capacity` requests.
     let capacity = usize::from(capacity);
-    for ((key, attempts), successes) in keys.iter().zip(&attempts).zip(&successes) {
-        let attempts = attempts.load(Ordering::SeqCst);
-        let total_successes = successes.load(Ordering::SeqCst);
+    for count in &counts {
+        let key = &count.key;
+        let attempts = count.attempts.load(Ordering::SeqCst);
+        let total_successes = count.successes.load(Ordering::SeqCst);
         assert_eq!(
             total_successes,
             capacity.min(attempts),

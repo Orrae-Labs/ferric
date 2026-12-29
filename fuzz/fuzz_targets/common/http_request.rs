@@ -8,7 +8,11 @@ use http_body_util::BodyExt;
 /// is 0x01 and the request target is absolute-form (`http://` or `https://`),
 /// its authority is added as a Host header ahead of the parsed headers, so the
 /// request can carry two Host headers. Any other mode byte adds nothing.
-pub fn parse_http_request(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its caller in the crate root; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_http_request(
     input: &[u8],
 ) -> Option<http::Request<http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>>> {
     let (&mode, data) = input.split_first()?;

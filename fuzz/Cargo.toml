@@ -102,3 +102,26 @@ name = "fuzz_ferricconf"
 path = "fuzz_targets/fuzz_ferricconf.rs"
 test = false
 doc = false
+
+# The lints of ../Cargo.toml. This package is not in that workspace and cannot
+# inherit them.
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+wildcard_enum_match_arm = "warn"
+mem_forget = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+exit = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+allow_attributes = "warn"

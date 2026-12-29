@@ -16,16 +16,13 @@ fuzz_target!(|data: &[u8]| {
     let tag_bytes = segments.next().unwrap_or(b"");
     let purge_bytes = segments.next().unwrap_or(b"");
 
-    let scope = data
-        .last()
-        .map(|b| {
-            if *b % 2 == 0 {
-                CacheScope::Public
-            } else {
-                CacheScope::Private
-            }
-        })
-        .unwrap_or(CacheScope::Public);
+    let scope = data.last().map_or(CacheScope::Public, |b| {
+        if *b % 2 == 0 {
+            CacheScope::Public
+        } else {
+            CacheScope::Private
+        }
+    });
 
     let mut headers = HeaderMap::new();
 
@@ -56,9 +53,8 @@ fuzz_target!(|data: &[u8]| {
 
     let cookies = &vary.cookies;
     assert!(
-        cookies.windows(2).all(|w| w[0] <= w[1]),
-        "vary cookies must be sorted: {:?}",
-        cookies
+        cookies.is_sorted(),
+        "vary cookies must be sorted: {cookies:?}"
     );
     for name in cookies {
         assert!(!name.is_empty(), "vary cookie name must not be empty");
@@ -82,16 +78,14 @@ fuzz_target!(|data: &[u8]| {
     for (i, op) in purge.iter().enumerate() {
         assert!(
             !op.selectors.is_empty(),
-            "purge operation {} must have at least one selector",
-            i
+            "purge operation {i} must have at least one selector"
         );
     }
 });
 
 fn maybe_insert(headers: &mut HeaderMap, name: &http::HeaderName, bytes: &[u8]) {
-    let s = match std::str::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(_) => return,
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        return;
     };
     if s.is_empty() {
         return;

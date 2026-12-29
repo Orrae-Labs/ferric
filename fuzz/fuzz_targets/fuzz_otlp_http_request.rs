@@ -12,16 +12,12 @@ fuzz_target!(|data: &[u8]| {
         // the derived PartialEq compares doubles with ==, so a NaN anywhere in
         // the request would never equal itself.
         let wire = request.encode_to_vec();
-        match ExportTraceServiceRequest::decode(wire.as_slice()) {
-            Ok(roundtrip) => {
-                assert_eq!(
-                    roundtrip.encode_to_vec(),
-                    wire,
-                    "encode/decode round-trip drift"
-                )
-            }
-            Err(error) => panic!("encoded request failed to decode: {error}"),
-        }
+        let roundtrip = ExportTraceServiceRequest::decode(wire.as_slice());
+        assert_eq!(
+            roundtrip.map(|request| request.encode_to_vec()),
+            Ok(wire),
+            "encode/decode round-trip drift"
+        );
 
         // OTLP/HTTP JSON encoding: must not panic, must be deterministic,
         // and must serialize back to JSON.
@@ -31,8 +27,8 @@ fuzz_target!(|data: &[u8]| {
                 "OTLP JSON payload failed to re-serialize"
             );
             assert_eq!(
-                request_to_json(&request).unwrap(),
-                json,
+                request_to_json(&request).ok(),
+                Some(json),
                 "JSON encoding not deterministic"
             );
         }

@@ -10,12 +10,14 @@ fuzz_target!(|input: &str| {
         return;
     };
     let text = config.to_string();
-    let read_back = match Config::from_str(&text) {
-        Ok(read_back) => read_back,
-        Err(error) => panic!("written text can't be read: {error}\n{text}"),
-    };
+    let read_back = Config::from_str(&text);
+    assert_eq!(
+        read_back.as_ref().err().map(ToString::to_string),
+        None,
+        "written text can't be read:\n{text}"
+    );
     assert!(
-        config.is_equal_except_layout(read_back),
+        read_back.is_ok_and(|read_back| config.is_equal_except_layout(read_back)),
         "written text has another meaning:\n{text}"
     );
 });
