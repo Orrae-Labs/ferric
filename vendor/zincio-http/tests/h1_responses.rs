@@ -31,6 +31,10 @@ fn data(text: &'static str) -> Frame<Bytes> {
 
 /// Sends `requests`, answers each with what `respond` returns, and returns everything the client
 /// got, and how the connection ended.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn exchange(
     requests: &str,
     respond: impl Fn() -> Response<ResponseBody> + 'static,

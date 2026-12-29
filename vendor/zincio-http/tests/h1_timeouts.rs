@@ -28,6 +28,10 @@ fn run(future: impl Future<Output = ()> + 'static) {
         });
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 fn echo(
     server: tokio::io::DuplexStream,
     options: Http1Options,

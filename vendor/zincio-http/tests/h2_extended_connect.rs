@@ -202,6 +202,10 @@ fn a_tunnel_carries_more_than_the_windows() {
 }
 
 /// Opens a tunnel, and returns the client's side and the server's.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn open_tunnel(
     client_io: tokio::io::DuplexStream,
     server_io: tokio::io::DuplexStream,

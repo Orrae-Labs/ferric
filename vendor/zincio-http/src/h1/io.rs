@@ -77,6 +77,10 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for SharedIo<'_, '_, Io> {
 
 /// Waits for `future` for at most `limit`.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 pub(super) async fn within<T>(
     limit: Option<Duration>,
     future: impl Future<Output = std::io::Result<T>>,
@@ -105,6 +109,10 @@ pub(super) async fn fill_buf(
 /// follow on the connection.
 ///
 /// `limit` is how long the client may take nothing of it.
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 async fn write_interim(
     io: &mut (impl AsyncWrite + Unpin),
     limit: Option<Duration>,
@@ -121,6 +129,10 @@ async fn write_interim(
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 pub(super) async fn write_100_continue(
     io: &mut (impl AsyncWrite + Unpin),
     limit: Option<Duration>,
@@ -129,6 +141,10 @@ pub(super) async fn write_100_continue(
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 pub(super) async fn write_early_hints(
     io: &mut (impl AsyncWrite + Unpin),
     limit: Option<Duration>,

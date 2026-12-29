@@ -3,6 +3,10 @@
 //! 9113 Sections 5.2 and 10.5).
 
 #![cfg(feature = "h2")]
+#![expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 
 use std::{
     io,

@@ -243,6 +243,10 @@ pub struct Http1Zerocopy<Io> {
     any(target_os = "linux", target_os = "freebsd"),
     feature = "h1-zerocopy"
 ))]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 impl<Io> HttpProtocol for Http1Zerocopy<Io>
 where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + ZerocopyWrite + Unpin + 'static,

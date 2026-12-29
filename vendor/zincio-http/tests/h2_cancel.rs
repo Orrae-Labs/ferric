@@ -2,6 +2,10 @@
 //! connection ended: the handler and its response body are dropped.
 
 #![cfg(feature = "h2")]
+#![expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 
 use std::{
     cell::Cell,

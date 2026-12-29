@@ -314,6 +314,10 @@ pub struct Connection<Io> {
     connection_error: Option<std::io::Error>,
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 impl<Io> Connection<Io>
 where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,

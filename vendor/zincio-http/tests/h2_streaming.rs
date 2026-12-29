@@ -18,6 +18,10 @@ fn run(test: impl Future<Output = ()> + 'static) {
         .block_on(test);
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
     zincio::time::timeout(Duration::from_secs(5), future)
         .await

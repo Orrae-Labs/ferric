@@ -79,6 +79,10 @@ impl AsyncWrite for Resettable {
 }
 
 /// Never answers.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn wait(_request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     // zincio drops a task that nothing can wake, so this has an end.
     zincio::time::sleep(2 * TIMEOUT).await;

@@ -44,6 +44,10 @@ pub(super) struct FileBody<B> {
     _body: B,
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
     #[inline]
     pub(super) async fn write<B>(
@@ -282,6 +286,10 @@ fn is_without_body(status: StatusCode) -> bool {
 }
 
 /// Sends a body from its file.
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 pub(super) async fn send_file<Io: AsyncWrite + Unpin, B>(
     zerocopy: &impl ZerocopySend<Io>,
     body: FileBody<B>,

@@ -65,6 +65,10 @@ type Answer = Result<Response<UnsyncBoxBody<Bytes, io::Error>>, io::Error>;
 
 /// Sends the header section of an upload that waits for `100 Continue`, then `body` once `wait_for`
 /// has arrived. Returns everything the client got.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn exchange<F: Future<Output = Answer> + 'static>(
     wait_for: &str,
     handler: impl Fn(Request<Incoming>) -> F + 'static,

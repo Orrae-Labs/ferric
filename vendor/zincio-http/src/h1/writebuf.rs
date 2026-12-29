@@ -163,6 +163,10 @@ impl WriteBuf {
 
     /// Writes a part of the queued bytes, and returns how many.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
     pub(super) async fn write(
         &mut self,
         stream: &mut (impl AsyncWrite + Unpin),
@@ -185,6 +189,10 @@ impl WriteBuf {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
     pub(super) async fn flush(
         &mut self,
         stream: &mut (impl AsyncWrite + Unpin),

@@ -4,6 +4,10 @@
 //! connection that writes the frames itself.
 
 #![cfg(feature = "h3-quinn")]
+#![expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 
 use std::{
     convert::Infallible,

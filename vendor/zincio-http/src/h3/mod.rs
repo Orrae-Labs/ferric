@@ -488,6 +488,10 @@ async fn send_finish(stream: &SharedRequest) -> Result<(), std::io::Error> {
 /// Drives one accepted request stream to completion.
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 async fn handle_request<F, Fut, ResB, ResBE, ResE>(
     stream: SharedRequest,
     stream_id: u64,
@@ -656,6 +660,10 @@ fn report(callback: Option<&StreamErrorCallback>, stream_id: u64, error: impl st
 #[expect(
     clippy::too_many_arguments,
     reason = "these are the settings and the shared state of one request"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
 )]
 async fn serve_request<F, Fut, ResB, ResBE, ResE>(
     stream: &SharedRequest,
@@ -998,6 +1006,10 @@ where
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 impl<Io> HttpProtocol for Http3<Io>
 where
     Io: transport::Connection + Unpin + 'static,

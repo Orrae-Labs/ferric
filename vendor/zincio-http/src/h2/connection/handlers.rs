@@ -1181,6 +1181,10 @@ where
     /// Writes what is queued. Fails when the peer takes nothing of it for the
     /// write timeout: the connection does nothing else in the meantime.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
     pub(in crate::h2) async fn flush(&mut self) -> std::io::Result<()> {
         if self.out.is_empty() {
             return Ok(());

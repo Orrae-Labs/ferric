@@ -131,6 +131,10 @@ async fn a_response_can_use_a_body_that_is_still_arriving() {
 }
 
 /// Answers `ok` to each request while another task reads the body, and returns what that task got.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn read_in_another_task(parts: &[&str]) -> (String, io::Result<Bytes>) {
     LocalSet::new()
         .run_until(async {

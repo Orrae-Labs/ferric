@@ -127,6 +127,10 @@ impl<E: Into<RequestError>> From<E> for BodyError {
 /// Watches the client while it waits for the response. Returns once it has left.
 ///
 /// Keeps what the client sends meanwhile, which can be its next request.
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 pub(super) async fn watch_client(
     io: &mut (impl AsyncRead + Unpin),
     read_buf: &mut BytesMut,
@@ -161,6 +165,10 @@ pub(super) enum ClientEnd {
     Reset(std::io::Error),
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
 impl<Io: AsyncRead + AsyncWrite + Unpin> BodyReader<'_, Io> {
     /// Passes the whole body on to the handler.
     #[inline]

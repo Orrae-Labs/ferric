@@ -46,6 +46,10 @@ impl Served {
 
 /// Sends `parts`, each once the server has read the one before, and reads the responses until
 /// the server closes the connection.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
 async fn serve(parts: &[&str]) -> Served {
     LocalSet::new()
         .run_until(async {
