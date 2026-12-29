@@ -17,6 +17,7 @@ const ECDSA_WITH_SHA256: &Oid = rasn::oid!("1.2.840.10045.4.3.2");
 const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
 
 pub(crate) struct TestPki {
+    issuer_params: rcgen::CertificateParams,
     issuer_key: rcgen::KeyPair,
     pub(crate) issuer: Certificate,
     pub(crate) leaf: Certificate,
@@ -77,8 +78,26 @@ impl TestPki {
             issuer: rasn::der::decode(issuer_der.der()).unwrap(),
             leaf,
             other_leaf,
+            issuer_params,
             issuer_key,
         }
+    }
+
+    /// The key and certificate of a responder that the CA authorized from
+    /// `not_before` to `not_after`.
+    pub(crate) fn delegate(
+        &self,
+        not_before: SystemTime,
+        not_after: SystemTime,
+    ) -> (rcgen::KeyPair, Certificate) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::OcspSigning];
+        params.not_before = not_before.into();
+        params.not_after = not_after.into();
+        let issuer = rcgen::Issuer::from_params(&self.issuer_params, &self.issuer_key);
+        let certificate = params.signed_by(&key, &issuer).unwrap();
+        (key, rasn::der::decode(certificate.der()).unwrap())
     }
 
     /// A successful `OCSPResponse` with `entries`, signed by the CA.

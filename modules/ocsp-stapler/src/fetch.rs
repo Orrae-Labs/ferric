@@ -284,6 +284,7 @@ fn accept_response(
         &response_bytes.response,
         &basic_response,
         issuer_cert,
+        now,
     )
     .map_err(FetchError::Verify)?;
 
@@ -457,6 +458,41 @@ mod acceptance_tests {
         };
         let accepted = accept(&pki, &[unknown_sha384, leaf], now).unwrap();
         assert_eq!(accepted.cert_status, CertStatus::Good);
+    }
+
+    // Requirement (RFC 6960 section 3.2): the signer has to be currently
+    // authorized, so a delegate of the CA only counts while its certificate is
+    // valid.
+    #[test]
+    fn a_delegated_signer_has_to_be_valid_now() {
+        let pki = TestPki::new();
+        let now = SystemTime::now();
+        let day = Duration::from_hours(24);
+        let (key, certificate) = pki.delegate(now - day, now + day);
+        let result_at = |time: SystemTime| {
+            accept_response(
+                pki.response_signed_by(
+                    &key,
+                    Some(certificate.clone()),
+                    &[Entry::good(&pki.leaf)],
+                    time,
+                ),
+                &pki.leaf,
+                &pki.issuer,
+                CertIdHash::Sha256,
+                time,
+            )
+            .map(|response| response.cert_status)
+            .map_err(|error| error.to_string())
+        };
+
+        assert_eq!(result_at(now), Ok(CertStatus::Good));
+        for time in [now - 2 * day, now + 2 * day] {
+            assert_eq!(
+                result_at(time),
+                Err("OCSP signer certificate is expired or not yet valid".to_string())
+            );
+        }
     }
 }
 

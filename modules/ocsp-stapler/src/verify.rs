@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rasn::prelude::*;
 use rasn_ocsp::{BasicOcspResponse, CertStatus, SingleResponse};
-use rasn_pkix::Certificate;
+use rasn_pkix::{Certificate, Time};
 
 use crate::crypto::CertIdHash;
 use crate::der::extract_tbs_bytes;
@@ -171,7 +171,24 @@ fn verify_signature(
     Ok(())
 }
 
+fn is_valid_at(certificate: &Certificate, now: SystemTime) -> bool {
+    let validity = &certificate.tbs_certificate.validity;
+    let now = DateTime::<Utc>::from(now);
+    let started = match validity.not_before {
+        Time::Utc(not_before) => not_before <= now,
+        Time::General(not_before) => not_before <= now,
+    };
+    let ended = match validity.not_after {
+        Time::Utc(not_after) => not_after < now,
+        Time::General(not_after) => not_after < now,
+    };
+    started && !ended
+}
+
 /// Verify OCSP signature, trying certificates in the certs field if initial verification fails.
+///
+/// Such a delegate has to be authorized by the issuer at `now` (RFC 6960
+/// section 3.2): signed by it, valid, and with the OCSP signing key usage.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -180,6 +197,7 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
     response_bytes: &[u8],
     basic_response: &BasicOcspResponse,
     issuer_cert: &Certificate,
+    now: SystemTime,
 ) -> Result<()> {
     let Err(mut last_error) = verify_ocsp_signature(response_bytes, basic_response, issuer_cert)
     else {
@@ -218,6 +236,11 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
                 }
             }) {
                 // The certificate does not have OCSP Extended Key Usage, skip verification
+                continue;
+            }
+
+            if !is_valid_at(cert, now) {
+                last_error = anyhow::anyhow!("OCSP signer certificate is expired or not yet valid");
                 continue;
             }
 

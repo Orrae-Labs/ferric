@@ -622,6 +622,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Responses without an expiry time are not stapled**: Ferric stapled an OCSP response that has no `nextUpdate`, however old it was. It now refuses such a response with "OCSP response has no nextUpdate" in the log (RFC 9919 section 5).
 - **The response has to be for the certificate**: Ferric stapled a signed response that names no certificate at all, and refused one that has an entry for another certificate next to the right one. It now uses the entry for its certificate, ignores the others, and refuses a response without such an entry (RFC 6960 section 3.2).
 - **Expired responses are not stapled**: when an OCSP responder was unreachable for a long time, Ferric went on stapling its last response after that had expired, and clients that check it refused the connection. Ferric now staples a response only up to its `nextUpdate`, and `ferric.ocsp.certificates_with_stapling` counts only such responses. The time after "valid until" in the log and `ferric.ocsp.next_update` are now the expiry time of the response, not the time of the next refresh.
+- **The certificate of the OCSP signer has to be valid**: when a CA lets another certificate sign its OCSP responses, Ferric did not look at the validity period of that certificate. It now refuses a response whose signer certificate is expired or not yet valid (RFC 6960 section 3.2).
 
 #### Automatic TLS
 
