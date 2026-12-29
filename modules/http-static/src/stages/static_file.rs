@@ -246,9 +246,8 @@ async fn serve(
         return Ok(reply);
     }
 
-    let is_head = method == Method::HEAD;
-    if let Some(plan) = plan_range(request.headers(), &rep) {
-        return Ok(range_reply(plan, file, rep, is_head));
+    if let Some(plan) = plan_range(request, &rep) {
+        return Ok(range_reply(plan, file, rep));
     }
 
     let variant = if let Some(selected) = delta {
@@ -272,7 +271,7 @@ async fn serve(
 
     let builder = full_response_builder(ctx, request, &rep, &variant);
 
-    if is_head {
+    if method == Method::HEAD {
         return Ok(Reply::custom(builder, head_body(), Outcome::Head));
     }
 
@@ -602,9 +601,14 @@ enum RangePlan {
 }
 
 /// Plans the response to a `Range` header, or `None` to serve the whole
-/// file: no header, a header that is not text or not valid syntax, or an
-/// If-Range that does not match.
-fn plan_range(headers: &HeaderMap, rep: &Representation) -> Option<RangePlan> {
+/// file: a method other than GET, for which no range handling is defined
+/// (RFC 9110 section 14.2), no header, a header that is not text or not
+/// valid syntax, or an If-Range that does not match.
+fn plan_range<B>(request: &http::Request<B>, rep: &Representation) -> Option<RangePlan> {
+    if request.method() != Method::GET {
+        return None;
+    }
+    let headers = request.headers();
     let range = headers.get(header::RANGE)?.to_str().ok()?;
     if !if_range_matches(headers, rep.modified) {
         return None;
@@ -657,7 +661,7 @@ fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
 }
 
 /// Builds the response for a planned range request.
-fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: bool) -> Reply {
+fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation) -> Reply {
     let file_length = rep.length;
     match plan {
         RangePlan::Unsatisfiable => {
@@ -681,18 +685,14 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
             // validators cannot be used in a 206 Partial Content response.
             let builder = with_cache_control(builder, rep.cache_control.as_deref())
                 .header(header::VARY, rep.vary);
-            let body = if is_head {
-                head_body()
-            } else {
-                MultipartByterangeBody::new(
-                    multipart_boundary,
-                    file_length,
-                    rep.content_type,
-                    ranges,
-                    FileStream::new(file, 0, Some(file_length)),
-                )
-                .boxed_unsync()
-            };
+            let body = MultipartByterangeBody::new(
+                multipart_boundary,
+                file_length,
+                rep.content_type,
+                ranges,
+                FileStream::new(file, 0, Some(file_length)),
+            )
+            .boxed_unsync();
             Reply::custom(builder, body, Outcome::PartialContent)
         }
         RangePlan::Single { start, end } => {
@@ -710,12 +710,9 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
             }
             let builder = with_cache_control(builder, rep.cache_control.as_deref())
                 .header(header::VARY, rep.vary);
-            let body = if is_head {
-                head_body()
-            } else {
+            let body =
                 StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
-                    .boxed_unsync()
-            };
+                    .boxed_unsync();
             Reply::custom(builder, body, Outcome::PartialContent)
         }
     }
@@ -1026,9 +1023,11 @@ mod tests {
             ),
             ("bytes=10-20", RangePlan::Unsatisfiable),
         ] {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::RANGE, HeaderValue::from_static(range));
-            assert_eq!(plan_range(&headers, &rep), Some(expected), "{range}");
+            let request = http::Request::builder()
+                .header(header::RANGE, range)
+                .body(())
+                .unwrap();
+            assert_eq!(plan_range(&request, &rep), Some(expected), "{range}");
         }
     }
 

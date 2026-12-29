@@ -164,3 +164,30 @@ fn a_matching_if_none_match_wins_over_a_range() {
     assert_eq!(served.status, 206);
     assert_eq!(served.body, &page()[..10]);
 }
+
+// Requirement: only GET defines range handling, so any other method gets the
+// whole file (RFC 9110 section 14.2).
+#[test]
+fn only_get_requests_ranges() {
+    let site = Site::new(&[("compressed", false)]);
+    for (method, range, status, length) in [
+        ("GET", "bytes=0-9", 206, 10),
+        ("GET", "bytes=2000-", 416, 0),
+        ("HEAD", "bytes=0-9", 200, 0),
+        ("HEAD", "bytes=2000-", 200, 0),
+        ("POST", "bytes=0-9", 200, 1000),
+        ("POST", "bytes=2000-", 200, 1000),
+    ] {
+        let served = site.request(method, &[("range", range)]);
+        assert_eq!(
+            (served.status, served.body.len()),
+            (status, length),
+            "{method} {range}"
+        );
+        assert_eq!(
+            served.headers.contains_key(header::CONTENT_RANGE),
+            method == "GET",
+            "{method} {range}"
+        );
+    }
+}
