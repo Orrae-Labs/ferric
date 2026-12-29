@@ -1,3 +1,8 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
+
 use super::*;
 use crate::h3::frame;
 use crate::h3::frame::{FrameDecoder, Settings as FrameSettings};
@@ -56,10 +61,9 @@ impl MockBidi {
 impl crate::h3::transport::RecvStream for MockBidi {
     #[inline]
     fn poll_recv(&mut self, _cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, TransportError>> {
-        match self.inbound.pop_front() {
-            Some(chunk) => Poll::Ready(Ok(chunk)),
-            None => Poll::Pending,
-        }
+        self.inbound
+            .pop_front()
+            .map_or(Poll::Pending, |chunk| Poll::Ready(Ok(chunk)))
     }
 
     #[inline]
@@ -406,7 +410,7 @@ fn known_frame_after_trailers_is_frame_unexpected() {
     let mut cx = cx();
     assert!(request.poll_headers(&mut cx).is_ready());
     assert_eq!(request.poll_recv_data(&mut cx), Poll::Ready(Ok(None)));
-    let _ = request.poll_recv_trailers(&mut cx);
+    let _trailers = request.poll_recv_trailers(&mut cx);
     let result = request.poll_recv_data(&mut cx);
     assert!(matches!(
         result,
@@ -445,7 +449,7 @@ fn unknown_frames_after_trailers_are_ignored() {
     let mut cx = cx();
     assert!(request.poll_headers(&mut cx).is_ready());
     assert_eq!(request.poll_recv_data(&mut cx), Poll::Ready(Ok(None)));
-    let _ = request.poll_recv_trailers(&mut cx);
+    let _trailers = request.poll_recv_trailers(&mut cx);
     assert_eq!(request.poll_recv_data(&mut cx), Poll::Ready(Ok(None)));
 }
 
@@ -1193,7 +1197,7 @@ fn a_dropped_stream_leaves_nothing_behind() {
         let cancellation = if end == "finished" {
             vec![]
         } else {
-            vec![0x40 | id as u8]
+            vec![0x40 | u8::try_from(id).unwrap()]
         };
         assert_eq!(decoder.take_decoder_stream(), cancellation, "{end}");
         assert!(shared.waiters.lock().is_empty() && shared.unblocked.lock().is_empty());

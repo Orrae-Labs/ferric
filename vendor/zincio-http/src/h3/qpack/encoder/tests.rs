@@ -11,7 +11,7 @@ fn hdr(name: &str, value: &str) -> (Bytes, Bytes) {
 
 #[inline]
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    format!("{bytes:02x?}").replace(['[', ']', ',', ' '], "")
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn fresh_name_inserted_then_referenced() {
 fn indexed_static_full_match() {
     let mut enc = Encoder::new(0, false);
     let out = enc.encode_section(0, &[hdr(":method", "GET")]);
-    let idx = static_table::find(b":method", b"GET").unwrap() as u8;
+    let idx = static_table::find(b":method", b"GET").unwrap();
     assert_eq!(hex(&out.block), format!("0000{:02x}", 0xc0 | idx));
 }
 
@@ -574,8 +574,8 @@ fn the_dynamic_table_is_limited() {
         decoder
             .feed_encoder_stream(&section.encoder_stream)
             .unwrap();
-        let decoded = decoder.decode_block(&section.block, i * 4, 0).unwrap();
-        assert_eq!(decoded.as_deref(), Some(&headers[..]));
+        let fields = decoder.decode_block(&section.block, i * 4, 0).unwrap();
+        assert_eq!(fields.as_deref(), Some(&headers[..]));
         encoder
             .feed_decoder_stream(&decoder.take_decoder_stream())
             .unwrap();

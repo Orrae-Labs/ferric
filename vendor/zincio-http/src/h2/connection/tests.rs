@@ -1,3 +1,8 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
+
 use super::*;
 use crate::h2::codec::Setting;
 use crate::h2::error::Reason;
@@ -47,7 +52,7 @@ fn run_connection_with(
 
             let server = zincio::spawn(async move {
                 let conn = Connection::new(server_end, preface_timeout);
-                let _ = conn
+                let _ended = conn
                     .handle(
                         Arc::new(|_| {
                             std::future::pending::<Result<Response<Incoming>, std::io::Error>>()
@@ -605,7 +610,7 @@ fn stream_error_callback_reports_malformed_request() {
                             errors_clone.lock().push(error.to_string());
                         },
                     ));
-                let _ = conn
+                let _ended = conn
                     .handle(
                         Arc::new(|_| {
                             std::future::pending::<Result<Response<Incoming>, std::io::Error>>()
@@ -647,7 +652,7 @@ fn stream_error_callback_reports_malformed_request() {
             .any(|f| matches!(f, Frame::Reset { stream_id: 1, .. })),
         "expected RST_STREAM for stream 1, got {decoded:?}"
     );
-    let errors = errors.lock();
+    let errors = std::mem::take(&mut *errors.lock());
     assert_eq!(errors.len(), 1, "expected one stream error, got {errors:?}");
     assert!(
         errors[0].contains("stream 1"),
@@ -905,7 +910,7 @@ fn an_oversized_field_block_closes_the_connection() {
 // HPACK state and the connection are not affected.
 #[test]
 fn a_large_header_list_gets_431() {
-    let large = get_block(&[0x82; 200_000]);
+    let large = get_block(&vec![0x82; 200_000]);
     let script = client_script(|writer, out| {
         writer.write_field_block(out, 1, false, &get_block(&[]));
         writer.write_field_block(out, 3, true, &large);
@@ -1020,8 +1025,8 @@ fn run_probe(script: &[u8], opts: ConnectionOptions) -> (Vec<Frame>, Vec<Option<
             )
             .await;
             drop(client);
-            let served = zincio::time::timeout(Duration::from_secs(2), server).await;
-            assert!(served.is_ok(), "server did not finish, read {read:?}");
+            let outcome = zincio::time::timeout(Duration::from_secs(2), server).await;
+            assert!(outcome.is_ok(), "server did not finish, read {read:?}");
             reply
         });
     let seen = seen.lock().clone();
@@ -1146,8 +1151,8 @@ fn run_during_shutdown(after: &[u8]) -> (Vec<Frame>, Option<http::HeaderMap>) {
             )
             .await;
             drop(client);
-            let served = zincio::time::timeout(Duration::from_secs(2), server).await;
-            assert!(served.is_ok(), "server did not finish, read {read:?}");
+            let outcome = zincio::time::timeout(Duration::from_secs(2), server).await;
+            assert!(outcome.is_ok(), "server did not finish, read {read:?}");
             reply
         });
     let trailers = trailers.lock().take();
@@ -1273,8 +1278,8 @@ fn the_connection_send_window_starts_at_65535() {
                 .await;
                 assert!(read.is_err(), "the server waits for the window");
                 drop(client);
-                let served = zincio::time::timeout(Duration::from_secs(2), server).await;
-                assert!(served.is_ok(), "server did not finish");
+                let outcome = zincio::time::timeout(Duration::from_secs(2), server).await;
+                assert!(outcome.is_ok(), "server did not finish");
                 reply
             });
         let mut sent = 0;
@@ -1868,7 +1873,7 @@ fn trailers_leave_out_connection_specific_fields() {
         conn.out.clone()
     };
     let plain = written(None);
-    assert!(!plain.is_empty());
+    assert_ne!(plain, []);
     for field in [
         ("connection", "x"),
         ("transfer-encoding", "chunked"),

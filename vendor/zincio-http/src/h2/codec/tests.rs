@@ -1,3 +1,8 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
+
 use super::*;
 
 #[inline]
@@ -7,11 +12,7 @@ fn hex_to_bytes(hex: impl AsRef<str>) -> Vec<u8> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| {
-            let hi = (pair[0] as char).to_digit(16).unwrap() as u8;
-            let lo = (pair[1] as char).to_digit(16).unwrap() as u8;
-            (hi << 4) | lo
-        })
+        .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
 
@@ -156,7 +157,7 @@ fn writer_continuation_byte_exact() {
 #[test]
 fn writer_field_block_splits_at_frame_limit() {
     let limit = 32;
-    let block: Vec<u8> = (0..100).map(|i| i as u8).collect();
+    let block: Vec<u8> = (0..100).collect();
     let mut out = Vec::new();
     FrameWriter::new(limit).write_field_block(&mut out, 9, true, &block);
 
@@ -687,6 +688,7 @@ fn incremental_feeding_matches_batch() {
     assert_eq!(batch, incremental);
 }
 
+#[expect(clippy::too_many_lines, reason = "one block for each frame type")]
 #[test]
 fn round_trip_all_frame_kinds() {
     let mut out = Vec::new();

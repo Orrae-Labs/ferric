@@ -1,3 +1,8 @@
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "each test looks for one case, and fails on or skips every other"
+)]
+
 use super::*;
 use crate::h3::frame::{SETTINGS_QPACK_MAX_TABLE_CAPACITY, Settings as FrameSettings};
 use crate::h3::transport::{Accept, Connection, OpenStreams, RecvStream, SendStream};
@@ -23,6 +28,12 @@ struct MockStream {
     log: SendLog,
 }
 
+/// A stream type as it goes out, which takes one byte for all types here.
+const fn type_byte(stream_type: u64) -> u8 {
+    let [.., last] = stream_type.to_be_bytes();
+    last
+}
+
 impl MockStream {
     #[inline]
     fn new(log: SendLog) -> Self {
@@ -34,14 +45,14 @@ impl MockStream {
     }
 
     #[inline]
-    fn feed(&mut self, bytes: &[u8]) {
+    fn feed(&self, bytes: &[u8]) {
         self.inbound
             .lock()
             .push_back(Some(Bytes::copy_from_slice(bytes)));
     }
 
     #[inline]
-    fn finish(&mut self) {
+    fn finish(&self) {
         self.inbound.lock().push_back(None);
     }
 
@@ -56,10 +67,8 @@ impl MockStream {
 impl RecvStream for MockStream {
     #[inline]
     fn poll_recv(&mut self, _cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, TransportError>> {
-        match self.inbound.lock().pop_front() {
-            Some(chunk) => Poll::Ready(Ok(chunk)),
-            None => Poll::Pending,
-        }
+        let chunk = self.inbound.lock().pop_front();
+        chunk.map_or(Poll::Pending, |chunk| Poll::Ready(Ok(chunk)))
     }
 
     #[inline]
@@ -196,7 +205,7 @@ fn settings_frame(settings: &FrameSettings) -> Frame {
 /// the frames.
 #[inline]
 fn control_wire(frames: &[Frame]) -> Bytes {
-    let mut buf = BytesMut::from(&[STREAM_TYPE_CONTROL as u8][..]);
+    let mut buf = BytesMut::from(&[type_byte(STREAM_TYPE_CONTROL)][..]);
     for frame in frames {
         frame.encode(&mut buf);
     }
@@ -245,9 +254,9 @@ fn init_opens_three_streams_and_sends_settings_first() {
     );
     // RFC 9114 Section 6.2.1 / RFC 9204 Sections 4.2 and 4.4: every
     // unidirectional stream must open with its type byte.
-    assert_eq!(log[0][0], STREAM_TYPE_CONTROL as u8);
-    assert_eq!(log[1][0], STREAM_TYPE_QPACK_ENCODER as u8);
-    assert_eq!(log[2][0], STREAM_TYPE_QPACK_DECODER as u8);
+    assert_eq!(log[0][0], type_byte(STREAM_TYPE_CONTROL));
+    assert_eq!(log[1][0], type_byte(STREAM_TYPE_QPACK_ENCODER));
+    assert_eq!(log[2][0], type_byte(STREAM_TYPE_QPACK_DECODER));
     // The control stream's first frame is SETTINGS.
     assert_eq!(
         &log[0][1..],
@@ -259,7 +268,7 @@ fn init_opens_three_streams_and_sends_settings_first() {
 fn peer_settings_then_goaway_events() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     let mut settings = FrameSettings::new();
     settings.insert(SETTINGS_QPACK_MAX_TABLE_CAPACITY, 4096);
     peer.feed(&control_wire(&[
@@ -286,8 +295,8 @@ fn peer_settings_then_goaway_events() {
 fn unknown_frames_on_control_stream_are_skipped() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
-    let mut wire = BytesMut::from(&[STREAM_TYPE_CONTROL as u8][..]);
+    let peer = MockStream::new(conn.log.clone());
+    let mut wire = BytesMut::from(&[type_byte(STREAM_TYPE_CONTROL)][..]);
     settings_frame(&LocalSettings::default().to_frame()).encode(&mut wire);
     // Unknown frame type 0x42 with payload, between SETTINGS and GOAWAY.
     frame::write_varint(0x42, &mut wire);
@@ -306,7 +315,7 @@ fn unknown_frames_on_control_stream_are_skipped() {
 fn second_settings_is_frame_unexpected() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     let settings = settings_frame(&LocalSettings::default().to_frame());
     peer.feed(&control_wire(&[settings.clone(), settings]));
     conn.peer_unis.push_back(Box::new(peer));
@@ -320,7 +329,7 @@ fn second_settings_is_frame_unexpected() {
 fn non_settings_first_frame_is_missing_settings() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[Frame::Goaway(0)]));
     conn.peer_unis.push_back(Box::new(peer));
 
@@ -340,7 +349,7 @@ fn data_and_push_promise_on_control_stream_are_frame_unexpected() {
     ] {
         let mut plane = ControlStreams::new(LocalSettings::default());
         let mut conn = MockConn::new();
-        let mut peer = MockStream::new(conn.log.clone());
+        let peer = MockStream::new(conn.log.clone());
         peer.feed(&control_wire(&[
             settings_frame(&LocalSettings::default().to_frame()),
             frame,
@@ -355,7 +364,7 @@ fn data_and_push_promise_on_control_stream_are_frame_unexpected() {
 fn cancel_push_for_never_promised_push_is_id_error() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
         settings_frame(&LocalSettings::default().to_frame()),
         Frame::CancelPush(0),
@@ -371,7 +380,7 @@ fn cancel_push_for_never_promised_push_is_id_error() {
 fn max_push_id_must_not_decrease() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
         settings_frame(&LocalSettings::default().to_frame()),
         Frame::MaxPushId(5),
@@ -388,7 +397,7 @@ fn max_push_id_must_not_decrease() {
     // A reduction is H3_ID_ERROR.
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
         settings_frame(&LocalSettings::default().to_frame()),
         Frame::MaxPushId(5),
@@ -403,11 +412,11 @@ fn max_push_id_must_not_decrease() {
 fn control_stream_fin_after_settings_is_closed_critical_stream() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     // The type byte arrives in its own chunk, as it does on a real
     // stream: classification consumes it, then the frame bytes come
     // through the wired control stream.
-    peer.feed(&[STREAM_TYPE_CONTROL as u8]);
+    peer.feed(&[type_byte(STREAM_TYPE_CONTROL)]);
     peer.feed(&encode_frames(&[settings_frame(
         &LocalSettings::default().to_frame(),
     )]));
@@ -431,11 +440,11 @@ fn control_stream_fin_after_settings_is_closed_critical_stream() {
 fn unknown_uni_stream_type_is_discarded() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut unknown = MockStream::new(conn.log.clone());
+    let unknown = MockStream::new(conn.log.clone());
     // It stays open, and the control stream is still read.
     unknown.feed(&[0x42, 0x01, 0x00]);
     conn.peer_unis.push_back(Box::new(unknown));
-    let mut control = MockStream::new(conn.log.clone());
+    let control = MockStream::new(conn.log.clone());
     control.feed(&control_wire(&[settings_frame(
         &LocalSettings::default().to_frame(),
     )]));
@@ -450,8 +459,8 @@ fn unknown_uni_stream_type_is_discarded() {
 fn push_uni_stream_is_stream_creation_error() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
-    peer.feed(&[STREAM_TYPE_PUSH as u8, 0x01, 0x00]);
+    let peer = MockStream::new(conn.log.clone());
+    peer.feed(&[type_byte(STREAM_TYPE_PUSH), 0x01, 0x00]);
     conn.peer_unis.push_back(Box::new(peer));
 
     let err = drain_events(&mut plane, &mut conn).unwrap_err();
@@ -464,9 +473,9 @@ fn duplicate_control_stream_is_stream_creation_error() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
     let settings = settings_frame(&LocalSettings::default().to_frame());
-    let mut peer1 = MockStream::new(conn.log.clone());
+    let peer1 = MockStream::new(conn.log.clone());
     peer1.feed(&control_wire(std::slice::from_ref(&settings)));
-    let mut peer2 = MockStream::new(conn.log.clone());
+    let peer2 = MockStream::new(conn.log.clone());
     peer2.feed(&control_wire(&[settings]));
     conn.peer_unis.push_back(Box::new(peer1));
     conn.peer_unis.push_back(Box::new(peer2));
@@ -479,7 +488,7 @@ fn duplicate_control_stream_is_stream_creation_error() {
 fn multi_byte_uni_stream_type_is_classified_incrementally() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     let sink = peer.sink();
     peer.feed(&[0x7f]); // first byte of a 2-byte type (0x7f00 = 16128)
     conn.peer_unis.push_back(Box::new(peer));
@@ -503,7 +512,7 @@ fn multi_byte_uni_stream_type_is_classified_incrementally() {
 fn a_uni_stream_type_may_use_more_bytes_than_it_needs() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     peer.feed(&[0x40, 0x00]); // 0 encoded in 2 bytes
     conn.peer_unis.push_back(Box::new(peer));
 
@@ -518,13 +527,13 @@ fn peer_encoder_stream_feeds_the_qpack_decoder() {
         ..LocalSettings::default()
     });
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     // Type byte + a Set Capacity (0x3f 0x45 = 100) + Insert with
     // Literal Name "foo"="bar" in one chunk: leftover bytes after the
     // type must be fed to the decoder. Capacity 100 is big enough for
     // the 38-byte entry (RFC 9204 Section 3.2.1).
     peer.feed(&[
-        STREAM_TYPE_QPACK_ENCODER as u8,
+        type_byte(STREAM_TYPE_QPACK_ENCODER),
         0x3f,
         0x45,
         0x43,
@@ -543,16 +552,16 @@ fn peer_encoder_stream_feeds_the_qpack_decoder() {
     assert_eq!(plane.shared().decoder.lock().inserted(), 1);
     // Nothing was blocked, so nothing was unblocked, and a plain insert
     // needs no acknowledgement yet.
-    assert!(plane.take_unblocked().is_empty());
+    assert_eq!(plane.take_unblocked(), []);
 }
 
 #[test]
 fn malformed_encoder_stream_is_qpack_error() {
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
+    let peer = MockStream::new(conn.log.clone());
     // Duplicate instruction (index 0) on an empty table.
-    peer.feed(&[STREAM_TYPE_QPACK_ENCODER as u8, 0x00]);
+    peer.feed(&[type_byte(STREAM_TYPE_QPACK_ENCODER), 0x00]);
     conn.peer_unis.push_back(Box::new(peer));
 
     let err = drain_events(&mut plane, &mut conn).unwrap_err();
@@ -567,8 +576,8 @@ fn peer_encoder_stream_fin_is_closed_critical_stream() {
         ..LocalSettings::default()
     });
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
-    peer.feed(&[STREAM_TYPE_QPACK_ENCODER as u8, 0x2a]);
+    let peer = MockStream::new(conn.log.clone());
+    peer.feed(&[type_byte(STREAM_TYPE_QPACK_ENCODER), 0x2a]);
     peer.finish();
     conn.peer_unis.push_back(Box::new(peer));
 
@@ -582,8 +591,8 @@ fn peer_decoder_stream_zero_insert_count_increment_is_decoder_stream_error() {
     // stream is an Insert Count Increment of 0 -> QPACK_DECODER_STREAM_ERROR.
     let mut plane = ControlStreams::new(LocalSettings::default());
     let mut conn = MockConn::new();
-    let mut peer = MockStream::new(conn.log.clone());
-    peer.feed(&[STREAM_TYPE_QPACK_DECODER as u8, 0x00]);
+    let peer = MockStream::new(conn.log.clone());
+    peer.feed(&[type_byte(STREAM_TYPE_QPACK_DECODER), 0x00]);
     conn.peer_unis.push_back(Box::new(peer));
 
     let err = drain_events(&mut plane, &mut conn).unwrap_err();
@@ -640,7 +649,7 @@ fn forbidden_frames_on_the_control_stream_are_refused_from_their_type() {
         for (settings, code) in [(true, 0x0105), (false, 0x010a)] {
             let mut plane = ControlStreams::new(LocalSettings::default());
             let mut conn = MockConn::new();
-            let mut peer = MockStream::new(conn.log.clone());
+            let peer = MockStream::new(conn.log.clone());
             let mut wire = BytesMut::from(&[0x00][..]);
             if settings {
                 settings_frame(&LocalSettings::default().to_frame()).encode(&mut wire);
@@ -662,7 +671,7 @@ fn a_goaway_with_a_higher_id_is_an_id_error() {
     for (ids, code) in [([8, 8, 4], None), ([8, 4, 8], Some(0x0108))] {
         let mut plane = ControlStreams::new(LocalSettings::default());
         let mut conn = MockConn::new();
-        let mut peer = MockStream::new(conn.log.clone());
+        let peer = MockStream::new(conn.log.clone());
         peer.feed(&control_wire(&[
             settings_frame(&LocalSettings::default().to_frame()),
             Frame::Goaway(ids[0]),

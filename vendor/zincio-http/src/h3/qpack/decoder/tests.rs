@@ -11,7 +11,7 @@ fn hdr(name: &str, value: &str) -> (Bytes, Bytes) {
 
 #[inline]
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    format!("{bytes:02x?}").replace(['[', ']', ',', ' '], "")
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn chromium_style_capacity_round_trip() {
         &[hdr(":status", "200"), hdr("x-custom-header", "hello-world")],
     );
     let unblocked2 = dec.feed_encoder_stream(&s2.encoder_stream).unwrap();
-    assert!(unblocked2.is_empty());
+    assert_eq!(unblocked2, []);
     let out2 = dec.decode_block(&s2.block, 1, 0).unwrap().expect("decodes");
     assert_eq!(
         out2,
@@ -78,7 +78,7 @@ fn vector_b2_round_trip() {
     es.extend_from_slice(&enc.insert_with_name_ref(b":path", b"/sample/path").unwrap());
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     // Insert Count Increment covering both entries.
     assert_eq!(hex(&dec.take_decoder_stream()), "02");
     assert_eq!(dec.known_received(), 2);
@@ -120,7 +120,7 @@ fn vector_b4_round_trip() {
     );
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     let headers = dec.decode_block(b"\x05\x00\x80", 1, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -141,7 +141,7 @@ fn relative_ref_round_trip() {
     let block = enc.encode_section(0, &[hdr(":path", "/sample/path")]).block;
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     let headers = dec.decode_block(&block, 2, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -165,7 +165,7 @@ fn huffman_round_trip() {
         .block;
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     let headers = dec.decode_block(&block, 2, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -182,11 +182,7 @@ fn fresh_name_inserted_then_referenced() {
     let out = enc.encode_section(0, &[hdr("custom-key", "custom-value")]);
 
     let mut dec = Decoder::new(220, 8);
-    assert!(
-        dec.feed_encoder_stream(&out.encoder_stream)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(dec.feed_encoder_stream(&out.encoder_stream).unwrap(), []);
     let headers = dec.decode_block(&out.block, 4, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -349,7 +345,7 @@ fn post_base_literal_name_ref() {
     es.extend_from_slice(&enc.insert_literal(b"foo", b"bar").unwrap());
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     let headers = dec.decode_block(b"\x02\x80\x00\x03bar", 1, 0).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("foo", "bar")][..]));
 }
@@ -613,7 +609,7 @@ fn ric_wrap_round_trip() {
         for part in batch {
             joined.extend_from_slice(part);
         }
-        assert!(dec.feed_encoder_stream(&joined).unwrap().is_empty());
+        assert_eq!(dec.feed_encoder_stream(&joined).unwrap(), []);
     }
     assert_eq!(dec.inserted(), 15);
     assert_eq!(dec.known_received(), 15);
@@ -632,12 +628,12 @@ fn increment_coalesced() {
     let c = enc.insert_literal(b"c", b"c").unwrap();
 
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&set).unwrap().is_empty());
-    assert!(dec.feed_encoder_stream(&a).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&set).unwrap(), []);
+    assert_eq!(dec.feed_encoder_stream(&a).unwrap(), []);
     assert_eq!(hex(&dec.take_decoder_stream()), "01");
     let mut bc = b.to_vec();
     bc.extend_from_slice(&c);
-    assert!(dec.feed_encoder_stream(&bc).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&bc).unwrap(), []);
     assert_eq!(hex(&dec.take_decoder_stream()), "02");
     assert_eq!(dec.known_received(), 3);
 }
@@ -657,7 +653,7 @@ fn stream_cancelled_drops_blocked() {
     assert_eq!(hex(&dec.stream_cancelled(9)), "49");
     assert_eq!(dec.pending_blocked(), 0);
     // The dropped section is gone: no headers surface from the feed.
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
 }
 
 #[test]
@@ -764,8 +760,8 @@ fn capacity_eviction_guard() {
     let first = [
         0x3f, 0xbd, 0x01, 0x41, b'a', 0x01, b'a', 0x41, b'b', 0x01, b'b',
     ];
-    assert!(dec.feed_encoder_stream(&first).unwrap().is_empty());
-    assert!(dec.feed_encoder_stream(&[0x3f, 0x03]).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&first).unwrap(), []);
+    assert_eq!(dec.feed_encoder_stream(&[0x3f, 0x03]).unwrap(), []);
     assert_eq!(dec.dynamic.len(), 1);
     assert_eq!(
         dec.dynamic.get_absolute(1),
@@ -801,15 +797,15 @@ fn encoder_stream_refs_evicted_entry() {
     let mut dec = Decoder::new(220, 8);
     // Set Dynamic Table Capacity 220, insert (a,a), (b,b), (c,c), then
     // reduce the capacity to 34 so only c survives.
-    assert!(
+    assert_eq!(
         dec.feed_encoder_stream(&[
             0x3f, 0xbd, 0x01, 0x41, b'a', 0x01, b'a', 0x41, b'b', 0x01, b'b', 0x41, b'c', 0x01,
             b'c',
         ])
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        []
     );
-    assert!(dec.feed_encoder_stream(&[0x3f, 0x03]).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&[0x3f, 0x03]).unwrap(), []);
     assert_eq!(dec.dynamic.len(), 1);
     assert_eq!(
         dec.dynamic.get_absolute(2),
@@ -856,7 +852,7 @@ fn post_base_beyond_table() {
     es.extend_from_slice(&enc.set_capacity(220).unwrap());
     es.extend_from_slice(&enc.insert_literal(b"a", b"a").unwrap());
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     assert_eq!(
         dec.decode_block(b"\x02\x80\x15", 0, 0),
         Err(QpackError::DecompressionFailed)
@@ -874,7 +870,7 @@ fn ric_mismatch_rejected() {
     es.extend_from_slice(&enc.insert_literal(b"a", b"a").unwrap());
     es.extend_from_slice(&enc.insert_literal(b"b", b"b").unwrap());
     let mut dec = Decoder::new(220, 8);
-    assert!(dec.feed_encoder_stream(&es).unwrap().is_empty());
+    assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     assert_eq!(
         dec.decode_block(b"\x03\x00\x81", 0, 0),
         Err(QpackError::DecompressionFailed)
@@ -944,11 +940,7 @@ fn multi_section_round_trip() {
     let third = enc.encode_section(0, &[hdr(":method", "GET")]);
 
     let mut dec = Decoder::new(300, 8);
-    assert!(
-        dec.feed_encoder_stream(&first.encoder_stream)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(dec.feed_encoder_stream(&first.encoder_stream).unwrap(), []);
     let headers = dec.decode_block(&first.block, 1, 0).unwrap();
     assert_eq!(
         headers.as_deref(),
@@ -959,11 +951,7 @@ fn multi_section_round_trip() {
             ][..]
         )
     );
-    assert!(
-        dec.feed_encoder_stream(&second.encoder_stream)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(dec.feed_encoder_stream(&second.encoder_stream).unwrap(), []);
     assert_eq!(
         dec.decode_block(&second.block, 1, 0).unwrap().as_deref(),
         Some(&[hdr("custom-key", "custom-value")][..])
