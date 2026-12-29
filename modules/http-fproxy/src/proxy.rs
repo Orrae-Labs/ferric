@@ -1,7 +1,6 @@
 //! Core forward proxy logic: CONNECT tunneling, HTTP forwarding, and ACL enforcement.
 
 use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -15,6 +14,7 @@ use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
 };
+use http::uri::PathAndQuery;
 use http::{HeaderName, HeaderValue, Request, Response, StatusCode, Uri, Version, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
@@ -116,8 +116,6 @@ pub(crate) async fn execute_forward_proxy(
                 ctx,
                 ForwardProxyMode::Tunnel,
                 &ForwardProxyError::ConnectDisabled,
-                403,
-                "connect_disabled",
             );
             return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
         }
@@ -131,103 +129,56 @@ fn uri_has_host(uri: &Uri) -> bool {
     uri.host().is_some()
 }
 
-/// Logs `err`, answers with a built-in error page for `status` and counts the outcome.
-fn respond_error(
-    ctx: &mut HttpContext,
-    mode: ForwardProxyMode,
-    err: &ForwardProxyError,
-    status: u16,
-    result: &'static str,
-) {
-    emit_error_log(ctx, err);
-    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
-    emit_forward_proxy_metric(ctx, mode, result, status, None);
-}
-
-/// Like [`respond_error`], for a target that cannot be connected to.
-fn respond_connect_error(
-    ctx: &mut HttpContext,
-    mode: ForwardProxyMode,
-    err: &ForwardProxyError,
-    status: StatusCode,
-) {
-    let status = status.as_u16();
-    emit_error_log(ctx, err);
-    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
-    emit_forward_proxy_metric(
-        ctx,
-        mode,
-        err.error_type(),
-        status,
-        Some(err.error_type().to_string()),
+/// Logs `err`, answers with its built-in error page and counts the outcome.
+fn respond_error(ctx: &mut HttpContext, mode: ForwardProxyMode, err: &ForwardProxyError) {
+    let status = err.status().as_u16();
+    emit_error_log(
+        &ctx.events,
+        err,
+        ferric_http::trace_context::current_event_trace_context(ctx),
     );
+    ctx.res = Some(ferric_http::HttpResponse::BuiltinError(status, None));
+    let error_type = err.error_type();
+    emit_forward_proxy_metric(ctx, mode, error_type, status, Some(error_type));
 }
 
 /// Applies the port and domain ACLs, then resolves `host` and applies the IP deny list.
 ///
-/// Returns the addresses to connect to, or `None` after answering with an error response.
-#[expect(
-    clippy::future_not_send,
-    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
-)]
+/// Returns the addresses to connect to.
+///
+/// # Errors
+///
+/// Returns an error when the destination is denied or has no addresses.
 async fn check_acl_and_resolve(
-    ctx: &mut HttpContext,
-    mode: ForwardProxyMode,
     host: &str,
     port: u16,
     config: &ForwardProxyConfig,
-) -> Option<Vec<SocketAddr>> {
+) -> Result<Vec<SocketAddr>, ForwardProxyError> {
     if !port_allowed(&config.allow_ports, port) {
-        respond_error(
-            ctx,
-            mode,
-            &ForwardProxyError::PortDenied { port },
-            403,
-            "acl_denied",
-        );
-        return None;
+        return Err(ForwardProxyError::PortDenied { port });
     }
-
     if !domain_matches(&config.allow_domains, host) {
-        let err = ForwardProxyError::DomainDenied {
+        return Err(ForwardProxyError::DomainDenied {
             domain: host.to_string(),
-        };
-        respond_error(ctx, mode, &err, 403, "acl_denied");
-        return None;
+        });
     }
-
-    let resolved_ips = match resolve_and_validate_ip(ctx, host, &config.deny_ips).await {
-        Ok(Some(ips)) => ips,
-        Ok(None) => {
-            let err = ForwardProxyError::DnsUnresolved(host.to_string());
-            respond_error(ctx, mode, &err, 403, "dns_unresolved");
-            return None;
-        }
-        Err(err) => {
-            let status = err.http_status_hint().unwrap_or(403);
-            let result = match &err {
-                ForwardProxyError::DnsUnresolved(_) => "dns_unresolved",
-                ForwardProxyError::DnsUnavailable(_) => "dns_unavailable",
-                ForwardProxyError::DnsDeniedIp { .. }
-                | ForwardProxyError::ConnectDisabled
-                | ForwardProxyError::BadConnectRequest
-                | ForwardProxyError::PortDenied { .. }
-                | ForwardProxyError::DomainDenied { .. }
-                | ForwardProxyError::UnsupportedScheme(_)
-                | ForwardProxyError::MissingHost
-                | ForwardProxyError::ConnectError { .. }
-                | ForwardProxyError::ForwardError { .. } => "acl_denied",
-            };
-            respond_error(ctx, mode, &err, status, result);
-            return None;
-        }
-    };
-    Some(
-        resolved_ips
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, port))
-            .collect(),
+    let ips = resolve_and_validate_ip(
+        crate::try_get_secondary_runtime_handle(),
+        host,
+        &config.deny_ips,
     )
+    .await?;
+    Ok(ips
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect())
+}
+
+/// The host of a target without the brackets of an IPv6 address.
+fn without_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(host)
 }
 
 #[expect(
@@ -250,40 +201,28 @@ async fn handle_connect(
             ctx,
             ForwardProxyMode::Tunnel,
             &ForwardProxyError::BadConnectRequest,
-            400,
-            "bad_request",
         );
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
 
     let connect_address = format!("{host}:{port}");
-    let host = host
-        .strip_prefix('[')
-        .and_then(|address| address.strip_suffix(']'))
-        .unwrap_or(host);
-
-    let Some(socket_addrs) =
-        check_acl_and_resolve(ctx, ForwardProxyMode::Tunnel, host, port, config).await
-    else {
-        return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
+    let socket_addrs = match check_acl_and_resolve(without_brackets(host), port, config).await {
+        Ok(addresses) => addresses,
+        Err(error) => {
+            respond_error(ctx, ForwardProxyMode::Tunnel, &error);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
+        }
     };
 
     // A success tells the client that the target is connected (RFC 9110 section 9.3.6).
     let target = match connect_to_target(ctx, &connect_address, &socket_addrs).await {
         Ok(target) => target,
         Err(error) => {
-            let status = if error.kind() == std::io::ErrorKind::TimedOut {
-                StatusCode::GATEWAY_TIMEOUT
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
             let error = ForwardProxyError::ConnectError {
                 target: connect_address,
-                kind: ConnectErrorKind::Connect {
-                    error: error.to_string(),
-                },
+                kind: ConnectErrorKind::Connect(error),
             };
-            respond_connect_error(ctx, ForwardProxyMode::Tunnel, &error, status);
+            respond_error(ctx, ForwardProxyMode::Tunnel, &error);
             return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
         }
     };
@@ -294,12 +233,7 @@ async fn handle_connect(
             target: connect_address,
             kind: ConnectErrorKind::Upgrade,
         };
-        respond_connect_error(
-            ctx,
-            ForwardProxyMode::Tunnel,
-            &error,
-            StatusCode::BAD_GATEWAY,
-        );
+        respond_error(ctx, ForwardProxyMode::Tunnel, &error);
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
     zincio::spawn_detached(run_tunnel(Tunnel {
@@ -338,33 +272,10 @@ struct Tunnel<U> {
     /// The CONNECT target as the client sent it.
     connect_address: String,
     limits: TunnelLimits,
-    /// Event sink for logs and metrics.
+    /// Event sink for logs.
     events: CompositeEventSink,
     /// Trace context of the request.
     trace_context: Option<ferric_observability::EventTraceContext>,
-}
-
-/// Records a failed client upgrade or copy as a log and a metric.
-fn report_tunnel_error(
-    events: &CompositeEventSink,
-    trace_context: Option<ferric_observability::EventTraceContext>,
-    connect_address: &str,
-    kind: ConnectErrorKind,
-    result: &'static str,
-) {
-    let err = ForwardProxyError::ConnectError {
-        target: connect_address.to_string(),
-        kind,
-    };
-    emit_error_log_to_events(events, &err, trace_context.clone());
-    emit_forward_proxy_metric_to_events(
-        events,
-        ForwardProxyMode::Tunnel,
-        result,
-        502,
-        Some(result.to_string()),
-        trace_context,
-    );
 }
 
 /// Waits for the client upgrade, and copies bytes both ways until both sides have ended, or nothing
@@ -388,13 +299,11 @@ where
     } = tunnel;
 
     let Some(mut upgraded) = upgrade_future.await else {
-        report_tunnel_error(
-            &events,
-            trace_context,
-            &connect_address,
-            ConnectErrorKind::Upgrade,
-            "upgrade_failed",
-        );
+        let error = ForwardProxyError::ConnectError {
+            target: connect_address,
+            kind: ConnectErrorKind::Upgrade,
+        };
+        emit_error_log(&events, &error, trace_context);
         return;
     };
 
@@ -407,35 +316,17 @@ where
             ferric_core::tcp::reset_on_close(&target);
         }
     }
-    let failure = match end.cause {
-        EndCause::Closed => None,
-        EndCause::Silent => {
-            emit_silent_tunnel_log(&events, &connect_address, trace_context.clone());
-            None
-        }
-        EndCause::Failed(failure) => Some(failure),
-    };
-    match failure {
-        None => {
-            emit_forward_proxy_metric_to_events(
-                &events,
-                ForwardProxyMode::Tunnel,
-                "tunnel_closed",
-                200,
-                None,
-                trace_context,
-            );
-        }
-        Some(failure) => {
-            report_tunnel_error(
-                &events,
-                trace_context,
-                &connect_address,
-                ConnectErrorKind::Copy {
+    match end.cause {
+        EndCause::Closed => {}
+        EndCause::Silent => emit_silent_tunnel_log(&events, &connect_address, trace_context),
+        EndCause::Failed(failure) => {
+            let error = ForwardProxyError::ConnectError {
+                target: connect_address,
+                kind: ConnectErrorKind::Copy {
                     error: failure.to_string(),
                 },
-                "tunnel_error",
-            );
+            };
+            emit_error_log(&events, &error, trace_context);
         }
     }
 
@@ -447,23 +338,6 @@ fn unsupported_scheme(uri: &Uri) -> Option<ForwardProxyError> {
     match uri.scheme_str() {
         Some("http") | None => None, // none means relative URI with host, still valid
         Some(other) => Some(ForwardProxyError::UnsupportedScheme(other.to_string())),
-    }
-}
-
-/// Status for a failed backend connect: 503 when the backend is down, 504 on timeout, else 502.
-fn connect_error_status(err: &std::io::Error) -> StatusCode {
-    let kind = err.kind();
-    if matches!(
-        kind,
-        std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::HostUnreachable
-    ) {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else if kind == std::io::ErrorKind::TimedOut {
-        StatusCode::GATEWAY_TIMEOUT
-    } else {
-        StatusCode::BAD_GATEWAY
     }
 }
 
@@ -529,36 +403,37 @@ async fn connect_within<S>(
     Err(last_error)
 }
 
-/// Rewrites an absolute-form request into origin form for the backend, sets `Host` to the host
-/// that the ACLs allowed (RFC 9112 section 3.2.2) and strips hop-by-hop headers.
-///
-/// # Errors
-///
-/// Returns an error when the path and query do not form a valid URI, or the host is not a valid
-/// header value.
+/// The `Host` of the request to the target: the host and port of `uri`, which the ACLs check (RFC
+/// 9112 section 3.2.2).
+fn host_field(uri: &Uri) -> Option<HeaderValue> {
+    let host = uri.host().filter(|host| !host.is_empty())?;
+    uri.port()
+        .map_or_else(
+            || HeaderValue::try_from(host),
+            |port| HeaderValue::try_from(format!("{host}:{port}")),
+        )
+        .ok()
+}
+
+/// Rewrites an absolute-form request into origin form for the backend, sets `Host` to `host` and
+/// strips hop-by-hop headers.
 fn rewrite_for_backend(
     parts: &mut http::request::Parts,
+    host: HeaderValue,
     config: &ForwardProxyConfig,
-) -> Result<(), http::Error> {
-    let host = match (parts.uri.host(), parts.uri.port()) {
-        (Some(host), Some(port)) => HeaderValue::try_from(format!("{host}:{port}"))?,
-        (Some(host), None) => HeaderValue::try_from(host)?,
-        (None, _) => HeaderValue::from_static(""),
-    };
+) {
+    let target = parts.uri.path_and_query();
     // Unless `rewrite` has set another path.
     let is_server_wide = parts.extensions.get::<ServerWideOptions>().is_some()
-        && parts
-            .uri
-            .path_and_query()
-            .is_none_or(|target| target == "/");
-    let request_path = if is_server_wide {
-        "*"
+        && target.is_none_or(|target| target == "/");
+    let target = if is_server_wide {
+        PathAndQuery::from_static("*")
     } else {
-        parts.uri.path()
+        target
+            .cloned()
+            .unwrap_or_else(|| PathAndQuery::from_static("/"))
     };
-    let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
-
-    parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;
+    parts.uri = Uri::from(target);
 
     // RFC 9110 section 7.6.1. Upgrades are not forwarded, because clients use CONNECT for them.
     let connection_options: Vec<HeaderName> =
@@ -587,7 +462,6 @@ fn rewrite_for_backend(
         .headers
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
     parts.headers.insert(header::HOST, host);
-    Ok(())
 }
 
 /// Removes the credentials that the client sent for this proxy.
@@ -613,33 +487,32 @@ async fn handle_http_forward(
     let (mut parts, body) = request.into_parts();
 
     if let Some(err) = unsupported_scheme(&parts.uri) {
-        respond_error(
-            ctx,
-            ForwardProxyMode::Forward,
-            &err,
-            400,
-            "unsupported_scheme",
-        );
+        respond_error(ctx, ForwardProxyMode::Forward, &err);
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
-    let Some(host) = parts.uri.host().map(ToString::to_string) else {
+    let Some((host, host_field)) = parts
+        .uri
+        .host()
+        .map(ToString::to_string)
+        .zip(host_field(&parts.uri))
+    else {
         respond_error(
             ctx,
             ForwardProxyMode::Forward,
             &ForwardProxyError::MissingHost,
-            400,
-            "bad_request",
         );
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     };
 
     let port = parts.uri.port_u16().unwrap_or(80);
 
-    let Some(socket_addrs) =
-        check_acl_and_resolve(ctx, ForwardProxyMode::Forward, &host, port, config).await
-    else {
-        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+    let socket_addrs = match check_acl_and_resolve(without_brackets(&host), port, config).await {
+        Ok(addresses) => addresses,
+        Err(error) => {
+            respond_error(ctx, ForwardProxyMode::Forward, &error);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+        }
     };
     let addr = format!("{host}:{port}");
 
@@ -659,32 +532,16 @@ async fn handle_http_forward(
     let stream = match connect_to_target(ctx, &addr, &socket_addrs).await {
         Ok(stream) => stream,
         Err(error) => {
-            let status = connect_error_status(&error);
             let error = ForwardProxyError::ForwardError {
                 address: addr,
-                kind: ForwardErrorKind::Connect {
-                    error: error.to_string(),
-                },
+                kind: ForwardErrorKind::Connect(error),
             };
-            respond_connect_error(ctx, ForwardProxyMode::Forward, &error, status);
+            respond_error(ctx, ForwardProxyMode::Forward, &error);
             return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
         }
     };
 
-    if let Err(err) = rewrite_for_backend(&mut parts, config) {
-        let err = ForwardProxyError::from(err);
-        emit_error_log(ctx, &err);
-        ctx.res = Some(ferric_http::HttpResponse::BuiltinError(502, None));
-        emit_forward_proxy_metric(
-            ctx,
-            ForwardProxyMode::Forward,
-            "backend_connect_error",
-            502,
-            Some("handshake_failed".to_string()),
-        );
-        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
-    }
-
+    rewrite_for_backend(&mut parts, host_field, config);
     strip_proxy_credentials(&mut parts.headers, ctx.get::<AcceptedCredentials>());
 
     let mut proxy_request = Request::from_parts(parts, body);
@@ -696,20 +553,27 @@ async fn handle_http_forward(
         });
     }
 
-    let result = http_proxy_forward(stream, proxy_request, ctx).await;
-    let status_code = result.status().as_u16();
+    let response = match http_proxy_forward(stream, proxy_request).await {
+        Ok(response) => response,
+        Err(kind) => {
+            let error = ForwardProxyError::ForwardError {
+                address: addr,
+                kind,
+            };
+            respond_error(ctx, ForwardProxyMode::Forward, &error);
+            return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
+        }
+    };
+    let status_code = response.status().as_u16();
+    let error_type = (status_code >= 400).then_some("backend_error");
     emit_forward_proxy_metric(
         ctx,
         ForwardProxyMode::Forward,
-        if status_code >= 400 {
-            "backend_error"
-        } else {
-            "proxied"
-        },
+        error_type.unwrap_or("proxied"),
         status_code,
-        (status_code >= 400).then(|| "backend_error".to_string()),
+        error_type,
     );
-    ctx.res = Some(ferric_http::HttpResponse::Custom(result));
+    ctx.res = Some(ferric_http::HttpResponse::Custom(response));
     ForwardProxyResult::Handled(ForwardProxyMode::Forward)
 }
 
@@ -729,68 +593,38 @@ fn last_recipient_response(method: &http::Method) -> (StatusCode, ferric_http::H
 }
 
 /// Forward an HTTP request to a backend over an established TCP stream.
-#[expect(
-    clippy::future_not_send,
-    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
-)]
+///
+/// # Errors
+///
+/// Returns an error when the target does not answer the request.
 async fn http_proxy_forward(
     stream: impl AsyncRead + AsyncWrite + Unpin + 'static,
     proxy_request: Request<HttpBody>,
-    ctx: &HttpContext,
-) -> Response<HttpBody> {
+) -> Result<Response<HttpBody>, ForwardErrorKind> {
     let io = ZincioIo::new(BoundedReads::new(stream));
-
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
-        Ok(data) => data,
-        Err(err) => {
-            let err = ForwardProxyError::ForwardError {
-                address: String::new(),
-                kind: ForwardErrorKind::Handshake {
-                    error: err.to_string(),
-                },
-            };
-            emit_error_log(ctx, &err);
-            return empty_response(StatusCode::BAD_GATEWAY);
-        }
-    };
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(ForwardErrorKind::Handshake)?;
 
     zincio::spawn_detached(async move {
         // A connection error ends the connection; `send_request` reports it to the caller.
         let _connection_result = conn.await;
     });
 
-    match sender.send_request(proxy_request).await {
-        // Requests go out without `Upgrade`, so that a switch was not asked for (RFC 9110 section
-        // 7.8).
-        Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
-            let err = ForwardProxyError::ForwardError {
-                address: String::new(),
-                kind: ForwardErrorKind::SendRequest {
-                    error: "it switched protocols, which it was not asked to".to_string(),
-                },
-            };
-            emit_error_log(ctx, &err);
-            empty_response(StatusCode::BAD_GATEWAY)
-        }
-        Ok(response) => {
-            let (mut parts, body) = response.into_parts();
-            remove_transfer_coding(&mut parts.headers);
-            remove_response_connection_fields(parts.status, &mut parts.headers);
-            add_via(parts.version, &mut parts.headers);
-            let body = body.map_err(|e| std::io::Error::other(e.to_string()));
-            Response::from_parts(parts, body.boxed_unsync())
-        }
-        Err(err) => {
-            let err = ForwardProxyError::ForwardError {
-                address: String::new(),
-                kind: ForwardErrorKind::SendRequest {
-                    error: err.to_string(),
-                },
-            };
-            emit_error_log(ctx, &err);
-            empty_response(StatusCode::BAD_GATEWAY)
-        }
+    let response = sender
+        .send_request(proxy_request)
+        .await
+        .map_err(ForwardErrorKind::SendRequest)?;
+    // Requests go out without `Upgrade`, so that a switch was not asked for (RFC 9110 section 7.8).
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return Err(ForwardErrorKind::SwitchedProtocols);
     }
+    let (mut parts, body) = response.into_parts();
+    remove_transfer_coding(&mut parts.headers);
+    remove_response_connection_fields(parts.status, &mut parts.headers);
+    add_via(parts.version, &mut parts.headers);
+    let body = body.map_err(|e| std::io::Error::other(e.to_string()));
+    Ok(Response::from_parts(parts, body.boxed_unsync()))
 }
 
 fn empty_response(status: StatusCode) -> Response<HttpBody> {
@@ -799,22 +633,16 @@ fn empty_response(status: StatusCode) -> Response<HttpBody> {
     response
 }
 
-/// Resolves `host` and checks every address against the deny list.
-///
-/// Returns `Ok(None)` when the DNS runtime is unavailable or the name has no addresses.
+/// Resolves `host` on `runtime` and checks every address against the deny list.
 ///
 /// # Errors
 ///
-/// Returns an error when the lookup fails or any resolved address is denied.
-#[expect(
-    clippy::future_not_send,
-    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
-)]
+/// Returns an error when the lookup fails or finds nothing, or any resolved address is denied.
 async fn resolve_and_validate_ip(
-    ctx: &HttpContext,
+    runtime: Option<tokio::runtime::Handle>,
     host: &str,
     deny_ips: &[ipnet::IpNet],
-) -> Result<Option<Vec<IpAddr>>, ForwardProxyError> {
+) -> Result<Vec<IpAddr>, ForwardProxyError> {
     if let Some(ip) = crate::inet_aton::convert(host) {
         if ip_denied(deny_ips, ip) {
             return Err(ForwardProxyError::DnsDeniedIp {
@@ -822,28 +650,27 @@ async fn resolve_and_validate_ip(
                 ip,
             });
         }
-        return Ok(Some(vec![ip]));
+        return Ok(vec![ip]);
     }
 
-    let Some(handle) = crate::try_get_secondary_runtime_handle() else {
-        let err = ForwardProxyError::DnsUnavailable(host.to_string());
-        emit_error_log(ctx, &err);
-        return Ok(None);
+    let unavailable = || ForwardProxyError::DnsUnavailable {
+        host: host.to_string(),
     };
-
-    let lookup_target = format!("{host}:0");
-    let lookup = handle
+    let runtime = runtime.ok_or_else(unavailable)?;
+    let lookup_target = host.to_string();
+    // The task ends without a result only when the runtime does.
+    let lookup = runtime
         .spawn(async move {
-            tokio::net::lookup_host(lookup_target)
+            tokio::net::lookup_host((lookup_target, 0))
                 .await
                 .map(|addrs| addrs.map(|addr| addr.ip()).collect::<Vec<_>>())
         })
         .await
-        .map_err(|_| {
-            ForwardProxyError::DnsUnresolved(format!("DNS resolution task panicked for {host}"))
-        })?;
-    let ips =
-        lookup.map_err(|e| ForwardProxyError::DnsUnresolved(format!("DNS lookup failed: {e}")))?;
+        .map_err(|_| unavailable())?;
+    let ips = lookup.map_err(|error| ForwardProxyError::DnsUnresolved {
+        host: host.to_string(),
+        error: Some(error),
+    })?;
 
     if let Some(&ip) = ips.iter().find(|&&ip| ip_denied(deny_ips, ip)) {
         return Err(ForwardProxyError::DnsDeniedIp {
@@ -851,91 +678,17 @@ async fn resolve_and_validate_ip(
             ip,
         });
     }
-
     if ips.is_empty() {
-        let err = ForwardProxyError::DnsUnresolved(host.to_string());
-        emit_error_log(ctx, &err);
-        return Ok(None);
+        return Err(ForwardProxyError::DnsUnresolved {
+            host: host.to_string(),
+            error: None,
+        });
     }
-
-    Ok(Some(ips))
+    Ok(ips)
 }
 
-/// Emit a structured log event for a `ForwardProxyError`, using its `summary()`
-/// and including the error type as an attribute.
-fn emit_error_log(ctx: &HttpContext, err: &ForwardProxyError) {
-    let mut attributes = vec![
-        ("error.type", LogAttributeValue::StaticStr(err.error_type())),
-        ("error.message", LogAttributeValue::String(err.to_string())),
-    ];
-    match err {
-        ForwardProxyError::PortDenied { port } => {
-            attributes.push((
-                "network.destination.port",
-                LogAttributeValue::I64(i64::from(*port)),
-            ));
-        }
-        ForwardProxyError::DomainDenied { domain } => {
-            attributes.push((
-                "network.destination.name",
-                LogAttributeValue::String(domain.clone()),
-            ));
-        }
-        ForwardProxyError::UnsupportedScheme(scheme) => {
-            attributes.push(("url.scheme", LogAttributeValue::String(scheme.clone())));
-        }
-        ForwardProxyError::DnsUnresolved(host)
-        | ForwardProxyError::DnsUnavailable(host)
-        | ForwardProxyError::DnsDeniedIp { host, .. } => {
-            attributes.push(("dns.name", LogAttributeValue::String(host.clone())));
-        }
-        ForwardProxyError::ConnectError { target, .. } => {
-            attributes.push((
-                "forward_proxy.target",
-                LogAttributeValue::String(target.clone()),
-            ));
-        }
-        ForwardProxyError::ForwardError { address, .. } => {
-            attributes.push((
-                "upstream.address",
-                LogAttributeValue::String(address.clone()),
-            ));
-        }
-        ForwardProxyError::ConnectDisabled
-        | ForwardProxyError::BadConnectRequest
-        | ForwardProxyError::MissingHost => {}
-    }
-
-    let level = match err {
-        ForwardProxyError::ConnectDisabled
-        | ForwardProxyError::BadConnectRequest
-        | ForwardProxyError::PortDenied { .. }
-        | ForwardProxyError::DomainDenied { .. }
-        | ForwardProxyError::UnsupportedScheme(_)
-        | ForwardProxyError::MissingHost
-        | ForwardProxyError::DnsUnresolved(_)
-        | ForwardProxyError::DnsUnavailable(_)
-        | ForwardProxyError::DnsDeniedIp { .. } => LogLevel::Warn,
-        ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::Upgrade | ConnectErrorKind::Connect { .. } => LogLevel::Error,
-            ConnectErrorKind::Copy { .. } => LogLevel::Warn,
-        },
-        ForwardProxyError::ForwardError { .. } => LogLevel::Error,
-    };
-
-    ctx.events.emit(Event::Log(LogEvent {
-        level,
-        message: err.to_string(),
-        summary: err.summary().into(),
-        target: LOG_TARGET,
-        attributes,
-        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
-    }));
-}
-
-/// Emit a structured log event for a `ForwardProxyError` to a standalone event sink
-/// (used inside spawned tasks where `HttpContext` is not available).
-fn emit_error_log_to_events(
+/// Logs `err` with its type and what it is about.
+fn emit_error_log(
     events: &CompositeEventSink,
     err: &ForwardProxyError,
     trace_context: Option<ferric_observability::EventTraceContext>,
@@ -944,51 +697,9 @@ fn emit_error_log_to_events(
         ("error.type", LogAttributeValue::StaticStr(err.error_type())),
         ("error.message", LogAttributeValue::String(err.to_string())),
     ];
-    match err {
-        ForwardProxyError::ConnectError { target, .. } => {
-            attributes.push((
-                "forward_proxy.target",
-                LogAttributeValue::String(target.clone()),
-            ));
-        }
-        ForwardProxyError::ForwardError { address, .. } => {
-            attributes.push((
-                "upstream.address",
-                LogAttributeValue::String(address.clone()),
-            ));
-        }
-        ForwardProxyError::DnsUnresolved(host)
-        | ForwardProxyError::DnsUnavailable(host)
-        | ForwardProxyError::DnsDeniedIp { host, .. } => {
-            attributes.push(("dns.name", LogAttributeValue::String(host.clone())));
-        }
-        ForwardProxyError::ConnectDisabled
-        | ForwardProxyError::BadConnectRequest
-        | ForwardProxyError::PortDenied { .. }
-        | ForwardProxyError::DomainDenied { .. }
-        | ForwardProxyError::UnsupportedScheme(_)
-        | ForwardProxyError::MissingHost => {}
-    }
-
-    let level = match err {
-        ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::Upgrade | ConnectErrorKind::Connect { .. } => LogLevel::Error,
-            ConnectErrorKind::Copy { .. } => LogLevel::Warn,
-        },
-        ForwardProxyError::ForwardError { .. } => LogLevel::Error,
-        ForwardProxyError::ConnectDisabled
-        | ForwardProxyError::BadConnectRequest
-        | ForwardProxyError::PortDenied { .. }
-        | ForwardProxyError::DomainDenied { .. }
-        | ForwardProxyError::UnsupportedScheme(_)
-        | ForwardProxyError::MissingHost
-        | ForwardProxyError::DnsUnresolved(_)
-        | ForwardProxyError::DnsUnavailable(_)
-        | ForwardProxyError::DnsDeniedIp { .. } => LogLevel::Warn,
-    };
-
+    attributes.extend(err.log_attribute());
     events.emit(Event::Log(LogEvent {
-        level,
+        level: err.log_level(),
         message: err.to_string(),
         summary: err.summary().into(),
         target: LOG_TARGET,
@@ -1038,25 +749,7 @@ fn emit_forward_proxy_metric(
     mode: ForwardProxyMode,
     result: &'static str,
     status_code: u16,
-    error_type: Option<String>,
-) {
-    emit_forward_proxy_metric_to_events(
-        &ctx.events,
-        mode,
-        result,
-        status_code,
-        error_type,
-        ferric_http::trace_context::current_event_trace_context(ctx),
-    );
-}
-
-fn emit_forward_proxy_metric_to_events(
-    events: &CompositeEventSink,
-    mode: ForwardProxyMode,
-    result: &'static str,
-    status_code: u16,
-    error_type: Option<String>,
-    trace_context: Option<ferric_observability::EventTraceContext>,
+    error_type: Option<&'static str>,
 ) {
     let mut attributes = vec![
         (
@@ -1073,21 +766,23 @@ fn emit_forward_proxy_metric_to_events(
         ),
     ];
     if let Some(error_type) = error_type {
-        attributes.push(("error.type", MetricAttributeValue::String(error_type)));
+        attributes.push(("error.type", MetricAttributeValue::StaticStr(error_type)));
     }
 
-    events.emit(Event::Metric(MetricEvent {
+    ctx.events.emit(Event::Metric(MetricEvent {
         name: "ferric.forward_proxy.requests",
         attributes,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{request}"),
         description: Some("Number of forward proxy requests by mode and outcome."),
-        trace_context,
+        trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::config::UpstreamHttpVersion;
 
@@ -1153,7 +848,7 @@ mod tests {
                 let stream = TcpStream::connect(address).await.unwrap();
                 let request = Request::new(Empty::new().map_err(|e| match e {}).boxed_unsync());
                 let stream = stream.into_poll().unwrap();
-                let response = http_proxy_forward(stream, request, &HttpContext::default()).await;
+                let response = http_proxy_forward(stream, request).await.unwrap();
                 let mut body = response.into_body();
                 let (mut received, mut longest) = (0, 0);
                 while let Some(frame) = body.frame().await {
@@ -1176,6 +871,33 @@ mod tests {
         builder.body(()).unwrap().into_parts().0
     }
 
+    fn rewrite(parts: &mut http::request::Parts, config: &ForwardProxyConfig) {
+        let host = host_field(&parts.uri).unwrap();
+        rewrite_for_backend(parts, host, config);
+    }
+
+    // Requirement: a lookup that cannot run is not the same as a name without addresses, and the
+    // error names only the host.
+    #[test]
+    fn a_failed_lookup_says_why() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let resolve = |handle| {
+            runtime
+                .block_on(resolve_and_validate_ip(handle, "name.invalid", &[]))
+                .unwrap_err()
+        };
+        let error = resolve(None);
+        assert_matches!(&error, ForwardProxyError::DnsUnavailable { host } if host == "name.invalid");
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // RFC 6761 section 6.4: no such name exists.
+        let error = resolve(Some(runtime.handle().clone()));
+        assert_matches!(&error, ForwardProxyError::DnsUnresolved { host, error: Some(_) } if host == "name.invalid");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+    }
+
     #[test]
     fn backend_request_uses_origin_form_and_configured_version() {
         let config = ForwardProxyConfig {
@@ -1183,7 +905,7 @@ mod tests {
             ..ForwardProxyConfig::default()
         };
         let mut parts = absolute_form_parts(&[("host", "example.com:8080")]);
-        rewrite_for_backend(&mut parts, &config).unwrap();
+        rewrite(&mut parts, &config);
         assert_eq!(parts.uri, "/path/a?query=1");
         assert_eq!(parts.version, http::Version::HTTP_10);
         assert_eq!(parts.headers[header::HOST], "example.com:8080");
@@ -1207,7 +929,7 @@ mod tests {
             ("x-second", "2"),
             ("accept", "text/html"),
         ]);
-        rewrite_for_backend(&mut parts, &ForwardProxyConfig::default()).unwrap();
+        rewrite(&mut parts, &ForwardProxyConfig::default());
         assert_eq!(parts.version, http::Version::HTTP_11);
         let mut names: Vec<&str> = parts.headers.keys().map(HeaderName::as_str).collect();
         names.sort_unstable();
@@ -1234,7 +956,7 @@ mod tests {
                 .unwrap()
                 .into_parts()
                 .0;
-            rewrite_for_backend(&mut parts, &ForwardProxyConfig::default()).unwrap();
+            rewrite(&mut parts, &ForwardProxyConfig::default());
             let hosts: Vec<_> = parts.headers.get_all(header::HOST).iter().collect();
             assert_eq!(hosts, [host], "{uri}");
         }

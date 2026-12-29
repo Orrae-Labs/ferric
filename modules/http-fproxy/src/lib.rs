@@ -205,11 +205,12 @@ impl Module for ForwardProxyModule {
     }
 }
 
-/// Records the status of a custom response on the span.
+/// Records the status of the response on the span.
 fn record_response_status(ctx: &mut HttpContext) {
     let status_code = ctx.res.as_ref().and_then(|r| match r {
         HttpResponse::Custom(resp) => Some(i64::from(resp.status().as_u16())),
-        HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
+        HttpResponse::BuiltinError(status, _) => Some(i64::from(*status)),
+        HttpResponse::Abort => None,
     });
     if let Some(code) = status_code {
         ctx.get_span_attributes()

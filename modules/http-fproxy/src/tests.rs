@@ -11,7 +11,9 @@ use ferric_core::config::{
 };
 use ferric_core::pipeline::Stage as _;
 use ferric_http::{HttpContext, HttpResponse};
-use ferric_observability::{CompositeEventSink, Event, EventSink, MetricAttributeValue};
+use ferric_observability::{
+    CompositeEventSink, Event, EventSink, LogAttributeValue, MetricAttributeValue,
+};
 use http::{Request, Response};
 use http_body_util::BodyExt as _;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -646,6 +648,150 @@ fn a_request_that_may_not_go_on_is_counted() {
             ];
             assert_eq!(counted, [("ferric.forward_proxy.requests", attributes)]);
         }
+    });
+}
+
+// Requirement: the forward proxy counts each request once, with the kind of the error as the result
+// and as `error.type`, and logs each failure once, with what it is about.
+#[test]
+fn a_failure_is_counted_and_logged_once() {
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let silent = target(drop);
+    let switching = target(|mut stream| {
+        assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+        let response = b"HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n\
+                         upgrade: websocket\r\n\r\n";
+        stream.write_all(response).unwrap();
+    });
+    let ports = [closed.port(), silent.port(), switching.port(), 80];
+    let configuration = configuration(&ports);
+    run(async move {
+        for (target, status, error_type, attribute) in [
+            (
+                "http://127.0.0.1:1/".to_owned(),
+                403,
+                "acl_denied",
+                Some(("network.destination.port", LogAttributeValue::I64(1))),
+            ),
+            (
+                "http://192.0.2.1/".to_owned(),
+                403,
+                "dns_denied_ip",
+                Some((
+                    "dns.name",
+                    LogAttributeValue::String("192.0.2.1".to_owned()),
+                )),
+            ),
+            (
+                format!("http://{closed}/"),
+                503,
+                "backend_connect_error",
+                Some((
+                    "upstream.address",
+                    LogAttributeValue::String(closed.to_string()),
+                )),
+            ),
+            (
+                format!("http://{silent}/"),
+                502,
+                "send_request_failed",
+                Some((
+                    "upstream.address",
+                    LogAttributeValue::String(silent.to_string()),
+                )),
+            ),
+            (
+                format!("http://{switching}/"),
+                502,
+                "send_request_failed",
+                Some((
+                    "upstream.address",
+                    LogAttributeValue::String(switching.to_string()),
+                )),
+            ),
+        ] {
+            let body = http_body_util::Empty::new().map_err(|never| match never {});
+            let request = Request::get(&target).body(body).unwrap();
+            let mut ctx = context(&configuration, request);
+            let (events, recorded) = std::sync::mpsc::channel();
+            ctx.events = CompositeEventSink::new(vec![Arc::new(Recorder(events))]);
+            ForwardProxyStage.run(&mut ctx).await.unwrap();
+            assert!(
+                matches!(ctx.res, Some(HttpResponse::BuiltinError(sent, _)) if i64::from(sent) == status),
+                "{target}"
+            );
+            let (mut metrics, mut logs) = (Vec::new(), Vec::new());
+            for event in recorded.try_iter() {
+                match event {
+                    Event::Metric(metric) => metrics.push(metric.attributes),
+                    Event::Log(log) => logs.push(log.attributes),
+                    Event::Access(_) | Event::Trace(_) => {}
+                }
+            }
+            let expected = vec![
+                (
+                    "ferric.forward_proxy.mode",
+                    MetricAttributeValue::StaticStr("request"),
+                ),
+                (
+                    "ferric.forward_proxy.result",
+                    MetricAttributeValue::StaticStr(error_type),
+                ),
+                (
+                    "http.response.status_code",
+                    MetricAttributeValue::I64(status),
+                ),
+                ("error.type", MetricAttributeValue::StaticStr(error_type)),
+            ];
+            assert_eq!(metrics, [expected], "{target}");
+            assert_eq!(logs.len(), 1, "{target}");
+            assert_eq!(logs[0].last().cloned(), attribute, "{target}");
+        }
+    });
+}
+
+// Requirement: `ferric.forward_proxy.requests` counts a CONNECT once, when it is answered.
+#[test]
+fn a_tunnel_is_counted_once() {
+    let address = target(drop);
+    run(async move {
+        let (events, recorded) = std::sync::mpsc::channel();
+        let sink = CompositeEventSink::new(vec![Arc::new(Recorder(events))]);
+        let configuration = configuration(&[address.port()]);
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let ended = zincio::spawn(async move {
+            zincio_http::Http1::new(server, zincio_http::Http1Options::new())
+                .handle(move |request| {
+                    let mut ctx = context(&configuration, request);
+                    ctx.events = sink.clone();
+                    async move {
+                        ForwardProxyStage.run(&mut ctx).await.unwrap();
+                        match ctx.res.unwrap() {
+                            HttpResponse::Custom(response) => Ok(response),
+                            HttpResponse::BuiltinError(..) | HttpResponse::Abort => {
+                                Err(std::io::Error::other("no tunnel"))
+                            }
+                        }
+                    }
+                })
+                .await
+        });
+        let request = format!("CONNECT {address} HTTP/1.1\r\nhost: {address}\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut received = String::new();
+        within("the end", client.read_to_string(&mut received))
+            .await
+            .unwrap();
+        assert!(received.starts_with("HTTP/1.1 200 "), "{received}");
+        let _ended = within("the end of the server", ended).await;
+        // The tunnel drops its event sink after its last event.
+        let metrics = std::iter::from_fn(|| recorded.recv_timeout(Duration::from_millis(500)).ok())
+            .filter(|event| matches!(event, Event::Metric(_)));
+        assert_eq!(metrics.count(), 1);
     });
 }
 

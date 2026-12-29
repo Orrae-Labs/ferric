@@ -419,6 +419,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`OPTIONS` for a whole server reaches it**: Ferric forwarded an `OPTIONS` request for a URI without a path, such as `http://example.com`, as one for the page `/`. For HTTP/1.x clients, it now sends `OPTIONS *`, which asks about the server. Over HTTP/2 and HTTP/3, Ferric still answers such a request itself.
 - **`allow_domains` matches every form of a name**: `Example.com` in the configuration or in a request, and a name with a dot at the end, such as `example.com.`, did not match `example.com` and were denied. IPv6 addresses match in every form, with and without brackets.
 - **Breaking: `allow_domains` rejects patterns that match nothing**: `*example.com` allowed only `example.com`, and patterns such as `api.*.com` or `example.com:443` allowed nothing. They are now configuration errors. Write `*.example.com` for the domains below `example.com`, and `example.com` for itself.
+- **Failed requests are counted and logged by what failed**: `ferric.forward_proxy.requests` has `error.type` for every failed request, and its result is the same. A resolved address that `deny_ips` denies counts as `dns_denied_ip` instead of `acl_denied`. A tunnel counts once, when it opens, instead of again at its end. A lookup that could not run gets `503` instead of `403`. Failures of a name lookup are logged once, with the name in `dns.name`, and failures of a request to the target have its address in `upstream.address`.
+- **Error pages for targets that fail**: if the target broke off before it answered, the client got a `502` without content. It now gets the error page, like for a target that cannot be reached.
 
 #### Forwarded authentication
 

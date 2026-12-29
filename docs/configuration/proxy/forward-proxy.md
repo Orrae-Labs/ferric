@@ -172,7 +172,15 @@ proxy.example.com {
 | ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `ferric.forward_proxy.requests` | Counter | `ferric.forward_proxy.mode` (`"connect"` or `"request"`), `ferric.forward_proxy.result` (outcome), `http.response.status_code`, `error.type` (optional) | Forward proxy requests by mode and outcome |
 
-The result of an `OPTIONS` or `TRACE` request that Ferric answers itself, because its `Max-Forwards` is `0`, is `max_forwards`.
+Each request counts once. For a tunnel, that is when it opens. The results are:
+
+- `proxied`: a response with a status below 400 from the target.
+- `backend_error`: a response with a status of 400 or more from the target.
+- `tunnel_established`: a `CONNECT` with `200`.
+- `max_forwards`: an `OPTIONS` or `TRACE` request that Ferric answers itself, because its `Max-Forwards` is `0`.
+- For a request that failed, the kind of the error, as in `error.type`: `acl_denied` (port or domain), `dns_denied_ip`, `dns_unresolved`, `dns_unavailable`, `connect_disabled`, `bad_request`, `unsupported_scheme`, `backend_connect_error`, `handshake_failed`, `send_request_failed` or `upgrade_failed`.
+
+A tunnel that breaks after it opened is only in the logs.
 
 ### Logs
 
@@ -190,11 +198,12 @@ The result of an `OPTIONS` or `TRACE` request that Ferric answers itself, becaus
 | Forward proxy CONNECT tunnel error        | WARN  | `forward_proxy.target` (string): target address, `error.type` (string), `error.message` (string) |
 | Forward proxy: closed a silent tunnel     | INFO  | `forward_proxy.target` (string): target address                                                   |
 | Forward proxy: upstream connect failed    | ERROR | `upstream.address` (string): target address, `error.type` (string), `error.message` (string)     |
-| Forward proxy: HTTP/1 handshake failed    | ERROR | `error.type` (string), `error.message` (string)                                                   |
-| Forward proxy: request to backend failed  | ERROR | `error.type` (string), `error.message` (string)                                                   |
+| Forward proxy: HTTP/1 handshake failed    | ERROR | `upstream.address` (string): target address, `error.type` (string), `error.message` (string)     |
+| Forward proxy: request to backend failed  | ERROR | `upstream.address` (string): target address, `error.type` (string), `error.message` (string)     |
 | Forward proxy: port denied by ACL         | WARN  | `network.destination.port` (int): denied port, `error.type` (string)                             |
 | Forward proxy: domain denied by ACL       | WARN  | `network.destination.name` (string): denied domain, `error.type` (string)                        |
 | Forward proxy: DNS resolution failed      | WARN  | `dns.name` (string): hostname that failed resolution, `error.type` (string)                      |
+| Forward proxy: DNS runtime unavailable    | WARN  | `dns.name` (string): hostname, `error.type` (string)                                             |
 | Forward proxy: resolved IP denied         | WARN  | `dns.name` (string): hostname, `error.type` (string)                                             |
 | Forward proxy: CONNECT disabled           | WARN  | `error.type` (string)                                                                             |
 | Forward proxy: bad CONNECT request        | WARN  | `error.type` (string)                                                                             |
