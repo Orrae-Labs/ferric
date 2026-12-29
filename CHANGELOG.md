@@ -654,6 +654,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Systems without IPv6**: Ferric did not start there without a `listen` directive. It now listens on all IPv4 addresses.
 - **Socket options**: Ferric said nothing if the system refused `send_buf` or `recv_buf`, or if a listener on `[::]` accepted only IPv6 clients. It now logs a warning.
 - **Reloads with several `unix` sockets**: Ferric refused a reload that changed two sockets whose paths differ only in the last character.
+- **PROXY protocol v2**: for the `LOCAL` command, which load balancers send with health checks, Ferric used the addresses of the header or refused the connection. It now uses those of the connection. An invalid v2 header is no longer logged as an invalid v1 header.
 
 #### HTTP basic authentication
 

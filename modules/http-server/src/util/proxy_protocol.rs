@@ -14,7 +14,6 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
-use ppp::HeaderResult;
 use ppp::v2::{IPv4, IPv6, Unix};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -23,6 +22,9 @@ const V1_MAX_LENGTH: usize = 107;
 const V1_TERMINATOR: &[u8] = b"\r\n";
 const V2_PREFIX_LEN: usize = 12;
 const V2_MINIMUM_LEN: usize = 16;
+const V2_COMMAND_INDEX: usize = 12;
+/// Version 2 and the command `LOCAL`.
+const V2_LOCAL: u8 = 0x20;
 const V2_LENGTH_INDEX: usize = 14;
 const READ_BUFFER_LEN: usize = 512;
 
@@ -114,7 +116,8 @@ impl From<std::io::Error> for ProxyHeaderError {
 /// Reads the PROXY protocol header from the given `AsyncRead`.
 ///
 /// Returns the stream with the header consumed, then the addresses the header
-/// carries (`None` for an `UNKNOWN`/unspecified header).
+/// carries. These are `None` for an `UNKNOWN` or unspecified header, and for the
+/// `LOCAL` command.
 ///
 /// # Errors
 ///
@@ -134,42 +137,51 @@ where
 
     stream.read_exact(&mut buffer[..V1_PREFIX_LEN]).await?;
 
-    if &buffer[..V1_PREFIX_LEN] == ppp::v1::PROTOCOL_PREFIX.as_bytes() {
+    let addresses = if &buffer[..V1_PREFIX_LEN] == ppp::v1::PROTOCOL_PREFIX.as_bytes() {
         read_v1_header(&mut stream, &mut buffer).await?;
+        parse_v1_header(&buffer)?
     } else {
         stream
             .read_exact(&mut buffer[V1_PREFIX_LEN..V2_MINIMUM_LEN])
             .await?;
-        if &buffer[..V2_PREFIX_LEN] == ppp::v2::PROTOCOL_PREFIX {
-            read_v2_header(&mut stream, &mut buffer).await?;
-        } else {
+        if &buffer[..V2_PREFIX_LEN] != ppp::v2::PROTOCOL_PREFIX {
             return Err(ProxyHeaderError::NotProxyProtocol);
         }
-    }
-
-    let addresses = match HeaderResult::parse(&buffer) {
-        HeaderResult::V1(Ok(header)) => match header.addresses {
-            ppp::v1::Addresses::Tcp4(ip) => Some(ip.into()),
-            ppp::v1::Addresses::Tcp6(ip) => Some(ip.into()),
-            ppp::v1::Addresses::Unknown => None,
-        },
-        // FIXME: a `LOCAL` command must be served with the socket's own
-        // addresses, but the addresses in its header are used.
-        HeaderResult::V2(Ok(header)) => match header.addresses {
-            ppp::v2::Addresses::IPv4(ip) => Some(ip.into()),
-            ppp::v2::Addresses::IPv6(ip) => Some(ip.into()),
-            ppp::v2::Addresses::Unix(unix) => {
-                return Err(ProxyHeaderError::UnixAddresses(Box::new(unix)));
-            }
-            ppp::v2::Addresses::Unspecified => None,
-        },
-        // FIXME: `HeaderResult::parse` retries an invalid v2 header as v1, so
-        // an invalid v2 header is reported here as an invalid v1 header.
-        HeaderResult::V1(Err(_error)) => return Err(ProxyHeaderError::InvalidV1),
-        HeaderResult::V2(Err(_error)) => return Err(ProxyHeaderError::InvalidV2),
+        read_v2_header(&mut stream, &mut buffer).await?;
+        parse_v2_header(&buffer)?
     };
 
     Ok((stream, addresses))
+}
+
+fn parse_v1_header(
+    buffer: &[u8; READ_BUFFER_LEN],
+) -> Result<Option<ProxyAddresses>, ProxyHeaderError> {
+    let header = ppp::v1::Header::try_from(buffer.as_slice())
+        .map_err(|_error| ProxyHeaderError::InvalidV1)?;
+    Ok(match header.addresses {
+        ppp::v1::Addresses::Tcp4(ip) => Some(ip.into()),
+        ppp::v1::Addresses::Tcp6(ip) => Some(ip.into()),
+        ppp::v1::Addresses::Unknown => None,
+    })
+}
+
+fn parse_v2_header(
+    buffer: &[u8; READ_BUFFER_LEN],
+) -> Result<Option<ProxyAddresses>, ProxyHeaderError> {
+    // The proxy itself has made the connection, for example for a health check.
+    // The rest of the header does not matter, even if it is not valid.
+    if buffer[V2_COMMAND_INDEX] == V2_LOCAL {
+        return Ok(None);
+    }
+    let header = ppp::v2::Header::try_from(buffer.as_slice())
+        .map_err(|_error| ProxyHeaderError::InvalidV2)?;
+    match header.addresses {
+        ppp::v2::Addresses::IPv4(ip) => Ok(Some(ip.into())),
+        ppp::v2::Addresses::IPv6(ip) => Ok(Some(ip.into())),
+        ppp::v2::Addresses::Unix(unix) => Err(ProxyHeaderError::UnixAddresses(Box::new(unix))),
+        ppp::v2::Addresses::Unspecified => Ok(None),
+    }
 }
 
 async fn read_v2_header<I>(
@@ -279,6 +291,24 @@ mod tests {
         );
     }
 
+    // Requirement: for the `LOCAL` command, the addresses are those of the
+    // connection, and the receiver ignores the address family and the rest of the
+    // header (PROXY protocol, section 2.2).
+    #[tokio::test]
+    async fn the_local_command_gives_no_addresses() {
+        let ipv4 = [192, 0, 2, 1, 198, 51, 100, 2, 0x04, 0xD2, 0x01, 0xBB];
+        for (family_and_protocol, payload) in [
+            (0x00, [].as_slice()),
+            (0x11, &ipv4),
+            (0x31, &[0; 216]),
+            (0x41, &[1, 2, 3]),
+        ] {
+            let mut header = v2_header(family_and_protocol, payload);
+            header[V2_COMMAND_INDEX] = V2_LOCAL;
+            assert_eq!(read_addresses(&header).await, None);
+        }
+    }
+
     async fn read_error(input: &[u8]) -> ProxyHeaderError {
         read_proxy_header(input).await.unwrap_err()
     }
@@ -308,6 +338,13 @@ mod tests {
         assert_eq!(
             invalid_v1.to_string(),
             "No valid V1 Proxy Protocol header received"
+        );
+
+        let invalid_v2 = read_error(&v2_header(0x41, &[])).await;
+        assert_matches!(invalid_v2, ProxyHeaderError::InvalidV2);
+        assert_eq!(
+            invalid_v2.to_string(),
+            "No valid V2 Proxy Protocol header received"
         );
 
         let unix = read_error(&v2_header(0x31, &[0; 216])).await;
