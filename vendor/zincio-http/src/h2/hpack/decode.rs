@@ -71,13 +71,13 @@ impl Decoder {
     /// rejected when the octets of its names and values, plus 32 for each
     /// field, exceed it (RFC 9113 Section 6.5.2).
     #[inline]
-    pub fn set_max_header_list_size(&mut self, size: usize) {
+    pub const fn set_max_header_list_size(&mut self, size: usize) {
         self.max_header_list_size = size;
     }
 
     #[cfg(test)]
     #[inline]
-    pub(crate) fn table(&self) -> &Table {
+    pub(crate) const fn table(&self) -> &Table {
         &self.table
     }
 
@@ -212,7 +212,7 @@ enum Representation {
 
 impl Representation {
     #[inline]
-    fn load(byte: u8) -> Result<Self, HpackError> {
+    const fn load(byte: u8) -> Result<Self, HpackError> {
         if byte & INDEXED == INDEXED {
             Ok(Self::Indexed)
         } else if byte & LITERAL_WITH_INDEXING == LITERAL_WITH_INDEXING {

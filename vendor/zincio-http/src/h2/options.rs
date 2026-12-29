@@ -91,7 +91,7 @@ impl Http2Options {
     /// Sets the maximum time to wait for a client to send the HTTP/2
     /// preface before aborting the connection.
     #[inline]
-    pub fn handshake_timeout(mut self, handshake_timeout: Option<Duration>) -> Self {
+    pub const fn handshake_timeout(mut self, handshake_timeout: Option<Duration>) -> Self {
         self.handshake_timeout = handshake_timeout;
         self
     }
@@ -102,7 +102,7 @@ impl Http2Options {
     /// duration the connection is closed, since it can't go on without them.
     /// Pass `None` to disable the timeout entirely. Defaults to **30 seconds**.
     #[inline]
-    pub fn header_read_timeout(mut self, header_read_timeout: Option<Duration>) -> Self {
+    pub const fn header_read_timeout(mut self, header_read_timeout: Option<Duration>) -> Self {
         self.header_read_timeout = header_read_timeout;
         self
     }
@@ -111,7 +111,7 @@ impl Http2Options {
     ///
     /// Defaults to `true`.
     #[inline]
-    pub fn send_continue_response(mut self, send_continue_response: bool) -> Self {
+    pub const fn send_continue_response(mut self, send_continue_response: bool) -> Self {
         self.send_continue_response = send_continue_response;
         self
     }
@@ -120,7 +120,7 @@ impl Http2Options {
     ///
     /// Defaults to `true`.
     #[inline]
-    pub fn send_date_header(mut self, send_date_header: bool) -> Self {
+    pub const fn send_date_header(mut self, send_date_header: bool) -> Self {
         self.send_date_header = send_date_header;
         self
     }
@@ -129,7 +129,7 @@ impl Http2Options {
     ///
     /// Defaults to `200`.
     #[inline]
-    pub fn max_concurrent_streams(mut self, max_concurrent_streams: u32) -> Self {
+    pub const fn max_concurrent_streams(mut self, max_concurrent_streams: u32) -> Self {
         self.max_concurrent_streams = max_concurrent_streams;
         self
     }
@@ -138,7 +138,7 @@ impl Http2Options {
     /// client: how much of a request body may wait for its handler. With `0`,
     /// clients can't send request bodies. Defaults to `262_144`.
     #[inline]
-    pub fn initial_stream_window_size(mut self, initial_stream_window_size: u32) -> Self {
+    pub const fn initial_stream_window_size(mut self, initial_stream_window_size: u32) -> Self {
         self.initial_stream_window_size = initial_stream_window_size;
         self
     }
@@ -148,7 +148,10 @@ impl Http2Options {
     /// is `65_535` at least (RFC 9113 Section 6.9.2). Defaults to four times
     /// the window of a stream, and to `4_194_304` at least.
     #[inline]
-    pub fn initial_connection_window_size(mut self, initial_connection_window_size: u32) -> Self {
+    pub const fn initial_connection_window_size(
+        mut self,
+        initial_connection_window_size: u32,
+    ) -> Self {
         self.initial_connection_window_size = Some(initial_connection_window_size);
         self
     }
@@ -157,7 +160,7 @@ impl Http2Options {
     /// Defaults to the RFC 9113 default (`16_384`); must not exceed
     /// `2^24 - 1`.
     #[inline]
-    pub fn max_frame_size(mut self, max_frame_size: u32) -> Self {
+    pub const fn max_frame_size(mut self, max_frame_size: u32) -> Self {
         self.max_frame_size = max_frame_size;
         self
     }
@@ -169,7 +172,7 @@ impl Http2Options {
     /// compressed form exceeds the limit by more than 16 KiB. A list has at
     /// most 1000 fields, whatever the limit. Defaults to `16_384`.
     #[inline]
-    pub fn max_header_list_size(mut self, max_header_list_size: u32) -> Self {
+    pub const fn max_header_list_size(mut self, max_header_list_size: u32) -> Self {
         self.max_header_list_size = max_header_list_size;
         self
     }
@@ -177,7 +180,7 @@ impl Http2Options {
     /// Sets whether to enable the Extended CONNECT protocol, allowing for
     /// example for tunneling WebSockets over HTTP/2. Defaults to `false`.
     #[inline]
-    pub fn enable_connect_protocol(mut self, enable: bool) -> Self {
+    pub const fn enable_connect_protocol(mut self, enable: bool) -> Self {
         self.enable_connect_protocol = enable;
         self
     }
@@ -188,7 +191,7 @@ impl Http2Options {
     /// how long a request takes. Pass `None` to disable the timeout. Defaults to
     /// **60 seconds**.
     #[inline]
-    pub fn idle_timeout(mut self, idle_timeout: Option<Duration>) -> Self {
+    pub const fn idle_timeout(mut self, idle_timeout: Option<Duration>) -> Self {
         self.idle_timeout = idle_timeout;
         self
     }
@@ -198,7 +201,7 @@ impl Http2Options {
     /// its flow-control window, is not affected. Pass `None` to disable the
     /// timeout. Defaults to **60 seconds**.
     #[inline]
-    pub fn write_timeout(mut self, write_timeout: Option<Duration>) -> Self {
+    pub const fn write_timeout(mut self, write_timeout: Option<Duration>) -> Self {
         self.write_timeout = write_timeout;
         self
     }
@@ -208,7 +211,7 @@ impl Http2Options {
     /// the time again. Tunnels, and handlers that have nothing to send, are not
     /// affected. Pass `None` to disable the timeout. Defaults to **5 minutes**.
     #[inline]
-    pub fn stream_write_timeout(mut self, stream_write_timeout: Option<Duration>) -> Self {
+    pub const fn stream_write_timeout(mut self, stream_write_timeout: Option<Duration>) -> Self {
         self.stream_write_timeout = stream_write_timeout;
         self
     }
@@ -220,7 +223,7 @@ impl Http2Options {
     /// disconnected with GOAWAY `ENHANCE_YOUR_CALM`. `None` disables the limit.
     /// Defaults to `Some(1024)`.
     #[inline]
-    pub fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
+    pub const fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_local_error_reset_streams = max;
         self
     }
@@ -232,7 +235,7 @@ impl Http2Options {
     /// disconnected with GOAWAY `ENHANCE_YOUR_CALM`. `None` disables the limit.
     /// Defaults to `Some(1000)`.
     #[inline]
-    pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
+    pub const fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;
         self
     }
@@ -252,7 +255,7 @@ impl Http2Options {
     ///
     /// Defaults to `None`.
     #[inline]
-    pub fn max_continuation_frames(mut self, max: Option<usize>) -> Self {
+    pub const fn max_continuation_frames(mut self, max: Option<usize>) -> Self {
         self.max_continuation_frames = max;
         self
     }

@@ -31,7 +31,7 @@ use zincio_http::transport::{
 const H3_NO_ERROR: u64 = 0x0100;
 const H3_REQUEST_CANCELLED: u64 = 0x010c;
 
-fn loopback() -> SocketAddr {
+const fn loopback() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 }
 
@@ -195,7 +195,7 @@ async fn poll_accept(conn: &mut QuinnConnection) -> Box<dyn BidiStream> {
 }
 
 /// The 2-bit stream-type discriminator of RFC 9000 Section 2.1.
-fn stream_type(id: u64) -> u64 {
+const fn stream_type(id: u64) -> u64 {
     id & 0b11
 }
 

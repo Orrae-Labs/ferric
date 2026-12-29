@@ -285,7 +285,7 @@ pub(crate) struct Recv(quinn::RecvStream);
 
 impl Recv {
     #[inline]
-    fn new(stream: quinn::RecvStream) -> Self {
+    const fn new(stream: quinn::RecvStream) -> Self {
         Self(stream)
     }
 

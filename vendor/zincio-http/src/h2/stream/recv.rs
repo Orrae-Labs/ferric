@@ -54,7 +54,7 @@ pub(crate) struct Credits {
 
 impl Credits {
     #[inline]
-    pub(crate) fn new(window: u32, wake_tx: kanal::AsyncSender<()>) -> Self {
+    pub(crate) const fn new(window: u32, wake_tx: kanal::AsyncSender<()>) -> Self {
         Self {
             owed: Mutex::new(Credit {
                 window,

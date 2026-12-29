@@ -34,7 +34,7 @@ fn run(future: impl Future<Output = ()> + 'static) {
         });
 }
 
-fn options() -> Http1Options {
+const fn options() -> Http1Options {
     Http1Options::new()
         .send_date_header(false)
         .client_end_timeout(Some(LIMIT))

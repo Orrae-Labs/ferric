@@ -186,7 +186,7 @@ impl FrameDecoder {
 
     /// The maximum frame payload size the peer may send.
     #[inline]
-    pub fn max_frame_size(&self) -> usize {
+    pub const fn max_frame_size(&self) -> usize {
         self.max_frame_size
     }
 
@@ -194,13 +194,13 @@ impl FrameDecoder {
     /// SETTINGS_MAX_FRAME_SIZE limits what is sent to it, not what it sends
     /// (RFC 9113 Section 4.2).
     #[inline]
-    pub fn set_max_frame_size(&mut self, max_frame_size: usize) {
+    pub const fn set_max_frame_size(&mut self, max_frame_size: usize) {
         self.max_frame_size = max_frame_size;
     }
 
     /// The stream with an open field block, if any.
     #[inline]
-    pub fn block_stream(&self) -> Option<u32> {
+    pub const fn block_stream(&self) -> Option<u32> {
         self.block_stream
     }
 
@@ -208,7 +208,7 @@ impl FrameDecoder {
     /// (e.g. a CONTINUATION flood) so subsequent frames are not all treated
     /// as protocol violations for the now-gone stream.
     #[inline]
-    pub fn clear_block(&mut self) {
+    pub const fn clear_block(&mut self) {
         self.block_stream = None;
     }
 
@@ -521,7 +521,7 @@ fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2Error> 
 }
 
 #[inline]
-fn require_stream(stream_id: u32) -> Result<(), H2Error> {
+const fn require_stream(stream_id: u32) -> Result<(), H2Error> {
     if stream_id == 0 {
         Err(H2Error::new(
             Reason::ProtocolError,
@@ -565,7 +565,7 @@ fn validate_setting(id: u16, value: u32) -> Result<(), H2Error> {
 }
 
 #[inline]
-fn read_u32(bytes: &[u8]) -> u32 {
+const fn read_u32(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 

@@ -21,7 +21,7 @@ use zincio_http::{Http1, Http1Options, HttpProtocol as _, Incoming};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn options() -> Http1Options {
+const fn options() -> Http1Options {
     Http1Options::new()
         .without_timeouts()
         .send_date_header(false)

@@ -42,7 +42,7 @@ impl Http1Options {
     /// | `send_continue_response` | `true` |
     /// | `enable_early_hints` | `false` |
     /// | `enable_vectored_write` | `true` |
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             max_header_size: 16384,
             max_header_count: 128,
@@ -63,7 +63,7 @@ impl Http1Options {
     ///
     /// Requests whose head exceeds this limit are rejected with an
     /// `InvalidData` I/O error. Defaults to **16 384** bytes.
-    pub fn max_header_size(mut self, size: usize) -> Self {
+    pub const fn max_header_size(mut self, size: usize) -> Self {
         self.max_header_size = size;
         self
     }
@@ -72,7 +72,7 @@ impl Http1Options {
     ///
     /// Headers beyond this count are silently ignored by the underlying
     /// `httparse` parser. Defaults to **128**.
-    pub fn max_header_count(mut self, count: usize) -> Self {
+    pub const fn max_header_count(mut self, count: usize) -> Self {
         self.max_header_count = count;
         self
     }
@@ -82,7 +82,7 @@ impl Http1Options {
     ///
     /// The value is cached and refreshed at most once per second.
     /// Defaults to **`true`**.
-    pub fn send_date_header(mut self, send: bool) -> Self {
+    pub const fn send_date_header(mut self, send: bool) -> Self {
         self.send_date_header = send;
         self
     }
@@ -93,7 +93,7 @@ impl Http1Options {
     /// When the underlying stream does not support vectored writes the
     /// implementation falls back to a flattened `write` regardless of this
     /// setting. Defaults to **`true`**.
-    pub fn enable_vectored_write(mut self, enable: bool) -> Self {
+    pub const fn enable_vectored_write(mut self, enable: bool) -> Self {
         self.enable_vectored_write = enable;
         self
     }
@@ -104,7 +104,7 @@ impl Http1Options {
     /// duration the connection is closed with a `408 Request Timeout` response,
     /// or without a response if the client has not sent anything.
     /// Pass `None` to disable the timeout entirely. Defaults to **30 seconds**.
-    pub fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.header_read_timeout = timeout;
         self
     }
@@ -116,7 +116,7 @@ impl Http1Options {
     /// while the client waits for `100 Continue`. After it, the request is refused with
     /// `408 Request Timeout`, or the connection ends if the response has begun. Pass `None` to
     /// disable the timeout. Defaults to **60 seconds**.
-    pub fn body_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn body_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.body_read_timeout = timeout;
         self
     }
@@ -128,7 +128,7 @@ impl Http1Options {
     /// a download takes nor how long the request handler takes. After it, the connection ends.
     /// Pass `None` to disable the timeout. Defaults to **5 minutes**: the operating system
     /// may take nothing for a while although the client reads slowly.
-    pub fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.write_timeout = timeout;
         self
     }
@@ -141,7 +141,7 @@ impl Http1Options {
     /// drops the request handler and ends the connection. It does so at once if the client resets
     /// the connection. A response that has begun is not limited. Pass `None` to disable the
     /// timeout. Defaults to **10 seconds**.
-    pub fn client_end_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn client_end_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.client_end_timeout = timeout;
         self
     }
@@ -155,14 +155,14 @@ impl Http1Options {
     ///
     /// This also limits how long a task can go on reading the body of a request after the response.
     /// Then the body breaks off, and the connection ends.
-    pub fn close_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn close_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.close_timeout = timeout;
         self
     }
 
     /// Disables all timeouts. Without them, a connection does not need the timer of a `zincio`
     /// runtime.
-    pub fn without_timeouts(self) -> Self {
+    pub const fn without_timeouts(self) -> Self {
         self.header_read_timeout(None)
             .body_read_timeout(None)
             .write_timeout(None)
@@ -174,7 +174,7 @@ impl Http1Options {
     /// request contains an `Expect: 100-continue` header.
     ///
     /// Defaults to **`true`**.
-    pub fn send_continue_response(mut self, send: bool) -> Self {
+    pub const fn send_continue_response(mut self, send: bool) -> Self {
         self.send_continue_response = send;
         self
     }
@@ -185,7 +185,7 @@ impl Http1Options {
     /// When enabled, an `EarlyHints` handle is inserted into each request's
     /// extensions so that the handler can push early hint headers to the client.
     /// Defaults to **`false`**.
-    pub fn enable_early_hints(mut self, enable: bool) -> Self {
+    pub const fn enable_early_hints(mut self, enable: bool) -> Self {
         self.enable_early_hints = enable;
         self
     }

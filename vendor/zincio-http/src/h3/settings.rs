@@ -35,27 +35,27 @@ impl PeerSettings {
     /// capacity our encoder may use on its encoder stream (RFC 9204
     /// Section 5).
     #[inline]
-    pub fn qpack_max_table_capacity(&self) -> u64 {
+    pub const fn qpack_max_table_capacity(&self) -> u64 {
         self.qpack_max_table_capacity
     }
 
     /// The peer's `SETTINGS_MAX_FIELD_SECTION_SIZE`: the largest field
     /// section it will accept, or `None` when unlimited.
     #[inline]
-    pub fn max_field_section_size(&self) -> Option<u64> {
+    pub const fn max_field_section_size(&self) -> Option<u64> {
         self.max_field_section_size
     }
 
     /// The peer's `SETTINGS_QPACK_BLOCKED_STREAMS`: how many of its field
     /// sections may block waiting for dynamic table entries.
     #[inline]
-    pub fn qpack_blocked_streams(&self) -> u64 {
+    pub const fn qpack_blocked_streams(&self) -> u64 {
         self.qpack_blocked_streams
     }
 
     /// The peer's `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
     #[inline]
-    pub fn enable_connect_protocol(&self) -> bool {
+    pub const fn enable_connect_protocol(&self) -> bool {
         self.enable_connect_protocol
     }
 

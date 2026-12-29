@@ -138,7 +138,7 @@ pub(crate) struct H3Body {
 
 impl H3Body {
     #[inline]
-    fn new(
+    const fn new(
         stream: SharedRequest,
         send_continue_body: Option<Arc<AtomicBool>>,
         conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
@@ -361,7 +361,7 @@ struct Cancellation<'a> {
 
 impl<'a> Cancellation<'a> {
     #[inline]
-    fn new(stream: &'a SharedRequest) -> Self {
+    const fn new(stream: &'a SharedRequest) -> Self {
         Self {
             stream,
             done: false,

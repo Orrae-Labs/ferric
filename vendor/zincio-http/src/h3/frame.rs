@@ -166,13 +166,13 @@ impl Settings {
     /// Number of parameters held (wire order, including any duplicates
     /// added via [`Settings::insert`]).
     #[inline]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Whether the payload holds no parameters.
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
@@ -216,7 +216,7 @@ impl Frame {
     /// request-stream rule (Section 4.1) that after the trailers only
     /// unknown frames may still appear.
     #[inline]
-    pub fn is_known(&self) -> bool {
+    pub const fn is_known(&self) -> bool {
         matches!(
             self,
             Self::Data(_)
@@ -376,7 +376,7 @@ impl FrameDecoder {
 
     /// Bytes buffered but not yet consumed by a frame.
     #[inline]
-    pub fn buffered(&self) -> usize {
+    pub const fn buffered(&self) -> usize {
         self.len
     }
 
@@ -390,7 +390,7 @@ impl FrameDecoder {
     /// Whether the input so far ends inside a frame. At the end of the
     /// stream that is `H3_FRAME_ERROR` (RFC 9114 Section 7.1).
     #[inline]
-    pub fn is_mid_frame(&self) -> bool {
+    pub const fn is_mid_frame(&self) -> bool {
         self.len != 0 || self.data_left != 0 || self.skip_left != 0
     }
 
@@ -618,7 +618,7 @@ impl FrameDecoder {
 }
 
 #[inline]
-fn is_known_frame_type(ty: u64) -> bool {
+const fn is_known_frame_type(ty: u64) -> bool {
     matches!(
         ty,
         FRAME_DATA
@@ -634,7 +634,7 @@ fn is_known_frame_type(ty: u64) -> bool {
 /// Reserved grease identifiers: `0x1f * N + 0x21` (RFC 9114 Sections 7.2.8
 /// and 7.2.4.1) — must be ignored, never interpreted.
 #[inline]
-fn is_grease(v: u64) -> bool {
+const fn is_grease(v: u64) -> bool {
     v >= 0x21 && (v - 0x21).is_multiple_of(0x1f)
 }
 
@@ -723,7 +723,7 @@ pub(crate) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
 
 /// The encoded length of `value` as a QUIC variable-length integer.
 #[inline]
-pub fn varint_size(value: u64) -> usize {
+pub const fn varint_size(value: u64) -> usize {
     if value < (1 << 6) {
         1
     } else if value < (1 << 14) {

@@ -236,7 +236,7 @@ impl Header {
     /// Size in octets as defined in RFC 7541 Section 4.1: the sum of the
     /// name and value lengths (without Huffman encoding) plus 32.
     #[inline]
-    pub(crate) fn size(&self) -> usize {
+    pub(crate) const fn size(&self) -> usize {
         self.size
     }
 
@@ -252,13 +252,13 @@ impl Header {
 
     /// Owned `Bytes` view of the name (a refcount bump, no copy).
     #[inline]
-    pub(crate) fn name_bytes(&self) -> &Bytes {
+    pub(crate) const fn name_bytes(&self) -> &Bytes {
         &self.name
     }
 
     /// Owned `Bytes` view of the value (a refcount bump, no copy).
     #[inline]
-    pub(crate) fn value_bytes(&self) -> &Bytes {
+    pub(crate) const fn value_bytes(&self) -> &Bytes {
         &self.value
     }
 }
@@ -412,12 +412,12 @@ impl Table {
     /// Current combined size of the dynamic entries.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn size(&self) -> usize {
+    pub(crate) const fn size(&self) -> usize {
         self.size
     }
 
     #[inline]
-    pub(crate) fn max_size(&self) -> usize {
+    pub(crate) const fn max_size(&self) -> usize {
         self.max_size
     }
 

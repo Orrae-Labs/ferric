@@ -156,7 +156,7 @@ where
     ///
     /// Responses without a zero-copy hint are sent normally.
     #[inline]
-    pub fn zerocopy_by_io(self) -> Http1Zerocopy<Io> {
+    pub const fn zerocopy_by_io(self) -> Http1Zerocopy<Io> {
         Http1Zerocopy { inner: self }
     }
 }
@@ -201,7 +201,7 @@ where
     ///
     /// [`AsyncWrite`]: tokio::io::AsyncWrite
     #[inline]
-    pub fn stream_control(mut self, control: StreamControl<Io>) -> Self {
+    pub const fn stream_control(mut self, control: StreamControl<Io>) -> Self {
         self.control = Some(control);
         self
     }

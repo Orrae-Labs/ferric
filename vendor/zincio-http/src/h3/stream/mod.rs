@@ -108,7 +108,7 @@ impl StreamError {
 
     /// Whether the request itself is at fault, and the connection is not.
     #[inline]
-    pub(crate) fn is_malformed_request(&self) -> bool {
+    pub(crate) const fn is_malformed_request(&self) -> bool {
         matches!(self, Self::Message | Self::FieldsTooLarge)
     }
 
@@ -120,7 +120,7 @@ impl StreamError {
     /// Whether the failure is stream-scoped (a reset or stop-sending from
     /// the peer), rather than a connection error.
     #[inline]
-    pub(crate) fn is_stream_scoped(&self) -> bool {
+    pub(crate) const fn is_stream_scoped(&self) -> bool {
         matches!(
             self,
             Self::Transport(TransportError::Reset { .. } | TransportError::Stopped { .. })
@@ -157,7 +157,7 @@ impl std::fmt::Display for StreamError {
 impl std::error::Error for StreamError {}
 
 #[inline]
-fn map_frame_error(err: FrameError) -> StreamError {
+const fn map_frame_error(err: FrameError) -> StreamError {
     match err {
         // A malformed frame payload anywhere is H3_FRAME_ERROR.
         FrameError::Frame => StreamError::Frame,
@@ -397,7 +397,7 @@ impl RequestStream {
 
     /// The QUIC stream ID of this request stream.
     #[inline]
-    pub(crate) fn id(&self) -> u64 {
+    pub(crate) const fn id(&self) -> u64 {
         self.stream_id
     }
 
@@ -419,7 +419,7 @@ impl RequestStream {
     /// Checks at the end of the content that all of it arrived (RFC 9114
     /// Section 4.1.2).
     #[inline]
-    fn end_content(&self) -> Result<(), StreamError> {
+    const fn end_content(&self) -> Result<(), StreamError> {
         match self.content_left {
             None | Some(0) => Ok(()),
             Some(_) => Err(StreamError::Message),

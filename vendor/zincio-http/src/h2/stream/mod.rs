@@ -163,7 +163,10 @@ pub(crate) struct StreamEntry {
 
 impl StreamEntry {
     #[inline]
-    pub(crate) fn new(msg_rx: kanal::AsyncReceiver<StreamMsg>, queue: Arc<SendQueue>) -> Self {
+    pub(crate) const fn new(
+        msg_rx: kanal::AsyncReceiver<StreamMsg>,
+        queue: Arc<SendQueue>,
+    ) -> Self {
         Self {
             body: None,
             task: None,
@@ -198,7 +201,10 @@ pub(crate) struct H2Body {
 
 impl H2Body {
     #[inline]
-    pub(crate) fn new(reader: BodyReader, send_continue_body: Option<Arc<AtomicBool>>) -> Self {
+    pub(crate) const fn new(
+        reader: BodyReader,
+        send_continue_body: Option<Arc<AtomicBool>>,
+    ) -> Self {
         Self {
             reader,
             send_continue_body,

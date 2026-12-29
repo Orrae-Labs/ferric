@@ -120,7 +120,7 @@ impl ControlError {
     /// Whether the peer only took its critical streams down, which a client
     /// may do once the connection shuts down.
     #[inline]
-    pub(crate) fn is_teardown(&self) -> bool {
+    pub(crate) const fn is_teardown(&self) -> bool {
         matches!(self, Self::Transport(_) | Self::ClosedCriticalStream)
     }
 }
@@ -142,7 +142,7 @@ impl std::fmt::Display for ControlError {
 impl std::error::Error for ControlError {}
 
 #[inline]
-fn map_frame_error(err: FrameError) -> ControlError {
+const fn map_frame_error(err: FrameError) -> ControlError {
     match err {
         FrameError::Frame => ControlError::Frame,
         FrameError::Unexpected(_) => ControlError::FrameUnexpected,
@@ -251,7 +251,7 @@ impl ControlStreams {
     /// The peer's settings once its SETTINGS frame arrived (defaults
     /// before that).
     #[inline]
-    pub(crate) fn peer_settings(&self) -> &PeerSettings {
+    pub(crate) const fn peer_settings(&self) -> &PeerSettings {
         &self.peer
     }
 
@@ -261,7 +261,7 @@ impl ControlStreams {
     /// replaced once the peer's SETTINGS bound its table (see
     /// [`ControlStreams::poll_read`]).
     #[inline]
-    pub(crate) fn shared(&self) -> &Arc<SharedCodecs> {
+    pub(crate) const fn shared(&self) -> &Arc<SharedCodecs> {
         &self.shared
     }
 
@@ -279,19 +279,19 @@ impl ControlStreams {
 
     /// Whether the peer's SETTINGS frame was received.
     #[inline]
-    pub(crate) fn settings_received(&self) -> bool {
+    pub(crate) const fn settings_received(&self) -> bool {
         self.settings_received
     }
 
     /// The peer's MAX_PUSH_ID, once received.
     #[inline]
-    pub(crate) fn max_push_id(&self) -> Option<u64> {
+    pub(crate) const fn max_push_id(&self) -> Option<u64> {
         self.max_push_id
     }
 
     /// The ID this endpoint announced in its GOAWAY, once sent.
     #[inline]
-    pub(crate) fn goaway_sent(&self) -> Option<u64> {
+    pub(crate) const fn goaway_sent(&self) -> Option<u64> {
         self.goaway_sent
     }
 
@@ -299,7 +299,7 @@ impl ControlStreams {
     /// streams from the announced ID on and closes with `H3_NO_ERROR` once
     /// they drain.
     #[inline]
-    pub(crate) fn shutting_down(&self) -> bool {
+    pub(crate) const fn shutting_down(&self) -> bool {
         self.goaway_sent.is_some()
     }
 

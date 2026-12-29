@@ -73,7 +73,7 @@ impl Http3Options {
     /// This is also the capacity this endpoint's own QPACK decoder uses. It
     /// must not exceed 2^30 - 1. Defaults to **`0`** (no dynamic table).
     #[inline]
-    pub fn qpack_max_table_capacity(mut self, capacity: u64) -> Self {
+    pub const fn qpack_max_table_capacity(mut self, capacity: u64) -> Self {
         self.local_settings.qpack_max_table_capacity = capacity;
         self
     }
@@ -84,7 +84,7 @@ impl Http3Options {
     ///
     /// Defaults to **`0`**.
     #[inline]
-    pub fn qpack_blocked_streams(mut self, max: u64) -> Self {
+    pub const fn qpack_blocked_streams(mut self, max: u64) -> Self {
         self.local_settings.qpack_blocked_streams = max;
         self
     }
@@ -101,7 +101,7 @@ impl Http3Options {
     /// section may carry is capped either way, so a section always costs a
     /// bounded amount of memory.
     #[inline]
-    pub fn max_field_section_size(mut self, max: Option<u64>) -> Self {
+    pub const fn max_field_section_size(mut self, max: Option<u64>) -> Self {
         self.local_settings.max_field_section_size = max;
         self
     }
@@ -111,7 +111,7 @@ impl Http3Options {
     ///
     /// Defaults to **`false`**.
     #[inline]
-    pub fn enable_connect_protocol(mut self, enable: bool) -> Self {
+    pub const fn enable_connect_protocol(mut self, enable: bool) -> Self {
         self.local_settings.enable_connect_protocol = enable;
         self
     }
@@ -123,7 +123,7 @@ impl Http3Options {
     /// gracefully shut down and the handler returns a timeout error.
     /// Pass `None` to disable this timeout. Defaults to **30 seconds**.
     #[inline]
-    pub fn accept_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn accept_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.accept_timeout = timeout;
         self
     }
@@ -135,7 +135,7 @@ impl Http3Options {
     /// returns an I/O timeout error. Pass `None` to disable this timeout.
     /// Defaults to **30 seconds**.
     #[inline]
-    pub fn handshake_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn handshake_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.handshake_timeout = timeout;
         self
     }
@@ -146,7 +146,7 @@ impl Http3Options {
     /// duration the HTTP/2 stream is closed with `RST_STREAM`.
     /// Pass `None` to disable the timeout entirely. Defaults to **30 seconds**.
     #[inline]
-    pub fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn header_read_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.header_read_timeout = timeout;
         self
     }
@@ -157,7 +157,7 @@ impl Http3Options {
     /// send, are not affected. Pass `None` to disable the timeout. Defaults to
     /// **5 minutes**.
     #[inline]
-    pub fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+    pub const fn write_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.write_timeout = timeout;
         self
     }
@@ -167,7 +167,7 @@ impl Http3Options {
     ///
     /// Defaults to **`true`**.
     #[inline]
-    pub fn send_continue_response(mut self, send: bool) -> Self {
+    pub const fn send_continue_response(mut self, send: bool) -> Self {
         self.send_continue_response = send;
         self
     }
@@ -178,7 +178,7 @@ impl Http3Options {
     /// The value is cached and refreshed at most once per second.
     /// Defaults to **`true`**.
     #[inline]
-    pub fn send_date_header(mut self, send: bool) -> Self {
+    pub const fn send_date_header(mut self, send: bool) -> Self {
         self.send_date_header = send;
         self
     }
@@ -190,7 +190,7 @@ impl Http3Options {
     /// disconnected with `H3_EXCESSIVE_LOAD`. `None` disables the limit.
     /// Defaults to `Some(1024)`.
     #[inline]
-    pub fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
+    pub const fn max_local_error_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_local_error_reset_streams = max;
         self
     }
@@ -202,7 +202,7 @@ impl Http3Options {
     /// exceeds it is disconnected with `H3_EXCESSIVE_LOAD`. `None` disables the
     /// limit. Defaults to `Some(1000)`.
     #[inline]
-    pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
+    pub const fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;
         self
     }

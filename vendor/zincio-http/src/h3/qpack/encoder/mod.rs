@@ -180,7 +180,7 @@ impl Encoder {
 
     /// The maximum dynamic table capacity permitted by the decoder.
     #[inline]
-    pub fn max_capacity(&self) -> u64 {
+    pub const fn max_capacity(&self) -> u64 {
         self.max_capacity
     }
 
@@ -244,7 +244,7 @@ impl Encoder {
     /// The insert count a decoder must have reached to process the most
     /// recently encoded section.
     #[inline]
-    pub(crate) fn required_insert_count(&self) -> u64 {
+    pub(crate) const fn required_insert_count(&self) -> u64 {
         self.dynamic.inserted()
     }
 

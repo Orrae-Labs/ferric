@@ -110,14 +110,14 @@ impl DynamicTable {
 
     /// The current dynamic table capacity.
     #[inline]
-    pub(crate) fn capacity(&self) -> u64 {
+    pub(crate) const fn capacity(&self) -> u64 {
         self.capacity
     }
 
     /// The current sum of entry sizes.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn size(&self) -> u64 {
+    pub(crate) const fn size(&self) -> u64 {
         self.size
     }
 
@@ -130,26 +130,26 @@ impl DynamicTable {
     /// Absolute index of the most recently inserted entry, or `0` when the
     /// table is empty.
     #[inline]
-    pub(crate) fn last_absolute(&self) -> u64 {
+    pub(crate) const fn last_absolute(&self) -> u64 {
         self.inserted.saturating_sub(1)
     }
 
     /// The number of entries inserted over the table's lifetime.
     #[inline]
-    pub(crate) fn inserted(&self) -> u64 {
+    pub(crate) const fn inserted(&self) -> u64 {
         self.inserted
     }
 
     /// The absolute index a newly inserted entry will receive.
     #[inline]
-    pub(crate) fn next_absolute(&self) -> u64 {
+    pub(crate) const fn next_absolute(&self) -> u64 {
         self.inserted
     }
 
     /// The size contribution of an entry: name + value + 32 (RFC 9204
     /// Section 3.2.1).
     #[inline]
-    pub(crate) fn entry_size(name: &[u8], value: &[u8]) -> u64 {
+    pub(crate) const fn entry_size(name: &[u8], value: &[u8]) -> u64 {
         name.len() as u64 + value.len() as u64 + 32
     }
 

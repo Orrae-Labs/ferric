@@ -271,7 +271,7 @@ impl Decoder {
     /// The size of a field list is the sum of its fields' name and value
     /// lengths plus [`FIELD_OVERHEAD`] per field (RFC 9114 Section 4.2.2).
     #[inline]
-    pub fn set_max_field_section_size(&mut self, size: usize) {
+    pub const fn set_max_field_section_size(&mut self, size: usize) {
         self.max_field_section_size = size;
     }
 
@@ -279,14 +279,14 @@ impl Decoder {
     /// encoder stream so far; the decoder's Insert Count (RFC 9204
     /// Section 2.1.1).
     #[inline]
-    pub fn inserted(&self) -> u64 {
+    pub const fn inserted(&self) -> u64 {
         self.dynamic.inserted()
     }
 
     /// The Known Received Count: insertions and duplications the decoder has
     /// acknowledged or incremented (RFC 9204 Section 2.1.4).
     #[inline]
-    pub fn known_received(&self) -> u64 {
+    pub const fn known_received(&self) -> u64 {
         self.known_received
     }
 
@@ -304,7 +304,7 @@ impl Decoder {
 
     /// Whether decoder stream instructions wait to be sent.
     #[inline]
-    pub(crate) fn has_decoder_stream(&self) -> bool {
+    pub(crate) const fn has_decoder_stream(&self) -> bool {
         !self.decoder_stream.is_empty()
     }
 
@@ -919,20 +919,20 @@ impl Decoder {
 /// Maps an `HpackError` from an encoder stream instruction to
 /// `QPACK_ENCODER_STREAM_ERROR`.
 #[inline]
-fn enc_stream_err(_: HpackError) -> QpackError {
+const fn enc_stream_err(_: HpackError) -> QpackError {
     QpackError::EncoderStream
 }
 
 /// Maps an `HpackError` from a field section to `QPACK_DECOMPRESSION_FAILED`.
 #[inline]
-fn dec_failed(_: HpackError) -> QpackError {
+const fn dec_failed(_: HpackError) -> QpackError {
     QpackError::DecompressionFailed
 }
 
 /// Maps an `HpackError` from a decoder stream instruction to
 /// `QPACK_DECODER_STREAM_ERROR`.
 #[inline]
-fn dec_stream_err(_: HpackError) -> QpackError {
+const fn dec_stream_err(_: HpackError) -> QpackError {
     QpackError::DecoderStream
 }
 #[cfg(test)]
