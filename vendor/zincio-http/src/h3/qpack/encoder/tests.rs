@@ -653,3 +653,34 @@ fn the_blocked_stream_limit_covers_references() {
         Ok(Some(headers.to_vec()))
     );
 }
+
+// Requirement: a stream counts toward the limit while one of its sections can
+// refer to entries that the decoder may not have, and only then (RFC 9204
+// Section 2.1.2).
+#[test]
+fn a_stream_with_only_acknowledged_references_does_not_count_as_blocked() {
+    let mut encoder = Encoder::with_max_blocked(4096, 1, false);
+    let inserts = |encoder: &mut Encoder, stream_id, name: &str| {
+        let headers = field(name.into(), "value");
+        let section = encoder.encode_section_with_ack_base(stream_id, &headers);
+        !section.encoder_stream.is_empty()
+    };
+    assert!(inserts(&mut encoder, 0, "x-first"));
+    assert!(!inserts(&mut encoder, 4, "x-other"), "stream 0 can block");
+    // An Insert Count Increment of 1. The section of stream 0 is still
+    // unacknowledged, but cannot block.
+    encoder.feed_decoder_stream(&[0x01]).unwrap();
+    // Stream 8 refers to the acknowledged entry only.
+    assert!(!inserts(&mut encoder, 8, "x-first"));
+    assert!(inserts(&mut encoder, 4, "x-second"));
+    for stream_id in [0, 8] {
+        assert!(!inserts(&mut encoder, stream_id, "x-third"), "{stream_id}");
+    }
+    // Stream 4 is counted already.
+    assert!(inserts(&mut encoder, 4, "x-third"));
+    // Its first section is acknowledged, its second one can still block.
+    encoder.feed_decoder_stream(&[0x84]).unwrap();
+    assert!(!inserts(&mut encoder, 8, "x-fourth"));
+    encoder.feed_decoder_stream(&[0x84]).unwrap();
+    assert!(inserts(&mut encoder, 8, "x-fourth"));
+}

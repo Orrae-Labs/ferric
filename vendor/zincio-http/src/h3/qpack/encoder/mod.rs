@@ -30,7 +30,7 @@
 //! Huffman encoding follows RFC 9204 Section 4.1.2: a string is Huffman
 //! encoded when that is shorter, matching HPACK practice.
 
-use std::collections::{VecDeque, hash_map::Entry};
+use std::collections::VecDeque;
 
 use bytes::Bytes;
 
@@ -106,8 +106,10 @@ pub struct Encoder {
     /// Maximum number of streams an encoder is permitted to block while
     /// decompressing QPACK headers, determined by `SETTINGS_QPACK_BLOCKED_STREAMS`
     max_blocked: u64,
-    /// Number of blocked sections per stream.
-    blocked_by_stream: rustc_hash::FxHashMap<u64, usize>,
+    /// The streams that can be blocked, with the largest Required Insert Count
+    /// of their unacknowledged field sections, which is over `known_received`
+    /// (RFC 9204 Section 2.1.2).
+    blockable: rustc_hash::FxHashMap<u64, u64>,
     /// Whether string literals are Huffman encoded when that is shorter.
     huffman: bool,
     /// Number of dynamic table insertions and duplications acknowledged by
@@ -142,7 +144,7 @@ impl Encoder {
             max_capacity,
             table_capacity: max_capacity.min(MAX_TABLE_CAPACITY),
             max_blocked: u64::MAX,
-            blocked_by_stream: rustc_hash::FxHashMap::default(),
+            blockable: rustc_hash::FxHashMap::default(),
             huffman,
             known_received: 0,
             pending_refs: VecDeque::new(),
@@ -162,7 +164,7 @@ impl Encoder {
             max_capacity,
             table_capacity: max_capacity.min(MAX_TABLE_CAPACITY),
             max_blocked,
-            blocked_by_stream: rustc_hash::FxHashMap::default(),
+            blockable: rustc_hash::FxHashMap::default(),
             huffman,
             known_received: 0,
             pending_refs: VecDeque::new(),
@@ -254,8 +256,8 @@ impl Encoder {
             self.table_capacity >= 32 && self.pending_refs.len() < MAX_UNACKNOWLEDGED_SECTIONS;
         // Whether the section may refer to entries the decoder has not
         // acknowledged, which can block its stream (RFC 9204 Section 2.1.2).
-        let can_block = self.blocked_by_stream.contains_key(&stream_id)
-            || (self.blocked_by_stream.len() as u64) < self.max_blocked;
+        let can_block = self.blockable.contains_key(&stream_id)
+            || (self.blockable.len() as u64) < self.max_blocked;
         let referable = |abs: &u64| *abs < self.known_received || can_block;
         let mut encoder_stream = Vec::new();
 
@@ -365,7 +367,10 @@ impl Encoder {
         if ric > 0 {
             let min_ref = min_rel_ref.unwrap_or(0);
             self.pending_refs.push_back((stream_id, min_ref, ric));
-            *self.blocked_by_stream.entry(stream_id).or_insert(0) += 1;
+            if ric > self.known_received {
+                let largest = self.blockable.entry(stream_id).or_insert(ric);
+                *largest = ric.max(*largest);
+            }
             if min_ref < self.cached_min_pending {
                 self.cached_min_pending = min_ref;
             }
@@ -712,14 +717,7 @@ impl Encoder {
             return;
         };
         // The decoder has all entries of the section (RFC 9204 Section 2.1.4).
-        self.known_received = self.known_received.max(ric);
-        if let Entry::Occupied(mut blocked) = self.blocked_by_stream.entry(stream_id) {
-            *blocked.get_mut() = blocked.get().saturating_sub(1);
-            // The number of entries counts against `max_blocked`.
-            if *blocked.get() == 0 {
-                blocked.remove();
-            }
-        }
+        self.raise_known_received(ric);
         if min_ref == self.cached_min_pending {
             self.recompute_min_pending();
         }
@@ -731,7 +729,7 @@ impl Encoder {
     fn cancel_stream(&mut self, stream_id: u64) {
         let outstanding = self.pending_refs.len();
         self.pending_refs.retain(|(id, _, _)| *id != stream_id);
-        self.blocked_by_stream.remove(&stream_id);
+        self.blockable.remove(&stream_id);
         if self.pending_refs.len() != outstanding {
             self.recompute_min_pending();
         }
@@ -740,13 +738,22 @@ impl Encoder {
     /// Insert Count Increment (4.4.3). A zero increment is forbidden, and the
     /// total may not exceed the number of inserts sent.
     #[inline]
-    const fn acknowledge_inserts(&mut self, increment: u64) -> Result<(), QpackError> {
+    fn acknowledge_inserts(&mut self, increment: u64) -> Result<(), QpackError> {
         let known_received = self.known_received.saturating_add(increment);
         if increment == 0 || known_received > self.dynamic.inserted() {
             return Err(QpackError::DecoderStream);
         }
-        self.known_received = known_received;
+        self.raise_known_received(known_received);
         Ok(())
+    }
+
+    /// Raises the Known Received Count, unless it is higher already. Streams
+    /// that only wait for entries below it cannot be blocked any more.
+    fn raise_known_received(&mut self, count: u64) {
+        if count > self.known_received {
+            self.known_received = count;
+            self.blockable.retain(|_, ric| *ric > count);
+        }
     }
 }
 
