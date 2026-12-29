@@ -44,15 +44,16 @@ use futures_util::{Future, StreamExt, ready};
 use http::{Request, Response, StatusCode};
 use http_body::{Body, Frame as BodyFrame};
 use http_body_util::BodyExt;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::{
-    EarlyHints, HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
+    HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
     budget::RateBudget,
+    early_hints::{EarlyHints, EarlyHintsMessage, EarlyHintsReceiver},
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
-        stream::{RequestStream, StreamError},
+        stream::{RequestStream, SharedCodecs, StreamError},
     },
 };
 
@@ -263,16 +264,13 @@ fn fail_request_body(
 /// Human-readable name for an HTTP/3 application error code, if known.
 #[inline]
 fn h3_code_name(code: u64) -> String {
-    if let Some(known) = crate::h3::error::H3Error::from_code(code) {
-        format!("{known:?}")
-    } else {
+    match code {
         // QPACK errors live in a separate family (RFC 9204 Section 6).
-        match code {
-            0x0200 => "QpackDecompressionFailed".to_string(),
-            0x0201 => "QpackEncoderStream".to_string(),
-            0x0202 => "QpackDecoderStream".to_string(),
-            _ => "Unknown".to_string(),
-        }
+        0x0200 => "QpackDecompressionFailed".to_string(),
+        0x0201 => "QpackEncoderStream".to_string(),
+        0x0202 => "QpackDecoderStream".to_string(),
+        _ => H3Error::from_code(code)
+            .map_or_else(|| "Unknown".to_string(), |known| format!("{known:?}")),
     }
 }
 
@@ -281,12 +279,12 @@ fn h3_code_name(code: u64) -> String {
 #[inline]
 fn h3_connection_error(code: u64, detail: Option<&str>) -> std::io::Error {
     let name = h3_code_name(code);
-    match detail {
-        Some(detail) => std::io::Error::other(format!(
-            "HTTP/3 connection error: {name} ({code:#x}): {detail}"
-        )),
-        None => std::io::Error::other(format!("HTTP/3 connection error: {name} ({code:#x})")),
+    let mut message = format!("HTTP/3 connection error: {name} ({code:#x})");
+    if let Some(detail) = detail {
+        message.push_str(": ");
+        message.push_str(detail);
     }
+    std::io::Error::other(message)
 }
 
 /// Builds a stream-level [`std::io::Error`] for an HTTP/3 stream failure.
@@ -377,7 +375,8 @@ impl<'a> Cancellation<'a> {
         if self.done {
             return Poll::Pending;
         }
-        match ready!(self.stream.lock().poll_stopped(cx)) {
+        let stopped = self.stream.lock().poll_stopped(cx);
+        match ready!(stopped) {
             Ok(()) => {
                 self.done = true;
                 Poll::Pending
@@ -392,8 +391,7 @@ impl<'a> Cancellation<'a> {
 async fn cancel(stream: &SharedRequest) {
     let code = H3Error::RequestCancelled.code();
     // Fails if the connection is gone.
-    let _: Result<(), StreamError> =
-        std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+    let _already_ended = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
 }
 
 /// Limits how long a response waits for the client, which has to take something
@@ -470,7 +468,8 @@ enum Served {
 /// the client sees it was cut short: dropping the stream finishes it, as if
 /// it were whole.
 async fn abort(stream: &SharedRequest) {
-    let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, H3Error::Internal.code())).await;
+    let code = H3Error::Internal.code();
+    let _already_ended = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
 }
 
 /// Finishes the response (`FIN`).
@@ -481,201 +480,282 @@ async fn send_finish(stream: &SharedRequest) -> Result<(), std::io::Error> {
         .map_err(h3_stream_error_to_io)
 }
 
-/// A request task's end is observed by the connection driver through the
-/// oneshot completion channel it holds in its `FuturesUnordered`; the
-/// sender is dropped when the task finishes.
-///
-/// Drives one accepted request stream to completion.
-#[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::future_not_send,
-    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
-)]
-async fn handle_request<F, Fut, ResB, ResBE, ResE>(
-    stream: SharedRequest,
-    stream_id: u64,
-    request_fn: Rc<F>,
+/// What the requests of a connection have in common.
+struct RequestContext<F> {
+    request_fn: F,
     date_cache: DateCache,
-    send_continue_response: bool,
-    send_date_header: bool,
+    /// Request tasks record connection-scoped errors and resets here, as only
+    /// the driver can close the connection.
     conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
     stream_error_callback: Option<StreamErrorCallback>,
-    header_timeout: Option<std::time::Duration>,
+    send_continue_response: bool,
+    send_date_header: bool,
+    header_read_timeout: Option<std::time::Duration>,
     write_timeout: Option<std::time::Duration>,
-) where
-    F: Fn(Request<Incoming>) -> Fut,
-    Fut: std::future::Future<Output = Result<Response<ResB>, ResE>>,
-    ResB: Body<Data = Bytes, Error = ResBE> + Unpin,
-    ResE: std::error::Error,
-    ResBE: std::error::Error,
-{
-    // Read the request.
-    let mut cancellation = Cancellation::new(&stream);
-    let request_headers = {
+}
+
+/// One accepted request stream, driven to its end by its own task.
+struct Exchange<F> {
+    stream: SharedRequest,
+    stream_id: u64,
+    context: Rc<RequestContext<F>>,
+}
+
+/// Why a response cannot be completed.
+enum ResponseError {
+    Write(std::io::Error),
+    Handler(String),
+    Body(String),
+}
+
+impl std::fmt::Display for ResponseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Write(error) => error.fmt(f),
+            Self::Handler(error) => write!(f, "request handler error: {error}"),
+            Self::Body(error) => write!(f, "response body error: {error}"),
+        }
+    }
+}
+
+/// The `100 Continue` response that a request may wait for.
+struct ContinueResponse {
+    /// Set once the handler reads the body. `None` when the request does not
+    /// expect the response, or it is switched off.
+    wanted: Option<Arc<AtomicBool>>,
+    sent: bool,
+}
+
+impl ContinueResponse {
+    /// Whether the request expects it and has not got it.
+    const fn is_outstanding(&self) -> bool {
+        self.wanted.is_some() && !self.sent
+    }
+
+    /// Whether the handler waits for the body, which the client holds back.
+    fn is_due(&self) -> bool {
+        !self.sent
+            && self
+                .wanted
+                .as_ref()
+                .is_some_and(|wanted| wanted.load(Ordering::Relaxed))
+    }
+}
+
+/// The offer to take the stream of a CONNECT request over as a tunnel.
+struct TunnelOffer {
+    sender: oneshot::Sender<Upgraded>,
+    /// Set by the application when it takes the offer.
+    accepted: Arc<AtomicBool>,
+}
+
+/// What happens while the request handler runs.
+enum HandlerEvent<R> {
+    Finished(R),
+    EarlyHints(EarlyHintsMessage),
+    NoMoreEarlyHints,
+    /// The `100 Continue` response is due.
+    ContinueWanted,
+}
+
+impl<F> Exchange<F> {
+    /// Tells the application about a failure of the stream.
+    #[inline]
+    fn report(&self, error: impl std::fmt::Display) {
+        if let Some(callback) = &self.context.stream_error_callback {
+            callback(h3_stream_error(self.stream_id, &error));
+        }
+    }
+
+    /// Reads the request. `None` when there is nothing to respond to: the
+    /// stream ended without one, or the failure has been dealt with.
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
+    async fn read_request(&self, cancellation: &mut Cancellation<'_>) -> Option<Request<()>> {
         let poll_headers = std::future::poll_fn(|cx| {
             // A section that waits for the QPACK encoder stream does not read
             // the request stream, so only this notices its end.
-            let headers = stream.lock().poll_headers(cx);
+            let headers = self.stream.lock().poll_headers(cx);
             if headers.is_pending() {
                 return cancellation.poll(cx).map(Err);
             }
             headers
         });
-        if let Some(timeout) = header_timeout {
-            if let Ok(result) = zincio::time::timeout(timeout, poll_headers).await {
-                result
-            } else {
-                report(
-                    stream_error_callback.as_ref(),
-                    stream_id,
-                    format_args!("stream header read timeout"),
-                );
-                let code = H3Error::RequestCancelled.code();
-                let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
-                let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
-                conn_state.lock().count_local_reset();
-                return;
-            }
+        let headers = if let Some(timeout) = self.context.header_read_timeout {
+            let Ok(headers) = zincio::time::timeout(timeout, poll_headers).await else {
+                self.report("stream header read timeout");
+                self.reject(H3Error::RequestCancelled.code()).await;
+                return None;
+            };
+            headers
         } else {
             poll_headers.await
-        }
-    };
-    let request = match request_headers {
-        Ok(Some(request)) => request,
-        // The stream ended without a request: nothing to respond to.
-        Ok(None) => return,
-        Err(err) => {
-            // The peer terminated the stream (RESET_STREAM or
-            // STOP_SENDING) before its request was read: a reset for a
-            // stream that never reached the handler.
-            if err.is_stream_scoped() {
-                report(stream_error_callback.as_ref(), stream_id, &err);
-                let mut stream = stream.lock();
-                conn_state.lock().count_unanswered_reset(&mut stream);
-                return;
+        };
+        match headers {
+            Ok(request) => request,
+            Err(error) => {
+                self.end_unread_request(&error).await;
+                None
             }
+        }
+    }
+
+    /// Ends both directions of the stream because of what the client did.
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
+    async fn reject(&self, code: u64) {
+        let stream = &self.stream;
+        let _already_ended = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+        let _already_ended =
+            std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
+        self.context.conn_state.lock().count_local_reset();
+    }
+
+    /// Ends the stream or the connection for a request that cannot be read.
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
+    async fn end_unread_request(&self, error: &StreamError) {
+        let conn_state = &self.context.conn_state;
+        if error.is_stream_scoped() {
+            // The peer terminated the stream, which never reached the handler.
+            self.report(error);
+            let mut stream = self.stream.lock();
+            conn_state.lock().count_unanswered_reset(&mut stream);
+        } else if matches!(error, StreamError::FieldsTooLarge) {
             // The request can be answered without its headers (RFC 9114
             // Section 4.2.2). The drop of the stream tells the client that
             // the rest is not read.
-            if matches!(err, StreamError::FieldsTooLarge) {
-                report(stream_error_callback.as_ref(), stream_id, &err);
-                let status = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE;
-                std::future::poll_fn(|cx| {
-                    stream.lock().refuse(cx, status);
-                    Poll::Ready(())
-                })
-                .await;
-                conn_state.lock().count_local_reset();
-                return;
-            }
-            // A malformed request message: abort the stream with
-            // `H3_MESSAGE_ERROR` rather than the whole connection (RFC
-            // 9114 Section 4.1.2), bounded by the local-reset budget.
-            if matches!(err, StreamError::Message) {
-                report(stream_error_callback.as_ref(), stream_id, &err);
-                let code = err.h3_code();
-                let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
-                let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
-                conn_state.lock().count_local_reset();
-                return;
-            }
-            if err.is_orderly_close() {
-                return;
-            }
-            // A connection-scoped protocol violation (a malformed frame,
-            // an invalid frame sequence, or a QPACK error): force the
-            // connection to close with the matching H3 code.
-            conn_state.lock().close_code = Some(err.h3_code());
-            return;
+            self.report(error);
+            std::future::poll_fn(|cx| {
+                self.stream
+                    .lock()
+                    .refuse(cx, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+                Poll::Ready(())
+            })
+            .await;
+            conn_state.lock().count_local_reset();
+        } else if matches!(error, StreamError::Message) {
+            // Only the stream is aborted (RFC 9114 Section 4.1.2), bounded by
+            // the local-reset budget.
+            self.report(error);
+            self.reject(error.h3_code()).await;
+        } else if !error.is_orderly_close() {
+            // A connection-scoped protocol violation: a malformed frame, an
+            // invalid frame sequence, or a QPACK error.
+            conn_state.lock().close_code = Some(error.h3_code());
         }
-    };
+    }
 
-    let mut write_limit = WriteLimit::new(write_timeout);
-    let served = {
-        let mut serving = std::pin::pin!(serve_request(
-            &stream,
-            stream_id,
-            request,
-            request_fn,
-            date_cache,
-            send_continue_response,
-            send_date_header,
-            Arc::clone(&conn_state),
-            stream_error_callback.as_ref(),
-        ));
-        std::future::poll_fn(|cx| {
-            // The cancellation goes first, so that the handler does not make an
-            // answer of the end of the request body that comes with it.
-            if let Poll::Ready(error) = cancellation.poll(cx) {
-                return Poll::Ready(Err(Interruption::Cancelled(error)));
+    /// Gives the request its body and the extensions for early hints and, for
+    /// a CONNECT request, for the tunnel.
+    fn prepare(
+        &self,
+        request: Request<()>,
+    ) -> (
+        Request<Incoming>,
+        ContinueResponse,
+        EarlyHintsReceiver,
+        Option<TunnelOffer>,
+    ) {
+        let expects_continue = self.context.send_continue_response
+            && request
+                .headers()
+                .get(http::header::EXPECT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
+        let continue_response = ContinueResponse {
+            wanted: expects_continue.then(|| Arc::new(AtomicBool::new(false))),
+            sent: false,
+        };
+
+        let is_connect = request.method() == http::Method::CONNECT;
+        let mut request = request.map(|()| {
+            if is_connect {
+                return Incoming::Empty;
             }
-            if let Poll::Ready(served) = serving.as_mut().poll(cx) {
-                return Poll::Ready(Ok(served));
-            }
-            let waiting_write = stream.lock().waiting_write();
-            write_limit
-                .poll(cx, waiting_write)
-                .map(|()| Err(Interruption::Stalled))
-        })
-        .await
-        // Here the request handler and the response body are dropped.
-    };
-    match served {
-        Ok(Served::Finished) => {
-            // The client has the whole response, or does not want the rest.
-            let _: Result<(), StreamError> =
-                std::future::poll_fn(|cx| stream.lock().poll_stopped(cx)).await;
+            Incoming::Boxed(Box::pin(H3Body::new(
+                self.stream.clone(),
+                continue_response.wanted.clone(),
+                self.context.conn_state.clone(),
+            )))
+        });
+
+        let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
+        request.extensions_mut().insert(early_hints);
+
+        let tunnel_offer = is_connect.then(|| {
+            let (sender, receiver) = oneshot::async_channel();
+            let upgrade = Upgrade::new(receiver);
+            let accepted = upgrade.upgraded.clone();
+            request.extensions_mut().insert(upgrade);
+            TunnelOffer { sender, accepted }
+        });
+        (request, continue_response, early_hints_rx, tunnel_offer)
+    }
+
+    /// Completes the head of the response with the headers that this endpoint
+    /// is responsible for.
+    fn complete_head<B: Body>(&self, response: &mut Response<B>) {
+        let headers = response.headers_mut();
+        if self.context.send_date_header
+            && let Some(http_date) = self.context.date_cache.get_date_header_value()
+        {
+            headers.entry(http::header::DATE).or_insert(http_date);
         }
-        Ok(Served::Aborted) => {}
-        Ok(Served::Tunnel(tunnel)) => {
-            if let Err(error) = tunnel.run(&stream).await
-                && !error.is_orderly_close()
-            {
-                report(stream_error_callback.as_ref(), stream_id, &error);
+        remove_invalid_http3_headers(headers);
+
+        if !response.body().is_end_stream()
+            && let Some(content_length) = response.body().size_hint().exact()
+        {
+            response
+                .headers_mut()
+                .entry(http::header::CONTENT_LENGTH)
+                .or_insert_with(|| content_length.into());
+        }
+    }
+
+    /// Writes the content of the response, and its trailers.
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
+    async fn send_body<B>(&self, mut body: B) -> Result<(), ResponseError>
+    where
+        B: Body<Data = Bytes, Error: std::error::Error> + Unpin,
+    {
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|error| ResponseError::Body(error.to_string()))?;
+            match frame.into_data() {
+                // An empty DATA frame would only waste bandwidth.
+                Ok(data) if data.is_empty() => {}
+                Ok(data) => send_data(&self.stream, data)
+                    .await
+                    .map_err(ResponseError::Write)?,
+                Err(frame) => {
+                    if let Ok(mut trailers) = frame.into_trailers() {
+                        remove_invalid_http3_headers(&mut trailers);
+                        return send_trailers(&self.stream, &trailers)
+                            .await
+                            .map_err(ResponseError::Write);
+                    }
+                }
             }
         }
-        Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
-        Err(error) => {
-            report(stream_error_callback.as_ref(), stream_id, &error);
-            if matches!(error, Interruption::Cancelled(_)) {
-                let mut stream = stream.lock();
-                conn_state.lock().count_unanswered_reset(&mut stream);
-            }
-            cancel(&stream).await;
-        }
+        Ok(())
     }
 }
 
-/// Tells the application about a failed stream.
-#[inline]
-fn report(callback: Option<&StreamErrorCallback>, stream_id: u64, error: impl std::fmt::Display) {
-    if let Some(callback) = callback {
-        callback(h3_stream_error(stream_id, &error));
-    }
-}
-
-/// Runs the request handler and writes its response. Dropping the future
-/// cancels both.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "these are the settings and the shared state of one request"
-)]
 #[expect(
     clippy::future_not_send,
     reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
 )]
-async fn serve_request<F, Fut, ResB, ResBE, ResE>(
-    stream: &SharedRequest,
-    stream_id: u64,
-    request: Request<()>,
-    request_fn: Rc<F>,
-    date_cache: DateCache,
-    send_continue_response: bool,
-    send_date_header: bool,
-    conn_state: Arc<parking_lot::Mutex<ConnResetState>>,
-    stream_error_callback: Option<&StreamErrorCallback>,
-) -> Served
+impl<F, Fut, ResB, ResBE, ResE> Exchange<F>
 where
     F: Fn(Request<Incoming>) -> Fut,
     Fut: std::future::Future<Output = Result<Response<ResB>, ResE>>,
@@ -683,242 +763,175 @@ where
     ResE: std::error::Error,
     ResBE: std::error::Error,
 {
-    // 100 Continue
-    let is_100_continue = send_continue_response
-        && request
-            .headers()
-            .get(http::header::EXPECT)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
+    /// Drives the stream to its end.
+    async fn run(self) {
+        let mut cancellation = Cancellation::new(&self.stream);
+        let Some(request) = self.read_request(&mut cancellation).await else {
+            return;
+        };
 
-    let send_continue_body = is_100_continue.then(|| Arc::new(AtomicBool::new(false)));
-    let (request_parts, ()) = request.into_parts();
-    let (request_body, upgrade) = if request_parts.method == http::Method::CONNECT {
-        (Incoming::Empty, Some(stream.clone()))
-    } else {
-        (
-            Incoming::Boxed(Box::pin(H3Body::new(
-                stream.clone(),
-                send_continue_body.clone(),
-                conn_state.clone(),
-            ))),
-            None,
-        )
-    };
-    let mut request = Request::from_parts(request_parts, request_body);
-
-    // Install early hints
-    let (early_hints, mut early_hints_rx) = EarlyHints::new_lazy();
-    request.extensions_mut().insert(early_hints);
-
-    // Install HTTP upgrade
-    let upgrade = if let Some(recv_stream) = upgrade {
-        let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
-        let upgrade = Upgrade::new(upgrade_rx);
-        let upgraded = upgrade.upgraded.clone();
-        request.extensions_mut().insert(upgrade);
-        Some((upgrade_tx, upgraded, recv_stream))
-    } else {
-        None
-    };
-
-    let is_head = request.method() == http::Method::HEAD;
-    let mut response_fut = std::pin::pin!(request_fn(request));
-    let mut early_hints_open = true;
-    let mut continue_sent = false;
-    let response_result = loop {
-        if !early_hints_open {
-            break response_fut.as_mut().await;
-        }
-
-        let next = std::future::poll_fn(|cx| {
-            if let Poll::Ready(res) = response_fut.as_mut().poll(cx) {
-                return Poll::Ready(Some(futures_util::future::Either::Left(res)));
-            }
-
-            match early_hints_rx.poll_recv(cx) {
-                Poll::Ready(Some(msg)) => {
-                    return Poll::Ready(Some(futures_util::future::Either::Right(Ok(msg))));
+        let mut write_limit = WriteLimit::new(self.context.write_timeout);
+        let served = {
+            let mut serving = std::pin::pin!(self.serve(request));
+            std::future::poll_fn(|cx| {
+                // The cancellation goes first, so that the handler does not make an
+                // answer of the end of the request body that comes with it.
+                if let Poll::Ready(error) = cancellation.poll(cx) {
+                    return Poll::Ready(Err(Interruption::Cancelled(error)));
                 }
-                Poll::Ready(None) => {
-                    return Poll::Ready(Some(futures_util::future::Either::Right(Err(()))));
+                if let Poll::Ready(served) = serving.as_mut().poll(cx) {
+                    return Poll::Ready(Ok(served));
                 }
-                Poll::Pending => {}
+                let waiting_write = self.stream.lock().waiting_write();
+                write_limit
+                    .poll(cx, waiting_write)
+                    .map(|()| Err(Interruption::Stalled))
+            })
+            .await
+            // Here the request handler and the response body are dropped.
+        };
+        match served {
+            Ok(Served::Finished) => {
+                // The client has the whole response, or does not want the rest.
+                let _outcome = std::future::poll_fn(|cx| self.stream.lock().poll_stopped(cx)).await;
             }
-
-            if !continue_sent
-                && is_100_continue
-                && send_continue_body
-                    .as_ref()
-                    .is_some_and(|b| b.load(Ordering::Relaxed))
-            {
-                continue_sent = true;
-                return Poll::Ready(None);
-            }
-
-            Poll::Pending
-        })
-        .await;
-
-        match next {
-            // HTTP response
-            Some(futures_util::future::Either::Left(response_result)) => {
-                break response_result;
-            }
-            // 103 Early Hints
-            Some(futures_util::future::Either::Right(Ok((headers, sender)))) => {
-                sender
-                    .into_inner()
-                    .send(send_response(stream, StatusCode::EARLY_HINTS, &headers).await)
-                    .ok();
-            }
-            Some(futures_util::future::Either::Right(Err(()))) => {
-                early_hints_open = false;
-            }
-            // 100 Continue
-            None => {
-                if let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await {
-                    report(stream_error_callback, stream_id, &error);
-                    abort(stream).await;
-                    return Served::Aborted;
+            Ok(Served::Aborted) => {}
+            Ok(Served::Tunnel(tunnel)) => {
+                if let Err(error) = tunnel.run(&self.stream).await
+                    && !error.is_orderly_close()
+                {
+                    self.report(&error);
                 }
             }
+            Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
+            Err(error) => {
+                self.report(&error);
+                if matches!(error, Interruption::Cancelled(_)) {
+                    let mut stream = self.stream.lock();
+                    self.context
+                        .conn_state
+                        .lock()
+                        .count_unanswered_reset(&mut stream);
+                }
+                cancel(&self.stream).await;
+            }
         }
-    };
-
-    let Ok(mut response) = response_result else {
-        // Return early if the request handler returns an error
-        if let Err(error) = response_result {
-            report(
-                stream_error_callback,
-                stream_id,
-                format_args!("request handler error: {error}"),
-            );
-        }
-        abort(stream).await;
-        return Served::Aborted;
-    };
-
-    {
-        let response_headers = response.headers_mut();
-        if send_date_header && let Some(http_date) = date_cache.get_date_header_value() {
-            response_headers
-                .entry(http::header::DATE)
-                .or_insert(http_date);
-        }
-        remove_invalid_http3_headers(response_headers);
     }
 
-    let response_is_end_stream = response.body().is_end_stream();
-    if !response_is_end_stream
-        && let Some(content_length) = response.body().size_hint().exact()
-        && !response
-            .headers()
-            .contains_key(http::header::CONTENT_LENGTH)
-    {
-        response
-            .headers_mut()
-            .insert(http::header::CONTENT_LENGTH, content_length.into());
+    /// Runs the request handler and writes its response. Dropping the future
+    /// cancels both.
+    async fn serve(&self, request: Request<()>) -> Served {
+        match self.respond(request).await {
+            Ok(Some(tunnel)) => return Served::Tunnel(tunnel),
+            Ok(None) => {}
+            Err(error) => {
+                self.report(&error);
+                abort(&self.stream).await;
+                return Served::Aborted;
+            }
+        }
+        if let Err(error) = send_finish(&self.stream).await {
+            self.report(&error);
+            return Served::Aborted;
+        }
+        Served::Finished
     }
 
-    if is_100_continue
-        && !continue_sent
-        && !response.status().is_client_error()
-        && !response.status().is_server_error()
-        && let Err(error) = send_interim_response(stream, StatusCode::CONTINUE).await
-    {
-        report(stream_error_callback, stream_id, &error);
-        abort(stream).await;
-        return Served::Aborted;
-    }
+    /// Writes the response without its end, or returns the tunnel that takes
+    /// the place of its content.
+    async fn respond(
+        &self,
+        request: Request<()>,
+    ) -> Result<Option<upgrade::Tunnel>, ResponseError> {
+        let is_head = request.method() == http::Method::HEAD;
+        let (request, mut continue_response, mut early_hints, tunnel_offer) = self.prepare(request);
+        let mut response = self
+            .run_handler(request, &mut early_hints, &mut continue_response)
+            .await?;
+        self.complete_head(&mut response);
 
-    let (response_parts, mut response_body) = response.into_parts();
-    if let Err(error) = send_response(
-        stream,
-        if upgrade.is_some() && response_parts.status == StatusCode::SWITCHING_PROTOCOLS {
+        let status = response.status();
+        if continue_response.is_outstanding()
+            && !status.is_client_error()
+            && !status.is_server_error()
+        {
+            send_interim_response(&self.stream, StatusCode::CONTINUE)
+                .await
+                .map_err(ResponseError::Write)?;
+        }
+
+        let status = if tunnel_offer.is_some() && status == StatusCode::SWITCHING_PROTOCOLS {
             // HTTP/3 upgrades use 200 OK, not 101 Switching Protocols
             StatusCode::OK
         } else {
-            response_parts.status
-        },
-        &response_parts.headers,
-    )
-    .await
-    {
-        report(stream_error_callback, stream_id, &error);
-        abort(stream).await;
-        return Served::Aborted;
+            status
+        };
+        let has_content = !is_head && !response.body().is_end_stream();
+        let (head, body) = response.into_parts();
+        send_response(&self.stream, status, &head.headers)
+            .await
+            .map_err(ResponseError::Write)?;
+
+        if let Some(offer) = tunnel_offer
+            && offer.accepted.load(Ordering::Relaxed)
+        {
+            let (upgraded, tunnel) =
+                self::upgrade::pair(self.stream.clone(), self.context.conn_state.clone());
+            let _application_gone = offer.sender.send(Upgraded::new(upgraded, None));
+            return Ok(Some(tunnel));
+        }
+        if has_content {
+            self.send_body(body).await?;
+        }
+        Ok(None)
     }
 
-    if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade
-        && upgraded.load(Ordering::Relaxed)
-    {
-        let (upgraded, tunnel) = self::upgrade::pair(recv_stream, conn_state);
-        let _ = upgrade_tx.send(Upgraded::new(upgraded, None));
-        return Served::Tunnel(tunnel);
-    }
-
-    if !response_is_end_stream && !is_head {
-        while let Some(chunk) = response_body.frame().await {
-            match chunk {
-                Ok(frame) => {
-                    if frame.is_data() {
-                        if let Ok(data) = frame.into_data() {
-                            if data.is_empty() {
-                                // Don't waste bandwidth using empty frames...
-                                continue;
-                            }
-                            if let Err(error) = send_data(stream, data).await {
-                                report(stream_error_callback, stream_id, &error);
-                                abort(stream).await;
-                                return Served::Aborted;
-                            }
-                        } else {
-                            report(
-                                stream_error_callback,
-                                stream_id,
-                                "response body data frame error",
-                            );
-                            abort(stream).await;
-                            return Served::Aborted;
-                        }
-                    } else if frame.is_trailers() {
-                        if let Ok(mut trailers) = frame.into_trailers() {
-                            remove_invalid_http3_headers(&mut trailers);
-                            if let Err(error) = send_trailers(stream, &trailers).await {
-                                report(stream_error_callback, stream_id, &error);
-                                abort(stream).await;
-                                return Served::Aborted;
-                            }
-                            break;
-                        }
-                        report(
-                            stream_error_callback,
-                            stream_id,
-                            "response body trailers frame error",
-                        );
-                        abort(stream).await;
-                        return Served::Aborted;
-                    }
+    /// Runs the request handler, and writes the interim responses that it asks
+    /// for in the meantime.
+    async fn run_handler(
+        &self,
+        request: Request<Incoming>,
+        early_hints: &mut EarlyHintsReceiver,
+        continue_response: &mut ContinueResponse,
+    ) -> Result<Response<ResB>, ResponseError> {
+        let mut handler = std::pin::pin!((self.context.request_fn)(request));
+        let mut early_hints_open = true;
+        let result = loop {
+            if !early_hints_open {
+                break handler.as_mut().await;
+            }
+            let event = std::future::poll_fn(|cx| {
+                if let Poll::Ready(result) = handler.as_mut().poll(cx) {
+                    return Poll::Ready(HandlerEvent::Finished(result));
                 }
-                Err(error) => {
-                    report(
-                        stream_error_callback,
-                        stream_id,
-                        format_args!("response body error: {error}"),
+                if let Poll::Ready(message) = early_hints.poll_recv(cx) {
+                    return Poll::Ready(
+                        message.map_or(HandlerEvent::NoMoreEarlyHints, HandlerEvent::EarlyHints),
                     );
-                    abort(stream).await;
-                    return Served::Aborted;
+                }
+                if continue_response.is_due() {
+                    return Poll::Ready(HandlerEvent::ContinueWanted);
+                }
+                Poll::Pending
+            })
+            .await;
+            match event {
+                HandlerEvent::Finished(result) => break result,
+                HandlerEvent::EarlyHints((headers, sender)) => {
+                    let sent = send_response(&self.stream, StatusCode::EARLY_HINTS, &headers).await;
+                    let _handler_gone = sender.into_inner().send(sent);
+                }
+                HandlerEvent::NoMoreEarlyHints => early_hints_open = false,
+                HandlerEvent::ContinueWanted => {
+                    continue_response.sent = true;
+                    send_interim_response(&self.stream, StatusCode::CONTINUE)
+                        .await
+                        .map_err(ResponseError::Write)?;
                 }
             }
-        }
+        };
+        result.map_err(|error| ResponseError::Handler(error.to_string()))
     }
-
-    if let Err(error) = send_finish(stream).await {
-        report(stream_error_callback, stream_id, &error);
-        return Served::Aborted;
-    }
-    Served::Finished
 }
 
 /// An HTTP/3 connection handler.
@@ -1008,6 +1021,360 @@ where
     }
 }
 
+/// How long the connection stays open after its last response, see
+/// [`Driver::poll_drained`].
+const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+/// How often a shutdown that waits for requests looks at them again.
+const DRAIN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// A protocol error that closes the connection.
+struct ConnectionFailure {
+    code: u64,
+    /// What is known about it besides the code.
+    detail: Option<String>,
+}
+
+/// Drives a connection: its control plane, and the streams it accepts.
+struct Driver<C, F> {
+    /// The receiver of each request task, whose sender goes with the task.
+    ongoing: FuturesUnordered<oneshot::AsyncReceiver<()>>,
+    /// Bounds how long an idle connection waits for its next request.
+    accept_timeout: Option<std::time::Duration>,
+    accept_timer: Option<zincio::time::Sleep>,
+    cancelled: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
+    /// Runs while a shutdown waits for requests.
+    drain_check: Option<zincio::time::Sleep>,
+    /// Runs after the last request of a shutdown.
+    drain_grace: Option<zincio::time::Sleep>,
+    /// No request is accepted any more.
+    shutdown: bool,
+    /// The control streams have failed or gone, and are not used any more.
+    control_dead: bool,
+    /// Closes the connection in place of the graceful shutdown.
+    failure: Option<ConnectionFailure>,
+    /// What [`HttpProtocol::handle`] returns after the shutdown.
+    outcome: Option<Result<(), std::io::Error>>,
+    /// The lowest request stream that has not been accepted yet: a GOAWAY
+    /// names the first request that is not processed.
+    next_request_id: u64,
+    enable_connect: bool,
+    context: Rc<RequestContext<F>>,
+    shared: Arc<SharedCodecs>,
+    controls: ControlStreams,
+    conn: C,
+}
+
+impl<C, F> Driver<C, F>
+where
+    C: transport::Connection + Unpin,
+{
+    fn new(
+        conn: C,
+        options: &Http3Options,
+        cancel_token: Option<CancellationToken>,
+        context: RequestContext<F>,
+    ) -> Self {
+        let controls = ControlStreams::new(options.local_settings.clone());
+        Self {
+            ongoing: FuturesUnordered::new(),
+            accept_timeout: options.accept_timeout,
+            accept_timer: None,
+            cancelled: cancel_token.map(|token| Box::pin(token.cancelled_owned())),
+            drain_check: None,
+            drain_grace: None,
+            shutdown: false,
+            control_dead: false,
+            failure: None,
+            outcome: None,
+            next_request_id: 0,
+            enable_connect: options.local_settings.enable_connect_protocol,
+            context: Rc::new(context),
+            shared: controls.shared().clone(),
+            controls,
+            conn,
+        }
+    }
+
+    /// Brings up the control plane (control stream plus QPACK encoder/decoder
+    /// streams) and writes the initial SETTINGS.
+    fn poll_start(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), control::ControlError>> {
+        ready!(self.controls.poll_init(&mut self.conn, cx))?;
+        self.controls.poll_flush(cx)
+    }
+
+    /// Starts the shutdown, unless there is one already.
+    fn shut_down(&mut self, outcome: Result<(), std::io::Error>) {
+        if !self.shutdown {
+            self.shutdown = true;
+            self.outcome = Some(outcome);
+        }
+    }
+
+    /// Makes the connection close with a protocol error.
+    fn fail(&mut self, code: u64, detail: Option<String>) {
+        self.failure = Some(ConnectionFailure { code, detail });
+        self.shutdown = true;
+        self.control_dead = true;
+    }
+
+    fn take_outcome(&mut self) -> Result<(), std::io::Error> {
+        self.outcome.take().unwrap_or(Ok(()))
+    }
+
+    /// Takes over a connection-scoped error that a request task has recorded.
+    fn take_recorded_failure(&mut self) {
+        let code = self.context.conn_state.lock().close_code.take();
+        if let Some(code) = code
+            && self.failure.is_none()
+        {
+            self.fail(code, None);
+        }
+    }
+
+    /// Whether the connection was idle for too long. A request (or response)
+    /// that outlasts the timeout must not start the graceful shutdown, so it
+    /// only runs while none is in flight.
+    fn accept_timed_out(&mut self, cx: &mut Context<'_>) -> bool {
+        if !self.ongoing.is_empty() {
+            self.accept_timer = None;
+            return false;
+        }
+        let Some(timeout) = self.accept_timeout else {
+            return false;
+        };
+        let timer = self
+            .accept_timer
+            .get_or_insert_with(|| zincio::time::sleep(timeout));
+        if Pin::new(timer).poll(cx).is_pending() {
+            return false;
+        }
+        self.accept_timer = None;
+        true
+    }
+
+    /// While a graceful shutdown waits for requests, polls again from time to
+    /// time, so that a lost wake-up cannot keep it from its end.
+    fn poll_drain_check(&mut self, cx: &mut Context<'_>) {
+        if let Some(timer) = self.drain_check.as_mut()
+            && Pin::new(&mut *timer).poll(cx).is_ready()
+        {
+            timer.reset(Instant::now() + DRAIN_CHECK_INTERVAL);
+            // Registers the wake-up for the new deadline.
+            let _pending = Pin::new(timer).poll(cx);
+        }
+    }
+
+    /// Lets the request tasks wake this one when they queue QPACK
+    /// instructions or record an error.
+    fn register_waker(&self, cx: &Context<'_>) {
+        let mut waiter = self.shared.driver_waiter.lock();
+        if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+            *waiter = Some(cx.waker().clone());
+        }
+    }
+
+    /// Writes the outbound control streams, reads those of the peer and reacts
+    /// to its events. Is ready when the peer has closed the connection without
+    /// an error.
+    ///
+    /// The peer may tear its control streams down once it sees our GOAWAY.
+    /// Requests in flight still get their responses then, so the connection
+    /// only goes on without the control streams.
+    fn poll_controls(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.controls
+            .queue_encoder_streams_from_shared(&self.shared);
+        self.controls.queue_decoder_stream_from_shared();
+        if !self.control_dead
+            && let Poll::Ready(Err(error)) = self.controls.poll_flush(cx)
+        {
+            if error.is_orderly_close() {
+                return Poll::Ready(());
+            }
+            if self.shutdown {
+                self.control_dead = true;
+            } else {
+                self.fail(error.h3_code(), Some(error.to_string()));
+            }
+        }
+        while !self.control_dead {
+            match self.controls.poll_read(&mut self.conn, cx) {
+                // The client opens no more requests.
+                Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => self.shut_down(Ok(())),
+                Poll::Ready(Ok(
+                    Some(ControlEvent::Settings(_) | ControlEvent::MaxPushId { .. }) | None,
+                )) => {}
+                Poll::Ready(Err(error)) if error.is_orderly_close() => return Poll::Ready(()),
+                Poll::Ready(Err(error)) if self.shutdown && error.is_teardown() => {
+                    self.control_dead = true;
+                }
+                Poll::Ready(Err(error)) => self.fail(error.h3_code(), Some(error.to_string())),
+                Poll::Pending => break,
+            }
+        }
+        Poll::Pending
+    }
+
+    /// Is ready once every request in flight has ended, and a grace time after
+    /// that.
+    ///
+    /// The close must not follow the last response at once: quinn's `close()`
+    /// sends exactly one frame and then stops transmitting, discarding any
+    /// response bytes still buffered in the send scheduler. The grace time
+    /// lets the background transmit flush them.
+    fn poll_drained(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.ongoing.is_empty() {
+            // Polled as soon as it is armed, so its wake-up is registered
+            // before the driver returns `Pending`.
+            let grace = self
+                .drain_grace
+                .get_or_insert_with(|| zincio::time::sleep(DRAIN_GRACE));
+            return Pin::new(grace).poll(cx);
+        }
+        if self.drain_check.is_none() {
+            let mut timer = zincio::time::sleep(DRAIN_CHECK_INTERVAL);
+            // Registers the wake-up; `poll_drain_check` re-arms it.
+            let _pending = Pin::new(&mut timer).poll(cx);
+            self.drain_check = Some(timer);
+        }
+        Poll::Pending
+    }
+
+    /// Rejects both directions of a request after our GOAWAY, so the client
+    /// can retry it (RFC 9114 Sections 4.1.1 and 5.2).
+    fn reject_request(&self, stream: Box<dyn transport::BidiStream>, cx: &mut Context<'_>) {
+        let mut rejected = RequestStream::new(stream, self.shared.clone(), self.enable_connect);
+        let _already_ended = rejected.poll_reset(cx, H3_REQUEST_REJECTED);
+        let _already_ended = rejected.poll_stop_sending(cx, H3_REQUEST_REJECTED);
+    }
+}
+
+impl<C, F, Fut, ResB, ResBE, ResE> Driver<C, F>
+where
+    C: transport::Connection + Unpin,
+    F: Fn(Request<Incoming>) -> Fut + 'static,
+    Fut: std::future::Future<Output = Result<Response<ResB>, ResE>> + 'static,
+    ResB: Body<Data = Bytes, Error = ResBE> + Unpin + 'static,
+    ResE: std::error::Error + 'static,
+    ResBE: std::error::Error + 'static,
+{
+    /// Accepts request streams until none is left. Is ready when the
+    /// connection has ended.
+    fn poll_accept_requests(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
+        loop {
+            let stream = match ready!(self.conn.poll_accept(cx)) {
+                Ok(Some(stream)) => stream,
+                // The connection closed: nothing left to do.
+                Ok(None) => return Poll::Ready(Ok(())),
+                Err(error) if error.is_orderly_close() => return Poll::Ready(self.take_outcome()),
+                Err(error) => return Poll::Ready(Err(h3_transport_error_to_io(error))),
+            };
+            let id = stream.id();
+            if let (Some(timer), Some(timeout)) = (self.accept_timer.as_mut(), self.accept_timeout)
+            {
+                timer.reset(Instant::now() + timeout);
+            }
+            if self.shutdown
+                && self
+                    .controls
+                    .goaway_sent()
+                    .is_none_or(|goaway| id >= goaway)
+            {
+                self.reject_request(stream, cx);
+                continue;
+            }
+            // Client-initiated bidirectional streams are 4 apart (RFC 9000
+            // Section 2.1).
+            self.next_request_id = self.next_request_id.max(id.saturating_add(4));
+            let (end_tx, end_rx) = oneshot::async_channel();
+            self.ongoing.push(end_rx);
+            let exchange = Exchange {
+                stream: Arc::new(parking_lot::Mutex::new(RequestStream::new(
+                    stream,
+                    self.shared.clone(),
+                    self.enable_connect,
+                ))),
+                stream_id: id,
+                context: Rc::clone(&self.context),
+            };
+            zincio::spawn(async move {
+                let _end = end_tx;
+                exchange.run().await;
+            });
+        }
+    }
+
+    /// Drives the connection to its end.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
+        loop {
+            self.take_recorded_failure();
+            let timed_out = self.accept_timed_out(cx);
+            self.poll_drain_check(cx);
+            if let Some(cancelled) = self.cancelled.as_mut()
+                && cancelled.as_mut().poll(cx).is_ready()
+            {
+                self.shut_down(Ok(()));
+            } else if timed_out {
+                self.shut_down(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "accept timeout",
+                )));
+            }
+
+            self.register_waker(cx);
+            if self.poll_controls(cx).is_ready() {
+                return Poll::Ready(self.take_outcome());
+            }
+
+            if let Some(failure) = &self.failure {
+                ready!(self.conn.poll_shutdown(cx, failure.code))
+                    .map_err(h3_transport_error_to_io)?;
+                let error = h3_connection_error(failure.code, failure.detail.as_deref());
+                return Poll::Ready(self.outcome.take().unwrap_or(Err(error)));
+            }
+            if self.shutdown {
+                if self.controls.goaway_sent().is_none() {
+                    self.controls.send_goaway(self.next_request_id);
+                    // Written before the grace time starts, so it arrives
+                    // before the close.
+                    continue;
+                }
+                if self.poll_drained(cx).is_ready() {
+                    ready!(self.conn.poll_shutdown(cx, H3_NO_ERROR))
+                        .map_err(h3_transport_error_to_io)?;
+                    return Poll::Ready(self.take_outcome());
+                }
+            }
+
+            if let Poll::Ready(ended) = self.poll_accept_requests(cx) {
+                return Poll::Ready(ended);
+            }
+
+            // A request task that has ended: what it leaves behind may matter
+            // to all of the above.
+            if let Poll::Ready(Some(_)) = self.ongoing.poll_next_unpin(cx) {
+                continue;
+            }
+            // The last request of a shutdown has just ended: arms the grace
+            // timer, and then waits for it.
+            if self.ongoing.is_empty() && self.shutdown && self.drain_grace.is_none() {
+                continue;
+            }
+            return Poll::Pending;
+        }
+    }
+}
+
+/// Waits for the QUIC handshake, which may not be complete yet (0-RTT).
+#[expect(
+    clippy::future_not_send,
+    reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+)]
+async fn handshake(conn: &impl transport::Connection) {
+    while !conn.is_handshake_complete() {
+        zincio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
 #[expect(
     clippy::future_not_send,
     reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
@@ -1016,12 +1383,8 @@ impl<Io> HttpProtocol for Http3<Io>
 where
     Io: transport::Connection + Unpin + 'static,
 {
-    #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn handle<F, Fut, ResB, ResBE, ResE>(
-        self,
-        request_fn: F,
-    ) -> impl std::future::Future<Output = Result<(), std::io::Error>>
+    async fn handle<F, Fut, ResB, ResBE, ResE>(self, request_fn: F) -> Result<(), std::io::Error>
     where
         F: Fn(Request<super::Incoming>) -> Fut + 'static,
         Fut: std::future::Future<Output = Result<Response<ResB>, ResE>> + 'static,
@@ -1029,384 +1392,41 @@ where
         ResE: std::error::Error + 'static,
         ResBE: std::error::Error + 'static,
     {
-        async move {
-            let request_fn = Rc::new(request_fn);
-            let Self {
-                mut io_to_handshake,
-                date_header_value_cached,
-                options,
-                cancel_token,
-                stream_error_callback,
-            } = self;
-            let mut conn = io_to_handshake
-                .take()
-                .ok_or_else(|| std::io::Error::other("no io to handshake"))?;
-            let date_cache = date_header_value_cached;
-            let send_continue_response = options.send_continue_response;
-            let send_date_header = options.send_date_header;
-            let header_read_timeout = options.header_read_timeout;
-            let write_timeout = options.write_timeout;
-            let enable_connect_protocol = options.local_settings.enable_connect_protocol;
-
-            // The QUIC handshake may not be complete yet (0-RTT); wait for
-            // it, bounded by the handshake timeout. Server-side QUIC
-            // connections are already complete when handed over.
-            if let Some(timeout) = options.handshake_timeout {
-                zincio::time::timeout(timeout, async {
-                    while !conn.is_handshake_complete() {
-                        zincio::time::sleep(std::time::Duration::from_millis(1)).await;
-                    }
-                })
+        let Self {
+            io_to_handshake,
+            date_header_value_cached,
+            options,
+            cancel_token,
+            stream_error_callback,
+        } = self;
+        let conn = io_to_handshake.ok_or_else(|| std::io::Error::other("no io to handshake"))?;
+        if let Some(timeout) = options.handshake_timeout {
+            zincio::time::timeout(timeout, handshake(&conn))
                 .await
                 .map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::TimedOut, "handshake timeout")
                 })?;
-            } else {
-                while !conn.is_handshake_complete() {
-                    zincio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            }
-
-            let mut controls = ControlStreams::new(options.local_settings.clone());
-            let shared = controls.shared().clone();
-            // Request-stream tasks record connection-scoped errors and reset
-            // accounting here; the driver closes the connection with the
-            // recorded H3 code (a request task cannot itself close the QUIC
-            // connection).
-            let conn_state: Arc<parking_lot::Mutex<ConnResetState>> =
-                Arc::new(parking_lot::Mutex::new(ConnResetState::new(&options)));
-            let mut ongoing: FuturesUnordered<oneshot::AsyncReceiver<()>> = FuturesUnordered::new();
-            let mut cancel_fut: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
-                None;
-            if let Some(token) = cancel_token.as_ref() {
-                cancel_fut = Some(Box::pin(token.cancelled()));
-            }
-            let mut accept_sleep: Option<zincio::time::Sleep> = None;
-            let mut shutdown_sleep: Option<zincio::time::Sleep> = None;
-            // Once graceful shutdown has drained every in-flight request we
-            // must not issue `CONNECTION_CLOSE` immediately: quinn's
-            // `close()` sends exactly one frame and then stops transmitting,
-            // discarding any response bytes still buffered in the send
-            // scheduler. A short grace window lets the background transmit
-            // flush those bytes so the peer observes the response, not the
-            // close.
-            let mut drain_grace: Option<zincio::time::Sleep> = None;
-            let mut shutdown = false;
-            let mut control_dead = false;
-            // When set, the connection is being torn down by a protocol error
-            // and must close with this H3 code (rather than the graceful
-            // GOAWAY + H3_NO_ERROR path).
-            let mut closing_with: Option<u64> = None;
-            // Human-readable detail for `closing_with`, when the error that
-            // triggered the close carried more context than its code.
-            let mut closing_detail: Option<String> = None;
-            let mut outcome: Option<Result<(), std::io::Error>> = None;
-            // The lowest request stream that has not been accepted yet: a
-            // GOAWAY names the first request that is not processed.
-            let mut next_request_id = 0u64;
-
-            // Bring up the control plane (control stream plus QPACK
-            // encoder/decoder streams) and write the initial SETTINGS.
-            let brought_up = std::future::poll_fn(|cx| {
-                ready!(controls.poll_init(&mut conn, cx))?;
-                controls.poll_flush(cx)
-            })
-            .await;
-            match brought_up {
-                Ok(()) => {}
-                Err(error) if error.is_orderly_close() => return Ok(()),
-                Err(error) => return Err(h3_control_error_to_io(error)),
-            }
-
-            std::future::poll_fn(|cx| {
-                loop {
-                    // A request-stream task hit a connection-scoped error: close
-                    // the connection with the H3 code it recorded.
-                    if let Some(code) = conn_state.lock().close_code.take()
-                        && closing_with.is_none()
-                    {
-                        closing_with = Some(code);
-                        shutdown = true;
-                        control_dead = true;
-                    }
-
-                    // Accept-timeout window: it bounds how long an idle
-                    // connection waits for its next request, so it only runs
-                    // while no request is in flight; a request (or response)
-                    // that outlasts it must not start the graceful shutdown.
-                    let mut timeout_fired = false;
-                    if !ongoing.is_empty() {
-                        accept_sleep = None;
-                    } else if let Some(sleep) = accept_sleep.as_mut() {
-                        if Pin::new(&mut *sleep).poll(cx) == Poll::Ready(()) {
-                            accept_sleep = None;
-                            timeout_fired = true;
-                        }
-                    } else if let Some(accept_timeout) = options.accept_timeout {
-                        accept_sleep = Some(zincio::time::sleep(accept_timeout));
-                        continue;
-                    }
-
-                    // Shutdown backstop: while graceful shutdown is pending on
-                    // in-flight requests, re-poll periodically so the close
-                    // with `H3_NO_ERROR` cannot be starved by a lost wake-up.
-                    if let Some(sleep) = shutdown_sleep.as_mut()
-                        && Pin::new(&mut *sleep).poll(cx) == Poll::Ready(())
-                    {
-                        sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
-                        // Re-register the wake-up for the new deadline.
-                        let _ = Pin::new(&mut *sleep).poll(cx);
-                    }
-
-                    // Graceful shutdown trigger.
-                    let mut cancel_fired = false;
-                    if let Some(fut) = cancel_fut.as_mut()
-                        && fut.as_mut().poll(cx) == Poll::Ready(())
-                    {
-                        cancel_fired = true;
-                    }
-                    if !shutdown {
-                        if cancel_fired {
-                            shutdown = true;
-                            outcome = Some(Ok(()));
-                        } else if timeout_fired {
-                            shutdown = true;
-                            outcome = Some(Err(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "accept timeout",
-                            )));
-                        }
-                    }
-
-                    // If the waiter is taken and waked up:
-                    //   the task would be "waken" up and run again
-                    // If the waiter is taken but nothing waked up while this is polling:
-                    //   the task would be still running
-                    {
-                        let mut waiter = shared.driver_waiter.lock();
-                        if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
-                            *waiter = Some(cx.waker().clone());
-                        }
-                    }
-
-                    // Hand the request streams' queued QPACK encoder
-                    // instructions to the control plane.
-                    controls.queue_encoder_streams_from_shared(&shared);
-                    controls.queue_decoder_stream_from_shared();
-
-                    // Write the control plane's outbound streams. If the peer tore
-                    // it down while we were shutting down (e.g. an h3 0.0.8 client
-                    // resets its receive side once it sees GOAWAY), we stop trying
-                    // to flush — the connection is already draining — but we must
-                    // NOT close yet: in-flight requests still need to be served so
-                    // the peer receives their responses before the application
-                    // close. `control_dead` records that state so we neither spin
-                    // on a terminal error nor send a close prematurely.
-                    if !control_dead {
-                        match controls.poll_flush(cx) {
-                            Poll::Ready(Ok(())) => {}
-                            Poll::Ready(Err(err)) if err.is_orderly_close() => {
-                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
-                            }
-                            Poll::Ready(Err(err)) => {
-                                if shutdown {
-                                    control_dead = true;
-                                } else {
-                                    closing_with = Some(err.h3_code());
-                                    closing_detail = Some(err.to_string());
-                                    shutdown = true;
-                                    control_dead = true;
-                                }
-                            }
-                            Poll::Pending => {}
-                        }
-                    }
-
-                    // Read the peer's control plane and react to its events.
-                    if !control_dead {
-                        loop {
-                            match controls.poll_read(&mut conn, cx) {
-                                Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => {
-                                    // The client is going away: stop accepting new
-                                    // request streams and close once the in-flight
-                                    // ones drain.
-                                    if !shutdown {
-                                        shutdown = true;
-                                        outcome = Some(Ok(()));
-                                    }
-                                }
-                                Poll::Ready(Ok(Some(_))) => {}
-                                Poll::Ready(Ok(None)) => {}
-                                Poll::Ready(Err(err)) if err.is_orderly_close() => {
-                                    return Poll::Ready(outcome.take().unwrap_or(Ok(())));
-                                }
-                                Poll::Ready(Err(err)) => {
-                                    if shutdown && err.is_teardown() {
-                                        control_dead = true;
-                                        break;
-                                    }
-                                    closing_with = Some(err.h3_code());
-                                    closing_detail = Some(err.to_string());
-                                    shutdown = true;
-                                    control_dead = true;
-                                    break;
-                                }
-                                Poll::Pending => break,
-                            }
-                        }
-                    }
-
-                    // Shutdown: either a protocol error (close immediately with
-                    // the recorded H3 code) or a graceful drain (GOAWAY, then
-                    // H3_NO_ERROR once every in-flight request has drained).
-                    if shutdown {
-                        if let Some(code) = closing_with {
-                            ready!(
-                                conn.poll_shutdown(cx, code)
-                                    .map_err(h3_transport_error_to_io)
-                            )?;
-                            if let Some(outcome) = outcome.take() {
-                                return Poll::Ready(outcome);
-                            }
-                            return Poll::Ready(Err(h3_connection_error(
-                                code,
-                                closing_detail.as_deref(),
-                            )));
-                        }
-                        if controls.goaway_sent().is_none() {
-                            controls.send_goaway(next_request_id);
-                            // Written before the grace window starts, so it
-                            // arrives before the close.
-                            continue;
-                        }
-                        if ongoing.is_empty() {
-                            // Give the send scheduler a grace window to flush
-                            // the last response before we close. See the comment
-                            // on `drain_grace` above.
-                            // Polled as soon as it is armed, so its wake-up is
-                            // registered before this poll returns `Pending`.
-                            let grace = drain_grace.get_or_insert_with(|| {
-                                zincio::time::sleep(std::time::Duration::from_millis(50))
-                            });
-                            if Pin::new(&mut *grace).poll(cx).is_ready() {
-                                ready!(
-                                    conn.poll_shutdown(cx, H3_NO_ERROR)
-                                        .map_err(h3_transport_error_to_io)
-                                )?;
-                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
-                            }
-                        } else if shutdown_sleep.is_none() {
-                            let mut backstop =
-                                zincio::time::sleep(std::time::Duration::from_millis(10));
-                            // Registers the wake-up; the top of the loop re-arms it.
-                            let _ = Pin::new(&mut backstop).poll(cx);
-                            shutdown_sleep = Some(backstop);
-                        }
-                    }
-
-                    // Accept request streams.
-                    loop {
-                        match conn.poll_accept(cx) {
-                            Poll::Ready(Ok(Some(stream))) => {
-                                let id = stream.id();
-                                if let Some(sleep) = accept_sleep.as_mut() {
-                                    if let Some(timeout) = options.accept_timeout {
-                                        sleep.reset(Instant::now() + timeout);
-                                    } else {
-                                        accept_sleep = None;
-                                    }
-                                } else {
-                                    accept_sleep = None;
-                                }
-                                if shutdown
-                                    && controls.goaway_sent().is_none_or(|goaway| id >= goaway)
-                                {
-                                    // A request after our GOAWAY: reject both
-                                    // directions, so the client can retry it
-                                    // (RFC 9114 Sections 4.1.1 and 5.2).
-                                    let mut rejected = RequestStream::new(
-                                        stream,
-                                        shared.clone(),
-                                        enable_connect_protocol,
-                                    );
-                                    let _ = rejected.poll_reset(cx, H3_REQUEST_REJECTED);
-                                    let _ = rejected.poll_stop_sending(cx, H3_REQUEST_REJECTED);
-                                } else {
-                                    // Client-initiated bidirectional streams
-                                    // are 4 apart (RFC 9000 Section 2.1).
-                                    next_request_id = next_request_id.max(id.saturating_add(4));
-                                    let (end_tx, end_rx) = oneshot::async_channel();
-                                    ongoing.push(end_rx);
-                                    let request_stream =
-                                        Arc::new(parking_lot::Mutex::new(RequestStream::new(
-                                            stream,
-                                            shared.clone(),
-                                            enable_connect_protocol,
-                                        )));
-                                    let request_fn = request_fn.clone();
-                                    let date_cache = date_cache.clone();
-                                    let conn_state_for_task = conn_state.clone();
-                                    let stream_error_callback = stream_error_callback.clone();
-                                    zincio::spawn(async move {
-                                        let _end = end_tx;
-                                        handle_request(
-                                            request_stream,
-                                            id,
-                                            request_fn,
-                                            date_cache,
-                                            send_continue_response,
-                                            send_date_header,
-                                            conn_state_for_task,
-                                            stream_error_callback,
-                                            header_read_timeout,
-                                            write_timeout,
-                                        )
-                                        .await;
-                                    });
-                                }
-                            }
-                            // The connection closed: nothing left to do.
-                            Poll::Ready(Ok(None)) => {
-                                return Poll::Ready(Ok(()));
-                            }
-                            Poll::Ready(Err(err)) if err.is_orderly_close() => {
-                                return Poll::Ready(outcome.take().unwrap_or(Ok(())));
-                            }
-                            Poll::Ready(Err(err)) => {
-                                return Poll::Ready(Err(h3_transport_error_to_io(err)));
-                            }
-                            Poll::Pending => {
-                                break;
-                            }
-                        }
-                    }
-
-                    // Collect finished request tasks. Their completion
-                    // receivers were registered on first poll, so parking
-                    // below wakes whenever one finishes; a completion can
-                    // race the registration, so re-check before parking. An
-                    // empty set yields `None` from `poll_next` (there are no
-                    // completions to observe).
-                    match ongoing.poll_next_unpin(cx) {
-                        Poll::Ready(Some(Ok(()))) => continue,
-                        Poll::Ready(Some(Err(_))) => continue,
-                        Poll::Ready(None) => {}
-                        Poll::Pending => {}
-                    }
-                    // Shutting down with nothing in flight: go round once more so
-                    // the block above arms the drain-grace timer, then park on it.
-                    // Looping until the timer fires instead busy-waits for the
-                    // whole grace window (a timer that only completes when the
-                    // runtime drives it never fires at all).
-                    if ongoing.is_empty() && shutdown && drain_grace.is_none() {
-                        continue;
-                    }
-
-                    return Poll::Pending;
-                }
-            })
-            .await
+        } else {
+            handshake(&conn).await;
         }
+
+        let context = RequestContext {
+            request_fn,
+            date_cache: date_header_value_cached,
+            conn_state: Arc::new(parking_lot::Mutex::new(ConnResetState::new(&options))),
+            stream_error_callback,
+            send_continue_response: options.send_continue_response,
+            send_date_header: options.send_date_header,
+            header_read_timeout: options.header_read_timeout,
+            write_timeout: options.write_timeout,
+        };
+        let mut driver = Driver::new(conn, &options, cancel_token, context);
+        match std::future::poll_fn(|cx| driver.poll_start(cx)).await {
+            Ok(()) => {}
+            Err(error) if error.is_orderly_close() => return Ok(()),
+            Err(error) => return Err(h3_control_error_to_io(error)),
+        }
+        std::future::poll_fn(|cx| driver.poll(cx)).await
     }
 }
 
