@@ -497,6 +497,7 @@
 - **HTTP/2 and HTTP/3 allow the same number of cancelled requests**: a client could cancel 100 requests at once over HTTP/2, and 200 over HTTP/3, before Ferron closed the connection. A proxy in front of Ferron that sends the requests of many users over one connection can reach that. Both now allow 1,000 at once, and 33 a second after that.
 - **Errors that end an HTTP/3 connection are always reported**: when a client closed an HTTP/3 connection with an error code, Ferron could take it for an ordinary end, depending on the moment at which the close arrived. The error log then had no line, and the connection counted as successful in the metrics.
 - **Headers that must not be compressed keep that mark**: a client can mark a header of an HTTP/2 or HTTP/3 request, such as a credential, so that no hop puts it into a compression table. Ferron dropped the mark, so an HTTP/2 backend got the header without it. Ferron now keeps it for headers and trailers, also in its own HTTP/2 and HTTP/3 responses.
+- **Joined cookies keep the mark against compression**: Ferron joins the `Cookie` lines of an HTTP/2 or HTTP/3 request into one. If a client had marked one of them so that no hop puts it into a compression table, the joined header now has the mark too.
 
 #### HTTP basic authentication
 

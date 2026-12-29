@@ -43,8 +43,10 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
 
     let mut cookie_normalized = String::new();
     let mut cookie_set = false;
+    let mut cookie_sensitive = false;
     let headers = request.headers_mut();
     for cookie in headers.get_all(http::header::COOKIE) {
+        cookie_sensitive |= cookie.is_sensitive();
         if let Ok(cookie) = cookie.to_str() {
             if cookie_set {
                 cookie_normalized.push_str("; ");
@@ -53,7 +55,10 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
             cookie_normalized.push_str(cookie);
         }
     }
-    if cookie_set && let Ok(cookie_value) = HeaderValue::from_bytes(cookie_normalized.as_bytes()) {
+    if cookie_set
+        && let Ok(mut cookie_value) = HeaderValue::from_bytes(cookie_normalized.as_bytes())
+    {
+        cookie_value.set_sensitive(cookie_sensitive);
         headers.insert(http::header::COOKIE, cookie_value);
     }
 
@@ -827,6 +832,37 @@ mod tests {
         let host = request.headers().get(http::header::HOST);
         assert!(host.is_some());
         assert_eq!(host.unwrap().to_str().unwrap(), "example.com");
+    }
+
+    // Requirement: a cookie line that must never be indexed (RFC 7541 Section
+    // 7.1.3) does not lose that when the lines are joined (RFC 9113 Section
+    // 8.2.3), and lines without the mark do not get it.
+    #[test]
+    fn joined_cookies_stay_sensitive() {
+        use http_body_util::Empty;
+
+        for sensitive in [[false, false], [true, false], [false, true]] {
+            let mut request = http::Request::builder()
+                .version(http::Version::HTTP_2)
+                .uri("https://example.com/")
+                .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
+                .unwrap();
+            for (cookie, sensitive) in ["a=1", "b=2"].into_iter().zip(sensitive) {
+                let mut value = HeaderValue::from_static(cookie);
+                value.set_sensitive(sensitive);
+                request.headers_mut().append(http::header::COOKIE, value);
+            }
+
+            normalize_http2_http3_request(&mut request);
+
+            let cookies: Vec<_> = request
+                .headers()
+                .get_all(http::header::COOKIE)
+                .iter()
+                .map(|value| (value.as_bytes(), value.is_sensitive()))
+                .collect();
+            assert_eq!(cookies, [(&b"a=1; b=2"[..], sensitive.contains(&true))]);
+        }
     }
 
     #[test]
