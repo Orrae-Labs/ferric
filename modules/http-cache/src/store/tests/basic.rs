@@ -400,6 +400,48 @@ fn lookup_body(store: &CacheStore, url: &str, private_key: Option<&str>) -> Opti
         .and_then(|entry| entry.0.body)
 }
 
+// Requirement: the documentation of `X-LiteSpeed-Tag` says "On private responses,
+// `public:` prefixes stay public tags", so a purge of that public tag removes the
+// response, for whichever client. Other public purges don't.
+#[test]
+fn a_public_purge_reaches_private_entries_by_their_public_tags() {
+    let store = CacheStore::new(8);
+    let url = "https://example.com/account";
+    let mut entry = stored_entry(url, CacheScope::Private, "user-1", VaryRule::default());
+    entry.purge_url = "/account".to_owned();
+    entry.tags = [
+        (CacheScope::Public, "prices"),
+        (CacheScope::Private, "mine"),
+    ]
+    .map(|(scope, name)| ScopedTag {
+        scope,
+        name: name.to_owned(),
+    })
+    .to_vec();
+    store.insert_with_request(
+        entry,
+        Some("user=1"),
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+    for (selector, remaining) in [
+        (PurgeSelector::All, 1),
+        (PurgeSelector::Url("/account".to_owned()), 1),
+        (PurgeSelector::UrlPath("/account".to_owned()), 1),
+        (PurgeSelector::Tag("mine".to_owned()), 1),
+        (PurgeSelector::Tag("prices".to_owned()), 0),
+    ] {
+        let operations = [PurgeOperation {
+            scope: CacheScope::Public,
+            selectors: vec![selector.clone()],
+            mode: PurgeMode::Delete,
+        }];
+        store.purge(&operations, PrivatePurge::Client(Some("user=2")), None);
+        assert_eq!(store.len(), remaining, "{selector:?}");
+    }
+}
+
 #[test]
 fn purge_respects_scope_selectors_and_private_key() {
     let store = CacheStore::new(8);

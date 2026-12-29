@@ -45,12 +45,6 @@ fn entry_matches_purge(
     private: PrivatePurge<'_>,
     requesting_host: Option<&str>,
 ) -> bool {
-    // FIXME: a private entry can have a `public:` tag, but a purge of that public tag never reaches
-    // the entry, because the scopes of the entry and the operation differ here.
-    if entry.scope != operation.scope {
-        return false;
-    }
-
     // Cross-tenant isolation: when the purge carries a host (the resolved
     // vhost, or the zone's default host for host-ambiguous requests), it only
     // touches entries stored for that same host. Without a host (a shared
@@ -61,7 +55,8 @@ fn entry_matches_purge(
         return false;
     }
 
-    if operation.scope == CacheScope::Private {
+    let is_own_scope = entry.scope == operation.scope;
+    if is_own_scope && operation.scope == CacheScope::Private {
         match private {
             PrivatePurge::AllClients => {}
             PrivatePurge::Client(key) => {
@@ -76,11 +71,16 @@ fn entry_matches_purge(
     // that the client requested. Either of them names the entry.
     let urls = [entry.purge_url.as_str(), requested_url(&entry.base_key)];
     operation.selectors.iter().any(|selector| match selector {
-        PurgeSelector::All => true,
-        PurgeSelector::Url(url) => urls.contains(&url.as_str()),
-        PurgeSelector::UrlPath(path) => urls
-            .iter()
-            .any(|url| url.split_once(['?', '#']).map_or(*url, |(path, _)| path) == path),
+        PurgeSelector::All => is_own_scope,
+        PurgeSelector::Url(url) => is_own_scope && urls.contains(&url.as_str()),
+        PurgeSelector::UrlPath(path) => {
+            is_own_scope
+                && urls
+                    .iter()
+                    .any(|url| url.split_once(['?', '#']).map_or(*url, |(path, _)| path) == path)
+        }
+        // A private response can have public tags, so that a public purge
+        // reaches it. Public ones have no private tags.
         PurgeSelector::Tag(tag) => entry
             .tags
             .iter()
