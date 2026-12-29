@@ -580,7 +580,7 @@ impl Decoder {
         let mut size = 0usize;
         while let Some(&header) = buf.get(off) {
             off += 1;
-            let (name, value) = if header & 0x80 != 0 {
+            let (name, value, never_indexed) = if header & 0x80 != 0 {
                 // Indexed Field Line (4.5.2).
                 let index = integer::decode(buf, &mut off, 6, header).map_err(dec_failed)?;
                 if header & 0x40 != 0 {
@@ -589,7 +589,7 @@ impl Decoder {
                         usize::try_from(index).map_err(|_| QpackError::DecompressionFailed)?;
                     let (name, value) =
                         static_table::get(idx).ok_or(QpackError::DecompressionFailed)?;
-                    (Bytes::from_static(name), Bytes::from_static(value))
+                    (Bytes::from_static(name), Bytes::from_static(value), false)
                 } else {
                     // Dynamic table (T=0): relative index from the Base.
                     let (name, value) = self
@@ -597,10 +597,11 @@ impl Decoder {
                         .get_base_relative_bytes(base, index)
                         .ok_or(QpackError::DecompressionFailed)?;
                     needed = needed.max(base - index);
-                    (name, value)
+                    (name, value, false)
                 }
             } else if header & 0x40 != 0 {
                 // Literal Field Line with Name Reference (4.5.4).
+                let never_indexed = header & 0x20 != 0;
                 let index = integer::decode(buf, &mut off, 4, header).map_err(dec_failed)?;
                 let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
                 if header & 0x10 != 0 {
@@ -609,7 +610,7 @@ impl Decoder {
                         usize::try_from(index).map_err(|_| QpackError::DecompressionFailed)?;
                     let (name, _) =
                         static_table::get(idx).ok_or(QpackError::DecompressionFailed)?;
-                    (Bytes::from_static(name), value)
+                    (Bytes::from_static(name), value, never_indexed)
                 } else {
                     // Dynamic table (T=0): relative index from the Base.
                     let (name, _) = self
@@ -617,15 +618,13 @@ impl Decoder {
                         .get_base_relative_bytes(base, index)
                         .ok_or(QpackError::DecompressionFailed)?;
                     needed = needed.max(base - index);
-                    (name, value)
+                    (name, value, never_indexed)
                 }
             } else if header & 0x20 != 0 {
-                // Literal Field Line with Literal Name (4.5.6): the N bit is
-                // an instruction to peers not to index the line; it does not
-                // affect decoding.
+                // Literal Field Line with Literal Name (4.5.6).
                 let name = Self::read_string(buf, &mut off, 4, header).map_err(dec_failed)?;
                 let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
-                (name, value)
+                (name, value, header & 0x10 != 0)
             } else if header & 0x10 != 0 {
                 // Indexed Field Line with Post-Base Index (4.5.3).
                 let index = integer::decode(buf, &mut off, 4, header).map_err(dec_failed)?;
@@ -634,7 +633,7 @@ impl Decoder {
                     .get_post_base_bytes(base, index)
                     .ok_or(QpackError::DecompressionFailed)?;
                 needed = needed.max(base + index + 1);
-                (name, value)
+                (name, value, false)
             } else {
                 // Literal Field Line with Post-Base Name Reference (4.5.5).
                 let index = integer::decode(buf, &mut off, 3, header).map_err(dec_failed)?;
@@ -644,13 +643,13 @@ impl Decoder {
                     .ok_or(QpackError::DecompressionFailed)?;
                 needed = needed.max(base + index + 1);
                 let value = Self::read_value_string(buf, &mut off).map_err(dec_failed)?;
-                (name, value)
+                (name, value, header & 0x08 != 0)
             };
             // Account the field before retaining it: the budget bounds the
             // memory a single field section can cost, so a section that does
             // not fit is rejected while it is decoded rather than after it
             // has been materialized (RFC 9114 Section 4.2.2).
-            let header = Header::new(name, value);
+            let header = Header::new(name, value).with_never_indexed(never_indexed);
             size = size.saturating_add(header.size());
             if budget.is_some_and(|limit| size > limit) || headers.len() >= MAX_FIELDS_PER_SECTION {
                 return Err(QpackError::SectionTooLarge);

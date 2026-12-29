@@ -376,8 +376,7 @@ pub(super) fn parse_request(
             return Err(MalformedRequest);
         }
         let name = http::header::HeaderName::from_bytes(name).map_err(|_| MalformedRequest)?;
-        let value = http::header::HeaderValue::from_maybe_shared(value.clone())
-            .map_err(|_| MalformedRequest)?;
+        let value = header.field_value().map_err(|_| MalformedRequest)?;
         regular
             .try_append(name, value)
             .map_err(|_| MalformedRequest)?;
@@ -531,8 +530,7 @@ pub(super) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
             return Err(MalformedRequest);
         }
         let name = http::header::HeaderName::from_bytes(name).map_err(|_| MalformedRequest)?;
-        let value = http::header::HeaderValue::from_maybe_shared(header.value_bytes().clone())
-            .map_err(|_| MalformedRequest)?;
+        let value = header.field_value().map_err(|_| MalformedRequest)?;
         trailers
             .try_append(name, value)
             .map_err(|_| MalformedRequest)?;

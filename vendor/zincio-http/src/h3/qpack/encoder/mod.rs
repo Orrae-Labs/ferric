@@ -272,7 +272,7 @@ impl Encoder {
 
         for header in headers {
             let (name, value) = (header.name_bytes(), header.value_bytes());
-            let sensitive = NEVER_INDEXED.contains(&name.as_ref());
+            let sensitive = header.is_never_indexed() || NEVER_INDEXED.contains(&name.as_ref());
 
             if sensitive {
                 self.encode_literal(name, value, true, &mut block);

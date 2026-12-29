@@ -1900,3 +1900,41 @@ fn a_failed_response_is_reset_without_its_waiting_data() {
         "{frames:?}"
     );
 }
+
+// Requirement: a field that was received as never indexed is sent on as never
+// indexed (RFC 7541 Section 6.2.3), and no other field becomes so.
+#[test]
+fn forwarded_fields_stay_never_indexed() {
+    let marked = |fields: &[HpackHeader]| -> Vec<(Vec<u8>, bool)> {
+        fields
+            .iter()
+            .filter(|field| field.name().starts_with(b"x-"))
+            .map(|field| (field.name().to_vec(), field.is_never_indexed()))
+            .collect()
+    };
+    let expected = [(b"x-token".to_vec(), true), (b"x-plain".to_vec(), false)];
+    let wire = b"\x10\x07x-token\x01a\x00\x07x-plain\x01b";
+    let mut decoder = crate::h2::hpack::Decoder::default();
+    let request = decoder.decode(&get_block(wire), &mut 0).unwrap();
+    assert_eq!(marked(&request), expected);
+    let headers = crate::h2::stream::parse_request(&request, false)
+        .unwrap()
+        .headers;
+    let trailers = decoder.decode(wire, &mut 0).unwrap();
+    let trailers = crate::h2::stream::parse_trailers(&trailers).unwrap();
+
+    let mut conn = responding_connection(100);
+    conn.encode_field_block(1, false, http::StatusCode::OK, &headers);
+    respond(&mut conn, StreamMsg::Trailers { trailers });
+    let mut decoder = crate::h2::hpack::Decoder::default();
+    let sections: Vec<_> = decode_frames(&conn.out)
+        .into_iter()
+        .map(|frame| {
+            let Frame::Headers { block, .. } = frame else {
+                panic!("unexpected {frame:?}");
+            };
+            marked(&decoder.decode(&block, &mut 0).unwrap())
+        })
+        .collect();
+    assert_eq!(sections, [expected.clone(), expected]);
+}

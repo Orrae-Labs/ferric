@@ -362,6 +362,52 @@ async fn a_large_response_arrives_whole() {
     .await;
 }
 
+// Requirement: a field that was received as never indexed is sent on as never
+// indexed (RFC 9204 Section 4.5.4), and no other field becomes so.
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarded_fields_stay_never_indexed() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            Box::pin(async {
+                let (request, body) = request.into_parts();
+                let trailers = body.collect().await.unwrap().trailers().cloned();
+                let body = Full::new(Bytes::new()).with_trailers(async move { trailers.map(Ok) });
+                let mut response = Response::new(body.boxed());
+                *response.headers_mut() = request.headers;
+                Ok(response)
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let fields = [
+            Header::new("x-token", "a").with_never_indexed(true),
+            Header::new("x-plain", "b"),
+        ];
+        let mut head = GET.map(|(name, value)| Header::new(name, value)).to_vec();
+        head.extend(fields.clone());
+        let mut encoder = Encoder::new(0, false);
+        let mut wire = BytesMut::new();
+        for section in [&head[..], &fields] {
+            Frame::Headers(encoder.encode_section(0, section).block).encode(&mut wire);
+        }
+        let (mut send, recv) = pair.client.open_bi().await.unwrap();
+        send.write_all(&wire).await.unwrap();
+        send.finish().unwrap();
+        let mut reply = Reply::new(recv);
+        let mut sections = Vec::new();
+        while let Some(frame) = reply.frame().await.unwrap() {
+            if let Frame::Headers(block) = frame {
+                let mut section = Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap();
+                section.retain(|field| field.name().starts_with(b"x-"));
+                sections.push(section);
+            }
+        }
+        assert_eq!(sections, [fields.clone(), fields]);
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: trailers come after all data (RFC 9114 Section 4.1), also when
 // the data waits for the flow-control window of the client.
 #[tokio::test(flavor = "multi_thread")]

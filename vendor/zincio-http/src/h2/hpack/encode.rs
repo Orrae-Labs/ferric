@@ -17,8 +17,8 @@ const LITERAL_WITH_INDEXING: u8 = 0b0100_0000;
 const LITERAL_NEVER_INDEXED: u8 = 0b0001_0000;
 const SIZE_UPDATE: u8 = 0b0010_0000;
 
-/// Header names that must never be added to the indexed table
-/// (RFC 7541 Section 7.1.3).
+/// Names of fields that are never indexed (RFC 7541 Section 7.1.3), whether
+/// marked so or not.
 const NEVER_INDEXED: [&[u8]; 3] = [b"authorization", b"proxy-authorization", b"cookie"];
 
 /// Changes of the table size since the last header block.
@@ -87,7 +87,7 @@ impl Encoder {
     /// Non-sensitive headers are encoded with incremental indexing
     /// (RFC 7541 Section 6.2.1) and added to the dynamic table; exact
     /// matches use the indexed representation (Section 6.1). Sensitive
-    /// headers (`NEVER_INDEXED`) are encoded never-indexed (Section
+    /// headers (marked, or in `NEVER_INDEXED`) are encoded never-indexed (Section
     /// 6.2.3) and never added to the table.
     #[inline]
     pub fn encode(&mut self, headers: &[Header], out: &mut Vec<u8>) {
@@ -103,7 +103,7 @@ impl Encoder {
 
         for header in headers {
             let name = header.name();
-            if NEVER_INDEXED.contains(&name) {
+            if header.is_never_indexed() || NEVER_INDEXED.contains(&name) {
                 if let Some(index) = self.table.find_name(header.name_bytes()) {
                     integer::encode(out, index as u64, 4, LITERAL_NEVER_INDEXED);
                 } else {
@@ -192,6 +192,27 @@ mod tests {
             .iter()
             .map(|pair| u8::from_str_radix(str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    // Requirement: a marked field is sent as a never-indexed literal, also when
+    // a table has it (RFC 7541 Section 7.1.3), and is not stored.
+    #[test]
+    fn a_marked_field_is_never_indexed() {
+        let mut encoder = Encoder::new(4096);
+        encoder.set_use_huffman(false);
+        let stored = Header::new("x-token", "a");
+        encoder.encode(std::slice::from_ref(&stored), &mut Vec::new());
+        for (field, expected) in [
+            // Index 62, and 4 of the static table.
+            (stored, &b"\x1f\x2f\x01a"[..]),
+            (Header::new(":path", "/"), b"\x14\x01/"),
+            (Header::new("x-new", "a"), b"\x10\x05x-new\x01a"),
+        ] {
+            let mut out = Vec::new();
+            encoder.encode(&[field.with_never_indexed(true)], &mut out);
+            assert_eq!(out, expected);
+        }
+        assert_eq!(encoder.table().dynamic_len(), 1);
     }
 
     /// RFC 7541 C.2.1: literal with incremental indexing, new name.

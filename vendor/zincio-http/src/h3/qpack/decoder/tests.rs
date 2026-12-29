@@ -333,7 +333,12 @@ fn literals_with_literal_name() {
         .unwrap();
     assert_eq!(
         headers.as_deref(),
-        Some(&[hdr("foo", "bar"), hdr("foo", "baz")][..])
+        Some(
+            &[
+                hdr("foo", "bar"),
+                hdr("foo", "baz").with_never_indexed(true)
+            ][..]
+        )
     );
 }
 
@@ -350,6 +355,38 @@ fn post_base_literal_name_ref() {
     assert_eq!(dec.feed_encoder_stream(&es).unwrap(), []);
     let headers = dec.decode_block(b"\x02\x80\x00\x03bar", 1).unwrap();
     assert_eq!(headers.as_deref(), Some(&[hdr("foo", "bar")][..]));
+}
+
+// Requirement: each literal representation says with its N bit whether the field
+// is never indexed (RFC 9204 Sections 4.5.4 to 4.5.6), and the field keeps that.
+#[test]
+fn the_n_bit_of_each_literal_marks_the_field() {
+    let mut encoder = Encoder::new(220, false);
+    let mut stream = encoder.set_capacity(220).unwrap().to_vec();
+    stream.extend_from_slice(&encoder.insert_literal(b"foo", b"bar").unwrap());
+    let mut decoder = Decoder::new(220, 8);
+    assert_eq!(decoder.feed_encoder_stream(&stream).unwrap(), []);
+    // The prefix, the first octet without the N bit, the bit, and the rest.
+    for (prefix, first, n_bit, rest, name) in [
+        // Static name reference: name 5.
+        (b"\x00\x00", 0x55, 0x20, &b"\x01v"[..], "cookie"),
+        // Dynamic name reference, relative to Base 1.
+        (b"\x02\x00", 0x40, 0x20, b"\x01v", "foo"),
+        // Post-Base name reference, with Base 0.
+        (b"\x02\x80", 0x00, 0x08, b"\x01v", "foo"),
+        // Literal name.
+        (b"\x00\x00", 0x23, 0x10, b"abc\x01v", "abc"),
+    ] {
+        for never_indexed in [false, true] {
+            let octet = if never_indexed { first | n_bit } else { first };
+            let block = [&prefix[..], &[octet], rest].concat();
+            assert_eq!(
+                decoder.decode_block(&block, 1).unwrap(),
+                Some(vec![hdr(name, "v").with_never_indexed(never_indexed)]),
+                "{block:02x?}"
+            );
+        }
+    }
 }
 
 #[test]

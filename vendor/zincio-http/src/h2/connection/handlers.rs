@@ -870,12 +870,7 @@ where
             .filter(|(name, value)| {
                 !is_connection_specific(name.as_str().as_bytes(), value.as_bytes())
             })
-            .map(|(name, value)| {
-                HpackHeader::new(
-                    Bytes::copy_from_slice(name.as_str().as_bytes()),
-                    Bytes::copy_from_slice(value.as_bytes()),
-                )
-            })
+            .map(|(name, value)| HpackHeader::from_field(name, value))
             .collect();
         self.frame_buffer.clear();
         self.encoder.encode(&fields, &mut self.frame_buffer);
@@ -1111,14 +1106,10 @@ where
             status_value,
         ));
         for (name, value) in headers {
-            let name_bytes = name.as_str().as_bytes();
-            if is_connection_specific(name_bytes, value.as_bytes()) {
+            if is_connection_specific(name.as_str().as_bytes(), value.as_bytes()) {
                 continue;
             }
-            fields.push(HpackHeader::new(
-                Bytes::copy_from_slice(name_bytes),
-                Bytes::copy_from_slice(value.as_bytes()),
-            ));
+            fields.push(HpackHeader::from_field(name, value));
         }
         self.frame_buffer.clear();
         self.encoder.encode(&fields, &mut self.frame_buffer);

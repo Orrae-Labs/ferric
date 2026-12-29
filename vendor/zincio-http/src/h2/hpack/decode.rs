@@ -146,7 +146,8 @@ impl Decoder {
 
                     let (_, value) = string::decode(buf, &mut off)?;
 
-                    let header = Header::new(name, value);
+                    let header = Header::new(name, value)
+                        .with_never_indexed(rep == Representation::LiteralNeverIndexed);
                     if rep == Representation::LiteralWithIndexing {
                         self.table.add(header.clone());
                     }

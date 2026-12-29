@@ -637,10 +637,7 @@ impl RequestStream {
                     if name.as_str().starts_with(':') {
                         return Poll::Ready(Err(StreamError::Message));
                     }
-                    lines.push(Header::new(
-                        Bytes::copy_from_slice(name.as_str().as_bytes()),
-                        Bytes::copy_from_slice(value.as_bytes()),
-                    ));
+                    lines.push(Header::from_field(name, value));
                 }
                 let (frame_header, field_section) = self.encode_headers(&lines)?;
                 self.pending_send = PendingSend::ResponseHeaders(status);
@@ -713,10 +710,7 @@ impl RequestStream {
                     if connection_specific(name.as_str().as_bytes(), value.as_bytes()) {
                         continue;
                     }
-                    lines.push(Header::new(
-                        Bytes::copy_from_slice(name.as_str().as_bytes()),
-                        Bytes::copy_from_slice(value.as_bytes()),
-                    ));
+                    lines.push(Header::from_field(name, value));
                 }
                 let (frame_header, field_section) = self.encode_headers(&lines)?;
                 self.pending_send = PendingSend::Trailers;
@@ -1055,13 +1049,13 @@ fn build_request(
 
     for header in headers {
         let name = header.name();
-        let value = header.value_bytes().clone();
         if name.first() == Some(&b':') {
             if pseudo_done {
                 // RFC 9114 Section 4.1: pseudo-headers must precede
                 // regular fields.
                 return Err(StreamError::Message);
             }
+            let value = header.value_bytes().clone();
             match name {
                 b":method" => take_pseudo(&mut method, value)?,
                 b":scheme" => take_pseudo(&mut scheme, value)?,
@@ -1072,11 +1066,11 @@ fn build_request(
             }
         } else {
             pseudo_done = true;
-            if connection_specific(name, &value) {
+            if connection_specific(name, header.value()) {
                 return Err(StreamError::Message);
             }
             if name == b"content-length" {
-                let length = parse_content_length(&value)?;
+                let length = parse_content_length(header.value())?;
                 match content_length.replace(length) {
                     None => {}
                     // The application sees each line and may refuse them (RFC
@@ -1087,7 +1081,7 @@ fn build_request(
             }
             regular.push((
                 field_name(name)?,
-                HeaderValue::from_maybe_shared(value).map_err(|_| StreamError::Message)?,
+                header.field_value().map_err(|_| StreamError::Message)?,
             ));
         }
     }
@@ -1241,12 +1235,11 @@ fn header_map(headers: Vec<Header>) -> Result<HeaderMap, StreamError> {
     let mut map = HeaderMap::try_with_capacity(headers.len()).unwrap_or_default();
     for header in headers {
         let name = header.name();
-        let value = header.value_bytes().clone();
-        if name.first() == Some(&b':') || connection_specific(name, &value) {
+        if name.first() == Some(&b':') || connection_specific(name, header.value()) {
             return Err(StreamError::Message);
         }
         let name = field_name(name)?;
-        let value = HeaderValue::from_maybe_shared(value).map_err(|_| StreamError::Message)?;
+        let value = header.field_value().map_err(|_| StreamError::Message)?;
         // `try_append` reports the map's capacity instead of panicking.
         if map.try_append(name, value).is_err() {
             return Err(StreamError::Message);

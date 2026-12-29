@@ -570,6 +570,26 @@ fn field(name: String, value: &str) -> [Header; 1] {
     [Header::new(name, Bytes::copy_from_slice(value.as_bytes()))]
 }
 
+// Requirement: a marked field is sent as a literal with the N bit, also when a
+// table has it (RFC 9204 Section 7.1.3), and is not stored.
+#[test]
+fn a_marked_field_is_never_indexed() {
+    let mut encoder = Encoder::with_max_blocked(4096, 100, false);
+    let stored = hdr("x-token", "a");
+    let first = encoder.encode_section(0, std::slice::from_ref(&stored));
+    assert!(!first.encoder_stream.is_empty());
+    for (field, expected) in [
+        (stored, &b"\x37\x00x-token\x01a"[..]),
+        (hdr(":path", "/"), b"\x71\x01/"),
+        (hdr("x-new", "a"), b"\x35x-new\x01a"),
+    ] {
+        let out = encoder.encode_section(4, &[field.with_never_indexed(true)]);
+        // After the Required Insert Count and the Base.
+        assert_eq!(hex(&out.block[2..]), hex(expected));
+        assert!(out.encoder_stream.is_empty());
+    }
+}
+
 // Requirement: the dynamic table stays small, whatever the decoder allows,
 // and the decoder still understands the sections (RFC 9204 Section 4.5.1.1:
 // the Required Insert Count is encoded with the maximum it announced).
