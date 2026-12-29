@@ -1090,7 +1090,6 @@ dependencies = [
 name = "ferric-admin-api"
 version = "3.0.0-rc.11"
 dependencies = [
- "arc-swap",
  "aws-lc-rs",
  "chrono",
  "ferric-core",

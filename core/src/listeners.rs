@@ -6,6 +6,9 @@
 //! in use until the old listener ends, which is not an error. Every listener on
 //! a TCP or UDP port holds a [`HeldPort`], so that this can be told apart from
 //! another program on the port.
+//!
+//! A loader that listens with [`listen_when_released`] calls [`bind_early`] in
+//! [`prepare_configuration`](crate::loader::ModuleLoader::prepare_configuration).
 
 use std::collections::HashMap;
 use std::io;
@@ -154,8 +157,70 @@ pub async fn bind_when_released<T>(
     bind()
 }
 
-/// Listens on the TCP port of `address` once the previous listener of Ferric on
-/// that port has ended.
+/// A socket for a configuration that Ferric does not use yet.
+struct EarlyListener {
+    address: SocketAddr,
+    // Fields are dropped in this order.
+    listener: TcpListener,
+    held_port: HeldPort,
+}
+
+impl EarlyListener {
+    fn bind(address: SocketAddr) -> io::Result<Self> {
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            address,
+            listener,
+            held_port: HeldPort::new(address.port()),
+        })
+    }
+
+    fn listen(self) -> io::Result<HeldListener> {
+        Ok(HeldListener {
+            listener: tokio::net::TcpListener::from_std(self.listener)?,
+            _held_port: self.held_port,
+        })
+    }
+}
+
+/// The sockets of [`bind_early`] that no [`listen_when_released`] has taken.
+static EARLY_LISTENERS: Mutex<Vec<EarlyListener>> = Mutex::new(Vec::new());
+
+/// Binds `address` for the configuration that is being loaded, so that an
+/// address that cannot be used refuses it. [`listen_when_released`] takes the
+/// socket. It is closed if Ferric refuses the configuration.
+///
+/// If another listener of Ferric still has the port, this does nothing, and
+/// [`listen_when_released`] waits for the port.
+///
+/// # Errors
+///
+/// Returns the error of binding the address, for example because another program
+/// has the port.
+pub fn bind_early(address: SocketAddr) -> io::Result<()> {
+    if let Some(listener) = try_bind(address.port(), || EarlyListener::bind(address))? {
+        EARLY_LISTENERS.lock().push(listener);
+    }
+    Ok(())
+}
+
+/// Closes the sockets of a configuration that Ferric refused, or that ended
+/// before it listened on them.
+pub(crate) fn close_early_listeners() {
+    EARLY_LISTENERS.lock().clear();
+}
+
+fn take_early_listener(address: SocketAddr) -> Option<EarlyListener> {
+    let mut listeners = EARLY_LISTENERS.lock();
+    let position = listeners
+        .iter()
+        .position(|listener| listener.address == address)?;
+    Some(listeners.swap_remove(position))
+}
+
+/// Listens on `address` with the socket of [`bind_early`], or else once the
+/// previous listener of Ferric on that port has ended.
 ///
 /// Returns `None` once `replaced` is cancelled, so that a configuration that
 /// another one has replaced does not delay the listener of its successor.
@@ -172,15 +237,10 @@ pub async fn listen_when_released(
     address: SocketAddr,
     replaced: &CancellationToken,
 ) -> io::Result<Option<HeldListener>> {
-    let port = address.port();
-    let listen = bind_when_released(port, || {
-        let listener = TcpListener::bind(address)?;
-        listener.set_nonblocking(true)?;
-        Ok(HeldListener {
-            listener: tokio::net::TcpListener::from_std(listener)?,
-            _held_port: HeldPort::new(port),
-        })
-    });
+    if let Some(early) = take_early_listener(address) {
+        return early.listen().map(Some);
+    }
+    let listen = bind_when_released(address.port(), || EarlyListener::bind(address)?.listen());
     replaced.run_until_cancelled(listen).await.transpose()
 }
 

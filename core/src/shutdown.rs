@@ -31,6 +31,8 @@ use std::sync::{Arc, LazyLock};
 use arc_swap::ArcSwap;
 use tokio_util::sync::CancellationToken;
 
+use crate::listeners::close_early_listeners;
+
 /// Global token for coordinating application shutdown.
 ///
 /// Tasks clone this token and await [`CancellationToken::cancelled`] to be
@@ -69,6 +71,7 @@ pub struct ConfigurationLoad {
 impl ConfigurationLoad {
     /// Publishes a new [`CONFIGURATION_TOKEN`] for the configuration to load.
     pub fn begin() -> Self {
+        close_early_listeners();
         Self {
             previous: Some(CONFIGURATION_TOKEN.swap(Arc::default())),
         }
@@ -86,6 +89,7 @@ impl Drop for ConfigurationLoad {
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
             CONFIGURATION_TOKEN.swap(previous).cancel();
+            close_early_listeners();
         }
     }
 }
@@ -209,11 +213,51 @@ pub fn run_exit_hooks() {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+
     use super::*;
+    use crate::listeners::{bind_early, listen_when_released};
+
+    /// Taken by each test that loads configurations, since they share the global token.
+    static LOADS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    // Requirement: a new address is bound before Ferric uses the configuration, and a refused
+    // configuration leaves no socket.
+    #[tokio::test]
+    async fn an_early_listener_lives_as_long_as_its_configuration() {
+        let _loads = LOADS.lock().await;
+        let other_program = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = other_program.local_addr().unwrap();
+
+        let refused = ConfigurationLoad::begin();
+        let error = bind_early(address).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        drop(other_program);
+        bind_early(address).unwrap();
+        assert!(TcpListener::bind(address).is_err());
+        drop(refused);
+        drop(TcpListener::bind(address).unwrap());
+
+        let load = ConfigurationLoad::begin();
+        let token = CONFIGURATION_TOKEN.load_full();
+        bind_early(address).unwrap();
+        load.accept();
+        let listener = listen_when_released(address, &token)
+            .await
+            .unwrap()
+            .unwrap();
+        let client = tokio::net::TcpStream::connect(address);
+        let (accepted, connected) = tokio::join!(listener.accept(), client);
+        assert_eq!(
+            accepted.unwrap().1,
+            connected.unwrap().local_addr().unwrap()
+        );
+    }
 
     #[test]
     fn only_a_replaced_or_refused_configuration_is_cancelled() {
-        // One test for all cases, since they share the global token.
+        let _loads = LOADS.blocking_lock();
         let load = || (ConfigurationLoad::begin(), CONFIGURATION_TOKEN.load_full());
         let (first_load, first) = load();
         first_load.accept();

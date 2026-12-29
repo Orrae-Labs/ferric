@@ -4,12 +4,12 @@ mod router;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use ferric_core::Module;
 use ferric_core::config::ServerConfiguration;
 use ferric_core::listeners::listen_when_released;
 use ferric_core::registry::Registry;
 use ferric_core::runtime::Runtime;
+use ferric_core::shutdown::CONFIGURATION_TOKEN;
 use ferric_observability::CompositeEventSink;
 use hyper::service::service_fn;
 use tokio_util::sync::CancellationToken;
@@ -23,25 +23,20 @@ const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
 /// Longest wait between `accept` attempts while they keep failing.
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
-/// Runs the admin HTTP listener on the secondary Tokio runtime, apart from
-/// the runtime that serves client traffic.
+/// Runs the admin HTTP listener of one configuration on the secondary Tokio
+/// runtime, apart from the runtime that serves client traffic.
 pub struct AdminApiModule {
-    generation: ArcSwap<ListenerGeneration>,
-}
-
-/// One configuration generation of the admin listener, published as a whole
-/// so `start` never mixes values from two reloads.
-struct ListenerGeneration {
     admin_config: Arc<AdminConfig>,
     /// Served by the `/config` endpoint.
     full_config: Arc<ServerConfiguration>,
     events: Arc<CompositeEventSink>,
-    /// Cancelled when `reload` replaces this generation, which shuts down the
-    /// listener started from it.
-    reload_token: CancellationToken,
+    /// Cancelled once another configuration has replaced this one, which shuts
+    /// down the listener.
+    configuration_token: Arc<CancellationToken>,
 }
 
 impl AdminApiModule {
+    /// Takes the [`CONFIGURATION_TOKEN`] of the configuration that is being loaded.
     pub fn new(
         registry: &Arc<Registry>,
         admin_config: AdminConfig,
@@ -49,35 +44,12 @@ impl AdminApiModule {
     ) -> Self {
         let events =
             ferric_observability::build_composite_sink(registry, &full_config.global_config, None);
-
         Self {
-            generation: ArcSwap::from_pointee(ListenerGeneration {
-                admin_config: Arc::new(admin_config),
-                full_config,
-                events,
-                reload_token: CancellationToken::new(),
-            }),
-        }
-    }
-
-    /// Cancels the token of the running listener, which shuts it down
-    /// gracefully, and publishes a new generation for the next `start`.
-    pub fn reload(
-        &self,
-        registry: &Arc<Registry>,
-        admin_config: AdminConfig,
-        full_config: Arc<ServerConfiguration>,
-    ) {
-        let events =
-            ferric_observability::build_composite_sink(registry, &full_config.global_config, None);
-
-        let previous = self.generation.swap(Arc::new(ListenerGeneration {
             admin_config: Arc::new(admin_config),
             full_config,
             events,
-            reload_token: CancellationToken::new(),
-        }));
-        previous.reload_token.cancel();
+            configuration_token: CONFIGURATION_TOKEN.load_full(),
+        }
     }
 }
 
@@ -87,11 +59,10 @@ impl Module for AdminApiModule {
     }
 
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        let generation = self.generation.load_full();
-        let config = Arc::clone(&generation.admin_config);
-        let full_config = Arc::clone(&generation.full_config);
-        let events = Arc::clone(&generation.events);
-        let reload_token = generation.reload_token.clone();
+        let config = Arc::clone(&self.admin_config);
+        let full_config = Arc::clone(&self.full_config);
+        let events = Arc::clone(&self.events);
+        let reload_token = CancellationToken::clone(&self.configuration_token);
 
         runtime.spawn_secondary_task(async move {
             let listener_mutex = mutex::ListenerMutexGuard::acquire().await;
@@ -188,12 +159,6 @@ impl Module for AdminApiModule {
     }
 }
 
-impl Drop for AdminApiModule {
-    fn drop(&mut self) {
-        self.generation.load().reload_token.cancel();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -202,6 +167,7 @@ mod tests {
     use ferric_core::listeners::HeldPort;
     use ferric_core::registry::RegistryBuilder;
     use ferric_core::runtime::RuntimeSettings;
+    use ferric_core::shutdown::ConfigurationLoad;
 
     use super::*;
 
@@ -231,13 +197,16 @@ mod tests {
 
         let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
         let registry = RegistryBuilder::new().build();
-        let config = Arc::new(ServerConfiguration::default());
-        let module = AdminApiModule::new(&registry, admin_config(taken), Arc::clone(&config));
-        module.start(&mut runtime).unwrap();
+        let mut start = |listen| {
+            let load = ConfigurationLoad::begin();
+            let config = Arc::new(ServerConfiguration::default());
+            let module = AdminApiModule::new(&registry, admin_config(listen), config);
+            load.accept();
+            module.start(&mut runtime).unwrap();
+        };
+        start(taken);
         std::thread::sleep(Duration::from_millis(100));
-
-        module.reload(&registry, admin_config(free), config);
-        module.start(&mut runtime).unwrap();
+        start(free);
         let reload = Instant::now();
         while TcpStream::connect(free).is_err() {
             assert!(

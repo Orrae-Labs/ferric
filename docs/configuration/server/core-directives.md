@@ -226,7 +226,7 @@ The `admin` block configures the built-in administration endpoints. Use only one
 
 `auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferric validate` and `ferric doctor` too.
 
-If Ferric cannot listen on the address, it logs an error and runs without the admin API, both at startup and after a reload.
+If Ferric cannot listen on the address, for example because another program uses the port, it does not start, and it refuses a reload.
 
 `/health` returns `200 OK`, or `503 Service Unavailable` during shutdown. It is always exempt from authentication, because load balancers and orchestrators require it.
 

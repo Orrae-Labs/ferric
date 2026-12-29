@@ -109,7 +109,7 @@ pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
         Box::new(ferric_http_fproxy::ForwardProxyModuleLoader),
         Box::new(ferric_http_basicauth::HttpBasicAuthModuleLoader::default()),
         Box::new(ferric_http_traceid::HttpTraceIdModuleLoader),
-        Box::new(ferric_admin_api::AdminApiModuleLoader::default()),
+        Box::new(ferric_admin_api::AdminApiModuleLoader),
         Box::new(ferric_config_json::JsonConfigurationAdapterModuleLoader),
         Box::new(ferric_config_ferricconf::FerricConfConfigurationAdapterModuleLoader),
         Box::new(ferric_ocsp_stapler::OcspStaplerModuleLoader),

@@ -300,7 +300,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-admin-api
 
-- `modules/admin-api/src/server/mod.rs:202` (medium confidence): A bind failure (port in use, permission denied) is only logged inside the spawned task, and `start` has already returned `Ok(())`. The server runs on with no admin API, and the startup or reload path cannot tell that apart from success.
 - `modules/admin-api/src/handlers/status.rs:35` (low confidence): An mtime before the epoch, which the clock cannot represent here, is reported as 0, and a client cannot tell it from a real value.
 
 ### ferron-core

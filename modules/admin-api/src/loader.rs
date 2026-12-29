@@ -3,6 +3,7 @@
 use std::sync::{Arc, LazyLock};
 
 use ferric_core::admin::ADMIN_METRICS;
+use ferric_core::listeners::bind_early;
 use ferric_core::loader::ModuleLoader;
 
 use crate::config::AdminConfig;
@@ -44,14 +45,10 @@ const ENDPOINT_TOGGLE_DIRECTIVES: [(&str, &str, &str); 6] = [
     ),
 ];
 
-/// Reads the `admin {}` block from global configuration and creates
-/// or reloads the `AdminApiModule`.
+/// Reads the `admin {}` block from global configuration and creates the
+/// `AdminApiModule`.
 #[derive(Default)]
-pub struct AdminApiModuleLoader {
-    /// Cached admin module for hot-reload support.
-    /// Only one admin module can exist (single listen port).
-    cache: Option<Arc<AdminApiModule>>,
-}
+pub struct AdminApiModuleLoader;
 
 impl ModuleLoader for AdminApiModuleLoader {
     fn register_global_configuration_validators(
@@ -113,6 +110,17 @@ impl ModuleLoader for AdminApiModuleLoader {
         }
     }
 
+    fn prepare_configuration(
+        &mut self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(AdminConfig { listen, .. }) = AdminConfig::from_global(&config.global_config)? {
+            bind_early(listen)
+                .map_err(|error| format!("The admin API cannot listen on {listen}: {error}"))?;
+        }
+        Ok(())
+    }
+
     fn register_modules(
         &mut self,
         registry: Arc<ferric_core::registry::Registry>,
@@ -121,21 +129,56 @@ impl ModuleLoader for AdminApiModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         LazyLock::force(&ADMIN_METRICS);
 
-        let admin_config = AdminConfig::from_global(&config.global_config)?;
-
-        match (&self.cache, admin_config) {
-            (Some(cached), Some(new_config)) => {
-                cached.reload(&registry, new_config, config);
-                modules.push(cached.clone());
-            }
-            (None, Some(new_config)) => {
-                let module = Arc::new(AdminApiModule::new(&registry, new_config, config));
-                modules.push(module.clone());
-                self.cache = Some(module);
-            }
-            (_, None) => self.cache = None,
+        if let Some(admin_config) = AdminConfig::from_global(&config.global_config)? {
+            let module = AdminApiModule::new(&registry, admin_config, config);
+            modules.push(Arc::new(module));
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use ferric_core::config::{
+        ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationValue,
+    };
+
+    use super::*;
+
+    // Requirement: a configuration whose admin API cannot listen is refused.
+    #[test]
+    fn a_port_of_another_program_refuses_the_configuration() {
+        let other_program = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = other_program.local_addr().unwrap();
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
+            ..ServerConfigurationBlock::default()
+        };
+        let listen_entry = ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(listen.to_string(), None)],
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let admin = ServerConfigurationDirectiveEntry {
+            children: Some(block("listen", listen_entry)),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let config = ServerConfiguration {
+            global_config: Arc::new(block("admin", admin)),
+            ..ServerConfiguration::default()
+        };
+
+        let mut loader = AdminApiModuleLoader;
+        let error = loader
+            .prepare_configuration(&config)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&listen.to_string()), "{error}");
+        drop(other_program);
+        assert!(loader.prepare_configuration(&config).is_ok());
+        assert!(TcpListener::bind(listen).is_err());
     }
 }
