@@ -1015,7 +1015,8 @@ mod tests {
     }
 
     // Requirement: a program never takes a part of an upload for the whole, also when it needs
-    // time to clean up, and gets the end of a complete one.
+    // time to clean up, and gets the end of a complete one. The error names the upload, not the
+    // program.
     #[cfg(unix)]
     #[test]
     fn a_program_whose_upload_breaks_off_is_stopped() {
@@ -1058,7 +1059,12 @@ mod tests {
                             .unwrap(),
                     );
                     let result = CgiStage.run(&mut ctx).await;
-                    assert_eq!(result.is_err(), breaks_off);
+                    assert_eq!(
+                        result.err().map(|error| error.to_string()),
+                        breaks_off.then(|| {
+                            "pipeline error: the upload broke off: the client is gone".to_string()
+                        })
+                    );
                     let program_dir = root.path().join("cgi-bin");
                     assert!(program_dir.join("part").exists());
                     let (expected, other) = if breaks_off {
@@ -1068,6 +1074,53 @@ mod tests {
                     };
                     assert!(wait_for(&root, expected).await);
                     assert!(!program_dir.join(other).exists());
+                });
+        }
+    }
+
+    // Requirement: a response that has started is cut off visibly when the upload breaks off.
+    #[cfg(unix)]
+    #[test]
+    fn a_response_ends_with_the_error_of_the_upload() {
+        use http_body::Frame;
+
+        use super::*;
+
+        for breaks_off in [true, false] {
+            let program = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\nfirst'\ncat\n";
+            let (_root, mut ctx) = program_request(program, http::Method::POST, &[]);
+            let (cut, is_cut) = tokio::sync::oneshot::channel::<()>();
+            let parts = futures_util::stream::once(async move {
+                is_cut.await.unwrap();
+                if breaks_off {
+                    Err(std::io::Error::other("the client is gone"))
+                } else {
+                    Ok(Frame::data(bytes::Bytes::from_static(b" second")))
+                }
+            });
+            let parts = send_wrapper::SendWrapper::new(Box::pin(parts));
+            let mut request =
+                http::Request::new(http_body_util::StreamBody::new(parts).boxed_unsync());
+            request
+                .headers_mut()
+                .insert(http::header::CONTENT_LENGTH, 7.into());
+            ctx.http.req = Some(request);
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut body = start(&mut ctx).await.into_body();
+                    let first = body.frame().await.unwrap().unwrap();
+                    assert_eq!(first.into_data().unwrap(), "first");
+                    cut.send(()).unwrap();
+                    let rest = body.collect().await;
+                    if breaks_off {
+                        let error = rest.unwrap_err().to_string();
+                        assert_eq!(error, "the upload broke off: the client is gone");
+                    } else {
+                        assert_eq!(rest.unwrap().to_bytes(), " second");
+                    }
                 });
         }
     }

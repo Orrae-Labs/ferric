@@ -137,10 +137,7 @@ where
                     Some(Ok(data)) => *unsent = data,
                     Some(Err(error)) => {
                         self.phase.end_sending(EndOfSending::BodyFailed);
-                        return Poll::Ready(Err(Error::new(
-                            error.kind(),
-                            format!("the upload broke off: {error}"),
-                        )));
+                        return Poll::Ready(Err(error));
                     }
                     None => {
                         // The response shows whether the application got everything.

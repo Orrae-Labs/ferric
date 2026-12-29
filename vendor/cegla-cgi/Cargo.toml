@@ -16,7 +16,7 @@ cegla = { path = "../cegla" }
 futures-util = "0.3.32"
 http = "1.4.0"
 http-body = "1.0.1"
-tokio = { version = "1.49.0", features = ["io-util"] }
+tokio = { version = "1.49.0", features = ["io-util", "sync"] }
 
 [lints]
 workspace = true

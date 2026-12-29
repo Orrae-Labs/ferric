@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::Path, pin::Pin};
+use std::{fmt, io::Error, net::SocketAddr, path::Path, pin::Pin};
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -229,8 +229,41 @@ impl Default for CgiBuilder {
     }
 }
 
+/// The body of a request, which fails with an error that has [`UploadBrokenOff`] inside.
 pub struct CgiRequest<B> {
     body: Pin<Box<B>>,
+}
+
+/// Why the body of a request ended early. It is the inner error of an [`Error`] of the same kind.
+#[derive(Debug)]
+pub struct UploadBrokenOff(Error);
+
+impl UploadBrokenOff {
+    #[must_use]
+    pub fn is_reason_of(error: &Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Self>)
+    }
+}
+
+impl fmt::Display for UploadBrokenOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the upload broke off: {}", self.0)
+    }
+}
+
+impl std::error::Error for UploadBrokenOff {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // The message has the error itself already.
+        self.0.source()
+    }
+}
+
+impl From<UploadBrokenOff> for Error {
+    fn from(reason: UploadBrokenOff) -> Self {
+        Self::new(reason.0.kind(), reason)
+    }
 }
 
 impl<B> Stream for CgiRequest<B>
@@ -248,7 +281,7 @@ where
         self.body.as_mut().poll_frame(cx).map(|frame| match frame? {
             // Only trailers have no data, and they end the body.
             Ok(frame) => frame.into_data().ok().map(Bytes::from_owner).map(Ok),
-            Err(err) => Some(Err(err.into())),
+            Err(err) => Some(Err(UploadBrokenOff(err.into()).into())),
         })
     }
 }

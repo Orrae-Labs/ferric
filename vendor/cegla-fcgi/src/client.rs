@@ -461,10 +461,7 @@ where
                 upload = match result {
                     Ok(()) => Upload::Complete,
                     Err(UploadError::Refused) => Upload::Refused,
-                    Err(UploadError::BrokenOff(error)) => return Err(Error::new(
-                        error.kind(),
-                        format!("the upload broke off: {error}"),
-                    ).into()),
+                    Err(UploadError::BrokenOff(error)) => return Err(error.into()),
                 };
             }
             result = &mut *finished, if !is_response_complete => {
