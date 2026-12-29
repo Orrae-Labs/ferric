@@ -35,6 +35,10 @@ pub(crate) enum RequestReason {
     ErrorHandling,
     /// The request does not say clearly which host it is for.
     AmbiguousHost,
+    /// Only `GET` and `HEAD` use the cache.
+    Method,
+    Range,
+    Upgrade,
 }
 
 impl RequestReason {
@@ -44,6 +48,9 @@ impl RequestReason {
             Self::NoStore => "request-no-store",
             Self::ErrorHandling => "error-handling",
             Self::AmbiguousHost => "ambiguous-host",
+            Self::Method => "request-method",
+            Self::Range => "request-range",
+            Self::Upgrade => "request-upgrade",
         }
     }
 
@@ -52,7 +59,7 @@ impl RequestReason {
     pub(crate) const fn excludes_cache(self) -> bool {
         match self {
             Self::ErrorHandling | Self::AmbiguousHost => true,
-            Self::Eligible | Self::NoStore => false,
+            Self::Eligible | Self::NoStore | Self::Method | Self::Range | Self::Upgrade => false,
         }
     }
 }
@@ -97,6 +104,10 @@ pub(crate) enum RejectReason {
     PrivateNoIdentity,
     /// A request cookie has a name that PHP reads as the one of a vary cookie.
     VaryCookieAlias,
+    /// `Vary: *`.
+    VaryAny,
+    /// `Vary` has a member that is not a field name.
+    VaryInvalid,
 }
 
 impl RejectReason {
@@ -112,6 +123,8 @@ impl RejectReason {
             Self::ZeroTtl => "zero-ttl",
             Self::PrivateNoIdentity => "private-no-identity",
             Self::VaryCookieAlias => "vary-cookie-alias",
+            Self::VaryAny => "vary-any",
+            Self::VaryInvalid => "vary-invalid",
         }
     }
 }
@@ -771,7 +784,9 @@ pub(crate) fn reuse_after_revalidation(
             | RejectReason::AuthorizationPublic
             | RejectReason::PublicSetCookie
             | RejectReason::PrivateNoIdentity
-            | RejectReason::VaryCookieAlias,
+            | RejectReason::VaryCookieAlias
+            | RejectReason::VaryAny
+            | RejectReason::VaryInvalid,
         ) => return None,
     };
     Some(RevalidatedReuse {

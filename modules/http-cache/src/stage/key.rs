@@ -11,6 +11,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::CacheConfig;
 use crate::lscache::is_default_vary_cookie_name;
+use crate::policy::RejectReason;
 use crate::store::{PART_END, VaryRule, key_text};
 
 pub(super) const PRIVATE_COOKIE_NAMES: &[&str] =
@@ -289,7 +290,7 @@ pub(super) fn build_vary_rule(
     config: &CacheConfig,
     ls_vary: &crate::lscache::LiteSpeedVary,
     no_vary: bool,
-) -> Option<VaryRule> {
+) -> Result<VaryRule, RejectReason> {
     let mut header_names: AHashSet<HeaderName> = config.vary_headers.iter().cloned().collect();
     // `Vary = #( "*" / field-name )` (RFC 9110 section 12.5.5), read from
     // every line. `*` means the response varies on more than request
@@ -302,11 +303,9 @@ pub(super) fn build_vary_rule(
         // An element that is not a field name is kept by `elements_of_lines`
         // and rejected here, which refuses to store the response.
         if element == b"*" {
-            return None;
+            return Err(RejectReason::VaryAny);
         }
-        let Ok(name) = HeaderName::from_bytes(element) else {
-            return None;
-        };
+        let name = HeaderName::from_bytes(element).map_err(|_error| RejectReason::VaryInvalid)?;
         header_names.insert(name);
     }
     let mut header_names: Vec<_> = header_names.into_iter().collect();
@@ -322,7 +321,7 @@ pub(super) fn build_vary_rule(
     let mut cookie_names: Vec<_> = cookie_names.into_iter().collect();
     cookie_names.sort_unstable();
 
-    Some(VaryRule {
+    Ok(VaryRule {
         header_names,
         cookie_names,
         // `X-LiteSpeed-Vary: value=<name>` names a request variable (populated
@@ -461,7 +460,7 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
 mod tests {
     use super::*;
 
-    fn vary_names(lines: &[&[u8]]) -> Option<Vec<String>> {
+    fn vary_names(lines: &[&[u8]]) -> Result<Vec<String>, RejectReason> {
         let mut headers = HeaderMap::new();
         for line in lines {
             headers.append(
@@ -484,21 +483,34 @@ mod tests {
         // Every line, case-insensitive names, OWS and empty elements.
         assert_eq!(
             vary_names(&[b" Accept-Encoding ,, ", b"\tx-device"]),
-            Some(vec!["accept-encoding".to_owned(), "x-device".to_owned()])
+            Ok(vec!["accept-encoding".to_owned(), "x-device".to_owned()])
         );
         // `*` anywhere, on any line, means not stored.
-        assert_eq!(vary_names(&[b"accept-encoding", b" * "]), None);
+        assert_eq!(
+            vary_names(&[b"accept-encoding", b" * "]),
+            Err(RejectReason::VaryAny)
+        );
         // A line with obs-text is not skipped: the response cannot be
         // keyed correctly, so it is not stored.
-        assert_eq!(vary_names(&[b"accept-encoding, caf\xe9"]), None);
+        assert_eq!(
+            vary_names(&[b"accept-encoding, caf\xe9"]),
+            Err(RejectReason::VaryInvalid)
+        );
         // A quote does not hide what follows it: the response is not stored
         // because `"x` is not a field name, not because the parser lost track.
-        assert_eq!(vary_names(&[b"\"x, accept-encoding"]), None);
+        assert_eq!(
+            vary_names(&[b"\"x, accept-encoding"]),
+            Err(RejectReason::VaryInvalid)
+        );
         // An element that is not a field name: not stored, and no error.
         for invalid in [&b"accept encoding"[..], b"\"accept-encoding\"", b"a/b"] {
-            assert_eq!(vary_names(&[invalid]), None, "{invalid:?}");
+            assert_eq!(
+                vary_names(&[invalid]),
+                Err(RejectReason::VaryInvalid),
+                "{invalid:?}"
+            );
         }
-        assert_eq!(vary_names(&[]), Some(Vec::new()));
+        assert_eq!(vary_names(&[]), Ok(Vec::new()));
     }
 
     #[test]

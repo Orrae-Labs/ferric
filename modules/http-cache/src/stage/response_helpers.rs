@@ -13,7 +13,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, Empty, Full, StreamBody};
 
 use crate::lscache::{LS_CACHE, LS_CACHE_CONTROL, LS_COOKIE, LS_PURGE, LS_TAG, LS_VARY};
-use crate::policy::CacheScope;
+use crate::policy::{CacheScope, RequestReason};
 
 pub(super) const CACHE_STATUS_HEADER: HeaderName = HeaderName::from_static("cache-status");
 
@@ -35,6 +35,19 @@ pub(super) enum ForwardReason {
 }
 
 impl ForwardReason {
+    /// The one for a request that does not use the cache because of `reason`.
+    pub(super) const fn of_bypass(reason: RequestReason) -> Self {
+        match reason {
+            RequestReason::Method => Self::Method,
+            RequestReason::Eligible
+            | RequestReason::NoStore
+            | RequestReason::ErrorHandling
+            | RequestReason::AmbiguousHost
+            | RequestReason::Range
+            | RequestReason::Upgrade => Self::Bypass,
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Bypass => "bypass",

@@ -631,7 +631,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | `ferric.cache.zone`                      | string | Cache zone that served the request.                                                                                          |
 | `ferric.cache.key_fingerprint`           | string | Truncated cache key, up to 48 characters, without the query string. Helps diagnose misses. May include `q=<16 hex chars>`, and `h=<16 hex chars>` when the base key was truncated. Ends with the listener as `l=<port>`, the matched blocks as `c=<16 hex chars>`, the SHA-256 of the client certificate as `i=<16 hex chars>` if there is one, and `t=<origin>` for an absolute request target. |
 | `ferric.cache.detail`                    | string | Why the response was not served from or stored in the cache. Present on `miss` and `bypass`.                                  |
-| `ferric.cache.bypass_reason`             | string | Request-side reason the lookup was bypassed, such as `error-handling` or `ambiguous-host`.                                                      |
+| `ferric.cache.bypass_reason`             | string | Why the lookup was bypassed: `request-method`, `request-range`, `request-upgrade`, `request-only-if-cached`, `error-handling` or `ambiguous-host`. |
 | `ferric.cache.coalesced`                 | bool   | Whether this request was a follower held behind a singleflight lock for the same key.                                        |
 | `ferric.cache.coalesce_wait_duration_ms` | float  | Milliseconds the follower waited for the leader. `0` for leaders and requests that did not coalesce.                          |
 

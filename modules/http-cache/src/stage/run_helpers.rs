@@ -177,16 +177,18 @@ impl ForwardRequest {
 
     /// Why the request can't be answered from the cache at all, or `None` when it
     /// can.
-    fn bypass_reason(&self) -> Option<ForwardReason> {
+    fn bypass_reason(&self) -> Option<RequestReason> {
         if self.request_policy.reason.excludes_cache() {
-            return Some(ForwardReason::Bypass);
+            Some(self.request_policy.reason)
+        } else if !matches!(&self.method, &Method::GET | &Method::HEAD) {
+            Some(RequestReason::Method)
+        } else if self.request_headers.contains_key(header::RANGE) {
+            Some(RequestReason::Range)
+        } else if self.request_headers.contains_key(header::UPGRADE) {
+            Some(RequestReason::Upgrade)
+        } else {
+            None
         }
-        if !matches!(&self.method, &Method::GET | &Method::HEAD) {
-            return Some(ForwardReason::Method);
-        }
-        let is_partial_or_upgrade = self.request_headers.contains_key(header::RANGE)
-            || self.request_headers.contains_key(header::UPGRADE);
-        is_partial_or_upgrade.then_some(ForwardReason::Bypass)
     }
 }
 
@@ -500,8 +502,8 @@ fn local_purge_permitted(ctx: &HttpContext, config: &CacheConfig) -> bool {
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult> {
-    if let Some(forward) = fwd.request.bypass_reason() {
-        return Some(LookupResult::Bypass { forward });
+    if let Some(reason) = fwd.request.bypass_reason() {
+        return Some(LookupResult::Bypass { reason });
     }
     let LookupOutcome {
         entry,
@@ -772,8 +774,13 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
         .as_ref()
         .map(|request| request.method().as_str().to_owned());
     let req_uri = ctx.req.as_ref().map(|request| request.uri().to_string());
-    let bypass_reason = matches!(lookup_result, LookupResult::Bypass { .. })
-        .then_some(fwd.request.request_policy.reason.as_str());
+    let bypass_reason = match lookup_result {
+        LookupResult::Bypass { reason } => Some(reason.as_str()),
+        LookupResult::Hit
+        | LookupResult::StaleWhileRevalidate { .. }
+        | LookupResult::Revalidate { .. }
+        | LookupResult::Miss { .. } => None,
+    };
     report(
         ctx,
         &CacheOutcome {
@@ -846,17 +853,19 @@ pub(super) async fn run_inverse_handler(
         state.config.litespeed_override_cache_control,
     );
 
-    let decision = match (decision, &vary_rule) {
-        (ResponseCacheDecision::Store(_), Some(rule))
-            if has_vary_cookie_alias(&state.request_cookies, rule) =>
-        {
-            ResponseCacheDecision::Reject(RejectReason::VaryCookieAlias)
-        }
-        (decision, _) => decision,
+    let storable = match decision {
+        ResponseCacheDecision::Reject(reason) => Err(reason),
+        ResponseCacheDecision::Store(terms) => match vary_rule {
+            Ok(rule) if has_vary_cookie_alias(&state.request_cookies, &rule) => {
+                Err(RejectReason::VaryCookieAlias)
+            }
+            Ok(rule) => Ok((terms, rule)),
+            Err(reason) => Err(reason),
+        },
     };
 
-    match (decision, vary_rule) {
-        (ResponseCacheDecision::Store(terms), Some(vary_rule)) => {
+    match storable {
+        Ok((terms, vary_rule)) => {
             store_response(
                 ctx,
                 &state,
@@ -872,21 +881,7 @@ pub(super) async fn run_inverse_handler(
             )
             .await
         }
-        (ResponseCacheDecision::Store(terms), None) => {
-            // FIXME: the response is not stored because of its `Vary`, but
-            // the reported reason says that it is storable.
-            pass_through(
-                ctx,
-                &state,
-                response,
-                forward,
-                STORABLE,
-                &lsc_cookies,
-                purge_scope.or(Some(terms.scope)),
-            );
-            Ok(())
-        }
-        (ResponseCacheDecision::Reject(reason), Some(_) | None) => {
+        Err(reason) => {
             pass_through(
                 ctx,
                 &state,
@@ -915,7 +910,7 @@ fn forward_reason(ctx: &mut HttpContext, state: &RequestState) -> Option<Forward
             role: StaleRole::Leader { .. },
             ..
         } => Some(ForwardReason::Stale),
-        LookupResult::Bypass { forward } => Some(*forward),
+        LookupResult::Bypass { reason } => Some(ForwardReason::of_bypass(*reason)),
         LookupResult::StaleWhileRevalidate {
             role: StaleRole::Follower { entry, stats },
             scope,
@@ -1161,7 +1156,7 @@ impl UpdateTerms {
         } else {
             parse_litespeed_vary(headers)
         };
-        let vary_rule = build_vary_rule(headers, &state.config, &ls_vary, no_vary);
+        let vary_rule = build_vary_rule(headers, &state.config, &ls_vary, no_vary).ok();
         let mut headers = headers.clone();
         strip_internal_headers(&mut headers);
         Self {
@@ -1305,12 +1300,13 @@ fn response_decision(
     response: &UpstreamResponse,
     ls_control: Option<&LiteSpeedCacheControl>,
 ) -> ResponseCacheDecision {
+    if let LookupResult::Bypass { reason } = state.lookup_result {
+        return ResponseCacheDecision::Reject(RejectReason::Request(reason));
+    }
     if state.head_only() {
         return ResponseCacheDecision::Reject(RejectReason::HeadNoStore);
     }
-    if !state.request_policy.allow_store
-        || matches!(state.lookup_result, LookupResult::Bypass { .. })
-    {
+    if !state.request_policy.allow_store {
         return ResponseCacheDecision::Reject(RejectReason::Request(state.request_policy.reason));
     }
     let decision = evaluate_response_policy(

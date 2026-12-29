@@ -36,6 +36,17 @@ fn reason_codes_are_stable() {
         (RejectReason::ZeroTtl, "zero-ttl"),
         (RejectReason::PrivateNoIdentity, "private-no-identity"),
         (RejectReason::VaryCookieAlias, "vary-cookie-alias"),
+        (RejectReason::VaryAny, "vary-any"),
+        (RejectReason::VaryInvalid, "vary-invalid"),
+        (
+            RejectReason::Request(RequestReason::Method),
+            "request-method",
+        ),
+        (RejectReason::Request(RequestReason::Range), "request-range"),
+        (
+            RejectReason::Request(RequestReason::Upgrade),
+            "request-upgrade",
+        ),
     ] {
         assert_eq!(reason.as_str(), code);
     }

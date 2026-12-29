@@ -3198,7 +3198,7 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             &[],
             400,
             &[],
-            "FerricCache; fwd=method; stored=?0; detail=eligible",
+            "FerricCache; fwd=method; stored=?0; detail=request-method",
         ),
     ] {
         block_on(async move {
@@ -3229,6 +3229,30 @@ fn a_locally_generated_504_has_no_cache_status() {
     });
 }
 
+// Requirement: the documentation says that `detail` has "the reason why the response
+// was or wasn't stored".
+#[test]
+fn a_response_that_is_not_stored_says_why() {
+    for (request, vary, expected) in [
+        (&[][..], "*", "vary-any"),
+        (&[], "accept encoding", "vary-invalid"),
+        (&[], "accept-encoding", "storable"),
+        (&[("range", "bytes=0-1")], "*", "request-range"),
+        (&[("upgrade", "h2c")], "accept-encoding", "request-upgrade"),
+        (&[("cache-control", "no-store")], "*", "request-no-store"),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let headers = [("cache-control", "public, max-age=300"), ("vary", vary)];
+            let page = upstream_response(http::StatusCode::OK, &headers, "page");
+            let mut ctx = cached_context("/page", request);
+            let (_, response) = exchange_response(&stage, &mut ctx, page).await;
+            let status = response.headers()["cache-status"].to_str().unwrap();
+            assert!(status.ends_with(&format!("detail={expected}")), "{status}");
+        });
+    }
+}
+
 #[test]
 fn the_cache_status_of_the_upstream_is_kept() {
     block_on(async {
@@ -3243,7 +3267,7 @@ fn the_cache_status_of_the_upstream_is_kept() {
             (&[][..], "FerricCache; hit; detail=public; age=0"),
             (
                 &[("range", "bytes=0-1")][..],
-                "FerricCache; fwd=bypass; stored=?0; detail=eligible",
+                "FerricCache; fwd=bypass; stored=?0; detail=request-range",
             ),
         ] {
             let answer = upstream_response(http::StatusCode::PARTIAL_CONTENT, &stored, "pa");

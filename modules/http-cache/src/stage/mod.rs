@@ -134,7 +134,7 @@ enum LookupResult {
         inflight_key: Option<String>,
     },
     Bypass {
-        forward: ForwardReason,
+        reason: RequestReason,
     },
 }
 
