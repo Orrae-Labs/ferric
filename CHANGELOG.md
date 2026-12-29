@@ -573,6 +573,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `window` longer than the uptime no longer turns off the lockout**: on platforms whose clock starts at boot, such as Windows, every failed attempt was discarded as long as `window` was longer than the uptime of the machine, so no client was locked out. The attempts now count.
 - **A lost password check is no longer a wrong password**: when the check itself failed, for example because its worker thread was gone, the user got a 401, and it counted for the lockout and for `brute_force_threshold`. Ferron now answers with a 500, logs an error, records the result `error` and counts nothing.
 - **`handle_error` does not count a login twice**: with a `handle_error` block for `401`, Ferron handles the request again and checked the password again, so one wrong password counted as two failed logins, and a client was locked out after half of `max_attempts`. It now counts once, also if the block has a `basic_auth` with another password, which Ferron still checks.
+- **A `realm` can contain quotes and backslashes**: with a realm such as `Bob "Admin" area`, the `WWW-Authenticate` header was malformed, and a browser could show the wrong name or no login prompt. Ferric now escapes these characters.
 
 #### Observability
 

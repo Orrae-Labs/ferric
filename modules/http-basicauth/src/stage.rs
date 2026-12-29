@@ -207,6 +207,8 @@ impl BasicAuthStage {
             http::header::WWW_AUTHENTICATE
         };
 
+        // A quoted-string (RFC 9110 section 5.6.4).
+        let realm = realm.replace('\\', "\\\\").replace('"', "\\\"");
         let challenge = format!("Basic realm=\"{realm}\", charset=\"UTF-8\"");
         let mut headers = HeaderMap::new();
         // The realm is operator supplied and is embedded in the challenge, so it
@@ -1049,6 +1051,28 @@ mod tests {
                 assert_eq!(statuses[5], 429);
             }
         });
+    }
+
+    // Requirement: RFC 9110 sections 5.6.4 and 11.5, the realm is a quoted-string, in which a quote
+    // and a backslash are escaped.
+    #[test]
+    fn the_challenge_quotes_the_realm() {
+        for (realm, quoted) in [
+            ("Admin", r#""Admin""#),
+            (r#"Bob "Admin" area"#, r#""Bob \"Admin\" area""#),
+            (r"DOMAIN\users", r#""DOMAIN\\users""#),
+        ] {
+            let ctx = make_test_context_with_auth_header(None, None);
+            let HttpResponse::BuiltinError(401, Some(headers)) =
+                BasicAuthStage::make_auth_challenge_response(&ctx, realm)
+            else {
+                panic!("expected a 401 with a challenge");
+            };
+            assert_eq!(
+                headers["www-authenticate"],
+                format!(r#"Basic realm={quoted}, charset="UTF-8""#)
+            );
+        }
     }
 
     // Requirement: other modules can tell that the header held credentials for Ferric.
