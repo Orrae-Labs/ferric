@@ -1,4 +1,4 @@
-#![cfg(all(target_os = "linux", feature = "fs"))]
+#![cfg(all(target_os = "linux", feature = "fs", feature = "time"))]
 //! What the kernel still works on must stay valid, and what it finishes must reach its task.
 
 use std::future::{poll_fn, Future};
