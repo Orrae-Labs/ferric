@@ -593,19 +593,28 @@ fn only_a_tunnel_that_the_backend_ends_looks_complete() {
         (Backend::BreaksOff, Some(h2::Reason::CANCEL)),
         (Backend::IsSilent, Some(h2::Reason::CANCEL)),
     ] {
+        let (arrived, arrivals) = std::sync::mpsc::channel();
         let address = backend(move |mut stream| {
             read_until(&mut stream, "\r\n\r\n").unwrap();
             let switch = "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n\
                  upgrade: test\r\n\r\npart";
             stream.write_all(switch.as_bytes()).unwrap();
             match behaviour {
-                Backend::Ends => assert_eq!(stream.read(&mut [0; 2]).unwrap(), 1),
+                Backend::Ends => arrived.send(stream.read(&mut [0; 2]).unwrap()).unwrap(),
                 // A byte that is never read makes the close a reset.
-                Backend::BreaksOff => assert_eq!(stream.peek(&mut [0]).unwrap(), 1),
+                Backend::BreaksOff => arrived.send(stream.peek(&mut [0]).unwrap()).unwrap(),
                 Backend::IsSilent => std::thread::sleep(Duration::from_secs(20)),
             }
         });
         let end = run(end_of_an_http2_tunnel(address));
         assert_eq!(end, reason, "{behaviour:?}");
+        match behaviour {
+            // The byte of the client has reached the backend.
+            Backend::Ends | Backend::BreaksOff => {
+                let arrived = arrivals.recv_timeout(Duration::from_secs(10));
+                assert_eq!(arrived, Ok(1), "{behaviour:?}");
+            }
+            Backend::IsSilent => {}
+        }
     }
 }
