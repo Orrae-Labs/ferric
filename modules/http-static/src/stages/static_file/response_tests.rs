@@ -443,14 +443,16 @@ fn multipart_ranges_are_in_the_order_of_the_request() {
 #[test]
 fn every_line_of_a_list_field_counts() {
     let site = Site::new(&[]);
-    let accept = [("accept-encoding", "br;q=0.5"), ("accept-encoding", "gzip")];
-    let served = site.request("GET", &accept);
-    assert_eq!(served.header(header::CONTENT_ENCODING), Some("gzip"));
+    // The line that decides comes first or last.
+    for [first, second] in [["br;q=0.5", "gzip"], ["gzip", "br;q=0.5"]] {
+        let accept = [("accept-encoding", first), ("accept-encoding", second)];
+        let served = site.request("GET", &accept);
+        assert_eq!(served.header(header::CONTENT_ENCODING), Some("gzip"));
 
-    let tags = [
-        ("if-none-match", "\"x\""),
-        ("if-none-match", "W/\"abc-gzip\""),
-    ];
-    let served = site.request("GET", &[accept[0], accept[1], tags[0], tags[1]]);
-    assert_eq!(served.status, 304);
+        for tags in [["\"x\"", "W/\"abc-gzip\""], ["W/\"abc-gzip\"", "\"x\""]] {
+            let [first, second] = tags.map(|tag| ("if-none-match", tag));
+            let served = site.request("GET", &[accept[0], accept[1], first, second]);
+            assert_eq!(served.status, 304, "{accept:?} {tags:?}");
+        }
+    }
 }
