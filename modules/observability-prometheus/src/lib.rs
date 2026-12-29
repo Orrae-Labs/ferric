@@ -6,7 +6,7 @@ mod mutex;
 mod validator;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::net::SocketAddr;
@@ -31,19 +31,16 @@ use ferric_observability::{
 use prometheus_client::encoding::{
     EncodeLabelKey, EncodeLabelSet, EncodeLabelValue, EncodeMetric, MetricEncoder,
 };
-use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::exemplar::{CounterWithExemplar, HistogramWithExemplars};
 use prometheus_client::metrics::family::{Family, MetricConstructor};
 use prometheus_client::metrics::gauge::Gauge;
-use prometheus_client::metrics::histogram::{self, Histogram, NativeHistogramConfig};
+use prometheus_client::metrics::histogram::{Histogram, NativeHistogramConfig};
 use prometheus_client::metrics::{MetricType, TypedMetric};
 use prometheus_client::registry::Unit;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{
-    EndpointFormat, PrometheusBackendConfig, listen_address, parse_baggage_promotions,
-};
-use crate::endpoint::{EndpointState, endpoint_listener_fn};
+use crate::config::{PrometheusBackendConfig, listen_address, parse_baggage_promotions};
+use crate::endpoint::{EndpointState, ScrapeMetrics, endpoint_listener_fn};
 use crate::mutex::ListenerMutexGuard;
 
 const DEFAULT_BUCKETS: [f64; 11] = [
@@ -103,6 +100,7 @@ struct PrometheusObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
     /// The endpoints of this configuration.
     configs: Arc<[PrometheusBackendConfig]>,
+    stores: EndpointStores,
     /// Cancelled once another configuration has replaced this one.
     configuration_token: Arc<tokio_util::sync::CancellationToken>,
 }
@@ -119,15 +117,32 @@ impl Module for PrometheusObservabilityModule {
         let configuration_token = self.configuration_token.clone();
         let rx = self.inner.clone();
         let configs = Arc::clone(&self.configs);
+        let stores = Arc::clone(&self.stores);
 
         runtime.spawn_secondary_task(async move {
-            let mut providers: HashMap<SocketAddr, PrometheusProviderCache> = HashMap::new();
+            // The task of the previous configuration has the metrics until it ends.
+            let mut stores = stores.lock().await;
+            stores.retain(|listen, _| configs.iter().any(|config| config.listen == *listen));
             let listener_mutex = ListenerMutexGuard::acquire().await;
+            let mut listening = HashSet::new();
             for config in &*configs {
-                providers.entry(config.listen).or_insert_with(|| {
-                    init_provider(config, configuration_token.clone(), &listener_mutex)
-                });
+                if !listening.insert(config.listen) {
+                    continue;
+                }
+                let native_histograms = config.format.has_native_histograms();
+                let store = match stores.entry(config.listen) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        let store = entry.into_mut();
+                        store.set_native_histograms(native_histograms);
+                        store
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(EndpointMetrics::new(native_histograms))
+                    }
+                };
+                open_endpoint(config, configuration_token.clone(), store, &listener_mutex);
             }
+            drop(listener_mutex);
 
             while let Some(msg) = tokio::select! {
                 // The events that are left are for the next configuration.
@@ -142,40 +157,119 @@ impl Module for PrometheusObservabilityModule {
                 // A request that a replaced configuration still serves reports to
                 // the endpoint of that one, which must not open again.
                 // Validation refuses an invalid address, so no event has one.
-                let entry = listen_address(&msg.log_config)
+                let store = listen_address(&msg.log_config)
                     .ok()
-                    .and_then(|listen| providers.get_mut(&listen));
-                let Some(entry) = entry else {
+                    .and_then(|listen| stores.get_mut(&listen));
+                let Some(store) = store else {
                     continue;
                 };
 
                 if let Event::Metric(metric_event) = &*msg.event {
                     emit_metric(
-                        &entry.registry,
+                        store,
                         metric_event,
-                        &mut entry.metrics_cache,
                         &parse_baggage_promotions(&msg.log_config),
-                        &mut entry.baggage_tracker,
                         msg.control_plane_metadata.as_ref(),
-                        entry.format,
                     )
                     .await;
                 }
             }
+            drop(stores);
         });
 
         Ok(())
     }
 }
 
-struct PrometheusProviderCache {
+/// The metrics of the endpoints by address. They outlive a configuration, since
+/// an up/down counter reports only changes, which need the level before a reload.
+type EndpointStores = Arc<tokio::sync::Mutex<HashMap<SocketAddr, EndpointMetrics>>>;
+
+/// The metrics of one endpoint.
+struct EndpointMetrics {
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
-    metrics_cache: MetricCache,
+    scrapes: ScrapeMetrics,
+    metrics: HashMap<&'static str, RegisteredMetric>,
     baggage_tracker: DistinctValueTracker,
-    format: EndpointFormat,
+    native_histograms: bool,
 }
 
-type MetricCache = HashMap<&'static str, CachedMetric>;
+impl EndpointMetrics {
+    fn new(native_histograms: bool) -> Self {
+        let scrapes = ScrapeMetrics::default();
+        let mut registry = prometheus_client::registry::Registry::default();
+        scrapes.register(&mut registry);
+        Self {
+            registry: Arc::new(tokio::sync::RwLock::new(registry)),
+            scrapes,
+            metrics: HashMap::new(),
+            baggage_tracker: DistinctValueTracker::new(),
+            native_histograms,
+        }
+    }
+
+    /// Changes the kind of the histograms. They start again without samples,
+    /// since the buckets of one kind do not give those of the other.
+    fn set_native_histograms(&mut self, native_histograms: bool) {
+        if self.native_histograms == native_histograms {
+            return;
+        }
+        self.native_histograms = native_histograms;
+        self.metrics
+            .retain(|_, registered| match registered.metric {
+                CachedMetric::Counter(_) | CachedMetric::Gauge(_) => true,
+                CachedMetric::NativeHistogram(_) | CachedMetric::Histogram(_) => false,
+            });
+        // A registry cannot remove a metric.
+        let mut registry = prometheus_client::registry::Registry::default();
+        self.scrapes.register(&mut registry);
+        for registered in self.metrics.values() {
+            registered.register(&mut registry);
+        }
+        self.registry = Arc::new(tokio::sync::RwLock::new(registry));
+    }
+}
+
+/// A metric with what the registry needs to know about it.
+struct RegisteredMetric {
+    name: String,
+    unit: Option<Unit>,
+    help: String,
+    metric: CachedMetric,
+}
+
+impl RegisteredMetric {
+    fn new(event: &MetricEvent, native_histograms: bool) -> Self {
+        let (name, unit) = name_and_unit(event);
+        Self {
+            name,
+            unit,
+            help: format_description(event),
+            metric: new_cached_metric(&event.measurement, native_histograms),
+        }
+    }
+
+    fn register(&self, registry: &mut prometheus_client::registry::Registry) {
+        match &self.metric {
+            CachedMetric::Counter(family) => self.register_family(registry, family.clone()),
+            CachedMetric::Gauge(family) => self.register_family(registry, family.clone()),
+            CachedMetric::NativeHistogram(family) => self.register_family(registry, family.clone()),
+            CachedMetric::Histogram(family) => self.register_family(registry, family.clone()),
+        }
+    }
+
+    fn register_family(
+        &self,
+        registry: &mut prometheus_client::registry::Registry,
+        family: impl prometheus_client::registry::Metric,
+    ) {
+        let (name, help) = (self.name.as_str(), self.help.as_str());
+        match &self.unit {
+            Some(unit) => registry.register_with_unit(name, help, unit.clone(), family),
+            None => registry.register(name, help, family),
+        }
+    }
+}
 
 type LabelPairs = Vec<(String, String)>;
 
@@ -209,42 +303,16 @@ enum CachedMetric {
     ),
 }
 
-fn init_provider(
+fn open_endpoint(
     config: &PrometheusBackendConfig,
     configuration_token: Arc<CancellationToken>,
+    store: &EndpointMetrics,
     listener_mutex: &ListenerMutexGuard,
-) -> PrometheusProviderCache {
-    let mut registry = prometheus_client::registry::Registry::default();
-
-    let scrape_duration = Histogram::new(histogram::exponential_buckets(0.001, 2.0, 14));
-    registry.register(
-        "ferric_prometheus_scrape_duration_seconds",
-        "Duration of Prometheus scrape requests in seconds",
-        scrape_duration.clone(),
-    );
-
-    let scrape_total = Counter::default();
-    registry.register(
-        "ferric_prometheus_scrape",
-        "Total number of Prometheus scrape requests",
-        scrape_total.clone(),
-    );
-
-    let scrape_errors = Counter::default();
-    registry.register(
-        "ferric_prometheus_scrape_errors",
-        "Total number of failed Prometheus scrape requests",
-        scrape_errors.clone(),
-    );
-
-    let registry = Arc::new(tokio::sync::RwLock::new(registry));
-
+) {
     let endpoint_state = EndpointState {
-        registry: registry.clone(),
+        registry: Arc::clone(&store.registry),
         format: config.format,
-        scrape_duration,
-        scrape_total,
-        scrape_errors,
+        scrapes: store.scrapes.clone(),
     };
     let socket_addr = config.listen;
     let auth_token = config.auth_token.as_deref().map(Arc::from);
@@ -262,13 +330,6 @@ fn init_provider(
             ferric_core::log_warn!("Prometheus endpoint listener at {socket_addr} failed: {err}");
         }
     });
-
-    PrometheusProviderCache {
-        registry,
-        metrics_cache: HashMap::new(),
-        baggage_tracker: DistinctValueTracker::new(),
-        format: config.format,
-    }
 }
 
 fn classic_buckets(buckets: Option<&Cow<'static, [f64]>>) -> Vec<f64> {
@@ -479,9 +540,9 @@ fn build_labels(
 /// Create the Prometheus metric for a name seen for the first time.
 ///
 /// Histograms use the event's classic buckets (or the defaults when it has
-/// none), with native buckets added when `format` has them and exemplars
+/// none), with native buckets added when `native_histograms` is set and exemplars
 /// otherwise.
-fn new_cached_metric(measurement: &Measurement, format: EndpointFormat) -> CachedMetric {
+fn new_cached_metric(measurement: &Measurement, native_histograms: bool) -> CachedMetric {
     match measurement {
         Measurement::Counter(_) => CachedMetric::Counter(Family::default()),
         Measurement::Gauge(_) | Measurement::UpDownCounter(_) => {
@@ -489,7 +550,7 @@ fn new_cached_metric(measurement: &Measurement, format: EndpointFormat) -> Cache
         }
         Measurement::Histogram { buckets, .. } => {
             let buckets = buckets.clone();
-            if format.has_native_histograms() {
+            if native_histograms {
                 let constructor = NativeHistogramConstructor { buckets };
                 CachedMetric::NativeHistogram(Family::new_with_constructor(constructor))
             } else {
@@ -497,30 +558,6 @@ fn new_cached_metric(measurement: &Measurement, format: EndpointFormat) -> Cache
                 CachedMetric::Histogram(Family::new_with_constructor(constructor))
             }
         }
-    }
-}
-
-fn register_cached_metric(
-    registry: &mut prometheus_client::registry::Registry,
-    event: &MetricEvent,
-    metric: &CachedMetric,
-) {
-    fn register(
-        registry: &mut prometheus_client::registry::Registry,
-        event: &MetricEvent,
-        metric: impl prometheus_client::registry::Metric,
-    ) {
-        let help = format_description(event);
-        match name_and_unit(event) {
-            (name, Some(unit)) => registry.register_with_unit(name, help, unit, metric),
-            (name, None) => registry.register(name, help, metric),
-        }
-    }
-    match metric {
-        CachedMetric::Counter(family) => register(registry, event, family.clone()),
-        CachedMetric::Gauge(family) => register(registry, event, family.clone()),
-        CachedMetric::NativeHistogram(family) => register(registry, event, family.clone()),
-        CachedMetric::Histogram(family) => register(registry, event, family.clone()),
     }
 }
 
@@ -565,28 +602,26 @@ fn apply_update(
 }
 
 async fn emit_metric(
-    registry: &tokio::sync::RwLock<prometheus_client::registry::Registry>,
+    store: &mut EndpointMetrics,
     event: &MetricEvent,
-    cache: &mut MetricCache,
     promotions: &[BaggageKeyPromotion],
-    tracker: &mut DistinctValueTracker,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
-    format: EndpointFormat,
 ) {
     let Some(update) = MetricUpdate::plan(&event.measurement) else {
         return;
     };
 
-    let cached = match cache.entry(event.name) {
-        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(e) => {
-            let metric = new_cached_metric(&event.measurement, format);
-            register_cached_metric(&mut *registry.write().await, event, &metric);
-            e.insert(metric)
+    let registered = match store.metrics.entry(event.name) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            let registered = RegisteredMetric::new(event, store.native_histograms);
+            registered.register(&mut *store.registry.write().await);
+            entry.insert(registered)
         }
     };
+    let tracker = &mut store.baggage_tracker;
     let labels = || build_labels(event, promotions, tracker, control_plane_metadata);
-    apply_update(cached, labels, update, event);
+    apply_update(&registered.metric, labels, update, event);
 }
 
 fn format_description(event: &MetricEvent) -> String {
@@ -620,6 +655,10 @@ impl Provider<ObservabilityContext> for PrometheusObservabilityProvider {
 
 pub struct PrometheusObservabilityModuleLoader {
     shared: Arc<SharedEventChannel>,
+    stores: EndpointStores,
+    /// Whether a configuration had an endpoint. The module of the next one then
+    /// removes the metrics of the endpoints that it does not have.
+    was_used: bool,
 }
 
 impl Default for PrometheusObservabilityModuleLoader {
@@ -628,6 +667,8 @@ impl Default for PrometheusObservabilityModuleLoader {
             // Allocated lazily once the backend is selected by the
             // configuration, avoiding ~4 MB of idle memory when unused.
             shared: Arc::new(SharedEventChannel::new()),
+            stores: EndpointStores::default(),
+            was_used: false,
         }
     }
 }
@@ -666,13 +707,15 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
             .iter()
             .map(PrometheusBackendConfig::parse)
             .collect::<Result<Arc<[_]>, _>>()?;
-        if configs.is_empty() {
+        if configs.is_empty() && !self.was_used {
             return Ok(());
         }
+        self.was_used = true;
 
         modules.push(Arc::new(PrometheusObservabilityModule {
             inner: self.shared.receiver(),
             configs,
+            stores: Arc::clone(&self.stores),
             configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));
 
@@ -814,6 +857,129 @@ mod tests {
         Ok(response)
     }
 
+    /// A configuration with these `observability` blocks.
+    fn configuration(blocks: Vec<ServerConfigurationBlock>) -> Arc<ServerConfiguration> {
+        let entries = blocks
+            .into_iter()
+            .map(|block| ServerConfigurationDirectiveEntry {
+                children: Some(block),
+                ..ServerConfigurationDirectiveEntry::default()
+            })
+            .collect();
+        let directives = std::iter::once(("observability".to_string(), entries)).collect();
+        Arc::new(ServerConfiguration {
+            global_config: Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(directives),
+                ..ServerConfigurationBlock::default()
+            }),
+            ..ServerConfiguration::default()
+        })
+    }
+
+    /// Runs the endpoints of a configuration until the token is cancelled.
+    fn start(
+        loader: &PrometheusObservabilityModuleLoader,
+        runtime: &mut Runtime,
+        blocks: Vec<ServerConfigurationBlock>,
+    ) -> Arc<CancellationToken> {
+        let config = configuration(blocks);
+        let configs = provider_blocks(&config, "prometheus")
+            .iter()
+            .map(|block| PrometheusBackendConfig::parse(block).unwrap())
+            .collect();
+        let configuration_token = Arc::new(CancellationToken::new());
+        let module = PrometheusObservabilityModule {
+            inner: loader.shared.receiver(),
+            configs,
+            stores: Arc::clone(&loader.stores),
+            configuration_token: Arc::clone(&configuration_token),
+        };
+        module.start(runtime).unwrap();
+        configuration_token
+    }
+
+    fn wait_for(address: SocketAddr, token: &str, sample: &str) {
+        let start = Instant::now();
+        loop {
+            let text = scrape(address, token).unwrap_or_default();
+            if text.lines().any(|line| line == sample) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{sample}: {text}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // Requirement: an up/down counter has the sum of all its changes, also of those before a
+    // reload. An address that a configuration does not have loses its metrics.
+    #[test]
+    fn metrics_stay_after_a_reload_while_the_address_does() {
+        let listen = free_address();
+        let loader = PrometheusObservabilityModuleLoader::default();
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let shared = Arc::clone(&loader.shared);
+        let report = |token, delta| {
+            let provider = PrometheusObservabilityProvider {
+                shared: Arc::clone(&shared),
+            };
+            let mut context = ObservabilityContext::new(Arc::new(endpoint_block(listen, token)));
+            provider.execute(&mut context).unwrap();
+            let delta = Measurement::UpDownCounter(SignedOrFloat::I64(delta));
+            let metric = event("active", delta, vec![]);
+            context.sink.unwrap().emit(Event::Metric(metric));
+        };
+
+        let first = start(&loader, &mut runtime, vec![endpoint_block(listen, "a")]);
+        report("a", 3);
+        wait_for(listen, "a", "active 3.0");
+
+        first.cancel();
+        let second = start(&loader, &mut runtime, vec![endpoint_block(listen, "b")]);
+        report("a", -2);
+        wait_for(listen, "b", "active 1.0");
+
+        second.cancel();
+        let third = start(&loader, &mut runtime, vec![]);
+        third.cancel();
+        let _fourth = start(&loader, &mut runtime, vec![endpoint_block(listen, "c")]);
+        report("c", 1);
+        wait_for(listen, "c", "active 1.0");
+    }
+
+    // Requirement: another kind of histograms does not change what counters and gauges say.
+    #[tokio::test]
+    async fn only_histograms_start_again_with_another_kind() {
+        let one = UnsignedOrFloat::U64(1);
+        let events = [
+            event("count", Measurement::Counter(one), vec![]),
+            event("level", Measurement::Gauge(MetricValue::I64(2)), vec![]),
+            event(
+                "duration",
+                Measurement::Histogram {
+                    buckets: None,
+                    sample: one,
+                },
+                vec![],
+            ),
+        ];
+        let mut store = EndpointMetrics::new(false);
+        for event in &events {
+            emit_metric(&mut store, event, &[], None).await;
+        }
+        store.set_native_histograms(true);
+        let text = encode(&store).await;
+        assert!(text.contains("count_total 1.0"), "{text}");
+        assert!(text.contains("level 2.0"), "{text}");
+        assert!(!text.contains("duration_count"), "{text}");
+
+        for event in &events {
+            emit_metric(&mut store, event, &[], None).await;
+        }
+        let text = encode(&store).await;
+        assert!(text.contains("count_total 2.0"), "{text}");
+        assert!(text.contains("duration_count 1"), "{text}");
+    }
+
     // Requirement: only the endpoints of the configuration in use are open, with
     // its tokens, whatever the requests of a replaced configuration report.
     #[test]
@@ -833,24 +999,11 @@ mod tests {
         report(old_listen, "old", "old.address");
         report(listen, "old", "old.token");
 
-        let global_config = ServerConfigurationBlock {
-            directives: Arc::new(
-                std::iter::once((
-                    "observability".to_string(),
-                    vec![ServerConfigurationDirectiveEntry {
-                        children: Some(endpoint_block(listen, "new")),
-                        ..ServerConfigurationDirectiveEntry::default()
-                    }],
-                ))
-                .collect(),
-            ),
-            ..ServerConfigurationBlock::default()
+        let config = configuration(vec![endpoint_block(listen, "new")]);
+        let mut loader = PrometheusObservabilityModuleLoader {
+            shared,
+            ..PrometheusObservabilityModuleLoader::default()
         };
-        let config = Arc::new(ServerConfiguration {
-            global_config: Arc::new(global_config),
-            ..ServerConfiguration::default()
-        });
-        let mut loader = PrometheusObservabilityModuleLoader { shared };
         let mut modules = Vec::new();
         loader
             .register_modules(RegistryBuilder::new().build(), &mut modules, config)
@@ -965,27 +1118,21 @@ mod tests {
 
     /// Feed events through `emit_metric` and return the text exposition.
     async fn render(events: &[MetricEvent]) -> String {
-        render_as(events, EndpointFormat::Text).await
+        render_as(events, false).await
     }
 
-    async fn render_as(events: &[MetricEvent], format: EndpointFormat) -> String {
-        let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
-        let mut cache = MetricCache::new();
-        let mut tracker = DistinctValueTracker::new();
+    async fn render_as(events: &[MetricEvent], native_histograms: bool) -> String {
+        let mut store = EndpointMetrics::new(native_histograms);
         for event in events {
-            emit_metric(
-                &registry,
-                event,
-                &mut cache,
-                &[],
-                &mut tracker,
-                None,
-                format,
-            )
-            .await;
+            emit_metric(&mut store, event, &[], None).await;
         }
+        encode(&store).await
+    }
+
+    async fn encode(store: &EndpointMetrics) -> String {
         let mut text = String::new();
-        prometheus_client::encoding::text::encode(&mut text, &*registry.read().await).unwrap();
+        prometheus_client::encoding::text::encode(&mut text, &*store.registry.read().await)
+            .unwrap();
         text
     }
 
@@ -1066,9 +1213,7 @@ mod tests {
     // recorded does not use one up.
     #[tokio::test]
     async fn a_dropped_event_does_not_count_for_max_distinct() {
-        let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
-        let mut cache = MetricCache::new();
-        let mut tracker = DistinctValueTracker::new();
+        let mut store = EndpointMetrics::new(false);
         let promotions = [BaggageKeyPromotion {
             max_distinct: Some(1),
             ..promotion("tenant", None)
@@ -1086,21 +1231,11 @@ mod tests {
                 tracestate: None,
                 sampled: Some(false),
             });
-            let format = EndpointFormat::Text;
-            emit_metric(
-                &registry,
-                &event,
-                &mut cache,
-                &promotions,
-                &mut tracker,
-                None,
-                format,
-            )
-            .await;
+            emit_metric(&mut store, &event, &promotions, None).await;
         }
-        let mut text = String::new();
-        prometheus_client::encoding::text::encode(&mut text, &*registry.read().await).unwrap();
+        let text = encode(&store).await;
         assert!(text.contains("n_total{tenant=\"second\"} 1.0"), "{text}");
+        let tracker = &mut store.baggage_tracker;
         assert_eq!(tracker.canonicalize("tenant", "third", Some(1)), None);
         let second = tracker.canonicalize("tenant", "second", Some(1));
         assert_eq!(second.as_deref(), Some("second"));
@@ -1211,9 +1346,7 @@ mod tests {
                     },
                     labels,
                 )],
-                EndpointFormat::Protobuf {
-                    native_histograms: true,
-                },
+                true,
             )
             .await;
             assert!(text.contains("le=\"7.0\""), "{text}");

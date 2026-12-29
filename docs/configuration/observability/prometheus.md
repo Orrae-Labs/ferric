@@ -32,7 +32,9 @@ Several `observability` blocks can use the same `endpoint_listen`, for example o
 
 A configuration reload closes the open connections of the endpoint, after at most 5 seconds if a response is in progress. A scraper with an old token therefore loses access at the reload.
 
-The metrics start again at zero after a reload. Requests that are still running at the reload are counted in the new metrics if the new configuration has an endpoint with the same `endpoint_listen` and `endpoint_format`. Otherwise they are not counted.
+The metrics of an endpoint go on after a reload if the new configuration has an endpoint with the same `endpoint_listen`, whatever its other settings are. Only the histograms start again if `endpoint_native_histograms` changes. Requests that are still running at the reload are counted as well.
+
+The metrics of a new address start at zero. A gauge that Ferric reports as changes, such as `http_server_active_requests` or `process_memory_usage_bytes`, then has only the changes since the reload. Restart Ferric after you add or move an endpoint if you need these gauges.
 
 Ferric opens the endpoints when the configuration starts, before the first request.
 

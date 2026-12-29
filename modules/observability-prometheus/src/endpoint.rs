@@ -11,7 +11,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use prometheus_client::metrics::counter::Counter;
-use prometheus_client::metrics::histogram::Histogram;
+use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::EndpointFormat;
@@ -33,9 +33,49 @@ const RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(5);
 pub(crate) struct EndpointState {
     pub(crate) registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
     pub(crate) format: EndpointFormat,
-    pub(crate) scrape_duration: Histogram,
-    pub(crate) scrape_total: Counter,
-    pub(crate) scrape_errors: Counter,
+    pub(crate) scrapes: ScrapeMetrics,
+}
+
+/// The metrics of an endpoint about itself.
+#[derive(Clone)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ScrapeMetrics {
+    duration: Histogram,
+    total: Counter,
+    errors: Counter,
+}
+
+impl Default for ScrapeMetrics {
+    fn default() -> Self {
+        Self {
+            duration: Histogram::new(exponential_buckets(0.001, 2.0, 14)),
+            total: Counter::default(),
+            errors: Counter::default(),
+        }
+    }
+}
+
+impl ScrapeMetrics {
+    pub(crate) fn register(&self, registry: &mut prometheus_client::registry::Registry) {
+        registry.register(
+            "ferric_prometheus_scrape_duration_seconds",
+            "Duration of Prometheus scrape requests in seconds",
+            self.duration.clone(),
+        );
+        registry.register(
+            "ferric_prometheus_scrape",
+            "Total number of Prometheus scrape requests",
+            self.total.clone(),
+        );
+        registry.register(
+            "ferric_prometheus_scrape_errors",
+            "Total number of failed Prometheus scrape requests",
+            self.errors.clone(),
+        );
+    }
 }
 
 fn plain_response(status: http::StatusCode, body: &'static [u8]) -> Response<Full<Bytes>> {
@@ -188,21 +228,19 @@ async fn endpoint_fn(
     EndpointState {
         registry,
         format,
-        scrape_duration,
-        scrape_total,
-        scrape_errors,
+        scrapes,
     }: EndpointState,
 ) -> anyhow::Result<hyper::Response<Full<Bytes>>> {
     let start = std::time::Instant::now();
-    scrape_total.inc();
+    scrapes.total.inc();
 
     let result = endpoint_inner_fn(registry, format).await;
 
     let duration = start.elapsed().as_secs_f64();
-    scrape_duration.observe(duration);
+    scrapes.duration.observe(duration);
 
     if result.is_err() {
-        scrape_errors.inc();
+        scrapes.errors.inc();
     }
 
     result
@@ -253,9 +291,7 @@ mod tests {
         EndpointState {
             registry: Arc::default(),
             format: EndpointFormat::Text,
-            scrape_duration: Histogram::new([1.0]),
-            scrape_total: Counter::default(),
-            scrape_errors: Counter::default(),
+            scrapes: ScrapeMetrics::default(),
         }
     }
 

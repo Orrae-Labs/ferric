@@ -701,6 +701,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Prometheus metrics keep fractions**: counters and gauges were cut to whole numbers, so `process.cpu.time` stayed at 0 and `process.cpu.utilization` was 0 or 1.
 - **Prometheus time series do not depend on the first event**: if the first event of a metric had no labels, for example no promoted baggage, the labels of all later events were lost. The same labels in another order made a second time series.
 - **Dropped events do not count for `max_distinct`**: with `provider prometheus`, the baggage of an event that was not recorded used up one of the distinct values.
+- **Prometheus metrics survive a reload**: the metrics of an endpoint started again at zero with each reload, so gauges such as `http_server_active_requests` and `process_memory_usage_bytes` could be wrong or negative until a restart. They now go on while `endpoint_listen` stays the same.
 
 #### CGI, FastCGI and SCGI
 
