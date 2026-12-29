@@ -601,6 +601,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OTLP metadata belongs to the right host**: hosts with the same OTLP settings share an exporter, and it added the `control_plane` metadata of the host whose event came first to the traces and access logs of all of them. Each event now has the metadata of its own host.
 - **A baggage key such as `user-tier` no longer breaks the Prometheus endpoint**: Ferric used the names of `baggage` keys and of control plane metadata as label names and replaced only `.`. With any other special character, or with the same label twice, Prometheus refused all metrics of the endpoint. Special characters now become `_`, a name that starts with a digit or `_` gets the prefix `exported_`, and of several equal names only the first is used.
 - **An OTLP/gRPC response that is too large causes no repeated export**: when a collector answered with more than 4 MiB, Ferric sent the same batch up to three times, so the collector could store it three times. It now sends the batch once, as with OTLP over HTTP.
+- **OTLP/gRPC waits as long as an overloaded collector asks**: when a collector answered `UNAVAILABLE` with a retry delay, Ferric ignored the delay and tried again after about one second. It now waits for the delay, as it did for `RESOURCE_EXHAUSTED`.
 
 #### CGI, FastCGI and SCGI
 

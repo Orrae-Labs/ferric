@@ -88,8 +88,9 @@ fn is_oversized_response(status: &tonic::Status) -> bool {
 
 /// Classify a `tonic::Status` into an [`ExportResult`], mapping the gRPC code
 /// to retryable per the OTLP specification. `RESOURCE_EXHAUSTED` is retryable
-/// only when the status carries a `google.rpc.RetryInfo` detail; its
-/// `retry_delay` is surfaced as the retry hint.
+/// only when the status carries a `google.rpc.RetryInfo` detail. The
+/// `retry_delay` of that detail is surfaced as the retry hint, for `UNAVAILABLE`
+/// as well.
 #[inline]
 fn failure_from_status(status: &tonic::Status) -> ExportResult {
     if is_oversized_response(status) {
@@ -104,9 +105,15 @@ fn failure_from_status(status: &tonic::Status) -> ExportResult {
         | tonic::Code::DeadlineExceeded
         | tonic::Code::Aborted
         | tonic::Code::OutOfRange
-        | tonic::Code::Unavailable
         | tonic::Code::DataLoss => ExportFailure::Retryable {
             retry_after: None,
+            reason,
+        },
+        tonic::Code::Unavailable => ExportFailure::Retryable {
+            retry_after: match decode_retry_info(status.details()) {
+                RetryInfoDetail::Absent | RetryInfoDetail::NoDelay => None,
+                RetryInfoDetail::Delay(delay) => Some(delay),
+            },
             reason,
         },
         tonic::Code::ResourceExhausted => match decode_retry_info(status.details()) {
@@ -237,9 +244,10 @@ mod tests {
         Ok,
         /// Fail with `UNAVAILABLE` this many times, then succeed.
         Unavailable { remaining: u32 },
-        /// Fail with `RESOURCE_EXHAUSTED` + `RetryInfo` (delay `retry_delay`)
-        /// this many times, then succeed.
-        ResourceExhausted {
+        /// Fail with `code` + `RetryInfo` (delay `retry_delay`) this many
+        /// times, then succeed.
+        Throttled {
+            code: tonic::Code,
             remaining: u32,
             retry_delay: Option<Duration>,
         },
@@ -297,14 +305,15 @@ mod tests {
                         Ok(tonic::Response::new(ExportTraceServiceResponse::default()))
                     }
                 }
-                FakeMode::ResourceExhausted {
+                FakeMode::Throttled {
+                    code,
                     remaining,
                     retry_delay,
                 } => {
                     if *remaining > 0 {
                         *remaining -= 1;
                         Err(tonic::Status::with_details(
-                            tonic::Code::ResourceExhausted,
+                            *code,
                             "slow down",
                             status_with_retry_info(*retry_delay).into(),
                         ))
@@ -462,27 +471,30 @@ mod tests {
         assert_eq!(state.call_count.load(Ordering::SeqCst), 3);
     }
 
+    // Requirement: OTLP specification, "OTLP/gRPC Throttling": the client waits for `retry_delay`
+    // before it retries. The delay is longer than any backoff of `test_retry`.
     #[tokio::test(start_paused = true)]
-    async fn grpc_resource_exhausted_with_retry_info_respects_delay() {
-        let state = Arc::new(FakeState::default());
-        let (signal, _addr) = new_test_signal(
-            &state,
-            FakeMode::ResourceExhausted {
-                remaining: 1,
-                retry_delay: Some(Duration::from_millis(100)),
-            },
-        )
-        .await;
+    async fn grpc_retry_info_sets_the_delay() {
+        for code in [tonic::Code::ResourceExhausted, tonic::Code::Unavailable] {
+            let state = Arc::new(FakeState::default());
+            let retry_delay = Duration::from_secs(20);
+            let (signal, _addr) = new_test_signal(
+                &state,
+                FakeMode::Throttled {
+                    code,
+                    remaining: 1,
+                    retry_delay: Some(retry_delay),
+                },
+            )
+            .await;
 
-        let started = tokio::time::Instant::now();
-        let result = signal.export(&sample_trace_request(), &test_retry()).await;
+            let started = tokio::time::Instant::now();
+            let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
-        assert_eq!(result, ExportResult::Success);
-        assert_eq!(state.call_count.load(Ordering::SeqCst), 2);
-        assert!(
-            started.elapsed() >= Duration::from_millis(100),
-            "retry happened before RetryInfo delay elapsed"
-        );
+            assert_eq!(result, ExportResult::Success, "{code:?}");
+            assert_eq!(state.call_count.load(Ordering::SeqCst), 2, "{code:?}");
+            assert!(started.elapsed() >= retry_delay, "{code:?}");
+        }
     }
 
     #[tokio::test]
