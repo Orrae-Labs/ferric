@@ -15,6 +15,8 @@ By default, Ferric discards the incoming `traceparent`, `tracestate`, and `bagga
 
 With `trace { trust_request }`, Ferric parses the incoming `traceparent` and `tracestate` headers and uses them as the parent of the internal `ferric.request` span. Ferric creates a local request span with the same trace ID and a new span ID. It reuses that span context for upstream propagation, access logs, and request-scoped OTLP logs.
 
+Ferric ignores a `traceparent` that the W3C recommendation calls invalid, and starts a new trace: one with the version `ff`, with a trace ID or parent ID of only zeros, or with uppercase letters. It reads versions above `00` and ignores what they add at the end.
+
 If the request has no trace context, Ferric can still generate one when `generate` is active.
 
 With `trust_request`, Ferric also parses the incoming `baggage` header and attaches it to the local request span context. Ferric propagates the baggage to upstream services and includes it in OTLP span exports. Application-defined key-value pairs then flow through the request path.

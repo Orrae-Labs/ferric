@@ -35,19 +35,20 @@ pub struct TraceContext {
 }
 
 /// Parse a `traceparent` header value into `TraceContext` (without tracestate).
-// FIXME: the W3C recommendation makes version `ff` and ids of only zeros
-// invalid, but they are accepted, as is any text in place of the version.
+///
+/// Returns `None` for a value that must be ignored (W3C Trace Context, section
+/// 3.2.2). Higher versions than 00 can have more fields after the known ones.
 #[inline]
 #[must_use]
 pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
     // Expected format: version-traceid-parentid-flags
-    let parts: Vec<&str> = s.trim().split('-').collect();
-    let [_version, trace_id, parent_id, flags] = parts.as_slice() else {
-        return None;
-    };
-    let trace_id = trace_id.parse().ok()?;
-    let span_id = parent_id.parse().ok()?;
-    if flags.len() != 2 || !flags.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let mut fields = s.trim().split('-');
+    let version = fields.next().filter(|version| is_lowercase_hex(version))?;
+    let trace_id = fields.next().filter(|id| is_valid_id(id))?.parse().ok()?;
+    let span_id = fields.next().filter(|id| is_valid_id(id))?.parse().ok()?;
+    let flags = fields.next().filter(|flags| is_lowercase_hex(flags))?;
+    let has_more = fields.next().is_some();
+    if version.len() != 2 || version == "ff" || (version == "00" && has_more) || flags.len() != 2 {
         return None;
     }
     let flags_val = u8::from_str_radix(flags, 16).ok()?;
@@ -59,6 +60,17 @@ pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
         baggage: None,
         tracestate: None,
     })
+}
+
+fn is_lowercase_hex(field: &str) -> bool {
+    field
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An id of zeros stands for none.
+fn is_valid_id(id: &str) -> bool {
+    is_lowercase_hex(id) && id.bytes().any(|digit| digit != b'0')
 }
 
 #[inline]
@@ -196,6 +208,39 @@ mod tests {
         assert!(
             parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-xx").is_none()
         );
+    }
+
+    // Requirement: an invalid version or id makes the whole value invalid, and a higher version is
+    // read like version 00, whatever follows the known fields (W3C Trace Context, sections 3.2.2 and
+    // 4.3).
+    #[test]
+    fn a_traceparent_has_a_valid_version_and_ids() {
+        const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+        const SPAN: &str = "00f067aa0ba902b7";
+        let zeros = |digits: usize| "0".repeat(digits);
+        for (value, is_valid) in [
+            (format!("00-{TRACE}-{SPAN}-00"), true),
+            (format!("01-{TRACE}-{SPAN}-01"), true),
+            (format!("cc-{TRACE}-{SPAN}-01-more-fields"), true),
+            (format!("cc-{TRACE}-{SPAN}-01-"), true),
+            (format!("cc-{TRACE}-{SPAN}-01.more"), false),
+            (format!("00-{TRACE}-{SPAN}-01-more"), false),
+            (format!("00-{TRACE}-{SPAN}-01-"), false),
+            (format!("ff-{TRACE}-{SPAN}-01"), false),
+            (format!("0-{TRACE}-{SPAN}-01"), false),
+            (format!("0g-{TRACE}-{SPAN}-01"), false),
+            (format!("CC-{TRACE}-{SPAN}-01"), false),
+            (format!("-{TRACE}-{SPAN}-01"), false),
+            (format!("00-{}-{SPAN}-01", zeros(32)), false),
+            (format!("00-{TRACE}-{}-01", zeros(16)), false),
+            (format!("00-{}-{SPAN}-01", TRACE.to_uppercase()), false),
+            (format!("00-{TRACE}-{}-01", SPAN.to_uppercase()), false),
+            (format!("00-{TRACE}-{SPAN}-0A"), false),
+            (format!("00-{TRACE}-{SPAN}-1"), false),
+            (format!("00-{TRACE}-{SPAN}"), false),
+        ] {
+            assert_eq!(parse_traceparent(&value).is_some(), is_valid, "{value}");
+        }
     }
 
     #[test]
