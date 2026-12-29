@@ -20,6 +20,7 @@ use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint as CoreStageConstraint;
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::cache_control::CacheControl;
+use ferric_http::digest::remove_digests;
 use ferric_http::entity_tag::{self, EntityTag, EntityTagCondition};
 use ferric_http::field_list;
 use ferric_http::span::HttpContextSpanExt;
@@ -276,10 +277,14 @@ fn not_modified_response<B>(
         Compression::Coded(coding) => Some(coding.etag_suffix()),
         Compression::Identity => None,
     });
+    let is_encoded = preferred.is_some();
     let is_restored =
         restore_revalidated_tag(response.headers_mut(), &state.revalidated, preferred);
     if is_restored || !headers_leave_unencoded(response.headers(), state.user_agent.as_deref()) {
         add_negotiation_vary(response.headers_mut(), negotiated_on);
+        if is_encoded {
+            remove_digests(response.headers_mut());
+        }
     }
     response
 }
@@ -690,6 +695,8 @@ fn prepare_encoded_parts(
     add_negotiation_vary(&mut parts.headers, negotiated_on);
 
     parts.headers.remove(header::CONTENT_LENGTH);
+    // They are of the bytes before the coding (RFC 9530 sections 2 and 3).
+    remove_digests(&mut parts.headers);
 
     // Each coding needs its own validator. A value that cannot take the
     // suffix would give the encoded body the validator of another body, so

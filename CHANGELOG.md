@@ -124,6 +124,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The whole `Accept-Encoding` field counts**: for dynamic responses and static files, only the first `Accept-Encoding` line was read, `*` counted only when it was the whole value, and names in upper case were ignored. All lines are now one list, and `*` stands for every coding that the list does not name, so `identity;q=0, *` gets a compressed response (RFC 9110 section 12.5.3).
 - **No compression of `204` and `205` responses**: with `dynamic_compressed`, a `204 No Content` from a backend or the static file server got `Content-Encoding` and, over HTTP/2 and HTTP/3, about 20 bytes of content. Such a response has no content and now stays as it is (RFC 9110 section 15.3.5).
 - **`Vary` on `206` and `304` responses**: with `dynamic_compressed`, a `206 Partial Content`, and a `304 Not Modified` for an uncompressed response, did not name `Accept-Encoding` in `Vary`, although the `200 OK` does. A cache could then give a response to a client that asked for another coding. Both name it now (RFC 9110 sections 15.3.7 and 15.4.5).
+- **No digests of other content**: a dynamic response that Ferric compressed kept the backend's `Content-Digest` and `Repr-Digest`, which did not match the compressed content, so a client that checks them refused the response. They are now removed (RFC 9530).
 
 #### HTTP response control
 

@@ -703,3 +703,33 @@ fn every_accept_encoding_line_counts() {
     );
     assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
 }
+
+#[test]
+fn digests_do_not_survive_a_coding() {
+    // RFC 9530: `Content-Digest` is of the content as sent, and `Repr-Digest`
+    // of the representation with its coding. The backend's are of neither
+    // after compression. A 304 stands for the 200, so it has none either. A
+    // 206 is a part of the backend's representation and keeps them.
+    for (accept, status, kept) in [
+        ("gzip", StatusCode::OK, false),
+        ("identity", StatusCode::OK, true),
+        ("gzip", StatusCode::NOT_MODIFIED, false),
+        ("identity", StatusCode::NOT_MODIFIED, true),
+        ("gzip", StatusCode::PARTIAL_CONTENT, true),
+    ] {
+        let digest = HeaderValue::from_static("sha-256=:AAAA:");
+        let names = ["content-digest", "repr-digest"];
+        let response = respond(
+            &[("accept-encoding", accept)],
+            status,
+            &names.map(|name| (name, digest.clone())),
+        );
+        for name in names {
+            assert_eq!(
+                response.headers().contains_key(name),
+                kept,
+                "{accept} {status} {name}"
+            );
+        }
+    }
+}
