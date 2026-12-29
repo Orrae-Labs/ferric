@@ -22,6 +22,18 @@ use super::{LOG_TARGET, ResponseBody};
 
 static ERROR_PIPELINE_SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Removes the header fields that `Connection` names, and those that the version
+/// of the request gives no meaning.
+///
+/// A server must ignore `Upgrade` in an HTTP/1.0 request (RFC 9110 section 7.8),
+/// so no module sees it. Its client cannot take a `101`, either.
+pub(super) fn remove_connection_fields(request: &mut HttpRequest) {
+    ferric_http::connection::remove_connection_fields(request.headers_mut());
+    if request.version() <= http::Version::HTTP_10 {
+        request.headers_mut().remove(http::header::UPGRADE);
+    }
+}
+
 #[inline]
 pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
     if let Some(authority) = request.uri().authority() {
@@ -836,6 +848,28 @@ mod tests {
         let host = request.headers().get(http::header::HOST);
         assert!(host.is_some());
         assert_eq!(host.unwrap().to_str().unwrap(), "example.com");
+    }
+
+    // Requirement: `Upgrade` in an HTTP/1.0 request is ignored (RFC 9110 section 7.8).
+    #[test]
+    fn an_http10_request_is_no_upgrade() {
+        for (version, is_upgrade) in [
+            (http::Version::HTTP_10, false),
+            (http::Version::HTTP_11, true),
+        ] {
+            let body = http_body_util::Empty::<Bytes>::new();
+            let mut request = http::Request::builder()
+                .version(version)
+                .header("connection", "upgrade, x-one")
+                .header("upgrade", "websocket")
+                .header("x-one", "1")
+                .body(body.map_err(|never| match never {}).boxed_unsync())
+                .unwrap();
+            remove_connection_fields(&mut request);
+            let headers = request.headers();
+            assert_eq!(headers.contains_key("upgrade"), is_upgrade, "{version:?}");
+            assert!(!headers.contains_key("x-one"), "{version:?}");
+        }
     }
 
     // Requirement: all lines of `Cookie` become one, byte for byte (RFC 9113 section 8.2.3, RFC

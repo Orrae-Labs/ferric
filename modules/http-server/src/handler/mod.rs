@@ -57,7 +57,7 @@ use self::request_utils::{
     check_backslash_in_path, convert_control_plane_span_links, emit_error_with_trace,
     execute_error_pipeline, get_http_nested_boolean, is_extended_connect, is_http3_tunnel,
     is_options_star_request, normalize_host_header, normalize_http2_http3_request,
-    sanitize_request_url,
+    remove_connection_fields, sanitize_request_url,
 };
 
 const LOG_TARGET: &str = "ferric-http-server";
@@ -714,7 +714,7 @@ pub async fn request_handler(
 ) -> Result<Response<ResponseBody>, io::Error> {
     // First, so that a client cannot name a field that a stage adds, such as the
     // user from forwarded authentication.
-    ferric_http::connection::remove_connection_fields(request.headers_mut());
+    remove_connection_fields(&mut request);
     if matches!(
         request.version(),
         http::Version::HTTP_2 | http::Version::HTTP_3
