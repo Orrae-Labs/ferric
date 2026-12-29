@@ -262,7 +262,8 @@ pub struct Connection<Io> {
     /// DATA frames without data that don't end their stream. No window limits
     /// them (RFC 9113 Section 10.5).
     empty_data: RateBudget,
-    /// WINDOW_UPDATE, PRIORITY and unknown frames.
+    /// WINDOW_UPDATE, PRIORITY and unknown frames, and RST_STREAM on closed
+    /// streams.
     ignored_frames: RateBudget,
     /// Streams that ended before their response started.
     unanswered_resets: Option<RateBudget>,

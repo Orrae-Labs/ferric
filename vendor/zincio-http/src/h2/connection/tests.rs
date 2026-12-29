@@ -1672,7 +1672,7 @@ fn empty_data_frames_are_limited() {
 #[test]
 fn frames_without_an_effect_are_limited() {
     type Script = fn(&FrameWriter, &mut Vec<u8>);
-    let frames: [(&str, Script); 3] = [
+    let frames: [(&str, Script); 4] = [
         ("unknown", |_, out| {
             out.extend_from_slice(&[0, 0, 0, 0xfa, 0, 0, 0, 0, 0]);
         }),
@@ -1682,11 +1682,16 @@ fn frames_without_an_effect_are_limited() {
         ("window", |writer, out| {
             writer.write_window_update(out, 0, 1);
         }),
+        ("reset", |writer, out| {
+            writer.write_reset(out, 1, Reason::Cancel.code());
+        }),
     ];
     let calm = Some(Reason::EnhanceYourCalm.code());
     for (name, frame) in frames {
         for (count, expected) in [(10_000, None), (20_000, calm)] {
             let script = client_script(|writer, out| {
+                writer.write_headers(out, 1, true, true, None, &get_block(&[]));
+                writer.write_reset(out, 1, Reason::Cancel.code());
                 for _ in 0..count {
                     frame(writer, out);
                 }

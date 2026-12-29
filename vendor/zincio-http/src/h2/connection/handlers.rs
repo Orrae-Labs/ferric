@@ -576,9 +576,13 @@ where
         let Some(entry) = self.streams.remove(&stream_id) else {
             if self.is_idle(stream_id) {
                 self.goaway(Reason::ProtocolError, b"rst on idle stream");
-            } else if let Some(closed) = self.closed_streams.get_mut(&stream_id) {
+                return;
+            }
+            if let Some(closed) = self.closed_streams.get_mut(&stream_id) {
                 *closed = ClosedStream::Finished;
             }
+            // It can cross our own end of the stream, but not again and again.
+            self.count_ignored_frame();
             return;
         };
         let reason_name = Reason::from_code(error_code)
@@ -711,7 +715,7 @@ where
         if !self.ignored_frames.take(Instant::now()) {
             self.goaway(
                 Reason::EnhanceYourCalm,
-                b"too many WINDOW_UPDATE, PRIORITY or unknown frames",
+                b"too many frames without an effect",
             );
         }
     }

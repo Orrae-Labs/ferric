@@ -480,6 +480,7 @@
 - **HTTP/2 requests with too many headers get a response**: a request over `h2_max_header_list_size` was reset, and one whose compressed headers were more than 16 KiB over the limit closed the connection with all other requests on it. Ferron now answers with `431 Request Header Fields Too Large`, and closes the connection only when the compressed headers are more than 256 KiB over the limit.
 - **Frames without an effect are limited**: an HTTP/2 client could send any number of unknown, `PRIORITY` and `WINDOW_UPDATE` frames, and an HTTP/3 client any number of unknown and empty `DATA` frames, which kept a worker thread busy. Ferron now closes a connection after a burst of 10,000 such frames, or more than 1,000 a second for long. The frames that go with requests and responses do not count.
 - **HTTP/3 requests with a reset body count as cancelled**: a client can also cancel a request by resetting its unfinished body, without refusing the response. The limit on cancelled HTTP/3 requests missed that, so a client could start such requests without end. They now count, once each, if the response has not started.
+- **`RST_STREAM` for ended HTTP/2 requests is limited**: a client could cancel a request that had already ended millions of times, which kept a worker thread busy. These frames now count toward the limit on frames without an effect.
 
 #### HTTP basic authentication
 
