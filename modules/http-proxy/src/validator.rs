@@ -274,12 +274,12 @@ fn validate_positive_duration(
     validate_nonzero_duration(block, name, "")
 }
 
-/// Like [`validate_positive_duration`], for a duration where zero used to turn something off.
-/// `replacement` tells what does so now.
+/// Like [`validate_positive_duration`], for a duration where zero looks like a way to turn
+/// something off. `off_hint` tells what does so.
 fn validate_nonzero_duration(
     block: &ServerConfigurationBlock,
     name: &str,
-    replacement: &str,
+    off_hint: &str,
 ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     validate_duration(block, name)?;
     let zero = block
@@ -296,7 +296,7 @@ fn validate_nonzero_duration(
         });
     zero.map_or(Ok(()), |entry| {
         Err(ConfigurationValidationError::from(format!(
-            "Invalid `{name}` duration: it must be longer than zero{replacement}"
+            "Invalid `{name}` duration: it must be longer than zero{off_hint}"
         ))
         .with_span(entry_span(entry)))
     })
@@ -1130,7 +1130,7 @@ mod tests {
             block("circuit_breaker", entry)
         };
         let off = ServerConfigurationValue::Boolean(false, None);
-        for (name, replacement, valid) in [
+        for (name, off_hint, valid) in [
             (
                 "window",
                 "circuit_breaker false",
@@ -1149,7 +1149,7 @@ mod tests {
             let error = validate_proxy_block(&in_breaker(name, zero), &mut context())
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains(replacement), "{error}");
+            assert!(error.contains(off_hint), "{error}");
             validate_proxy_block(&valid, &mut context()).unwrap();
         }
     }
