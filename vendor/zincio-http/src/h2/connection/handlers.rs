@@ -5,9 +5,9 @@ use super::{
     ConnectionOptions, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, EarlyHints,
     FIELD_BLOCK_ROOM, FieldBlock, Future, GracefulShutdown, H2Body, HpackError, HpackHeader,
     IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest,
-    Pin, Poll, Reason, Request, Response, SHUTDOWN_PING, SHUTDOWN_PING_TIMEOUT, STALL_CHECKS,
-    SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg, ToConnection, body_channel, e2io,
-    octets, sanitize_response,
+    Pin, Poll, Reason, Request, RequestLink, Response, SHUTDOWN_PING, SHUTDOWN_PING_TIMEOUT,
+    STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg, ToConnection,
+    body_channel, e2io, octets, sanitize_response,
 };
 use crate::content::complete_content_length;
 use crate::h2::stream::{
@@ -1197,7 +1197,7 @@ fn prepare_request(
     let is_head = parsed.method == http::Method::HEAD;
     let continue_wanted =
         (answers_expect && parsed.expect_continue).then(|| Arc::new(AtomicBool::new(false)));
-    let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
+    let link = Arc::new(RequestLink::default());
 
     let (incoming, tunnel_body) = match body {
         Some(body) if parsed.is_connect => (Incoming::Empty, Some(body)),
@@ -1212,25 +1212,24 @@ fn prepare_request(
     *request.uri_mut() = parsed.uri;
     *request.version_mut() = http::Version::HTTP_2;
     *request.headers_mut() = parsed.headers;
-    request.extensions_mut().insert(early_hints);
+    request.extensions_mut().insert(EarlyHints(link.clone()));
     if let Some(protocol) = parsed.protocol {
         request.extensions_mut().insert(protocol);
     }
     let tunnel_offer = tunnel_body.map(|body| {
         let (sender, receiver) = oneshot::async_channel();
-        let upgrade = crate::Upgrade::new(receiver);
-        let accepted = upgrade.upgraded.clone();
+        let upgrade = crate::Upgrade::new(receiver, link.clone());
         request.extensions_mut().insert(upgrade);
         TunnelOffer {
             sender,
-            accepted,
+            link: link.clone(),
             body,
         }
     });
 
     let exchange = Exchange {
         continue_wanted,
-        early_hints: early_hints_rx,
+        interim: link.receiver(),
         is_connect: parsed.is_connect,
         is_head,
         tunnel_offer,

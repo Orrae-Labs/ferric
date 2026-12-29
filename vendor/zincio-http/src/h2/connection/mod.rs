@@ -72,7 +72,7 @@ use super::stream::recv::{Credits, body_channel, octets};
 use super::stream::send::{ConnectionQueue, SendQueue, ToConnection};
 use super::stream::{H2Body, Outgoing, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
-use crate::early_hints::EarlyHints;
+use crate::early_hints::{EarlyHints, RequestLink};
 
 /// Per-connection behavior options.
 #[derive(Debug, Clone, Copy)]

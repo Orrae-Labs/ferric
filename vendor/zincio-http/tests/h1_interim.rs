@@ -15,13 +15,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt as _, StreamExt as _};
-use http::{HeaderMap, HeaderValue, Request, Response};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, BodyStream, Full, StreamBody, combinators::UnsyncBoxBody};
 use tokio::io::{
     AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream, ReadBuf,
 };
-use zincio_http::{Http1, Http1Options, HttpProtocol as _, Incoming, send_early_hints};
+use zincio_http::{
+    Http1, Http1Options, HttpProtocol as _, Incoming, interim_responses, send_early_hints,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const HINTS: &str = "HTTP/1.1 103 Early Hints\r\nlink: </style.css>\r\n\r\n";
@@ -223,4 +225,82 @@ async fn the_expectation_can_be_one_of_several() {
             "{expect:?}: {text}"
         );
     }
+}
+
+/// A status and header fields of an interim response.
+fn interim(status: u16, name: &'static str) -> (StatusCode, HeaderMap) {
+    let mut headers = HeaderMap::new();
+    headers.insert(name, HeaderValue::from_static("x"));
+    (StatusCode::from_u16(status).unwrap(), headers)
+}
+
+/// Sends a request to a handler that sends `responses` and answers at once.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn relayed(version: &str, responses: Vec<(StatusCode, HeaderMap)>) -> String {
+    let (mut client, stream) = tokio::io::duplex(1 << 16);
+    let server = Slow {
+        stream,
+        is_ready: false,
+    };
+    // The handler can do this without the option for early hints.
+    let options = Http1Options::new()
+        .without_timeouts()
+        .send_date_header(false);
+    let connection = Http1::new(server, options).handle(move |request: Request<Incoming>| {
+        let client = interim_responses(&request).unwrap();
+        for (status, headers) in responses.clone() {
+            client.send(status, headers);
+        }
+        async { Ok::<_, io::Error>(Response::new(Full::new(Bytes::from_static(b"body")))) }
+    });
+    let client = async {
+        let head = format!("GET / HTTP/{version}\r\nHost: a\r\nConnection: close\r\n\r\n");
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        client.read_to_string(&mut got).await.unwrap();
+        got
+    };
+    let (text, outcome) = tokio::time::timeout(TIMEOUT, async { tokio::join!(client, connection) })
+        .await
+        .expect("the connection should not hang");
+    outcome.unwrap();
+    text
+}
+
+// Requirement: RFC 9110 section 15.2. Interim responses, also unknown ones, come before the final
+// one, and never go to an HTTP/1.0 client. They have no content, so no framing fields either
+// (sections 8.6 and 15.2), and RFC 9112 section 4 wants the space before an empty reason.
+#[tokio::test]
+async fn interim_responses_come_before_the_final_one() {
+    let responses = vec![
+        interim(102, "a"),
+        interim(103, "link"),
+        interim(104, "content-length"),
+        interim(199, "connection"),
+        // The connection sends 100 itself. The others are final responses.
+        interim(100, "b"),
+        interim(101, "c"),
+        interim(200, "d"),
+    ];
+    assert_eq!(
+        relayed("1.1", responses.clone()).await,
+        format!(
+            "HTTP/1.1 102 Processing\r\na: x\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: x\r\n\r\n\
+             HTTP/1.1 104 \r\n\r\nHTTP/1.1 199 \r\n\r\n{DONE}"
+        )
+    );
+    let old = relayed("1.0", responses).await;
+    assert!(old.starts_with("HTTP/1.0 200 OK\r\n"), "{old}");
+}
+
+// Requirement: the interim responses for one request have a limit, so that a backend cannot fill the
+// memory with them. RFC 9110 section 15.2 sets none.
+#[tokio::test]
+async fn interim_responses_are_limited() {
+    let text = relayed("1.1", vec![interim(102, "a"); 40]).await;
+    assert_eq!(text.matches("HTTP/1.1 102 ").count(), 32);
+    assert!(text.ends_with(DONE), "{text}");
 }

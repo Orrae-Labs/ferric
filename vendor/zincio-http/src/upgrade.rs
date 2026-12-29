@@ -1,8 +1,4 @@
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use bytes::BufMut;
 use futures_util::FutureExt;
@@ -11,6 +7,8 @@ use http_body::Body;
 use parking_lot::Mutex;
 use send_wrapper::SendWrapper;
 use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::early_hints::RequestLink;
 
 /// Represents a successfully upgraded HTTP connection.
 ///
@@ -187,15 +185,15 @@ impl AsyncWrite for Upgraded {
 #[derive(Clone)]
 pub(super) struct Upgrade {
     inner: Arc<Mutex<oneshot::AsyncReceiver<Upgraded>>>,
-    pub(super) upgraded: Arc<AtomicBool>,
+    pub(super) link: Arc<RequestLink>,
 }
 
 impl Upgrade {
     #[inline]
-    pub(super) fn new(inner: oneshot::AsyncReceiver<Upgraded>) -> Self {
+    pub(super) fn new(inner: oneshot::AsyncReceiver<Upgraded>, link: Arc<RequestLink>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(inner)),
-            upgraded: Arc::new(AtomicBool::new(false)),
+            link,
         }
     }
 }
@@ -261,6 +259,7 @@ impl Future for OnUpgrade {
 pub fn prepare_upgrade(req: &mut Request<impl Body>) -> Option<OnUpgrade> {
     req.extensions_mut().remove::<Upgrade>().map(|inner| {
         inner
+            .link
             .upgraded
             .store(true, std::sync::atomic::Ordering::Relaxed);
         OnUpgrade { inner }

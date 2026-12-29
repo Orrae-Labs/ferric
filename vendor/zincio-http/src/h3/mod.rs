@@ -50,7 +50,7 @@ use crate::{
     HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
     budget::RateBudget,
     content::{complete_content_length, is_without_content},
-    early_hints::{EarlyHints, EarlyHintsMessage, EarlyHintsReceiver},
+    early_hints::{EarlyHints, Interim, InterimReceiver, RequestLink},
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
@@ -539,14 +539,13 @@ impl ContinueResponse {
 struct TunnelOffer {
     sender: oneshot::Sender<Upgraded>,
     /// Set by the application when it takes the offer.
-    accepted: Arc<AtomicBool>,
+    link: Arc<RequestLink>,
 }
 
 /// What happens while the request handler runs.
 enum HandlerEvent<R> {
     Finished(R),
-    EarlyHints(EarlyHintsMessage),
-    NoMoreEarlyHints,
+    Interim(Interim),
     /// The `100 Continue` response is due.
     ContinueWanted,
 }
@@ -671,7 +670,7 @@ impl<F> Exchange<F> {
     ) -> (
         Request<Incoming>,
         ContinueResponse,
-        EarlyHintsReceiver,
+        InterimReceiver,
         Option<TunnelOffer>,
     ) {
         let expects_continue = self.context.send_continue_response
@@ -693,17 +692,17 @@ impl<F> Exchange<F> {
             )))
         });
 
-        let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
-        request.extensions_mut().insert(early_hints);
+        let link = Arc::new(RequestLink::default());
+        let interim = link.receiver();
+        request.extensions_mut().insert(EarlyHints(link.clone()));
 
         let tunnel_offer = is_connect.then(|| {
             let (sender, receiver) = oneshot::async_channel();
-            let upgrade = Upgrade::new(receiver);
-            let accepted = upgrade.upgraded.clone();
+            let upgrade = Upgrade::new(receiver, link.clone());
             request.extensions_mut().insert(upgrade);
-            TunnelOffer { sender, accepted }
+            TunnelOffer { sender, link }
         });
-        (request, continue_response, early_hints_rx, tunnel_offer)
+        (request, continue_response, interim, tunnel_offer)
     }
 
     /// Completes the head of the response with the headers that this endpoint
@@ -844,9 +843,9 @@ where
         request: Request<()>,
     ) -> Result<Option<upgrade::Tunnel>, ResponseError> {
         let is_head = request.method() == http::Method::HEAD;
-        let (request, mut continue_response, mut early_hints, tunnel_offer) = self.prepare(request);
+        let (request, mut continue_response, mut interim, tunnel_offer) = self.prepare(request);
         let mut response = self
-            .run_handler(request, &mut early_hints, &mut continue_response)
+            .run_handler(request, &mut interim, &mut continue_response)
             .await?;
         self.complete_head(&mut response);
 
@@ -877,7 +876,7 @@ where
         // offer, and only a 2xx opens a tunnel (RFC 9110 section 9.3.6).
         if let Some(offer) = tunnel_offer
             && status.is_success()
-            && offer.accepted.load(Ordering::Relaxed)
+            && offer.link.upgraded.load(Ordering::Relaxed)
         {
             let (upgraded, tunnel) =
                 self::upgrade::pair(self.stream.clone(), self.context.conn_state.clone());
@@ -895,23 +894,17 @@ where
     async fn run_handler(
         &self,
         request: Request<Incoming>,
-        early_hints: &mut EarlyHintsReceiver,
+        interim: &mut InterimReceiver,
         continue_response: &mut ContinueResponse,
     ) -> Result<Response<ResB>, ResponseError> {
         let mut handler = std::pin::pin!((self.context.request_fn)(request));
-        let mut early_hints_open = true;
         let result = loop {
-            if !early_hints_open {
-                break handler.as_mut().await;
-            }
             let event = std::future::poll_fn(|cx| {
                 if let Poll::Ready(result) = handler.as_mut().poll(cx) {
                     return Poll::Ready(HandlerEvent::Finished(result));
                 }
-                if let Poll::Ready(message) = early_hints.poll_recv(cx) {
-                    return Poll::Ready(
-                        message.map_or(HandlerEvent::NoMoreEarlyHints, HandlerEvent::EarlyHints),
-                    );
+                if let Poll::Ready(interim) = interim.poll_recv(cx) {
+                    return Poll::Ready(HandlerEvent::Interim(interim));
                 }
                 if continue_response.is_due() {
                     return Poll::Ready(HandlerEvent::ContinueWanted);
@@ -921,11 +914,7 @@ where
             .await;
             match event {
                 HandlerEvent::Finished(result) => break result,
-                HandlerEvent::EarlyHints((headers, sender)) => {
-                    let sent = send_response(&self.stream, StatusCode::EARLY_HINTS, &headers).await;
-                    let _handler_gone = sender.into_inner().send(sent);
-                }
-                HandlerEvent::NoMoreEarlyHints => early_hints_open = false,
+                HandlerEvent::Interim(interim) => self.send_interim(interim).await,
                 HandlerEvent::ContinueWanted => {
                     continue_response.sent = true;
                     send_interim_response(&self.stream, StatusCode::CONTINUE)
@@ -934,7 +923,18 @@ where
                 }
             }
         };
+        // What came before the final response goes out before it.
+        while let Some(interim) = interim.try_recv() {
+            self.send_interim(interim).await;
+        }
         result.map_err(|error| ResponseError::Handler(error.to_string()))
+    }
+
+    /// Writes an interim response that somebody asked for. If this fails, the final
+    /// response does so, too.
+    async fn send_interim(&self, interim: Interim) {
+        let sent = send_response(&self.stream, interim.status, &interim.headers).await;
+        interim.finish(sent);
     }
 }
 

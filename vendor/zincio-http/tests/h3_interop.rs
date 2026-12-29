@@ -1207,6 +1207,14 @@ async fn fixture_client_early_hints() {
                 zincio_http::send_early_hints(&mut request, link)
                     .await
                     .expect("early hints");
+                // Not waited for, and with fields that HTTP/3 does not have (RFC
+                // 9114 section 4.2).
+                let mut headers = HeaderMap::new();
+                headers.insert("connection", HeaderValue::from_static("a"));
+                headers.insert("b", HeaderValue::from_static("c"));
+                let client = zincio_http::interim_responses(&request).expect("a connection");
+                client.send(StatusCode::PROCESSING, headers);
+                client.send(StatusCode::from_u16(104).expect("status"), HeaderMap::new());
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
@@ -1228,13 +1236,21 @@ async fn fixture_client_early_hints() {
         send.finish().expect("finish request");
 
         let (sections, data) = fixture_response(&mut fixture, recv).await;
-        assert_eq!(sections.len(), 2, "103 Early Hints then the final response");
+        assert_eq!(
+            sections.len(),
+            4,
+            "the interim responses, then the final one"
+        );
         assert_eq!(sections[0].get(":status").map(String::as_str), Some("103"));
         assert_eq!(
             sections[0].get("link").map(String::as_str),
             Some("</style.css>; rel=preload; as=style")
         );
-        assert_eq!(sections[1].get(":status").map(String::as_str), Some("200"));
+        assert_eq!(sections[1].get(":status").map(String::as_str), Some("102"));
+        assert_eq!(sections[1].get("b").map(String::as_str), Some("c"));
+        assert_eq!(sections[1].get("connection"), None);
+        assert_eq!(sections[2].get(":status").map(String::as_str), Some("104"));
+        assert_eq!(sections[3].get(":status").map(String::as_str), Some("200"));
         assert_eq!(data, b"done");
 
         cancel.cancel();

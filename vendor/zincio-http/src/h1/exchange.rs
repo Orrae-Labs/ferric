@@ -16,12 +16,12 @@ use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
-    early_hints::EarlyHintsReceiver,
+    early_hints::InterimReceiver,
     h1::{
         ConnectionEnd, Unanswered,
         body::{BodyError, BodyMessage, BodyReader, ClientEnd, watch_client},
         head::{BodyLength, RequestError},
-        io::{SharedIo, within, write_100_continue, write_early_hints},
+        io::{SharedIo, within, write_100_continue, write_interim_response},
         write::{ResponseWriter, WrittenResponse},
     },
 };
@@ -167,34 +167,38 @@ pub(super) async fn receive_body<Io: AsyncRead + AsyncWrite + Unpin>(
     progress.client_end.set(Some(end));
 }
 
-/// Writes the early hints of the handler until it drops the request.
+/// Writes the interim responses that others ask for, until this is dropped.
 ///
 /// An HTTP/1.0 client does not know them, so `is_known` tells whether to write any.
 #[expect(
     clippy::future_not_send,
     reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
 )]
-pub(super) async fn send_early_hints<Io: AsyncRead + AsyncWrite + Unpin>(
-    mut early_hints: EarlyHintsReceiver,
+pub(super) async fn send_interim_responses<Io: AsyncRead + AsyncWrite + Unpin>(
+    mut receiver: InterimReceiver,
     mut io: SharedIo<'_, '_, Io>,
     limit: Option<Duration>,
     is_known: bool,
     progress: &Progress,
 ) {
-    while let Some((headers, sender)) = poll_fn(|cx| early_hints.poll_recv(cx)).await {
-        let sent = if is_known {
-            let _written_alone = progress.interim.lock().await;
-            write_early_hints(&mut io, limit, headers).await
-        } else {
-            // They are only hints, so the handler need not know.
-            Ok(())
-        };
-        if let Err(error) = &sent {
-            let error = io::Error::new(error.kind(), error.to_string());
-            progress.interim_error.set(Some(error));
+    loop {
+        let mut next = Some(poll_fn(|cx| receiver.poll_recv(cx)).await);
+        // The final response waits for this lock, so it comes after all that are there now.
+        let _written_alone = progress.interim.lock().await;
+        while let Some(interim) = next {
+            let sent = if is_known {
+                write_interim_response(&mut io, limit, interim.status, &interim.headers).await
+            } else {
+                // Nothing depends on them, so the handler need not know.
+                Ok(())
+            };
+            if let Err(error) = &sent {
+                let error = io::Error::new(error.kind(), error.to_string());
+                progress.interim_error.set(Some(error));
+            }
+            interim.finish(sent);
+            next = receiver.try_recv();
         }
-        // The handler may no longer wait for them.
-        let _unwanted = sender.into_inner().send(sent);
     }
 }
 
@@ -206,7 +210,7 @@ pub(super) async fn send_early_hints<Io: AsyncRead + AsyncWrite + Unpin>(
 pub(super) async fn run_handler<T>(
     mut handler: Pin<&mut impl Future<Output = T>>,
     mut body: Pin<&mut impl Future<Output = ()>>,
-    mut early_hints: Pin<&mut Option<impl Future<Output = ()>>>,
+    mut interim_responses: Pin<&mut Option<impl Future<Output = ()>>>,
     progress: &Progress,
 ) -> Handled<T> {
     poll_fn(|cx| {
@@ -217,9 +221,8 @@ pub(super) async fn run_handler<T>(
         {
             return Poll::Ready(Handled::Refused);
         }
-        if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
-            // This ends when the handler drops the request.
-            let _sending = early_hints.poll(cx);
+        if let Some(interim_responses) = interim_responses.as_mut().as_pin_mut() {
+            let _sending = interim_responses.poll(cx);
         }
         if let Some(error) = progress.interim_error.take() {
             return Poll::Ready(Handled::Broken(error));
@@ -270,7 +273,7 @@ pub(super) async fn finish_body(
 )]
 pub(super) async fn finish_interim_responses<Io: AsyncRead + AsyncWrite + Unpin>(
     mut body: Pin<&mut impl Future<Output = ()>>,
-    mut early_hints: Pin<&mut Option<impl Future<Output = ()>>>,
+    mut interim_responses: Pin<&mut Option<impl Future<Output = ()>>>,
     mut io: SharedIo<'_, '_, Io>,
     limit: Option<Duration>,
     is_100_continue: bool,
@@ -281,8 +284,8 @@ pub(super) async fn finish_interim_responses<Io: AsyncRead + AsyncWrite + Unpin>
     let _written_alone = poll_fn(|cx| {
         // One of these can be in the middle of an interim response.
         let _reading = body.as_mut().poll(cx);
-        if let Some(early_hints) = early_hints.as_mut().as_pin_mut() {
-            let _sending = early_hints.poll(cx);
+        if let Some(interim_responses) = interim_responses.as_mut().as_pin_mut() {
+            let _sending = interim_responses.poll(cx);
         }
         lock.as_mut().poll(cx)
     })
@@ -302,7 +305,7 @@ pub(super) async fn finish_interim_responses<Io: AsyncRead + AsyncWrite + Unpin>
     {
         write_100_continue(&mut io, limit).await?;
     }
-    early_hints.set(None);
+    interim_responses.set(None);
     Ok(())
 }
 

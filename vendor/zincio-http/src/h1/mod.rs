@@ -21,7 +21,7 @@ use std::{
     future::{Future as _, poll_fn},
     mem::MaybeUninit,
     pin::pin,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -35,12 +35,13 @@ use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlyHints, FramingError, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
+    FramingError, HttpProtocol, Incoming, RequestRejection, Upgrade, Upgraded,
+    early_hints::{EarlyHints, RequestLink},
     h1::{
         body::{BodyReader, MAX_CHUNK_EXTENSIONS, ReadRequest},
         exchange::{
             BodyState, Progress, finish_body, finish_interim_responses, receive_body, run_handler,
-            send_early_hints, write_response,
+            send_interim_responses, write_response,
         },
         head::{RequestError, find_end_of_fields, has_connection_option, is_request_line_complete},
         io::{SharedIo, fill_buf, within},
@@ -617,22 +618,14 @@ where
 
         let io = RefCell::new(&mut self.io);
         let progress = Progress::new();
-        let early_hints = self.options.enable_early_hints.then(|| {
-            let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
-            request.extensions_mut().insert(early_hints);
-            send_early_hints(
-                early_hints_rx,
-                SharedIo(&io),
-                write_timeout,
-                version != Version::HTTP_10,
-                &progress,
-            )
-        });
-        let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
-        let upgrade = Upgrade::new(upgrade_rx);
-        let upgraded = upgrade.upgraded.clone();
-        request.extensions_mut().insert(upgrade);
-
+        let (link, upgrade_tx) = link_request(&mut request, self.options.enable_early_hints);
+        let interim_responses = send_interim_responses(
+            link.receiver(),
+            SharedIo(&io),
+            write_timeout,
+            version != Version::HTTP_10,
+            &progress,
+        );
         let reader = BodyReader {
             io: SharedIo(&io),
             read_buf: &mut self.read_buf,
@@ -647,19 +640,24 @@ where
         };
         let mut body = pin!(receive_body(reader, body_length, &progress).fuse());
         let handler = pin!(request_fn(request));
-        let mut early_hints = pin!(early_hints.map(FutureExt::fuse));
-        let mut response = run_handler(handler, body.as_mut(), early_hints.as_mut(), &progress)
-            .await
-            .into_response(&progress)?;
+        let mut interim_responses = pin!(Some(interim_responses));
+        let mut response = run_handler(
+            handler,
+            body.as_mut(),
+            interim_responses.as_mut(),
+            &progress,
+        )
+        .await
+        .into_response(&progress)?;
 
         let is_upgrade =
-            upgraded.load(Ordering::Relaxed) && allows_upgrade(&method, response.status());
+            link.upgraded.load(Ordering::Relaxed) && allows_upgrade(&method, response.status());
         finish_body(body.as_mut(), is_upgrade, &progress).await;
         // If the body is not complete by now, nobody knows whether it ever will be.
         keep_alive &= progress.is_body_complete();
         finish_interim_responses(
             body.as_mut(),
-            early_hints.as_mut(),
+            interim_responses.as_mut(),
             SharedIo(&io),
             write_timeout,
             is_100_continue,
@@ -707,6 +705,21 @@ where
             keep_alive,
         })
     }
+}
+
+/// Gives the handler the means to upgrade the connection and to send interim responses.
+fn link_request(
+    request: &mut Request<Incoming>,
+    has_early_hints: bool,
+) -> (Arc<RequestLink>, oneshot::Sender<Upgraded>) {
+    let link = Arc::new(RequestLink::default());
+    let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
+    let extensions = request.extensions_mut();
+    extensions.insert(Upgrade::new(upgrade_rx, link.clone()));
+    if has_early_hints {
+        extensions.insert(EarlyHints(link.clone()));
+    }
+    (link, upgrade_tx)
 }
 
 /// Whether another request can follow this one (RFC 9112 section 9.3).

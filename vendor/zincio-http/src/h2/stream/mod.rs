@@ -42,7 +42,7 @@ use tokio_util::sync::DropGuard;
 use super::hpack::Header;
 use crate::Protocol;
 use crate::channel::SendSlot;
-use crate::early_hints::EarlyHintsReceiver;
+use crate::early_hints::{Interim, InterimReceiver, RequestLink};
 use crate::field::{expects_continue, has_outer_whitespace};
 use recv::{BodyEvent, BodyReader, BodySender};
 use send::{SendQueue, ToConnection};

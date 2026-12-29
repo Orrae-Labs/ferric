@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytes::BytesMut;
-use http::HeaderMap;
+use http::{HeaderMap, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// A stream that the request body is read from while early hints are written to it.
@@ -147,27 +147,27 @@ pub(super) async fn write_100_continue(
     clippy::future_not_send,
     reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
 )]
-pub(super) async fn write_early_hints(
+pub(super) async fn write_interim_response(
     io: &mut (impl AsyncWrite + Unpin),
     limit: Option<Duration>,
-    headers: HeaderMap,
+    status: StatusCode,
+    headers: &HeaderMap,
 ) -> std::io::Result<()> {
-    let mut head = b"HTTP/1.1 103 Early Hints\r\n".to_vec();
-    let mut current_header_name = None;
+    let mut head = b"HTTP/1.1 ".to_vec();
+    head.extend_from_slice(status.as_str().as_bytes());
+    // The space stays without a reason (RFC 9112 section 4).
+    head.push(b' ');
+    head.extend_from_slice(status.canonical_reason().unwrap_or_default().as_bytes());
+    head.extend_from_slice(b"\r\n");
     for (name, value) in headers {
-        if let Some(name) = name {
-            current_header_name = Some(name);
+        head.extend_from_slice(name.as_str().as_bytes());
+        if value.is_empty() {
+            head.extend_from_slice(b":\r\n");
+            continue;
         }
-        if let Some(current_header_name) = &current_header_name {
-            head.extend_from_slice(current_header_name.as_str().as_bytes());
-            if value.is_empty() {
-                head.extend_from_slice(b":\r\n");
-                continue;
-            }
-            head.extend_from_slice(b": ");
-            head.extend_from_slice(value.as_bytes());
-            head.extend_from_slice(b"\r\n");
-        }
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
     }
     head.extend_from_slice(b"\r\n");
 

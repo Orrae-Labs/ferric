@@ -24,7 +24,8 @@
 //! ## Early hints
 //!
 //! Use [`send_early_hints`] from a request handler to send `103 Early Hints`
-//! before the final response.
+//! before the final response. A proxy can pass on any interim response with
+//! [`interim_responses`].
 //!
 //! ## Example
 //!

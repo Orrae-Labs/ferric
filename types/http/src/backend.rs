@@ -5,9 +5,12 @@ use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use http::{HeaderMap, StatusCode};
 use hyper::client::conn::http2;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, Take};
 use zincio_hyper::ZincioExecutor;
+
+use crate::connection::remove_response_connection_fields;
 
 /// How much of one HTTP/2 response a backend may send ahead of its client.
 ///
@@ -38,6 +41,29 @@ pub fn http2_builder() -> http2::Builder<ZincioExecutor> {
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(CONNECTION_WINDOW);
     builder
+}
+
+/// Gives each interim response of an HTTP/1 backend to `relay`, which sends it to the
+/// client. A proxy must do that (RFC 9110 section 15.2).
+///
+/// Call it for a `request` that is about to be sent. `100 Continue` is left out,
+/// because the HTTP server sends it itself. The fields of the connection to the
+/// backend are removed.
+// FIXME: Interim responses of HTTP/2 backends are lost, because the client of
+// `hyper` 1 drops them without a call.
+pub fn on_interim_response<B>(
+    request: &mut http::Request<B>,
+    relay: impl Fn(StatusCode, HeaderMap) + Send + Sync + 'static,
+) {
+    hyper::ext::on_informational(request, move |response| {
+        let status = response.status();
+        if status == StatusCode::CONTINUE {
+            return;
+        }
+        let mut headers = response.headers().clone();
+        remove_response_connection_fields(status, &mut headers);
+        relay(status, headers);
+    });
 }
 
 /// An HTTP/1 connection to a backend that gives `hyper` at most 64 KiB at once.

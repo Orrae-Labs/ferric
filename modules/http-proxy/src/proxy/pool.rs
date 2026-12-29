@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferric_http::HttpContext;
+use ferric_http::backend::on_interim_response;
 use ferric_http::connection::remove_response_connection_fields;
 use ferric_http::trace_context::current_event_trace_context;
 use http_body_util::BodyExt;
@@ -797,6 +798,7 @@ async fn send_via_wrapper(
 
     if !extended_connect {
         announce_unusual_body(&mut request).await;
+        pass_interim_responses_on(&mut request);
     }
     let start = Instant::now();
     let (response, stream) = match wrapper.send_request(request).await {
@@ -871,6 +873,14 @@ async fn send_via_wrapper(
     Ok(ferric_http::HttpResponse::Custom(
         http::Response::from_parts(parts, empty_body()),
     ))
+}
+
+/// Sends the interim responses that the backend gives to `request` to its client.
+fn pass_interim_responses_on<B>(request: &mut http::Request<B>) {
+    let Some(client) = zincio_http::interim_responses(request) else {
+        return;
+    };
+    on_interim_response(request, move |status, headers| client.send(status, headers));
 }
 
 /// Whether the backend does upgrades over this HTTP/2 connection. A new one

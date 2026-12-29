@@ -1,9 +1,9 @@
 use std::task::ready;
 
 use super::{
-    Arc, AtomicBool, Body, BodyEvent, BodyReader, Bytes, Context, EarlyHintsReceiver, Future,
-    HeaderMap, Ordering, Pin, Poll, Response, SendSlot, StatusCode, StreamMsg, ToConnection,
-    VecDeque, pin_project,
+    Arc, AtomicBool, Body, BodyEvent, BodyReader, Bytes, Context, Future, HeaderMap, Interim,
+    InterimReceiver, Ordering, Pin, Poll, RequestLink, Response, SendSlot, StatusCode, StreamMsg,
+    ToConnection, VecDeque, pin_project,
 };
 use crate::content::is_without_content;
 
@@ -12,7 +12,7 @@ pub(in crate::h2) struct Exchange {
     /// Set once the handler reads the body. `None` when the request does not
     /// wait for a `100 Continue` response.
     pub(in crate::h2) continue_wanted: Option<Arc<AtomicBool>>,
-    pub(in crate::h2) early_hints: EarlyHintsReceiver,
+    pub(in crate::h2) interim: InterimReceiver,
     /// A CONNECT request, plain or extended.
     pub(in crate::h2) is_connect: bool,
     pub(in crate::h2) is_head: bool,
@@ -23,7 +23,7 @@ pub(in crate::h2) struct Exchange {
 pub(in crate::h2) struct TunnelOffer {
     pub(in crate::h2) sender: oneshot::Sender<crate::Upgraded>,
     /// Set by the application when it takes the offer.
-    pub(in crate::h2) accepted: Arc<AtomicBool>,
+    pub(in crate::h2) link: Arc<RequestLink>,
     pub(in crate::h2) body: BodyReader,
 }
 
@@ -85,7 +85,6 @@ pin_project! {
             response_fut: Fut,
             exchange: Exchange,
             continue_sent: bool,
-            early_hints_open: bool,
         },
         Body {
             headers: Option<http::response::Parts>,
@@ -222,7 +221,6 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
                 response_fut,
                 exchange,
                 continue_sent: false,
-                early_hints_open: true,
             },
         }
     }
@@ -264,7 +262,6 @@ where
                     response_fut,
                     exchange,
                     continue_sent,
-                    early_hints_open,
                 } => {
                     match Self::poll_service(
                         this.connection,
@@ -272,7 +269,6 @@ where
                         response_fut,
                         exchange,
                         continue_sent,
-                        early_hints_open,
                         cx,
                     ) {
                         ServicePoll::Done => {}
@@ -341,7 +337,7 @@ where
     ResE: std::error::Error + 'static,
 {
     /// Polls the service state: the response future, the
-    /// `100 Continue` trigger and early hints. Messages go into `queue`,
+    /// `100 Continue` trigger and other interim responses. Messages go into `queue`,
     /// never straight into the channel: that can be full, and the response
     /// future must not be polled again to find out.
     #[inline]
@@ -351,7 +347,6 @@ where
         mut response_fut: Pin<&mut Fut>,
         exchange: &mut Exchange,
         continue_sent: &mut bool,
-        early_hints_open: &mut bool,
         cx: &mut Context<'_>,
     ) -> ServicePoll<ResB> {
         loop {
@@ -362,6 +357,10 @@ where
                     // connection keep it for good.
                     return ServicePoll::Failed;
                 };
+                // What came before the final response goes out before it.
+                while let Some(interim) = exchange.interim.try_recv() {
+                    queue_interim(queue, interim);
+                }
                 if exchange.continue_wanted.is_some()
                     && !*continue_sent
                     && !response.status().is_client_error()
@@ -381,22 +380,9 @@ where
                 *continue_sent = true;
                 continue;
             }
-            if *early_hints_open {
-                match exchange.early_hints.poll_recv(cx) {
-                    Poll::Ready(Some((headers, sender))) => {
-                        queue.push_back(interim_response(StatusCode::EARLY_HINTS, headers));
-                        // The write itself happens later on the
-                        // connection task; enqueueing is the failure
-                        // surface that matters here.
-                        let _handler_gone = sender.into_inner().send(Ok(()));
-                        continue;
-                    }
-                    Poll::Ready(None) => {
-                        *early_hints_open = false;
-                        continue;
-                    }
-                    Poll::Pending => {}
-                }
+            if let Poll::Ready(interim) = exchange.interim.poll_recv(cx) {
+                queue_interim(queue, interim);
+                continue;
             }
             return ServicePoll::Pending;
         }
@@ -418,10 +404,9 @@ where
         }
         // Another part of the server can have replaced the response after the handler has taken the
         // offer, and only a 2xx opens a tunnel (RFC 9110 section 9.3.6).
-        let offer = exchange
-            .tunnel_offer
-            .take()
-            .filter(|offer| parts.status.is_success() && offer.accepted.load(Ordering::Relaxed));
+        let offer = exchange.tunnel_offer.take().filter(|offer| {
+            parts.status.is_success() && offer.link.upgraded.load(Ordering::Relaxed)
+        });
         let head_only = offer.is_none() && (exchange.is_head || is_without_content(parts.status));
         let end_stream = head_only || (body.is_end_stream() && !is_connect);
         // Other headers wait for the first frame of the body.
@@ -568,6 +553,15 @@ where
             }),
         }
     }
+}
+
+/// Queues an interim response that somebody asked for.
+fn queue_interim(queue: &mut VecDeque<StreamMsg>, mut interim: Interim) {
+    let headers = std::mem::take(&mut interim.headers);
+    queue.push_back(interim_response(interim.status, headers));
+    // The write itself happens later on the connection task; enqueueing is the
+    // failure surface that matters here.
+    interim.finish(Ok(()));
 }
 
 /// An interim response, which goes out before the final one.

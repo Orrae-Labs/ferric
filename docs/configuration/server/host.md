@@ -213,7 +213,7 @@ The default excludes `PUT`, `DELETE`, `PATCH`, `CONNECT`, and `TRACE`, which red
 
 ### `h1_enable_early_hints`
 
-`h1_enable_early_hints <bool>` enables 103 Early Hints for HTTP/1.1.
+`h1_enable_early_hints <bool>` enables the 103 Early Hints of the `early_hints` block for HTTP/1.1.
 
 Default: `false`.
 

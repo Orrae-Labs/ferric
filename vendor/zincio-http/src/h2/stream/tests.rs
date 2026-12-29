@@ -465,7 +465,7 @@ fn a_full_channel_does_not_poll_the_handler_again() {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let (msg_tx, msg_rx) = kanal::bounded_async(1);
     let (wake_tx, _wake_rx) = kanal::bounded_async(1);
-    let (_hints, hints_rx) = crate::early_hints::EarlyHints::new_lazy();
+    let link = Arc::new(RequestLink::default());
     let mut driver = Box::pin(StreamDriver::new(
         Once(Some(Response::new(http_body_util::Empty::new()))),
         ToConnection {
@@ -475,7 +475,7 @@ fn a_full_channel_does_not_poll_the_handler_again() {
         },
         Exchange {
             continue_wanted: Some(Arc::new(AtomicBool::new(false))),
-            early_hints: hints_rx,
+            interim: link.receiver(),
             is_connect: true,
             is_head: false,
             tunnel_offer: None,

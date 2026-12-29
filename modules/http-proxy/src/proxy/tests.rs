@@ -13,6 +13,8 @@ use ferric_core::pipeline::Stage as _;
 use ferric_http::{HttpContext, HttpResponse};
 use http::Request;
 use http_body_util::BodyExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use zincio_http::HttpProtocol as _;
 
 use crate::ProxyState;
 use crate::stage::ReverseProxyStage;
@@ -357,5 +359,73 @@ fn a_request_that_is_given_up_waited_for_a_backend() {
             assert_eq!(result.is_err(), waited);
             assert_eq!(ctx.waits_for_backend, waited);
         }
+    });
+}
+
+/// Sends a request over a connection to Ferric with a `Proxy` for `upstream`,
+/// and returns all that the client gets.
+#[expect(
+    clippy::future_not_send,
+    reason = "the pool belongs to one thread, and `block_on` stays on it"
+)]
+async fn through_a_server(upstream: String, version: &str) -> String {
+    let proxy = std::rc::Rc::new(Proxy::new(&upstream, &[]));
+    let (mut client, server) = tokio::io::duplex(1 << 16);
+    let options = zincio_http::Http1Options::new().send_date_header(false);
+    let connection = zincio_http::Http1::new(server, options).handle(
+        move |request: Request<zincio_http::Incoming>| {
+            let proxy = std::rc::Rc::clone(&proxy);
+            async move {
+                let mut ctx = proxy.context(Request::new(""));
+                ctx.req = Some(request.map(http_body_util::BodyExt::boxed_unsync));
+                proxy.stage.run(&mut ctx).await.unwrap();
+                let Some(HttpResponse::Custom(response)) = ctx.res else {
+                    return Err(std::io::Error::other("no response"));
+                };
+                Ok(response)
+            }
+        },
+    );
+    let client = async {
+        let head = format!("GET / HTTP/{version}\r\nhost: a\r\nconnection: close\r\n\r\n");
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut received = String::new();
+        client.read_to_string(&mut received).await.unwrap();
+        received
+    };
+    let (received, ended) = tokio::join!(client, connection);
+    ended.unwrap();
+    received
+}
+
+// Requirement: a proxy passes the interim responses of a backend on, but not the 100 that it did not
+// ask for on behalf of the client, and none to HTTP/1.0 (RFC 9110 section 15.2). Fields for the
+// connection to the backend stay there (section 7.6.1).
+#[test]
+fn interim_responses_of_a_backend_reach_the_client() {
+    let address = backend(|mut stream| {
+        read_until(&mut stream, "\r\n\r\n");
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n\
+             HTTP/1.1 102 Processing\r\n\r\n\
+             HTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\nkeep-alive: timeout=5\r\n\
+             connection: x-hop\r\nx-hop: 1\r\n\r\n";
+        stream.write_all(interim.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let rest = "HTTP/1.1 104 \r\nx: y\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone";
+        stream.write_all(rest.as_bytes()).unwrap();
+    });
+    run(async move {
+        let last = "200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone";
+        assert_eq!(
+            through_a_server(format!("http://{address}"), "1.1").await,
+            format!(
+                "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\n\
+                 HTTP/1.1 104 \r\nx: y\r\n\r\nHTTP/1.1 {last}"
+            )
+        );
+        assert_eq!(
+            through_a_server(format!("http://{address}"), "1.0").await,
+            format!("HTTP/1.0 {last}")
+        );
     });
 }

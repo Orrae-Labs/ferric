@@ -170,7 +170,7 @@ HTTP/2 and HTTP/3 connections support 103 Early Hints natively. For HTTP/1.1, en
 }
 ```
 
-Without this option, Ferric skips 103 Early Hints on HTTP/1.1 connections and logs a warning. If sending early hints fails, Ferric also logs a warning and continues with the request normally.
+Without this option, Ferric skips the 103 Early Hints of this directive on HTTP/1.1 connections and logs a warning. It still [passes on those of a backend](/docs/configuration/proxy/reverse-proxy#request-headers). If sending early hints fails, Ferric also logs a warning and continues with the request normally.
 
 ## Observability
 
