@@ -236,13 +236,14 @@ pub fn get_challenge_http_key(token: &str) -> String {
     )
 }
 
-/// Generates a shared-file key for a TLS-ALPN-01 challenge identifier (usually the DNS name).
+/// Generates a shared-file key for the TLS-ALPN-01 challenge that is validated
+/// with the SNI `server_name`.
 #[must_use]
-pub fn get_challenge_tls_key(identifier: &str) -> String {
+pub fn get_challenge_tls_key(server_name: &str) -> String {
     format!(
         "challenge_tls_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(xxh3_128(identifier.as_bytes()).to_be_bytes())
+            .encode(xxh3_128(server_name.as_bytes()).to_be_bytes())
     )
 }
 

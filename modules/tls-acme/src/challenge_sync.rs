@@ -4,7 +4,7 @@
 //! order publishes challenge data into the same directory so any peer can
 //! answer the CA's validation request:
 //! - `challenge_http_<hash(token)>` → JSON `{key_authorization, expires_at_unix}`
-//! - `challenge_tls_<hash(identifier)>` → JSON
+//! - `challenge_tls_<hash(server_name)>` → JSON
 //!   `{certificate_chain_pem, private_key_pem, expires_at_unix}`
 //!
 //! Keys have no extension, matching the existing `account_*` /
@@ -108,7 +108,7 @@ pub async fn remove_http01_challenge(dir: &Path, token: &str) {
 /// Publishes TLS-ALPN-01 challenge certificate material for peers.
 pub async fn publish_tlsalpn01_challenge(
     dir: &Path,
-    identifier: &str,
+    server_name: &str,
     certificate_chain_pem: &str,
     private_key_pem: &str,
 ) {
@@ -118,7 +118,7 @@ pub async fn publish_tlsalpn01_challenge(
         expires_at_unix: now_unix().saturating_add(CHALLENGE_TTL_SECS),
     };
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        write_shared_file(dir, &get_challenge_tls_key(identifier), bytes).await;
+        write_shared_file(dir, &get_challenge_tls_key(server_name), bytes).await;
     }
 }
 
@@ -129,8 +129,8 @@ pub async fn publish_tlsalpn01_challenge(
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
 )]
-async fn load_tlsalpn01_challenge_data(dir: &Path, identifier: &str) -> Option<(String, String)> {
-    let path = dir.join(get_challenge_tls_key(identifier));
+async fn load_tlsalpn01_challenge_data(dir: &Path, server_name: &str) -> Option<(String, String)> {
+    let path = dir.join(get_challenge_tls_key(server_name));
     let bytes = zincio::fs::read(&path).await.ok()?;
     if let Some(result) = parse_tlsalpn01_bytes(&bytes) {
         Some(result)
@@ -183,16 +183,16 @@ fn certified_key_from_pems(
 )]
 pub async fn load_tlsalpn01_challenge_cert(
     dir: &Path,
-    identifier: &str,
+    server_name: &str,
 ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-    let (chain_pem, key_pem) = load_tlsalpn01_challenge_data(dir, identifier).await?;
+    let (chain_pem, key_pem) = load_tlsalpn01_challenge_data(dir, server_name).await?;
     certified_key_from_pems(&chain_pem, &key_pem)
 }
 
 /// Removes a published TLS-ALPN-01 challenge (best-effort).
-pub async fn remove_tlsalpn01_challenge(dir: &Path, identifier: &str) {
+pub async fn remove_tlsalpn01_challenge(dir: &Path, server_name: &str) {
     let _best_effort_removal =
-        tokio::fs::remove_file(dir.join(get_challenge_tls_key(identifier))).await;
+        tokio::fs::remove_file(dir.join(get_challenge_tls_key(server_name))).await;
 }
 
 /// Removes expired challenge files. Returns the number removed.

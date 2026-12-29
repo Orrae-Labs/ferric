@@ -95,16 +95,16 @@ pub(super) async fn cleanup_challenge_data(
 ) {
     match config.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
-            let identifier = config
+            let server_name = config
                 .tls_alpn_01_data_lock
                 .write()
                 .await
                 .take()
-                .map(|challenge| challenge.identifier);
-            if let (Some(dir), Some(ident)) =
-                (crate::challenge_sync::shared_cache_dir(config), identifier)
+                .map(|challenge| challenge.server_name);
+            if let (Some(dir), Some(server_name)) =
+                (crate::challenge_sync::shared_cache_dir(config), server_name)
             {
-                crate::challenge_sync::remove_tlsalpn01_challenge(&dir, &ident).await;
+                crate::challenge_sync::remove_tlsalpn01_challenge(&dir, &server_name).await;
             }
         }
         ConfiguredChallenge::Http01 => {

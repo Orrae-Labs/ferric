@@ -11,11 +11,11 @@ use rustls::sign::CertifiedKey;
 use tokio::sync::RwLock;
 
 /// A pending TLS-ALPN-01 challenge: the self-signed ACME certificate served
-/// to handshakes whose SNI is `identifier`.
+/// to handshakes whose SNI is `server_name`.
 #[derive(Debug)]
 pub struct TlsAlpn01Challenge {
     pub certified_key: Arc<CertifiedKey>,
-    pub identifier: String,
+    pub server_name: String,
 }
 
 /// A pending HTTP-01 challenge.

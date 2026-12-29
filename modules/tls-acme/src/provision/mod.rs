@@ -20,7 +20,7 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
-use crate::challenge::tlsalpn01::{ChallengeCert, generate_challenge_cert};
+use crate::challenge::tlsalpn01::{ChallengeCert, generate_challenge_cert, validation_server_name};
 use crate::challenge::{ConfiguredChallenge, Http01Challenge, TlsAlpn01Challenge};
 use crate::config::{AcmeConfig, build_rustls_client_config};
 use crate::errors::acme_error_to_string;
@@ -863,15 +863,16 @@ async fn publish_challenge(
                 certificate_chain_pem,
                 private_key_pem,
             } = generate_challenge_cert(&identifier, key_authorization)?;
+            let server_name = validation_server_name(&identifier);
             *config.tls_alpn_01_data_lock.write().await = Some(TlsAlpn01Challenge {
                 certified_key,
-                identifier: identifier.clone(),
+                server_name: server_name.clone(),
             });
             // Share with peers so any node can answer the CA validation.
             if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
                 crate::challenge_sync::publish_tlsalpn01_challenge(
                     &dir,
-                    &identifier,
+                    &server_name,
                     &certificate_chain_pem,
                     &private_key_pem,
                 )

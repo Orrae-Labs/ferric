@@ -39,7 +39,7 @@ example.com {
 
 Ferric responds with a self-signed certificate when the CA connects with the `acme-tls/1` ALPN protocol. It needs no extra port. The server must be reachable on port 443. This challenge does not support wildcard domains.
 
-Set it with `challenge tls-alpn-01`.
+Set it with `challenge tls-alpn-01`. It also works for an IP address, for which the ACME server connects with the reverse DNS name as the hostname (RFC 8738).
 
 ### DNS-01
 
