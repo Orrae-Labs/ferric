@@ -178,6 +178,21 @@ fn exit_status_from_raw(raw: i32) -> ExitStatus {
     ExitStatus::from_raw(raw)
 }
 
+/// Waits for `child` on a thread of its own, which needs no descriptor.
+#[cfg(target_os = "linux")]
+fn wait_on_thread(
+    mut child: std::process::Child,
+    sender: Option<oneshot::Sender<io::Result<ExitStatus>>>,
+) {
+    // If there is no thread either, `sender` is dropped, which the waiting task sees as an error.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let status = child.wait();
+        if let Some(sender) = sender {
+            let _ = sender.send(status);
+        }
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[inline]
 async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMessage>) {
@@ -224,9 +239,14 @@ async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMe
             })
             .await;
 
-            let status = result.map(exit_status_from_raw);
-            if let Some(sender) = sender {
-                let _ = sender.send(status);
+            match result {
+                Ok(status) => {
+                    if let Some(sender) = sender {
+                        let _ = sender.send(Ok(exit_status_from_raw(status)));
+                    }
+                }
+                // There may be no descriptor left for the pidfd.
+                Err(_) => wait_on_thread(child, sender),
             }
         });
     }
