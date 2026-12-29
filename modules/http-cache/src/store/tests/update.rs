@@ -811,3 +811,27 @@ fn revalidation_recomputes_the_authorized_permission() {
     refresh(&store, key, not_modified);
     assert!(!serves(&store, base_key, &authorized_request(), None));
 }
+
+#[test]
+fn the_url_index_holds_only_base_keys_with_entries() {
+    let store = CacheStore::new(4);
+    let headers = HeaderMap::new();
+    let cookies = AHashMap::default();
+    for listener in ["80", "443"] {
+        let base_key = format!("https://example.com\0{listener}\0/page");
+        let mut entry = stored_entry(&base_key, CacheScope::Public, "body", VaryRule::default());
+        entry.purge_host = "example.com".to_string();
+        store.insert_with_request(entry, None, &headers, &cookies, &FxHashMap::default());
+    }
+    let indexed = |store: &CacheStore| store.base_keys_by_url.get("/page").map(|keys| keys.len());
+    assert_eq!(indexed(&store), Some(2));
+
+    let other_host = store.invalidate_url("other.test", "https://other.test\0/page");
+    assert_eq!(other_host, InvalidatedEntries::default());
+    assert_eq!(indexed(&store), Some(2));
+
+    let removed = store.invalidate_url("example.com", "https://example.com\0/page");
+    assert_eq!(removed.public, 2);
+    assert_eq!(indexed(&store), None);
+    assert!(store.variants_by_base.is_empty());
+}

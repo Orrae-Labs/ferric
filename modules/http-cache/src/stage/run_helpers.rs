@@ -38,7 +38,7 @@ use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
     emit_singleflight_metrics, emit_store_metric, report,
 };
-use super::purge::{PURGE_SOURCE_HEADER, purge};
+use super::purge::{PURGE_SOURCE_HEADER, invalidate_url, purge};
 use super::response_helpers::{
     CACHE_STATUS_HEADER, CacheHeaderState, CollectBodyOutcome, annotate_response_headers,
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
@@ -757,6 +757,10 @@ pub(super) async fn run_inverse_handler(
 
     if state.may_use_stale_on_error(response.status()) && serve_stale_if_error(ctx, &state) {
         return Ok(());
+    }
+
+    if let Some(host) = state.invalidated_host(response.status()) {
+        invalidate_url(ctx, &state.zone_id, &state.store, host, &state.base_key);
     }
 
     let purge_scope = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());

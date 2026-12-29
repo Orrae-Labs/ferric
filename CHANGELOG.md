@@ -168,6 +168,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `304` no longer changes the `Content-Length` of a stored page**: when a backend sent `Content-Length: 0` or another size with `304 Not Modified`, clients got the stored page with that wrong length, so it was cut off or the connection failed. The stored length is now kept.
 - **A `304` for another version no longer refreshes an old page**: when a backend answered a revalidation with `304 Not Modified` and the `ETag` or `Last-Modified` of a different version, Ferric gave the old page the new `ETag` and kept serving it as current. The stored page is now removed instead, and the next request fetches the current one.
 - **The order of repeated `Vary` headers counts**: when a request repeated a header that `Vary` names, the cache sorted its lines, and it ignored extra spaces inside every value. A client could so make its own response answer other clients that sent the same lines in another order. The cache key now has the lines in their order, and only `Accept-Encoding` and `Accept-Language` ignore inner spaces.
+- **A write removes the stored page**: after a successful `POST`, `PUT`, `PATCH`, `DELETE` or unknown method, `GET` requests for the same URL still got the stored page until it expired. Such a request now removes every stored response for its URL on that host. URLs in `Location` or `Content-Location` are not touched.
 
 #### HTTP server core
 

@@ -126,6 +126,17 @@ pub(crate) struct StoreStats {
     pub purged: usize,
 }
 
+/// How many entries of each scope an invalidation removed.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InvalidatedEntries {
+    pub public: usize,
+    pub private: usize,
+}
+
 /// Why a lookup found no entry to serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(

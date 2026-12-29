@@ -80,7 +80,7 @@ fn emit_purge_metric(
         ],
         measurement: Measurement::Counter(UnsignedOrFloat::U64(purged as u64)),
         unit: Some("{entry}"),
-        description: Some("Number of cache entries purged via LSCache-compatible controls."),
+        description: Some("Number of cache entries removed by a purge or a write request."),
         trace_context: trace_context::current_event_trace_context(ctx),
     }));
     ctx.events.emit(Event::Metric(MetricEvent {
@@ -193,6 +193,48 @@ pub(super) fn purge(
     PurgeStats {
         purged: total_purged,
     }
+}
+
+/// Removes the stored responses for the URL of a successful write request, and
+/// reports them like a purge. This stays local: other nodes have not seen the
+/// request.
+pub(super) fn invalidate_url(
+    ctx: &HttpContext,
+    zone_id: &CacheZoneId,
+    store: &CacheStore,
+    host: &str,
+    base_key: &str,
+) {
+    let removed = store.invalidate_url(host, base_key);
+    let total = removed.public + removed.private;
+    if total == 0 {
+        return;
+    }
+    emit_purge_metric(
+        ctx,
+        zone_id,
+        CacheScope::Public,
+        removed.public,
+        store.len(),
+    );
+    emit_purge_metric(
+        ctx,
+        zone_id,
+        CacheScope::Private,
+        removed.private,
+        store.len(),
+    );
+    ctx.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Debug,
+        target: LOG_TARGET,
+        message: format!("Removed {total} cache entries for the URL of a write request"),
+        summary: "Cache invalidated by a write request".into(),
+        attributes: vec![(
+            "cache.purged.count",
+            LogAttributeValue::I64(i64::try_from(total).unwrap_or(i64::MAX)),
+        )],
+        trace_context: trace_context::current_event_trace_context(ctx),
+    }));
 }
 
 /// Map purge selectors to the paths sent to the control-plane, deduplicated.

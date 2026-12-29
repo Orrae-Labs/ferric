@@ -29,7 +29,7 @@ use crate::config::{
     CacheConfig, CacheZoneId, PurgePropagationConfig, parse_cache_config, parse_max_entries,
     resolve_persist_config,
 };
-use crate::policy::{CacheScope, RequestCachePolicy};
+use crate::policy::{CacheScope, RequestCachePolicy, RequestReason};
 use crate::store::persist::writer::{PersistManager, RestoreStop, restore_zone};
 use crate::store::{CacheStore, LookupEntry, StoreStats};
 
@@ -78,6 +78,29 @@ impl RequestState {
             && !self.request_policy.reason.excludes_cache()
             && matches!(self.method, Method::GET | Method::HEAD)
             && !self.request_headers.contains_key(header::UPGRADE)
+    }
+
+    /// The host whose stored responses for the request URL are out of date
+    /// after an answer with `status`.
+    ///
+    /// Every method that is not known to be safe counts, if its answer is not
+    /// an error (RFC 9111 section 4.4). `QUERY` is safe (RFC 10008 section 2).
+    /// `CONNECT` names no resource, only an address. `Location` and
+    /// `Content-Location` are not followed, so an answer never removes entries of
+    /// another URL.
+    fn invalidated_host(&self, status: StatusCode) -> Option<&str> {
+        let is_unsafe = !matches!(
+            self.method.as_str(),
+            "GET" | "HEAD" | "OPTIONS" | "TRACE" | "QUERY" | "CONNECT"
+        );
+        let is_error_page = matches!(self.request_policy.reason, RequestReason::ErrorHandling);
+        if !is_unsafe || is_error_page || !(status.is_success() || status.is_redirection()) {
+            return None;
+        }
+        match &self.host {
+            RequestHost::Named(name) => Some(name),
+            RequestHost::Missing | RequestHost::Conflicting => None,
+        }
     }
 }
 

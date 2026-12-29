@@ -149,6 +149,7 @@ Ferric only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Only `GET` and `HEAD` requests trigger cache lookups.
 - `HEAD` reuses cached `GET` representations and returns headers only.
 - Non-`GET` responses are not stored. They may still trigger LSCache-compatible purge headers.
+- A `2xx` or `3xx` answer to a write request, such as `POST`, `PUT`, `PATCH` or `DELETE`, or to a method that Ferric doesn't know, removes the stored responses for the same path and query of the same host: public and private, for all clients and variants. `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY` don't. Ferric doesn't remove the URLs in `Location` or `Content-Location`, and the removal isn't sent to other instances. Use `X-LiteSpeed-Purge` when a write changes other pages too.
 - Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferric can't tell what they vary on.
 - Responses with `no-store` in `Cache-Control` are never stored.
 - Responses with `no-cache` in `Cache-Control` are not stored. A qualified `no-cache="X-Request-Id"` lets Ferric store the response without the listed fields, unless the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`. The stored body can't be served correctly without those, so Ferric then treats the directive as plain `no-cache`.
@@ -539,7 +540,7 @@ Ferric does not include a control plane. Implement one with any HTTP framework, 
 | `ferric.cache.entries`                     | Gauge   | `ferric.cache.zone`                                                                                         | Current number of cached entries.                                            |
 | `ferric.cache.stores`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`, `http.response.status_code`                                      | Responses stored in the cache.                                               |
 | `ferric.cache.evictions`                   | Counter | `ferric.cache.zone`, `ferric.cache.reason` (`expired` or `size`)                                            | Entries evicted from the cache.                                              |
-| `ferric.cache.purges`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`                                                                   | Entries purged through LSCache controls.                                     |
+| `ferric.cache.purges`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`                                                                   | Entries removed by a purge or a write request.                               |
 | `ferric.cache.zero_purge`                  | Counter | `ferric.cache.zone`, `ferric.cache.scope`                                                                   | Purge requests that matched no entries.                                      |
 | `ferric.cache.coalesced_requests`          | Counter | none                                                                                                        | Requests intercepted by singleflight deduplication.                          |
 | `ferric.cache.singleflight_active_locks`   | Gauge   | none                                                                                                        | Active in-flight upstream fetches coordinated by singleflight.               |
@@ -556,6 +557,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 - `DEBUG`: Ferric skips storing a response because the body exceeds `cache.max_response_size`.
 - `DEBUG`: Ferric purges through `X-LiteSpeed-Purge`.
 - `DEBUG`: Ferric purges through the `PURGE` method.
+- `DEBUG`: Ferric removes the stored responses for the URL of a write request.
 - `DEBUG`: Ferric performs an LSCache stale purge. Entries stay stored and serve stale until revalidated.
 - `WARN`: outbound purge propagation to the control plane fails.
 
@@ -566,6 +568,7 @@ Persistence runs on a background task, so its metrics follow the writer schedule
 | Skipping store because the response body exceeded the maximum size | DEBUG | none                                                                                 |
 | Cache purged via LSCache controls                                  | DEBUG | `cache.purged.count` (purged entries)                                                |
 | Cache purged via the PURGE method                                  | DEBUG | `cache.purged.count` (purged entries)                                                |
+| Cache invalidated by a write request                               | DEBUG | `cache.purged.count` (removed entries)                                               |
 | LSCache stale purge                                                | DEBUG | none                                                                                 |
 | Cache entries evicted                                              | DEBUG | `eviction.reason` (string), `eviction.count` (integer), `ferric.cache.zone` (string)  |
 | Cache entries restored from disk at startup                       | DEBUG | `ferric.cache.zone` (string)                                                         |

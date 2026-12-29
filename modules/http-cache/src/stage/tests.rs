@@ -2482,3 +2482,114 @@ fn a_304_about_another_version_does_not_update_the_entry() {
         });
     }
 }
+
+fn set_host(ctx: &mut HttpContext, host: &'static str) {
+    ctx.req
+        .as_mut()
+        .unwrap()
+        .headers_mut()
+        .insert(header::HOST, http::HeaderValue::from_static(host));
+}
+
+/// Whether the stage has a stored response for the request.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn is_stored(stage: &HttpCacheStage, mut ctx: HttpContext) -> bool {
+    let probe = [("cache-control", "no-store")];
+    let unused = upstream_response(http::StatusCode::OK, &probe, "probe");
+    !exchange(stage, &mut ctx, unused).await.0
+}
+
+// Requirement: RFC 9111 section 4.4: "A cache MUST invalidate the target URI
+// when it receives a non-error status code in response to an unsafe request
+// method (including methods whose safety is unknown)."
+#[test]
+fn a_successful_write_removes_the_stored_response() {
+    use http::Method;
+
+    for (method, status, is_removed) in [
+        ("POST", 200, true),
+        ("PUT", 201, true),
+        ("DELETE", 204, true),
+        ("PATCH", 303, true),
+        ("UNKNOWN", 200, true),
+        ("POST", 400, false),
+        ("DELETE", 500, false),
+        ("HEAD", 200, false),
+        ("OPTIONS", 200, false),
+        ("TRACE", 200, false),
+        ("QUERY", 200, false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            exchange(
+                &stage,
+                &mut cached_context("/item?id=1", &[]),
+                public_page("v1"),
+            )
+            .await;
+
+            let method = Method::from_bytes(method.as_bytes()).unwrap();
+            let mut ctx = method_context(method.clone(), "/item?id=1", &[]);
+            let status = http::StatusCode::from_u16(status).unwrap();
+            let answer = upstream_response(status, &[], "");
+            assert_eq!(exchange(&stage, &mut ctx, answer).await.1, status);
+
+            let stored = is_stored(&stage, cached_context("/item?id=1", &[])).await;
+            assert_eq!(stored, !is_removed, "{method} {status}");
+        });
+    }
+}
+
+#[test]
+fn a_write_removes_every_variant_and_scope_of_its_url_only() {
+    const SESSION: &str = "PHPSESSID=0123456789abcdef";
+
+    block_on(async {
+        let stage = test_stage();
+        let english = || cached_context("/item", &[("accept-language", "en")]);
+        let german = || cached_context("/item", &[("accept-language", "de")]);
+        let account = || cached_context("/item", &[("cookie", SESSION)]);
+        let other_url = || cached_context("/item?id=2", &[]);
+        let linked = || cached_context("/linked", &[]);
+        let other_host = || {
+            let mut ctx = cached_context("/item", &[]);
+            set_host(&mut ctx, "other.test");
+            ctx
+        };
+        let vary = [
+            ("cache-control", "public, max-age=60"),
+            ("vary", "Accept-Language"),
+        ];
+        let private = [("cache-control", "private, max-age=60")];
+        for (mut ctx, headers) in [
+            (account(), &private[..]),
+            (english(), &vary[..]),
+            (german(), &vary[..]),
+            (other_url(), &vary[..]),
+            (linked(), &vary[..]),
+            (other_host(), &vary[..]),
+        ] {
+            let page = upstream_response(http::StatusCode::OK, headers, "page");
+            assert!(exchange(&stage, &mut ctx, page).await.0);
+        }
+
+        // A write by another client that names other URLs.
+        let answer = [
+            ("location", "https://example.com/linked"),
+            ("content-location", "https://other.test/item"),
+        ];
+        let answer = upstream_response(http::StatusCode::CREATED, &answer, "");
+        let mut ctx = method_context(http::Method::POST, "/item", &[]);
+        exchange(&stage, &mut ctx, answer).await;
+
+        for ctx in [account(), english(), german()] {
+            assert!(!is_stored(&stage, ctx).await);
+        }
+        for ctx in [other_url(), linked(), other_host()] {
+            assert!(is_stored(&stage, ctx).await);
+        }
+    });
+}

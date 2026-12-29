@@ -27,12 +27,12 @@ use crate::policy::{
 };
 use crate::store::persist::writer::ZonePersistState;
 
-use self::key::build_entry_key;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::key::{PART_END, key_text, normalize_key_value};
+use self::key::{build_entry_key, requested_url};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -49,7 +49,8 @@ use self::types::StoredVariant;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::types::{
-    LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry, VaryRule,
+    InvalidatedEntries, LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry,
+    VaryRule,
 };
 
 #[expect(
@@ -134,6 +135,9 @@ pub(crate) struct CacheStore {
     entries: Cache<String, StoredEntry, UnitWeighter, DefaultHashBuilder, StoreLifecycle>,
     base_key_entries: Arc<dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>>,
     variants_by_base: dashmap::DashMap<String, Arc<Vec<StoredVariant>>, RandomState>,
+    /// The keys of `variants_by_base` by requested path and query, whatever
+    /// their host. Changed only while the entry of `variants_by_base` is locked.
+    base_keys_by_url: dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>,
     max_entries: AtomicUsize,
     inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
     persist: OnceLock<Arc<ZonePersistState>>,
@@ -224,6 +228,7 @@ impl CacheStore {
             ),
             base_key_entries,
             variants_by_base: dashmap::DashMap::with_hasher(RandomState::new()),
+            base_keys_by_url: dashmap::DashMap::with_hasher(FxBuildHasher),
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
             persist: OnceLock::new(),
@@ -574,6 +579,40 @@ impl CacheStore {
         (stats, self.cached_len.load(Ordering::Relaxed))
     }
 
+    /// Removes every entry of `host` for the path and query of `base_key`: all
+    /// variants, scopes and clients, whatever listener stored them.
+    pub(crate) fn invalidate_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
+        let base_keys: Vec<String> = self
+            .base_keys_by_url
+            .get(requested_url(base_key))
+            .map_or_default(|base_keys| base_keys.iter().cloned().collect());
+        let mut invalidated = InvalidatedEntries::default();
+        for base_key in base_keys {
+            let entry_keys: Vec<String> = self
+                .base_key_entries
+                .get(&base_key)
+                .map_or_default(|keys| keys.iter().cloned().collect());
+            for key in entry_keys {
+                if self
+                    .entries
+                    .get(&key)
+                    .is_none_or(|entry| entry.purge_host != host)
+                {
+                    continue;
+                }
+                if let Some((_, entry)) = self.remove(&key) {
+                    self.record_delete(&key);
+                    match entry.scope {
+                        CacheScope::Public => invalidated.public += 1,
+                        CacheScope::Private => invalidated.private += 1,
+                    }
+                }
+            }
+            self.remove_orphaned_base_key(&base_key);
+        }
+        invalidated
+    }
+
     /// Soft-purge matching entries: expire them in place instead of deleting.
     ///
     /// Expired entries stay stored with `ttl` zeroed, so the next lookup can
@@ -626,8 +665,17 @@ impl CacheStore {
             .base_key_entries
             .get(base_key)
             .is_some_and(|keys| !keys.is_empty());
-        if !has_remaining {
-            self.variants_by_base.remove(base_key);
+        if has_remaining {
+            return;
+        }
+        if let Entry::Occupied(variants) = self.variants_by_base.entry(base_key.to_owned()) {
+            let url = requested_url(base_key);
+            if let Some(mut base_keys) = self.base_keys_by_url.get_mut(url) {
+                base_keys.remove(base_key);
+            }
+            self.base_keys_by_url
+                .remove_if(url, |_, base_keys| base_keys.is_empty());
+            variants.remove();
         }
     }
 
@@ -796,7 +844,13 @@ impl CacheStore {
         let mut variants = self
             .variants_by_base
             .entry(entry.base_key.clone())
-            .or_insert_with(|| Arc::new(Vec::new()));
+            .or_insert_with(|| {
+                self.base_keys_by_url
+                    .entry(requested_url(&entry.base_key).to_owned())
+                    .or_default()
+                    .insert(entry.base_key.clone());
+                Arc::new(Vec::new())
+            });
         if !variants.contains(&variant) {
             let list = Arc::make_mut(&mut *variants);
             if list.len() >= MAX_VARIANTS_PER_BASE {
