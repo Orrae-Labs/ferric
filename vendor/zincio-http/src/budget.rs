@@ -5,6 +5,11 @@ use std::time::{Duration, Instant};
 /// A thousandth of an event, so that a slow refill adds up.
 const PARTS: u64 = 1000;
 
+/// How many requests may end in a burst before their response by default. The
+/// connection of a proxy carries the cancellations of all its users, so this is
+/// much more than one browser needs. `nghttp2` has the same default.
+pub(crate) const DEFAULT_UNANSWERED_RESETS: usize = 1000;
+
 /// How many frames without an effect a peer may send for each request.
 pub(crate) const IGNORED_PER_REQUEST: u64 = 16;
 

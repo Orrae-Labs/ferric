@@ -1625,6 +1625,23 @@ fn resets_that_the_peer_provokes_count_like_its_own() {
     }
 }
 
+// Requirement: by default, 1000 requests may be cancelled in a burst, as over
+// HTTP/3, and a flood ends the connection (RFC 9113 Section 10.5).
+#[test]
+fn a_burst_of_cancellations_is_allowed_by_default() {
+    let (_client, server) = tokio::io::duplex(1 << 16);
+    let mut conn = Connection::new(server, None);
+    conn.apply_options(ConnectionOptions::default());
+    let mut ids = (1..).step_by(2);
+    for (count, expected) in [(1000, None), (1000, Some(Reason::EnhanceYourCalm.code()))] {
+        for id in ids.by_ref().take(count) {
+            inject_pending_stream(&mut conn, id);
+            conn.handle_reset_frame(id, Reason::Cancel.code());
+        }
+        assert_eq!(goaway_code(&decode_frames(&conn.out)), expected);
+    }
+}
+
 #[test]
 fn a_connection_outlives_many_ordinary_cancellations() {
     let (_client, server) = tokio::io::duplex(1 << 16);

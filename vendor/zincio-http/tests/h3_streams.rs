@@ -1161,16 +1161,19 @@ impl Pair {
 }
 
 // Requirement: a client cannot make the server run handlers without end for
-// requests that it cancels before their response (RFC 9114 Section 10.5). All
-// requests that are open at the same time may be cancelled, as a browser does
-// when it leaves a page, and later ones at a lower rate.
+// requests that it cancels before their response (RFC 9114 Section 10.5). By
+// default, 1000 may be cancelled in a burst, as the users of a proxy do together
+// on its connection, and later ones at a lower rate.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_requests_are_limited() {
     within(async {
         let (pair, seen) = waiting_server(Http3Options::new()).await;
         let _control = pair.settings().await;
-        pair.cancel_requests(100, "/wait", &seen).await;
-        assert_eq!(pair.get().await.0, "200", "a page that was left");
+        // `quinn` holds back an eighth of the 100 streams that may be open.
+        for _ in 0..20 {
+            pair.cancel_requests(50, "/wait", &seen).await;
+        }
+        assert_eq!(pair.get().await.0, "200", "a burst of cancellations");
         pair.stop().await;
 
         let options = || Http3Options::new().max_pending_accept_reset_streams(Some(10));

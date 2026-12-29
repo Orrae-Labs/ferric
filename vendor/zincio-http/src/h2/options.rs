@@ -1,11 +1,11 @@
 use std::time::Duration;
 
+use crate::budget::DEFAULT_UNANSWERED_RESETS;
 use crate::h2::codec::{
     DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
 };
 use crate::h2::connection::{
-    DEFAULT_IDLE_TIMEOUT, DEFAULT_STREAM_WRITE_TIMEOUT, DEFAULT_UNANSWERED_RESETS,
-    DEFAULT_WRITE_TIMEOUT,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_STREAM_WRITE_TIMEOUT, DEFAULT_WRITE_TIMEOUT,
 };
 
 /// HTTP/2 server configuration.
@@ -230,7 +230,7 @@ impl Http2Options {
     /// the protocol on them. The budget refills by up to 33 a second, so it
     /// doesn't limit how long a connection lives. A client that exceeds it is
     /// disconnected with GOAWAY `ENHANCE_YOUR_CALM`. `None` disables the limit.
-    /// Defaults to `Some(100)`.
+    /// Defaults to `Some(1000)`.
     #[inline]
     pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;

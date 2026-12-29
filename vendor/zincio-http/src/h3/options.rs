@@ -1,11 +1,7 @@
 //! Configuration options for the native HTTP/3 connection driver.
 
+use crate::budget::DEFAULT_UNANSWERED_RESETS;
 use crate::h3::settings::LocalSettings;
-
-/// How many requests may end in a burst before their response by default. A
-/// browser that leaves a page cancels all of its requests, and `quinn` allows 100
-/// at the same time.
-const DEFAULT_UNANSWERED_RESETS: usize = 200;
 
 /// Configuration options for the HTTP/3 connection handler.
 ///
@@ -47,7 +43,7 @@ impl Http3Options {
     /// | `max_field_section_size` | 65,536 |
     /// | `enable_connect_protocol` | `false` |
     /// | `max_local_error_reset_streams` | `1024` |
-    /// | `max_pending_accept_reset_streams` | `200` |
+    /// | `max_pending_accept_reset_streams` | `1000` |
     ///
     /// The QPACK/limit settings are advertised to the peer in this
     /// endpoint's SETTINGS frame and bound its codecs: the decoder's
@@ -204,7 +200,7 @@ impl Http3Options {
     /// malformed (RFC 9114 Section 10.5). The budget refills by up to 33 a
     /// second, so it doesn't limit how long a connection lives. A client that
     /// exceeds it is disconnected with `H3_EXCESSIVE_LOAD`. `None` disables the
-    /// limit. Defaults to `Some(200)`.
+    /// limit. Defaults to `Some(1000)`.
     #[inline]
     pub fn max_pending_accept_reset_streams(mut self, max: Option<usize>) -> Self {
         self.max_pending_accept_reset_streams = max;

@@ -40,11 +40,8 @@ use super::date::DateCache;
 use super::error::Reason;
 use super::hpack::{Decoder as HpackDecoder, Encoder, Header as HpackHeader, HpackError};
 use super::sanitize_response;
-use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
+use crate::budget::{DEFAULT_UNANSWERED_RESETS, IGNORED_PER_REQUEST, RateBudget};
 
-/// How many streams may end in a burst before their response by default. A
-/// browser that leaves a page with many images cancels as many at once.
-pub(super) const DEFAULT_UNANSWERED_RESETS: usize = 100;
 /// How many DATA frames without data a peer may send in a burst, and then each
 /// second.
 const EMPTY_DATA_BURST: u64 = 1000;
