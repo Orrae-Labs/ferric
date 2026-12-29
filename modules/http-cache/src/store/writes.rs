@@ -30,8 +30,9 @@ struct WriteTimes {
 impl RecentWrites {
     pub(super) fn record(&self, host: &str, url: &str) {
         let key = self.hasher.hash_one((host, url));
-        let now = Instant::now();
         let mut times = self.times.lock();
+        // Under the lock, so that the times of one URL never go back.
+        let now = Instant::now();
         if times.by_url.len() >= MAX_URLS && !times.by_url.contains_key(&key) {
             times.by_url.clear();
             times.forgotten = Some(now);
@@ -61,6 +62,23 @@ mod tests {
         assert!(!writes.any_since("example.com", "/page", after));
         assert!(!writes.any_since("example.com", "/other", before));
         assert!(!writes.any_since("example.org", "/page", before));
+    }
+
+    // Requirement: a write is remembered as at least as late as every write
+    // before it, also when it had to wait for them.
+    #[test]
+    fn a_write_that_waited_has_the_time_after_the_wait() {
+        let writes = RecentWrites::default();
+        std::thread::scope(|scope| {
+            let times = writes.times.lock();
+            let waiting = scope.spawn(|| writes.record("example.com", "/page"));
+            // Long enough for the thread to get to the lock.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let request = Instant::now();
+            drop(times);
+            waiting.join().unwrap();
+            assert!(writes.any_since("example.com", "/page", request));
+        });
     }
 
     #[test]

@@ -221,6 +221,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `HEAD` request that finds a new version refreshes the cache**: when the backend answered `HEAD` with another `ETag`, `Last-Modified` or `Content-Length` than the stored page has, `GET` requests still got the old page until it expired. The stored page is now stale from then on, and an answer with the same values updates its headers and lifetime. An answer with `Set-Cookie`, or to a request with `Authorization` that doesn't permit shared use, updates nothing.
 - **`must-understand` is followed**: a response with this `Cache-Control` directive and a status that HTTP doesn't define, such as `299`, was stored. It now passes through uncached.
 - **`stale-if-error` works for its whole window**: with `max-age=300, stale-if-error=3600` and no `stale-while-revalidate`, the stored page was removed right after it expired, so an error of the backend reached the client from second 301 on. The page is now kept and used for the documented time, unless `must-revalidate` or a similar directive forbids it.
+- **Two writes at the same time no longer let an old page into the cache**: when two requests such as `POST` for one URL ended at the same moment, Ferric could remember the earlier time, and store a response that the backend had made before the later write.
 
 #### HTTP server core
 
