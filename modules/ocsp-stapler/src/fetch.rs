@@ -150,10 +150,14 @@ impl FetchError {
 
 impl FetchError {
     /// Whether the same request can succeed with POST: the responder may not
-    /// support GET, or an HTTP cache may have an outdated response.
+    /// support GET, something in front of it may drop the long URL, or an HTTP
+    /// cache may have an outdated response.
     const fn may_be_get_refusal(&self) -> bool {
         match self {
             Self::HttpStatus { .. }
+            | Self::Transport(_)
+            | Self::ReadBody(_)
+            | Self::Timeout
             | Self::DecodeResponse(_)
             | Self::ResponderStatus(OcspResponseStatus::MalformedRequest)
             | Self::Status(StatusError::NotCurrent) => true,
@@ -161,10 +165,7 @@ impl FetchError {
             | Self::ParseIssuer(_)
             | Self::EncodeRequest(_)
             | Self::BuildRequest { .. }
-            | Self::Transport(_)
-            | Self::ReadBody(_)
             | Self::ResponseTooLong
-            | Self::Timeout
             | Self::ResponderStatus(
                 OcspResponseStatus::Successful
                 | OcspResponseStatus::InternalError
@@ -246,6 +247,9 @@ impl std::error::Error for FetchError {
 /// Limit for everything that one fetch does: connections, TLS handshakes, and
 /// the requests with their responses, also when it asks more than once.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Limit for a GET request, which leaves time for the same request with POST.
+const GET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Limit for a response, of which common ones have a few kilobytes.
 const MAX_RESPONSE_LEN: usize = 64 * 1024;
@@ -335,7 +339,11 @@ impl OcspQuery<'_> {
 
         if let Some(url) = get_url(&self.url, &request_der) {
             let request = Request::get(url).body(Full::default());
-            match self.exchange(request, hash).await {
+            let exchange = self.exchange(request, hash);
+            let result = tokio::time::timeout(GET_TIMEOUT, exchange)
+                .await
+                .unwrap_or(Err(FetchError::Timeout));
+            match result {
                 Err(error) if error.may_be_get_refusal() => {}
                 result => return result,
             }
@@ -464,11 +472,12 @@ fn accept_response(
     })
 }
 
-/// When to refresh a response: a quarter of its validity and up to 300 seconds
-/// before `next_update`.
+/// When to refresh a response: a quarter of its validity before `next_update`,
+/// and earlier by a random part of another quarter, of up to 300 seconds.
 fn refresh_time(this_update: SystemTime, next_update: SystemTime) -> SystemTime {
     let validity = next_update.duration_since(this_update).unwrap_or_default();
-    let margin = validity / 4 + Duration::from_secs(random_range(0..=300));
+    let quarter = validity / 4;
+    let margin = quarter + Duration::from_secs(random_range(0..=quarter.as_secs().min(300)));
     next_update.checked_sub(margin).unwrap_or(next_update)
 }
 

@@ -394,12 +394,16 @@ async fn fetch_from_slow_responder(start: &'static str, repeated: &'static [u8])
     let url = format!("http://{}/ocsp", listener.local_addr().unwrap());
     let pki = TestPki::with_responder(&url);
     let responder = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        read_request(&mut stream).await;
-        stream.write_all(start.as_bytes()).await.unwrap();
-        // Fails once the client has given up.
-        while stream.write_all(repeated).await.is_ok() {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                read_request(&mut stream).await;
+                stream.write_all(start.as_bytes()).await.unwrap();
+                // Fails once the client has given up.
+                while stream.write_all(repeated).await.is_ok() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
         }
     });
     let chain = [&pki.leaf, &pki.issuer]
@@ -444,4 +448,39 @@ async fn a_response_has_a_length_limit() {
     let (outcome, _) = fetch(Box::new(|_, _| (200, vec![0; MAX_RESPONSE_LEN]))).await;
     let error = outcome.unwrap_err();
     assert!(error.starts_with("Failed to decode"), "{error}");
+}
+
+// Requirement: something that drops or ignores GET requests with a long URL does
+// not prevent stapling.
+#[tokio::test]
+async fn post_follows_a_get_without_an_answer() {
+    for resets in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/ocsp", listener.local_addr().unwrap());
+        let pki = TestPki::with_responder(&url);
+        let chain = [&pki.leaf, &pki.issuer]
+            .map(|certificate| CertificateDer::from(rasn::der::encode(certificate).unwrap()));
+        let responder = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut stream).await;
+                if request.method == "GET" {
+                    if !resets {
+                        tokio::spawn(async move {
+                            // Open until the client closes the connection.
+                            let _end = stream.read(&mut [0]).await;
+                        });
+                    }
+                    continue;
+                }
+                let body = good_response(&pki, request.hash());
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        });
+        let outcome = fetch_ocsp_response(&http_client(), &chain).await;
+        responder.abort();
+        assert!(matches!(outcome, Ok(FetchOutcome::Stapled(_))), "{resets}");
+    }
 }
