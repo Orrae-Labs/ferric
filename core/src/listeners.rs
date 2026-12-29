@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
+use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -26,10 +27,36 @@ const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_millis(20);
 
 /// The listeners on one port.
-#[derive(Default)]
-struct Holders {
-    count: usize,
-    released_at: Option<Instant>,
+#[derive(Clone, Copy)]
+enum Holders {
+    Held(NonZeroUsize),
+    Released { at: Instant },
+}
+
+impl Holders {
+    const ONE: Self = Self::Held(NonZeroUsize::MIN);
+
+    const fn add(&mut self) {
+        *self = match *self {
+            Self::Held(count) => Self::Held(count.saturating_add(1)),
+            Self::Released { .. } => Self::ONE,
+        };
+    }
+
+    fn remove(&mut self) {
+        *self = match *self {
+            Self::Held(count) => NonZeroUsize::new(count.get() - 1)
+                .map_or_else(|| Self::Released { at: Instant::now() }, Self::Held),
+            released @ Self::Released { .. } => released,
+        };
+    }
+
+    fn is_held_or_in_grace(&self) -> bool {
+        match self {
+            Self::Held(_) => true,
+            Self::Released { at } => at.elapsed() < RELEASE_GRACE,
+        }
+    }
 }
 
 static HELD_PORTS: LazyLock<Mutex<HashMap<u16, Holders>>> = LazyLock::new(Mutex::default);
@@ -47,7 +74,11 @@ pub struct HeldPort(u16);
 impl HeldPort {
     #[must_use]
     pub fn new(port: u16) -> Self {
-        HELD_PORTS.lock().entry(port).or_default().count += 1;
+        HELD_PORTS
+            .lock()
+            .entry(port)
+            .and_modify(Holders::add)
+            .or_insert(Holders::ONE);
         Self(port)
     }
 }
@@ -55,8 +86,7 @@ impl HeldPort {
 impl Drop for HeldPort {
     fn drop(&mut self) {
         if let Some(holders) = HELD_PORTS.lock().get_mut(&self.0) {
-            holders.count = holders.count.saturating_sub(1);
-            holders.released_at = Some(Instant::now());
+            holders.remove();
         }
     }
 }
@@ -64,12 +94,7 @@ impl Drop for HeldPort {
 /// Whether Ferric listens on `port`, or did a moment ago.
 fn is_held(port: u16) -> bool {
     let mut ports = HELD_PORTS.lock();
-    ports.retain(|_, holders| {
-        holders.count > 0
-            || holders
-                .released_at
-                .is_some_and(|at| at.elapsed() < RELEASE_GRACE)
-    });
+    ports.retain(|_, holders| holders.is_held_or_in_grace());
     ports.contains_key(&port)
 }
 
@@ -170,6 +195,25 @@ mod tests {
             drop(old);
         });
         assert_eq!(bound.unwrap().local_addr().unwrap().port(), port);
+    }
+
+    // Requirement: a port counts as held until its last listener has ended, and
+    // for the grace period after that.
+    #[tokio::test(start_paused = true)]
+    async fn a_port_is_held_until_its_last_listener_ends() {
+        let mut holders = Holders::ONE;
+        holders.add();
+        holders.remove();
+        tokio::time::advance(RELEASE_GRACE).await;
+        assert!(holders.is_held_or_in_grace());
+
+        holders.remove();
+        assert!(holders.is_held_or_in_grace());
+        tokio::time::advance(RELEASE_GRACE).await;
+        assert!(!holders.is_held_or_in_grace());
+
+        holders.add();
+        assert!(holders.is_held_or_in_grace());
     }
 
     // Requirement: a listener that starts at the same time is told apart from
