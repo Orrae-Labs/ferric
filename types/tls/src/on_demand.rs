@@ -38,8 +38,7 @@ pub struct RequestLog<K> {
 }
 
 struct State<K> {
-    /// Requests that are in progress or were accepted.
-    accepted: HashSet<K>,
+    claimed_or_accepted: HashSet<K>,
     /// Refused requests, with the time of the refusal.
     refused: HashMap<K, Instant>,
 }
@@ -49,7 +48,7 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
     pub fn new(accepted: impl IntoIterator<Item = K>) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                accepted: accepted.into_iter().collect(),
+                claimed_or_accepted: accepted.into_iter().collect(),
                 refused: HashMap::new(),
             })),
         }
@@ -71,10 +70,13 @@ impl<K: Eq + Hash + Clone> RequestLog<K> {
             return None;
         }
         state.refused.remove(request);
-        state.accepted.insert(request.clone()).then(|| Claim {
-            state: Arc::clone(&self.state),
-            request: Some(request.clone()),
-        })
+        state
+            .claimed_or_accepted
+            .insert(request.clone())
+            .then(|| Claim {
+                state: Arc::clone(&self.state),
+                request: Some(request.clone()),
+            })
     }
 }
 
@@ -105,7 +107,7 @@ impl<K: Eq + Hash> Drop for Claim<K> {
 
 impl<K: Eq + Hash> State<K> {
     fn refuse_at(&mut self, request: K, now: Instant) {
-        self.accepted.remove(&request);
+        self.claimed_or_accepted.remove(&request);
         if self.refused.len() >= MAX_REFUSALS {
             self.refused
                 .retain(|_, refused_at| is_recent(now, *refused_at));
@@ -218,7 +220,7 @@ mod tests {
         }
         let mut state = log.state.lock();
         assert_eq!(state.refused.len(), MAX_REFUSALS);
-        assert_eq!(state.accepted.len(), 0);
+        assert_eq!(state.claimed_or_accepted.len(), 0);
 
         state.refuse_at(0, Instant::now() + REFUSAL_LIFETIME);
         assert_eq!(state.refused.len(), 1);
