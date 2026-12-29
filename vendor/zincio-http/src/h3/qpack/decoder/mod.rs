@@ -569,10 +569,10 @@ impl Decoder {
         if self.max_capacity == 0 {
             return Bytes::new();
         }
-        let mut out = Vec::new();
-        integer::encode(&mut out, stream_id, 6, STREAM_CANCELLATION);
-        self.decoder_stream.extend_from_slice(&out);
-        Bytes::from_owner(out)
+        let mut instruction = Vec::new();
+        integer::encode(&mut instruction, stream_id, 6, STREAM_CANCELLATION);
+        self.decoder_stream.extend_from_slice(&instruction);
+        Bytes::from_owner(instruction)
     }
 
     /// Drops blocked sections older than `max_age` in the caller's clock
@@ -580,14 +580,14 @@ impl Decoder {
     /// the instructions.
     #[inline]
     pub fn expire_blocked(&mut self, now: u64, max_age: u64) -> Bytes {
-        let mut out = Vec::new();
+        let mut instructions = Vec::new();
         let mut cancelled = Vec::with_capacity(self.blocked.len() / 2);
         for blocked in &self.blocked {
             if now.saturating_sub(blocked.since) > max_age
                 && !cancelled.contains(&blocked.stream_id)
             {
                 cancelled.push(blocked.stream_id);
-                integer::encode(&mut out, blocked.stream_id, 6, STREAM_CANCELLATION);
+                integer::encode(&mut instructions, blocked.stream_id, 6, STREAM_CANCELLATION);
             }
         }
         if !cancelled.is_empty() {
@@ -601,8 +601,8 @@ impl Decoder {
                 self.section_size_by_stream.remove(id);
             }
         }
-        self.decoder_stream.extend_from_slice(&out);
-        Bytes::from(out)
+        self.decoder_stream.extend_from_slice(&instructions);
+        Bytes::from(instructions)
     }
 
     /// Decodes a field section whose Required Insert Count has been reached

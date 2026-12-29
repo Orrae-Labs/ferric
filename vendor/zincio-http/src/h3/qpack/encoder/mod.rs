@@ -529,11 +529,11 @@ impl Encoder {
         if size > self.dynamic.capacity() || self.insert_would_evict_needed(size) {
             return None;
         }
-        let mut out = Vec::new();
+        let mut instruction = Vec::new();
         // Name length uses a 5-bit prefix (RFC 9204 4.3.3), so `push_string`
         // receives 6 (it reserves one bit for the Huffman flag).
-        self.push_string(&mut out, name, 6, INSERT_WITH_LITERAL_NAME);
-        self.push_string(&mut out, value, 8, 0);
+        self.push_string(&mut instruction, name, 6, INSERT_WITH_LITERAL_NAME);
+        self.push_string(&mut instruction, value, 8, 0);
         let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
@@ -542,7 +542,7 @@ impl Encoder {
             "insert_literal: entry passed the size check"
         );
         inserted.ok()?;
-        Some(Bytes::from(out))
+        Some(Bytes::from(instruction))
     }
 
     /// Inserts an entry with a name reference on the encoder stream (4.3.2),
@@ -556,7 +556,7 @@ impl Encoder {
         if size > self.dynamic.capacity() || self.insert_would_evict_needed(size) {
             return None;
         }
-        let mut out = Vec::new();
+        let mut instruction = Vec::new();
         let (name_idx, pattern) = self
             .dynamic
             .find_name(name)
@@ -565,11 +565,16 @@ impl Encoder {
                 static_table::find_name(name).map(|idx| (idx as u64, INSERT_WITH_NAME_REF | 0x40))
             })?;
         if pattern == INSERT_WITH_NAME_REF {
-            integer::encode(&mut out, self.dynamic.inserted() - name_idx - 1, 6, pattern);
+            integer::encode(
+                &mut instruction,
+                self.dynamic.inserted() - name_idx - 1,
+                6,
+                pattern,
+            );
         } else {
-            integer::encode(&mut out, name_idx, 6, pattern);
+            integer::encode(&mut instruction, name_idx, 6, pattern);
         }
-        self.push_string(&mut out, value, 8, 0);
+        self.push_string(&mut instruction, value, 8, 0);
         let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
@@ -578,7 +583,7 @@ impl Encoder {
             "insert_with_name_ref: entry passed the size check"
         );
         inserted.ok()?;
-        Some(Bytes::from(out))
+        Some(Bytes::from(instruction))
     }
 
     /// Duplicates the entry at the given relative index (4.3.4) and mirrors
@@ -597,14 +602,14 @@ impl Encoder {
         if size > self.dynamic.capacity() || self.insert_would_evict_needed(size) {
             return None;
         }
-        let mut out = Vec::new();
-        integer::encode(&mut out, relative, 5, DUPLICATE);
+        let mut instruction = Vec::new();
+        integer::encode(&mut instruction, relative, 5, DUPLICATE);
         let inserted = self
             .dynamic
             .insert(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value));
         debug_assert!(inserted.is_ok(), "duplicate: entry passed the size check");
         inserted.ok()?;
-        Some(Bytes::from(out))
+        Some(Bytes::from(instruction))
     }
 
     /// Sets the dynamic table capacity (4.3.1), evicting as needed. Returns
@@ -624,10 +629,10 @@ impl Encoder {
                 return None;
             }
         }
-        let mut out = Vec::new();
-        integer::encode(&mut out, capacity, 5, SET_CAPACITY);
+        let mut instruction = Vec::new();
+        integer::encode(&mut instruction, capacity, 5, SET_CAPACITY);
         self.dynamic.set_capacity(capacity);
-        Some(Bytes::from(out))
+        Some(Bytes::from(instruction))
     }
 
     /// Whether inserting an entry of `size` bytes would evict an entry the
