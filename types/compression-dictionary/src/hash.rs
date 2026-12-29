@@ -10,10 +10,13 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 pub const HASH_LEN: usize = 32;
 
 /// Structured-field Byte Sequences use the standard base64 alphabet. RFC 9651
-/// section 4.2.7 says parsers should not fail when `=` padding is missing.
+/// section 4.2.7 says parsers should not fail when `=` padding is missing or when
+/// the unused bits of the last character are not zero.
 const SF_BINARY: GeneralPurpose = GeneralPurpose::new(
     &base64::alphabet::STANDARD,
-    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
 );
 
 /// The SHA-256 digest of a dictionary's content.
@@ -190,6 +193,18 @@ mod tests {
         );
     }
 
+    // Requirement: RFC 9651 section 4.2.7: "parsers SHOULD NOT fail when non-zero pad
+    // bits are present".
+    #[test]
+    fn accepts_pad_bits_that_are_not_zero() {
+        // `5` is `4` with the lowest of its two unused bits set.
+        let value = b":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG5=:";
+        assert_eq!(
+            DictionaryHash::from_available_dictionary(value),
+            DictionaryHash::from_available_dictionary(RFC_EXAMPLE)
+        );
+    }
+
     #[test]
     fn refuses_a_tab_around_the_value() {
         // RFC 9651 section 4.2 discards SP only.
@@ -262,8 +277,8 @@ mod tests {
     }
 
     /// Every prefix and every single-byte change of a valid value
-    /// returns a typed result without panicking, and only the full,
-    /// unchanged value yields the original hash.
+    /// returns a typed result without panicking. Only the full value yields
+    /// the original hash, unchanged or with other pad bits.
     #[test]
     fn every_prefix_and_flipped_byte_is_handled() {
         let original = DictionaryHash::from_available_dictionary(RFC_EXAMPLE).expect("valid");
@@ -275,13 +290,19 @@ mod tests {
                 "prefix of {prefix_len} bytes"
             );
         }
+        let last_character = RFC_EXAMPLE.len() - 3;
         let mut accepted_changes = 0_usize;
         for index in 0..RFC_EXAMPLE.len() {
             for flip in [0x01_u8, 0x20, 0x80, 0xff] {
                 let mut changed = RFC_EXAMPLE.to_vec();
                 *changed.get_mut(index).expect("in range") ^= flip;
                 if let Ok(hash) = DictionaryHash::from_available_dictionary(&changed) {
-                    assert_ne!(hash, original, "byte {index} flipped by {flip:#04x}");
+                    let changes_only_pad_bits = index == last_character && flip == 0x01;
+                    assert_eq!(
+                        hash == original,
+                        changes_only_pad_bits,
+                        "byte {index} flipped by {flip:#04x}"
+                    );
                     accepted_changes += 1;
                 }
             }
@@ -289,9 +310,9 @@ mod tests {
         // Some flips land on another standard-alphabet character and give a
         // different, still valid, digest. The count comes from an
         // independent check of the RFC 9651 rules (standard alphabet,
-        // optional padding, zero trailing bits, 32 decoded bytes) over the
+        // optional padding, any trailing bits, 32 decoded bytes) over the
         // same 47 x 4 changes.
-        assert_eq!(accepted_changes, 67);
+        assert_eq!(accepted_changes, 68);
     }
 
     #[test]

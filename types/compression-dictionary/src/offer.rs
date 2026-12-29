@@ -129,7 +129,8 @@ fn checked_offer(
     let accept_encoding = headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
-        .filter_map(|value| value.to_str().ok())
+        // A coding is ASCII, so what replaces another byte matches none.
+        .map(|value| String::from_utf8_lossy(value.as_bytes()))
         .collect::<Vec<_>>()
         .join(",");
     let offer = DictionaryOffer::new(hash, accepted_dictionary_codings(&accept_encoding))
@@ -310,6 +311,24 @@ mod tests {
                 vec![DictionaryCoding::Brotli]
             )
             .unwrap()))
+        );
+    }
+
+    // Requirement: RFC 9110 section 5.5: `obs-text` is opaque data. It doesn't hide the
+    // other codings on its line.
+    #[test]
+    fn a_coding_counts_next_to_obs_text() {
+        let mut request = headers(&[("available-dictionary", RFC_OFFER)]);
+        let accept_encoding = HeaderValue::from_bytes(b"x\x80, dcb, dcz\xff").unwrap();
+        request.insert(header::ACCEPT_ENCODING, accept_encoding);
+        let offer = read_offer(&request, true)
+            .unwrap()
+            .unwrap()
+            .check_origin(None)
+            .unwrap();
+        assert_eq!(
+            offer.codings().collect::<Vec<_>>(),
+            [DictionaryCoding::Brotli]
         );
     }
 

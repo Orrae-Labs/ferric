@@ -171,6 +171,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Compressed responses keep the trailers of the backend**: they were dropped. A `Content-Digest` or `Repr-Digest` among them is still removed, since it is of the bytes before the compression.
 - **A reload doesn't take the compression dictionaries from requests that are running**: they looked up the files that the new configuration had read, and could get other content or none.
 - **A FIFO in place of a compression dictionary never blocks**: when the file became one just while Ferric opened it, the start, a reload or `ferric doctor` waited for a program to write to it.
+- **More offers of a compression dictionary are understood**: Ferric ignored an `Available-Dictionary` whose Base64 has unused bits that aren't zero, and every `dcz` and `dcb` in an `Accept-Encoding` line with a non-ASCII byte. This also applies to `precompressed_dictionaries`.
 
 #### HTTP response control
 
