@@ -3074,3 +3074,39 @@ fn a_head_answer_for_an_authorized_client_leaves_the_public_page() {
         assert!(is_stored(&stage, cached_context("/page", &[])).await);
     });
 }
+
+// Requirement: RFC 5861 section 4: `stale-if-error` allows a stale response for
+// its window after expiry, with or without `stale-while-revalidate`. RFC 9111
+// section 5.2.2.2 forbids it with `must-revalidate`.
+#[test]
+fn stale_if_error_has_its_own_window() {
+    const WINDOW: &str = "public, max-age=60, stale-if-error=100";
+    const SHORT_SWR: &str = "public, max-age=60, stale-while-revalidate=10, stale-if-error=100";
+    const STRICT: &str = "public, max-age=60, stale-if-error=100, must-revalidate";
+    const SHARED: &str = "public, s-maxage=60, stale-if-error=100";
+    const NONE: &str = "public, max-age=60";
+    for (cache_control, age, may_use_stored) in [
+        (WINDOW, "90", true),
+        (WINDOW, "150", true),
+        (WINDOW, "170", false),
+        (SHORT_SWR, "150", true),
+        (STRICT, "90", false),
+        (SHARED, "90", false),
+        (NONE, "90", false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", cache_control), ("age", age)];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let failed = upstream_response(http::StatusCode::BAD_GATEWAY, &[], "failed");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, _, body) = exchange(&stage, &mut ctx, failed).await;
+            // The window never answers a request without an error.
+            assert!(asked_upstream, "{cache_control} {age}");
+            let expected = if may_use_stored { "page" } else { "failed" };
+            assert_eq!(body, expected, "{cache_control} {age}");
+        });
+    }
+}

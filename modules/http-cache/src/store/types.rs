@@ -78,6 +78,14 @@ pub struct StoredEntry {
     pub answers_authorized: bool,
 }
 
+impl StoredEntry {
+    /// Whether nothing can use the entry any more, not even stale.
+    pub(super) fn is_past_use(&self) -> bool {
+        let stale_window = self.stale_while_revalidate.max(self.stale_if_error);
+        self.created_at.elapsed() > self.ttl + stale_window.unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,

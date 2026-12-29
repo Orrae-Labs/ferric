@@ -437,7 +437,7 @@ When an upstream response has the `stale-if-error` directive in `Cache-Control`,
 Cache-Control: public, max-age=300, stale-if-error=3600
 ```
 
-This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry.
+This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry. The window is independent of `stale-while-revalidate`: Ferric keeps the entry for the longer of the two, and outside the `stale-while-revalidate` window each request still asks the upstream first.
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferric contacts the upstream and gets one of these status codes.

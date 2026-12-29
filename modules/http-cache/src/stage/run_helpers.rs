@@ -1001,6 +1001,17 @@ fn refreshed_headers(
     })
 }
 
+/// The entries that can be chosen for the request, see [`CacheStore::candidates`].
+fn request_candidates(state: &RequestState) -> Vec<(String, LookupEntry)> {
+    state.store.candidates(
+        &state.base_key,
+        &state.request_headers,
+        &state.request_cookies,
+        state.private_key.as_deref(),
+        &state.request_variables,
+    )
+}
+
 /// Updates the stored `GET` responses from a `200` answer to `HEAD`, or makes
 /// them stale when the upstream has another representation now (RFC 9111 section
 /// 4.3.5).
@@ -1010,14 +1021,7 @@ fn update_from_head(state: &RequestState, forward: ForwardReason, response: &Ups
         return;
     }
     let updated = UpdateTerms::read(state, response.headers());
-    let candidates = state.store.candidates(
-        &state.base_key,
-        &state.request_headers,
-        &state.request_cookies,
-        state.private_key.as_deref(),
-        &state.request_variables,
-    );
-    for (cache_key, entry) in candidates {
+    for (cache_key, entry) in request_candidates(state) {
         // A `HEAD` answer of 200 says nothing about a stored error or redirect,
         // except that it is out of date.
         let body_len = entry.body.as_ref().map(Bytes::len);
@@ -1097,25 +1101,19 @@ fn serve_stale_if_error(
     status: StatusCode,
     forward: ForwardReason,
 ) -> bool {
-    let LookupOutcome {
-        entry: Ok((stale_entry, _cache_key, _hit_kind)),
-        ..
-    } = state.store.lookup(
-        &state.base_key,
-        &state.request_headers,
-        &state.request_cookies,
-        state.private_key.as_deref(),
-        &state.request_variables,
-    )
+    let within_window = |entry: &LookupEntry| {
+        !entry.must_revalidate
+            && entry
+                .stale_if_error
+                .is_some_and(|window| entry.age <= entry.ttl + window)
+    };
+    let Some(stale_entry) = request_candidates(state)
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .find(within_window)
     else {
         return false;
     };
-    let Some(sie_duration) = stale_entry.stale_if_error else {
-        return false;
-    };
-    if stale_entry.must_revalidate || stale_entry.age > stale_entry.ttl + sie_duration {
-        return false;
-    }
 
     let scope = stale_entry.scope;
     let stale_answer = answer(

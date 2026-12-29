@@ -175,13 +175,13 @@ struct Rank {
 }
 
 impl Rank {
-    fn of(entry: &StoredEntry, hit: &LookupHit, age: Duration) -> Self {
+    fn of(entry: &StoredEntry, age: Duration) -> Self {
         let date = entry
             .headers
             .get(header::DATE)
             .and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
         Self {
-            is_fresh: matches!(hit, LookupHit::Fresh),
+            is_fresh: age <= entry.ttl,
             is_private: entry.scope == CacheScope::Private,
             date: date
                 .or_else(|| SystemTime::now().checked_sub(age))
@@ -502,7 +502,7 @@ impl CacheStore {
                 }
                 LookupHit::StaleWhileRevalidate
             };
-            let rank = Rank::of(&entry, &hit, age);
+            let rank = Rank::of(&entry, age);
             if best.as_ref().is_none_or(|(other, _)| rank > *other) {
                 best = Some((rank, (LookupEntry::from_stored(entry, age), key, hit)));
             }
@@ -515,8 +515,8 @@ impl CacheStore {
         }
     }
 
-    /// The entries that can be chosen for the request, fresh or not, with their
-    /// keys.
+    /// The entries that can be chosen for the request with their keys, in the
+    /// order of preference. They may be expired.
     pub(crate) fn candidates(
         &self,
         base_key: &str,
@@ -532,7 +532,7 @@ impl CacheStore {
         else {
             return Vec::new();
         };
-        build_candidate_keys(
+        let mut ranked: Vec<_> = build_candidate_keys(
             base_key,
             private_key,
             headers,
@@ -547,9 +547,15 @@ impl CacheStore {
                 return None;
             }
             let age = entry.created_at.elapsed();
-            Some((key, LookupEntry::from_stored(entry, age)))
+            let rank = Rank::of(&entry, age);
+            Some((rank, key, LookupEntry::from_stored(entry, age)))
         })
-        .collect()
+        .collect();
+        ranked.sort_by(|(left, ..), (right, ..)| right.cmp(left));
+        ranked
+            .into_iter()
+            .map(|(_, key, entry)| (key, entry))
+            .collect()
     }
 
     /// Return the first candidate entry key for `base_key` under this
@@ -775,11 +781,7 @@ impl CacheStore {
         let expired_keys: Vec<String> = self
             .entries
             .iter()
-            .filter(|(_, entry)| {
-                let elapsed = entry.created_at.elapsed();
-                let swr_window = entry.stale_while_revalidate.unwrap_or_default();
-                elapsed > entry.ttl + swr_window
-            })
+            .filter(|(_, entry)| entry.is_past_use())
             .map(|(key, _)| key)
             .collect();
 
@@ -909,14 +911,12 @@ impl CacheStore {
 
     /// Replay a restored `Put` record into the store. Returns `false` when
     /// the entry was skipped (persistence disabled by `max_entries 0`, or
-    /// the entry is already expired beyond its stale window).
+    /// the entry is already expired beyond its stale windows).
     pub(crate) fn restore_entry(&self, key: String, entry: StoredEntry) -> bool {
         if self.max_entries.load(Ordering::Relaxed) == 0 {
             return false;
         }
-        let elapsed = entry.created_at.elapsed();
-        let swr_window = entry.stale_while_revalidate.unwrap_or_default();
-        if elapsed > entry.ttl + swr_window {
+        if entry.is_past_use() {
             return false;
         }
 

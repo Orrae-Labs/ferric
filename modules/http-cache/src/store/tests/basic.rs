@@ -1049,3 +1049,39 @@ fn the_most_recent_of_several_matching_responses_is_used() {
         );
     }
 }
+
+// Requirement: RFC 5861 sections 3 and 4: each stale window counts from the expiry
+// of the response, so the entry is kept for the longer one.
+#[test]
+fn an_entry_is_kept_for_the_longer_of_its_stale_windows() {
+    let seconds = |value: Option<u64>| value.map(Duration::from_secs);
+    // The entries live for 60 seconds and are 100 seconds old.
+    for (while_revalidate, if_error, is_kept) in [
+        (None, None, false),
+        (None, Some(60), true),
+        (Some(60), None, true),
+        (Some(10), Some(60), true),
+        (Some(60), Some(10), true),
+        (Some(10), Some(20), false),
+    ] {
+        let mut entry = dated_entry("body", None, 100, VaryRule::default());
+        entry.stale_while_revalidate = seconds(while_revalidate);
+        entry.stale_if_error = seconds(if_error);
+
+        let restored = CacheStore::new(4);
+        assert_eq!(
+            restored.restore_entry("key".to_owned(), entry.clone()),
+            is_kept
+        );
+
+        let store = CacheStore::new(4);
+        store.insert_with_request(
+            entry,
+            None,
+            &HeaderMap::new(),
+            &AHashMap::default(),
+            &FxHashMap::default(),
+        );
+        assert_eq!(store.cleanup_expired(), usize::from(!is_kept));
+    }
+}
