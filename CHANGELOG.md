@@ -768,6 +768,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Converted configurations can be read by Ferron**: `ferron-kdl2ferron` wrote a value with a variable and an apostrophe, such as `"{{request.uri.path}}'s"`, and characters that cannot be shown, with escapes that Ferron refuses.
 - **Double braces stay text**: `ferric-kdl2ferric` wrote text such as `{{name}}`, which Ferron 2 does not replace, so that Ferric read it as a variable, or refused the file. It now writes `\{{name}}`.
 - **A `limit` with an infinite number is an error**: `ferric-kdl2ferric` wrote `rate inf.0` for `limit rate=#inf`, which Ferric cannot read. It now says which setting has to change.
+- **The error for a host name says what is wrong**: for a host that Ferric refuses, such as `münchen.example` or `a.*.example`, `ferric-kdl2ferric` now gives the reason and the form to write instead.
 
 #### Configuration formatter
 

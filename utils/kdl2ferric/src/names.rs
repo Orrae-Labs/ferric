@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use ferricconf::{
     Block, Config, Directive, HostBlock, HostPattern, ListedStatement, MatchBlock,
-    MatcherExpression, Operand, Operator, Span, Statement, StringPart, Value,
+    MatcherExpression, Operand, Operator, ParseErrorKind, Span, Statement, StringPart, Value,
 };
 
 const NOWHERE: Span = Span { line: 0, column: 0 };
@@ -18,16 +18,30 @@ const NOWHERE: Span = Span { line: 0, column: 0 };
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct UnusableName(String);
+pub(crate) enum UnusableName {
+    Name(String),
+    /// Ferric 3 refuses the host.
+    Host {
+        host: String,
+        reason: ParseErrorKind,
+    },
+}
 
 impl fmt::Display for UnusableName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{:?} cannot be a name in Ferric 3, as it would be read in another way. Names have letters, \
-             digits, `-` and `_`, and start with a letter. Change it in the Ferron 2 configuration first",
-            self.0
-        )
+        match self {
+            Self::Name(name) => write!(
+                formatter,
+                "{name:?} cannot be a name in Ferric 3, as it would be read in another way. Names have \
+                 letters, digits, `-` and `_`, and start with a letter. Change it in the Ferron 2 \
+                 configuration first"
+            ),
+            Self::Host { host, reason } => write!(
+                formatter,
+                "{host:?} cannot be a host in Ferric 3: {reason}. Change it in the Ferron 2 \
+                 configuration first"
+            ),
+        }
     }
 }
 
@@ -60,7 +74,7 @@ fn check_directive(directive: &Directive) -> Result<(), UnusableName> {
     check_name(&directive.name)?;
     // Ferric 3 looks for a snippet then.
     if matches!(directive.name.as_str(), "use" | "include") {
-        return Err(UnusableName(directive.name.clone()));
+        return Err(UnusableName::Name(directive.name.clone()));
     }
     directive.args.iter().try_for_each(|value| match value {
         Value::InterpolatedString(parts, _) => parts.iter().try_for_each(|part| match part {
@@ -94,7 +108,14 @@ fn check_host(host: &HostBlock) -> Result<(), UnusableName> {
             .iter()
             .map(|host| host.labels.to_text_without_brackets())
             .collect();
-        return Err(UnusableName(names.join(",")));
+        let host = names.join(",");
+        return Err(match Config::from_str(&written.to_string()) {
+            Ok(_) => UnusableName::Name(host),
+            Err(error) => UnusableName::Host {
+                host,
+                reason: error.kind,
+            },
+        });
     }
     check(&host.block.statements)
 }
@@ -103,7 +124,7 @@ fn check_match(block: &MatchBlock) -> Result<(), UnusableName> {
     let written = match_block(&block.matcher, Vec::new());
     if !matches!(read_back(&written), Some(Statement::MatchBlock(read)) if read.matcher == block.matcher)
     {
-        return Err(UnusableName(block.matcher.clone()));
+        return Err(UnusableName::Name(block.matcher.clone()));
     }
     for expression in &block.expr {
         for operand in [&expression.left, &expression.right] {
@@ -141,7 +162,7 @@ fn check_variable(operand: &Operand, path: &[String]) -> Result<(), UnusableName
     if is_read_back {
         Ok(())
     } else {
-        Err(UnusableName(path.join(".")))
+        Err(UnusableName::Name(path.join(".")))
     }
 }
 
@@ -161,7 +182,7 @@ fn check_path(path: &[String]) -> Result<(), UnusableName> {
     if is_read_back {
         Ok(())
     } else {
-        Err(UnusableName(path.join(".")))
+        Err(UnusableName::Name(path.join(".")))
     }
 }
 
@@ -175,7 +196,7 @@ fn check_name(name: &str) -> Result<(), UnusableName> {
     if is_read_back {
         Ok(())
     } else {
-        Err(UnusableName(name.to_owned()))
+        Err(UnusableName::Name(name.to_owned()))
     }
 }
 
@@ -207,5 +228,36 @@ const fn empty_block() -> Block {
     Block {
         statements: Vec::new(),
         span: NOWHERE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferricconf::HostLabels;
+
+    use super::*;
+
+    // Requirement: the error for a host says why Ferric 3 refuses it.
+    #[test]
+    fn a_host_that_ferric_refuses_has_the_reason() {
+        for (host, reason) in [
+            ("m\u{fc}nchen.example", "Write it in the `xn--` form"),
+            ("a.*.example", "the whole first label"),
+            ("a..example", "two dots in a row"),
+            ("010.0.0.1", "no zeros before it"),
+        ] {
+            let block = Statement::HostBlock(HostBlock {
+                hosts: vec![HostPattern {
+                    labels: HostLabels::Hostname(host.split('.').map(str::to_owned).collect()),
+                    port: None,
+                    protocol: None,
+                    span: NOWHERE,
+                }],
+                block: empty_block(),
+                span: NOWHERE,
+            });
+            let error = check(&[block.into()]).unwrap_err().to_string();
+            assert!(error.contains(host) && error.contains(reason), "{error}");
+        }
     }
 }
