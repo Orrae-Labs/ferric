@@ -304,29 +304,51 @@ pub(crate) fn encode_with_len(src: &[u8], dst: &mut Vec<u8>, encoded_len: usize)
     let mut bits: u64 = 0;
     let mut nbits: u32 = 0;
     for &b in src {
-        let (len, code) = CODES[b as usize];
+        let (len, code) = code_of(b);
         bits = (bits << len) | u64::from(code);
         nbits += u32::from(len);
 
         if nbits >= 32 {
             nbits -= 32;
-            dst.extend_from_slice(&((bits >> nbits) as u32).to_be_bytes());
+            // `bits` has 32 bits above the ones that stay.
+            let [.., b0, b1, b2, b3] = (bits >> nbits).to_be_bytes();
+            dst.extend_from_slice(&[b0, b1, b2, b3]);
             bits &= (1u64 << nbits) - 1;
         }
     }
     if nbits > 0 {
         let byte_len = nbits.div_ceil(8) as usize;
         let padded = (bits << (32 - nbits)) | ((1u64 << (32 - nbits)) - 1);
-        let bytes = (padded as u32).to_be_bytes();
-        dst.extend_from_slice(&bytes[..byte_len]);
+        let [.., b0, b1, b2, b3] = padded.to_be_bytes();
+        dst.extend([b0, b1, b2, b3].into_iter().take(byte_len));
     }
     debug_assert_eq!(dst.len() - dst_start, encoded_len);
+}
+
+/// The length in bits and the code of `symbol`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`CODES` has an entry for each value of an octet"
+)]
+#[inline]
+fn code_of(symbol: u8) -> (u8, u32) {
+    CODES[usize::from(symbol)]
+}
+
+/// The entry of [`HUFF_DFA8`] for `byte` in `state`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`HUFF_DFA8` has an entry for each value of the 16-bit index"
+)]
+#[inline]
+fn decode_step(state: u8, byte: u8) -> (u8, u8, [u8; 2]) {
+    HUFF_DFA8[usize::from(u16::from_be_bytes([state, byte]))]
 }
 
 /// The number of bits needed to Huffman-encode `src`.
 #[inline]
 pub(crate) fn encoded_len(src: &[u8]) -> usize {
-    src.iter().map(|&b| usize::from(CODES[b as usize].0)).sum()
+    src.iter().map(|&b| usize::from(code_of(b).0)).sum()
 }
 
 /// Decodes a Huffman-encoded string into `dst` (which is cleared first).
@@ -349,22 +371,22 @@ pub(crate) fn decode(src: &[u8], dst: &mut Vec<u8>) -> Result<(), HpackError> {
             .saturating_add(src.len() / 8)
             .saturating_add(1),
     );
-    let mut state: usize = 0;
+    let mut state: u8 = 0;
     let mut accepted = true;
     for &byte in src {
         // One lookup for the whole byte (Huffman bits are most-significant first).
-        let el = HUFF_DFA8[(state << 8) | byte as usize];
-        if el.1 & 0x04 != 0 {
+        let (next_state, flags, [high, low]) = decode_step(state, byte);
+        if flags & 0x04 != 0 {
             return Err(HpackError::InvalidHuffman);
         }
-        if el.1 & 0x02 != 0 {
-            dst.push(el.2[0]);
+        if flags & 0x02 != 0 {
+            dst.push(high);
         }
-        if el.1 & 0x01 != 0 {
-            dst.push(el.2[1]);
+        if flags & 0x01 != 0 {
+            dst.push(low);
         }
-        accepted = el.1 & 0x08 != 0;
-        state = el.0 as usize;
+        accepted = flags & 0x08 != 0;
+        state = next_state;
     }
     if !accepted {
         return Err(HpackError::InvalidHuffman);

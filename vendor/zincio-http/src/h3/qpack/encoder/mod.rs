@@ -34,7 +34,7 @@
 //! encoded when that is shorter, matching HPACK practice.
 #![expect(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{VecDeque, hash_map::Entry};
 
 use bytes::Bytes;
 
@@ -656,95 +656,31 @@ impl Encoder {
     #[inline]
     pub fn feed_decoder_stream(&mut self, buf: &[u8]) -> Result<(), QpackError> {
         self.decoder_stream_pending.extend_from_slice(buf);
-        // A decoder-stream instruction is a single prefixed integer, so its
-        // length is known once enough bytes have arrived. Parse only complete
-        // instructions, leaving any trailing partial instruction buffered for
-        // the next call (RFC 9204 Section 4.4). The QUIC stream beneath can
-        // deliver an instruction split across several `poll_recv` chunks, and
-        // a single chunk can equally carry many complete instructions.
-        let data = &self.decoder_stream_pending;
+        // Parse only complete instructions, leaving a trailing partial one
+        // buffered for the next call (RFC 9204 Section 4.4): the QUIC stream
+        // beneath splits and joins instructions as it likes.
         let mut consumed = 0;
-        while consumed < data.len() {
-            let header = data[consumed];
+        while let Some(pending @ &[header, ..]) = self.decoder_stream_pending.get(consumed..) {
             // Every decoder-stream instruction carries one prefixed integer:
             // a Section Acknowledgment (4.4.1) uses a 7-bit prefix, the other
             // two types use 6 bits.
             let prefix_bits: u8 = if header & 0x80 != 0 { 7 } else { 6 };
-            let Some(len) = integer::encoded_len(&data[consumed..], prefix_bits) else {
-                // Instruction is truncated; wait for more bytes.
+            let Some(len) = integer::encoded_len(pending, prefix_bits) else {
                 break;
             };
-            if consumed + len > data.len() {
-                break;
-            }
-            let instr = &data[consumed..consumed + len];
             // `decode` takes the first octet as `header`; its continuation
             // octets follow it.
             let mut off = 1;
-            if header & 0x80 != 0 {
-                // `1` + 7-bit stream ID: Section Acknowledgment (4.4.1).
-                // A matching field section is freed; a stray
-                // acknowledgment (already freed, or never outstanding) is
-                // ignored.
-                let stream_id = integer::decode(instr, &mut off, 7, header)
-                    .map_err(|_| QpackError::DecoderStream)?;
-                if let Some(pos) = self
-                    .pending_refs
-                    .iter()
-                    .position(|(id, _, _)| *id == stream_id)
-                {
-                    let (_, removed_min, ric) = self.pending_refs[pos];
-                    self.pending_refs.remove(pos);
-                    // The decoder has all entries of the section (RFC 9204
-                    // Section 2.1.4).
-                    self.known_received = self.known_received.max(ric);
-                    self.blocked_by_stream
-                        .entry(stream_id)
-                        .and_modify(|count| *count = count.saturating_sub(1));
-                    if self.blocked_by_stream.get(&stream_id).copied() == Some(0) {
-                        // See check code with "self.blocked_by_stream.len()"
-                        self.blocked_by_stream.remove(&stream_id);
-                    }
-                    if removed_min == self.cached_min_pending {
-                        self.cached_min_pending = self
-                            .pending_refs
-                            .iter()
-                            .map(|(_, min_ref, _)| *min_ref)
-                            .min()
-                            .unwrap_or(u64::MAX);
-                    }
-                }
-            } else if header & 0x40 != 0 {
-                // `01` + 6-bit stream ID: Stream Cancellation (4.4.2).
-                // Every outstanding reference of the stream is dropped; a
-                // cancellation for a stream with none is a no-op.
-                let stream_id = integer::decode(instr, &mut off, 6, header)
-                    .map_err(|_| QpackError::DecoderStream)?;
-                let prev_len = self.pending_refs.len();
-                self.pending_refs.retain(|(id, _, _)| *id != stream_id);
-                self.blocked_by_stream.remove(&stream_id);
-                if self.pending_refs.len() != prev_len {
-                    self.cached_min_pending = self
-                        .pending_refs
-                        .iter()
-                        .map(|(_, min_ref, _)| *min_ref)
-                        .min()
-                        .unwrap_or(u64::MAX);
-                }
-            } else {
-                // `00` + 6-bit increment: Insert Count Increment (4.4.3).
-                // A zero increment is forbidden, and the total may not
-                // exceed the number of inserts sent.
-                let increment = integer::decode(instr, &mut off, 6, header)
-                    .map_err(|_| QpackError::DecoderStream)?;
-                if increment == 0
-                    || self.known_received.saturating_add(increment) > self.dynamic.inserted()
-                {
-                    return Err(QpackError::DecoderStream);
-                }
-                self.known_received += increment;
-            }
+            let value = integer::decode(pending, &mut off, prefix_bits, header)
+                .map_err(|_| QpackError::DecoderStream)?;
             consumed += len;
+            if header & 0x80 != 0 {
+                self.acknowledge_section(value);
+            } else if header & 0x40 != 0 {
+                self.cancel_stream(value);
+            } else {
+                self.acknowledge_inserts(value)?;
+            }
         }
         self.decoder_stream_pending.drain(..consumed);
         // Only a truncated trailing instruction can remain. A prefixed
@@ -754,6 +690,57 @@ impl Encoder {
         if self.decoder_stream_pending.len() > MAX_DECODER_STREAM_INSTRUCTION {
             return Err(QpackError::DecoderStream);
         }
+        Ok(())
+    }
+
+    /// Section Acknowledgment (4.4.1): frees the oldest outstanding field
+    /// section of the stream. A stray acknowledgment (already freed, or never
+    /// outstanding) is ignored.
+    #[inline]
+    fn acknowledge_section(&mut self, stream_id: u64) {
+        let Some((_, min_ref, ric)) = self
+            .pending_refs
+            .iter()
+            .position(|(id, _, _)| *id == stream_id)
+            .and_then(|position| self.pending_refs.remove(position))
+        else {
+            return;
+        };
+        // The decoder has all entries of the section (RFC 9204 Section 2.1.4).
+        self.known_received = self.known_received.max(ric);
+        if let Entry::Occupied(mut blocked) = self.blocked_by_stream.entry(stream_id) {
+            *blocked.get_mut() = blocked.get().saturating_sub(1);
+            // The number of entries counts against `max_blocked`.
+            if *blocked.get() == 0 {
+                blocked.remove();
+            }
+        }
+        if min_ref == self.cached_min_pending {
+            self.recompute_min_pending();
+        }
+    }
+
+    /// Stream Cancellation (4.4.2): drops every outstanding reference of the
+    /// stream. For a stream with none it does nothing.
+    #[inline]
+    fn cancel_stream(&mut self, stream_id: u64) {
+        let outstanding = self.pending_refs.len();
+        self.pending_refs.retain(|(id, _, _)| *id != stream_id);
+        self.blocked_by_stream.remove(&stream_id);
+        if self.pending_refs.len() != outstanding {
+            self.recompute_min_pending();
+        }
+    }
+
+    /// Insert Count Increment (4.4.3). A zero increment is forbidden, and the
+    /// total may not exceed the number of inserts sent.
+    #[inline]
+    fn acknowledge_inserts(&mut self, increment: u64) -> Result<(), QpackError> {
+        let known_received = self.known_received.saturating_add(increment);
+        if increment == 0 || known_received > self.dynamic.inserted() {
+            return Err(QpackError::DecoderStream);
+        }
+        self.known_received = known_received;
         Ok(())
     }
 }

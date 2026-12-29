@@ -533,10 +533,10 @@ impl FrameDecoder {
     fn byte_at(&self, offset: usize) -> Option<u8> {
         let mut remaining = offset;
         for buf in &self.bufs {
-            if remaining < buf.len() {
-                return Some(buf[remaining]);
-            }
-            remaining -= buf.len();
+            let Some(past) = remaining.checked_sub(buf.len()) else {
+                return buf.get(remaining).copied();
+            };
+            remaining = past;
         }
         None
     }
@@ -553,23 +553,25 @@ impl FrameDecoder {
         Some((value, len))
     }
 
+    /// Drops the oldest `count` bytes, which must be buffered.
     #[inline]
-    fn advance(&mut self, n: usize) {
-        debug_assert!(n <= self.len);
-        let mut remaining = n;
+    fn advance(&mut self, count: usize) {
+        let mut remaining = count;
         while remaining > 0 {
-            let front_len = self.bufs.front().expect("advance within len").len();
-            if front_len <= remaining {
-                self.bufs.pop_front();
-                remaining -= front_len;
-            } else {
-                let mut front = self.bufs.pop_front().expect("advance within len");
-                front = front.slice(remaining..);
-                self.bufs.push_front(front);
-                remaining = 0;
-            }
+            remaining -= self.take_buffered(remaining).len();
         }
-        self.len -= n;
+    }
+
+    /// Takes the oldest chunk, or its first `max` bytes if it is longer, from
+    /// a buffer that holds at least `max` bytes.
+    #[inline]
+    fn take_buffered(&mut self, max: usize) -> Bytes {
+        #[expect(
+            clippy::expect_used,
+            reason = "callers compare `max` with `len`, which counts the bytes of `bufs`; going on without them would misread the stream"
+        )]
+        self.take_front(max as u64)
+            .expect("`len` counts the buffered bytes")
     }
 
     /// Takes the oldest chunk, or its first `max` bytes if it is longer.
@@ -588,41 +590,24 @@ impl FrameDecoder {
         Some(taken)
     }
 
+    /// Takes the oldest `count` bytes, which must be buffered, and copies them
+    /// only if they are spread over several chunks.
     #[inline]
-    fn take_bytes(&mut self, n: usize) -> Bytes {
-        if n == 0 {
+    fn take_bytes(&mut self, count: usize) -> Bytes {
+        if count == 0 {
             return Bytes::new();
         }
-        debug_assert!(n <= self.len);
-        if let Some(bytes) = self.bufs.pop_front_if(|front| front.len() == n) {
-            self.len -= n;
-            return bytes;
+        let first = self.take_buffered(count);
+        if first.len() == count {
+            return first;
         }
-        if let Some(mut first) = self.bufs.pop_front_if(|front| front.len() > n) {
-            let payload = first.split_to(n);
-            if !first.is_empty() {
-                self.bufs.push_front(first);
-            }
-            self.len -= n;
-            return payload;
+        let mut joined = BytesMut::with_capacity(count);
+        joined.extend_from_slice(&first);
+        while joined.len() < count {
+            let part = self.take_buffered(count - joined.len());
+            joined.extend_from_slice(&part);
         }
-        // Fragmented across multiple chunks: coalesce.
-        let mut out = BytesMut::with_capacity(n);
-        let mut remaining = n;
-        while remaining > 0 {
-            let mut front = self.bufs.pop_front().expect("take_bytes within len");
-            if front.len() <= remaining {
-                out.extend_from_slice(&front);
-                remaining -= front.len();
-            } else {
-                let part = front.split_to(remaining);
-                out.extend_from_slice(&part);
-                self.bufs.push_front(front);
-                remaining = 0;
-            }
-        }
-        self.len -= n;
-        out.freeze()
+        joined.freeze()
     }
 }
 
@@ -669,14 +654,9 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
     // repeated setting identifier as an error whatever its value").
     let mut grease = Vec::new();
     while !rest.is_empty() {
-        let Some((id, id_len)) = parse_varint(rest) else {
-            return Err(FrameError::Frame);
-        };
-        rest = &rest[id_len..];
-        let Some((value, value_len)) = parse_varint(rest) else {
-            return Err(FrameError::Frame);
-        };
-        rest = &rest[value_len..];
+        let (id, after_id) = split_varint(rest).ok_or(FrameError::Frame)?;
+        let (value, after_value) = split_varint(after_id).ok_or(FrameError::Frame)?;
+        rest = after_value;
         count += 1;
         if count > MAX_SETTINGS_ENTRIES {
             return Err(FrameError::Settings);
@@ -702,17 +682,14 @@ fn parse_settings(payload: &[u8]) -> Result<Settings, FrameError> {
 /// `H3_FRAME_ERROR` (RFC 9114 Sections 7.1 and 10.8).
 #[inline]
 fn take_varint(buf: &[u8]) -> Result<u64, FrameError> {
-    let Some((value, n)) = parse_varint(buf) else {
-        return Err(FrameError::Frame);
-    };
-    if n != buf.len() {
-        return Err(FrameError::Frame);
+    match split_varint(buf) {
+        Some((value, [])) => Ok(value),
+        Some(_) | None => Err(FrameError::Frame),
     }
-    Ok(value)
 }
 
 /// Parses a QUIC variable-length integer (RFC 9000 Section 16) from the
-/// front of `buf`.
+/// front of `buf`. Also returns its encoded length.
 ///
 /// Returns `None` when `buf` is shorter than the encoding. A value may use
 /// more bytes than it needs.
@@ -721,13 +698,22 @@ fn take_varint(buf: &[u8]) -> Result<u64, FrameError> {
 /// stream is assigned its role.
 #[inline]
 pub(super) fn parse_varint(buf: &[u8]) -> Option<(u64, usize)> {
-    let &first = buf.first()?;
+    let (value, rest) = split_varint(buf)?;
+    Some((value, buf.len() - rest.len()))
+}
+
+/// Like [`parse_varint`], but returns what follows the integer.
+#[inline]
+fn split_varint(buf: &[u8]) -> Option<(u64, &[u8])> {
+    let (&first, rest) = buf.split_first()?;
     let len = 1usize << (first >> 6);
-    let mut value = u64::from(first & 0x3f);
-    for &byte in buf.get(1..len)? {
-        value = (value << 8) | u64::from(byte);
-    }
-    Some((value, len))
+    let (continuation, rest) = rest.split_at_checked(len - 1)?;
+    let value = continuation
+        .iter()
+        .fold(u64::from(first & 0x3f), |value, &byte| {
+            (value << 8) | u64::from(byte)
+        });
+    Some((value, rest))
 }
 
 /// The encoded length of `value` as a QUIC variable-length integer.

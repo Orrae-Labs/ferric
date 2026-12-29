@@ -489,7 +489,7 @@ impl ControlStreams {
             }
 
             // Advance classification of the pending stream's type varint.
-            if self.pending_uni.is_some() && self.classify_uni(cx)? == Poll::Ready(()) {
+            if self.classify_uni(cx)? == Poll::Ready(()) {
                 progressed = true;
             }
 
@@ -619,107 +619,99 @@ impl ControlStreams {
 
     /// Reads the type varint of the stream under classification and wires
     /// it to its handler. The stream stays pending while the varint is
-    /// incomplete.
+    /// incomplete; without such a stream this is `Pending` too.
     #[inline]
     fn classify_uni(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
-        loop {
-            let chunk = {
-                let pending = self.pending_uni.as_mut().expect("pending uni stream");
-                match ready!(pending.stream.poll_recv(cx)) {
-                    Ok(Some(chunk)) => chunk,
-                    // The stream ended or was reset before its type, which
-                    // is no error (RFC 9114 Section 6.2).
-                    Ok(None) | Err(TransportError::Reset { .. }) => {
-                        self.pending_uni = None;
-                        return Poll::Ready(Ok(()));
-                    }
-                    Err(err) => return Poll::Ready(Err(err.into())),
+        let Some(mut pending) = self.pending_uni.take() else {
+            return Poll::Pending;
+        };
+        let (ty, used) = loop {
+            if let Some(parsed) = frame::parse_varint(&pending.buf) {
+                break parsed;
+            }
+            match pending.stream.poll_recv(cx) {
+                Poll::Ready(Ok(Some(chunk))) => pending.buf.extend_from_slice(&chunk),
+                // The stream ended or was reset before its type, which is no
+                // error (RFC 9114 Section 6.2).
+                Poll::Ready(Ok(None) | Err(TransportError::Reset { .. })) => {
+                    return Poll::Ready(Ok(()));
                 }
-            };
-            self.pending_uni
-                .as_mut()
-                .expect("pending uni stream")
-                .buf
-                .extend_from_slice(&chunk);
-            let (ty, used) = {
-                let pending = self.pending_uni.as_ref().expect("pending uni stream");
-                match frame::parse_varint(&pending.buf) {
-                    Some((ty, used)) => (ty, used),
-                    None => continue,
-                }
-            };
-            let mut pending = self.pending_uni.take().expect("pending uni stream");
-            let leftover = pending.buf.split_off(used);
-            let stream = pending.stream;
-            match ty {
-                STREAM_TYPE_CONTROL => {
-                    if self.in_control.is_some() {
-                        return Poll::Ready(Err(ControlError::StreamCreation));
-                    }
-                    let mut decoder = FrameDecoder::new();
-                    decoder.extend(leftover.freeze());
-                    self.in_control = Some(PeerControl { stream, decoder });
-                }
-                STREAM_TYPE_PUSH => return Poll::Ready(Err(ControlError::StreamCreation)),
-                STREAM_TYPE_QPACK_ENCODER => {
-                    if self.in_encoder.is_some() {
-                        return Poll::Ready(Err(ControlError::StreamCreation));
-                    }
-                    if !leftover.is_empty() {
-                        let (mut unblocked, acks) = {
-                            let mut decoder = self.shared.decoder.lock();
-                            let unblocked = match decoder.feed_encoder_stream(&leftover) {
-                                Ok(unblocked) => unblocked,
-                                Err(err) => return Poll::Ready(Err(ControlError::Qpack(err))),
-                            };
-                            let acks = decoder.take_decoder_stream();
-                            (unblocked, acks)
-                        };
-                        let ids: Vec<u64> = unblocked.iter().map(|s| s.stream_id).collect();
-                        let waiters = self.shared.take_waiters_for(&ids);
-                        if !unblocked.is_empty() {
-                            let mut map = self.shared.unblocked.lock();
-                            for sec in unblocked.drain(..) {
-                                map.entry(sec.stream_id).or_default().push_back(sec);
-                            }
-                        }
-                        for waker in waiters {
-                            waker.wake();
-                        }
-                        if !acks.is_empty() {
-                            self.decoder_pending.push_back(acks);
-                        }
-                    }
-                    self.in_encoder = Some(stream);
-                }
-                STREAM_TYPE_QPACK_DECODER => {
-                    if self.in_decoder.is_some() {
-                        return Poll::Ready(Err(ControlError::StreamCreation));
-                    }
-                    if !leftover.is_empty() {
-                        if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&leftover)
-                        {
-                            return Poll::Ready(Err(ControlError::Qpack(err)));
-                        }
-                        let mut decoder = self.shared.decoder.lock();
-                        if let Err(err) = decoder.feed_decoder_stream(&leftover) {
-                            return Poll::Ready(Err(ControlError::Qpack(err)));
-                        }
-                    }
-                    self.in_decoder = Some(stream);
-                }
-                _ => {
-                    // Unknown or reserved (grease) stream type. It is not
-                    // read, as it may stay open, and other streams wait
-                    // behind it (RFC 9114 Section 6.2). This is never a
-                    // connection error, so neither is a failure to stop it.
-                    let mut stream = stream;
-                    let _: Poll<Result<(), TransportError>> =
-                        stream.poll_stop_sending(cx, H3Error::StreamCreation.code());
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(err.into())),
+                Poll::Pending => {
+                    self.pending_uni = Some(pending);
+                    return Poll::Pending;
                 }
             }
-            return Poll::Ready(Ok(()));
+        };
+        let leftover = pending.buf.split_off(used);
+        let stream = pending.stream;
+        match ty {
+            STREAM_TYPE_CONTROL => {
+                if self.in_control.is_some() {
+                    return Poll::Ready(Err(ControlError::StreamCreation));
+                }
+                let mut decoder = FrameDecoder::new();
+                decoder.extend(leftover.freeze());
+                self.in_control = Some(PeerControl { stream, decoder });
+            }
+            STREAM_TYPE_PUSH => return Poll::Ready(Err(ControlError::StreamCreation)),
+            STREAM_TYPE_QPACK_ENCODER => {
+                if self.in_encoder.is_some() {
+                    return Poll::Ready(Err(ControlError::StreamCreation));
+                }
+                if !leftover.is_empty() {
+                    let (mut unblocked, acks) = {
+                        let mut decoder = self.shared.decoder.lock();
+                        let unblocked = match decoder.feed_encoder_stream(&leftover) {
+                            Ok(unblocked) => unblocked,
+                            Err(err) => return Poll::Ready(Err(ControlError::Qpack(err))),
+                        };
+                        let acks = decoder.take_decoder_stream();
+                        (unblocked, acks)
+                    };
+                    let ids: Vec<u64> = unblocked.iter().map(|s| s.stream_id).collect();
+                    let waiters = self.shared.take_waiters_for(&ids);
+                    if !unblocked.is_empty() {
+                        let mut map = self.shared.unblocked.lock();
+                        for sec in unblocked.drain(..) {
+                            map.entry(sec.stream_id).or_default().push_back(sec);
+                        }
+                    }
+                    for waker in waiters {
+                        waker.wake();
+                    }
+                    if !acks.is_empty() {
+                        self.decoder_pending.push_back(acks);
+                    }
+                }
+                self.in_encoder = Some(stream);
+            }
+            STREAM_TYPE_QPACK_DECODER => {
+                if self.in_decoder.is_some() {
+                    return Poll::Ready(Err(ControlError::StreamCreation));
+                }
+                if !leftover.is_empty() {
+                    if let Err(err) = self.shared.encoder.lock().feed_decoder_stream(&leftover) {
+                        return Poll::Ready(Err(ControlError::Qpack(err)));
+                    }
+                    let mut decoder = self.shared.decoder.lock();
+                    if let Err(err) = decoder.feed_decoder_stream(&leftover) {
+                        return Poll::Ready(Err(ControlError::Qpack(err)));
+                    }
+                }
+                self.in_decoder = Some(stream);
+            }
+            _ => {
+                // Unknown or reserved (grease) stream type. It is not
+                // read, as it may stay open, and other streams wait
+                // behind it (RFC 9114 Section 6.2). This is never a
+                // connection error, so neither is a failure to stop it.
+                let mut stream = stream;
+                let _: Poll<Result<(), TransportError>> =
+                    stream.poll_stop_sending(cx, H3Error::StreamCreation.code());
+            }
         }
+        Poll::Ready(Ok(()))
     }
 
     /// Validates one frame read from the peer's control stream.

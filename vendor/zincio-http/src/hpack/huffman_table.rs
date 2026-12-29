@@ -4110,6 +4110,10 @@ const HUFF_DFA: [(u8, u8, u8); 256 * 16] = [
 /// high and low nibbles would have produced, in that order.
 pub(super) static HUFF_DFA8: [(u8, u8, [u8; 2]); 256 * 256] = build_huff_dfa8();
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "runs only at compile time, where an index out of range is a compile error"
+)]
 const fn build_huff_dfa8() -> [(u8, u8, [u8; 2]); 256 * 256] {
     let mut out = [(0u8, 0u8, [0u8; 2]); 256 * 256];
     let mut i = 0usize;

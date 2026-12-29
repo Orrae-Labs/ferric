@@ -193,30 +193,27 @@ const MAX_DECODER_STREAM_INSTRUCTION: usize = 10;
 fn string_len(buf: &[u8], prefix_bits: u8) -> Option<usize> {
     let int_prefix = prefix_bits - 1;
     let int_len = integer::encoded_len(buf, int_prefix)?;
-    // `decode` consumes `buf[0]` as the header, then continuation octets from
+    // `decode` takes the first octet as the header, then continuation octets from
     // `off` onward, so `off` must point past the header byte.
     let mut off = 1;
-    let len = integer::decode(buf, &mut off, int_prefix, buf[0]).ok()?;
+    let len = integer::decode(buf, &mut off, int_prefix, *buf.first()?).ok()?;
     let content = usize::try_from(len).ok()?;
-    let total = int_len.checked_add(content)?;
-    if buf.len() < total {
-        return None;
-    }
-    Some(total)
+    int_len
+        .checked_add(content)
+        .filter(|total| *total <= buf.len())
 }
 
-/// Byte length of one encoder-stream instruction (RFC 9204 Section 4.3)
-/// starting at the beginning of `buf`, or `None` when `buf` is too short to
-/// contain the whole instruction.
-fn encoder_instruction_len(buf: &[u8]) -> Option<usize> {
+/// The encoder-stream instruction (RFC 9204 Section 4.3) at the beginning of
+/// `buf`, or `None` when `buf` is too short to contain all of it.
+fn first_encoder_instruction(buf: &[u8]) -> Option<&[u8]> {
     let header = *buf.first()?;
-    match header & 0xC0 {
+    let len = match header & 0xC0 {
         // Insert with Name Reference (4.3.2): relative/static index (6-bit
         // prefix) followed by the value string.
         0x80 | 0xC0 => {
             let index_len = integer::encoded_len(buf, 6)?;
             let value_len = string_len(buf.get(index_len..)?, 8)?;
-            Some(index_len + value_len)
+            index_len + value_len
         }
         // Insert with Literal Name (4.3.3): name string (the instruction's
         // first byte doubles as the name-length prefix, 6-bit prefix) followed
@@ -224,20 +221,21 @@ fn encoder_instruction_len(buf: &[u8]) -> Option<usize> {
         0x40 => {
             let name_len = string_len(buf, 6)?;
             let value_len = string_len(buf.get(name_len..)?, 8)?;
-            Some(name_len + value_len)
+            name_len + value_len
         }
         // `00`: Set Dynamic Table Capacity (4.3.1) or Duplicate (4.3.4), each
         // a 5-bit prefixed integer.
-        _ => integer::encoded_len(buf, 5),
-    }
+        _ => integer::encoded_len(buf, 5)?,
+    };
+    buf.get(..len)
 }
 
-/// Byte length of one decoder-stream instruction (RFC 9204 Section 4.4)
-/// starting at the beginning of `buf`, or `None` when `buf` is too short.
-fn decoder_instruction_len(buf: &[u8]) -> Option<usize> {
+/// The decoder-stream instruction (RFC 9204 Section 4.4) at the beginning of
+/// `buf`, or `None` when `buf` is too short to contain all of it.
+fn first_decoder_instruction(buf: &[u8]) -> Option<&[u8]> {
     let header = *buf.first()?;
     let prefix_bits: u8 = if header & 0x80 != 0 { 7 } else { 6 };
-    integer::encoded_len(buf, prefix_bits)
+    buf.get(..integer::encoded_len(buf, prefix_bits)?)
 }
 
 impl Decoder {
@@ -336,18 +334,13 @@ impl Decoder {
         // QUIC stream beneath can deliver an instruction split across chunks,
         // and a single chunk can carry many complete instructions.
         let mut consumed = 0;
-        while consumed < self.decoder_stream_pending.len() {
-            let Some(len) = decoder_instruction_len(&self.decoder_stream_pending[consumed..])
-            else {
-                break;
-            };
-            if consumed + len > self.decoder_stream_pending.len() {
-                break;
-            }
-            let instr = &self.decoder_stream_pending[consumed..consumed + len];
+        while let Some(instr @ &[header, ..]) = self
+            .decoder_stream_pending
+            .get(consumed..)
+            .and_then(first_decoder_instruction)
+        {
             // Past the header octet, which `decode` takes as `header`.
             let mut off = 1;
-            let header = instr[0];
             if header & 0x80 != 0 {
                 // `1` + 7-bit stream ID: Section Acknowledgment (4.4.1).
                 integer::decode(instr, &mut off, 7, header).map_err(dec_stream_err)?;
@@ -363,7 +356,7 @@ impl Decoder {
                     return Err(QpackError::DecoderStream);
                 }
             }
-            consumed += len;
+            consumed += instr.len();
         }
         self.decoder_stream_pending.drain(..consumed);
         // Only a truncated trailing instruction can remain. A prefixed
@@ -398,19 +391,15 @@ impl Decoder {
             return Err(QpackError::EncoderStream);
         }
         let mut consumed = 0;
-        while consumed < self.encoder_stream_pending.len() {
-            let Some(len) = encoder_instruction_len(&self.encoder_stream_pending[consumed..])
-            else {
-                break;
-            };
-            if consumed + len > self.encoder_stream_pending.len() {
-                break;
-            }
-            // Copy the complete instruction so it can be parsed while `self`
-            // is mutably borrowed by the insert below (no borrow aliasing).
-            let instr = self.encoder_stream_pending[consumed..consumed + len].to_vec();
+        while let Some(instr) = self
+            .encoder_stream_pending
+            .get(consumed..)
+            .and_then(first_encoder_instruction)
+        {
+            // A copy, as the insert below borrows all of `self`.
+            let instr = instr.to_vec();
             self.parse_encoder_instruction(&instr)?;
-            consumed += len;
+            consumed += instr.len();
         }
         self.encoder_stream_pending.drain(..consumed);
 
@@ -462,9 +451,8 @@ impl Decoder {
     /// the parses below cannot run out of bytes.
     #[inline]
     fn parse_encoder_instruction(&mut self, instr: &[u8]) -> Result<(), QpackError> {
-        let mut off = 0;
-        let header = instr[0];
-        off += 1;
+        let &header = instr.first().ok_or(QpackError::EncoderStream)?;
+        let mut off = 1;
         match header & 0xC0 {
             // `1 T` + 6-bit name index: Insert with Name Reference (4.3.2).
             // The T bit being set masks to 0xC0, hence the two-arm pattern.
@@ -659,8 +647,7 @@ impl Decoder {
         let mut headers = Vec::new();
         let mut needed = 0u64;
         let mut size = 0usize;
-        while off < buf.len() {
-            let header = buf[off];
+        while let Some(&header) = buf.get(off) {
             off += 1;
             let (name, value) = if header & 0x80 != 0 {
                 // Indexed Field Line (4.5.2).
