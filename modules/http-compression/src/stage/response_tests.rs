@@ -760,3 +760,30 @@ fn digests_do_not_survive_a_coding() {
         }
     }
 }
+
+// Requirement: RFC 9110 section 8.3.1: "The type and subtype tokens are
+// case-insensitive." A parameter with `obs-text` changes nothing about the type.
+#[test]
+fn the_media_type_is_read_in_any_case_and_next_to_obs_text() {
+    const W3M: (&str, &str) = ("user-agent", "w3m/0.5.3");
+    let gzip = ("accept-encoding", "gzip");
+    for (request, content_type, is_encoded) in [
+        (&[gzip][..], &b"Image/PNG"[..], false),
+        (&[gzip], b"image/png; name=\"\xe9\"", false),
+        (&[gzip], b"Text/HTML; title=\"\xe9\"", true),
+        (&[gzip, W3M], b"Text/HTML", false),
+        (&[gzip, W3M], b"text/css", true),
+    ] {
+        let content_type = HeaderValue::from_bytes(content_type).unwrap();
+        let response = respond(
+            request,
+            StatusCode::OK,
+            &[("content-type", content_type.clone())],
+        );
+        assert_eq!(
+            response.headers().contains_key(header::CONTENT_ENCODING),
+            is_encoded,
+            "{content_type:?}"
+        );
+    }
+}

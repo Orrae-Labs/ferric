@@ -166,6 +166,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Vary` on `206` and `304` responses**: with `dynamic_compressed`, a `206 Partial Content`, and a `304 Not Modified` for an uncompressed response, did not name `Accept-Encoding` in `Vary`, although the `200 OK` does. A cache could then give a response to a client that asked for another coding. Both name it now (RFC 9110 sections 15.3.7 and 15.4.5), a `304` only when it has a `Content-Type` or is about a compressed response.
 - **No digests of other content**: a dynamic response that Ferric compressed kept the backend's `Content-Digest` and `Repr-Digest`, which did not match the compressed content, so a client that checks them refused the response. They are now removed (RFC 9530).
 - **`x-gzip` is another name of `gzip`**: a client that sends `Accept-Encoding: x-gzip` got uncompressed dynamic responses and static files. It now gets gzip, and `x-gzip;q=0` refuses it (RFC 9110 section 8.4.1.3).
+- **`Content-Type` is read in any case, and next to a non-ASCII parameter**: `Image/PNG` and `image/png; name="é"` were compressed though the format is already compressed, and the exceptions of old browsers for HTML missed `Text/HTML`.
 
 #### HTTP response control
 

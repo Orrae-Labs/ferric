@@ -318,14 +318,29 @@ fn headers_leave_unencoded(headers: &http::HeaderMap, user_agent: Option<&str>) 
         return true;
     }
 
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.split_once(';').map_or(v, |s| s.0).trim());
+    let media_type = media_type(headers);
+    let is_compressible = !NON_COMPRESSIBLE_MIME_TYPES
+        .iter()
+        .any(|name| is_media_type(media_type, name));
 
-    let is_compressible = content_type.is_none_or(|t| !NON_COMPRESSIBLE_MIME_TYPES.contains(&t));
+    !is_compressible || has_broken_compression(user_agent.unwrap_or(""), media_type)
+}
 
-    !is_compressible || has_broken_compression(user_agent.unwrap_or(""), content_type)
+/// The type and subtype in `Content-Type`, without the parameters, which may hold
+/// `obs-text`.
+fn media_type(headers: &http::HeaderMap) -> Option<&[u8]> {
+    headers
+        .get(header::CONTENT_TYPE)?
+        .as_bytes()
+        .split(|byte| *byte == b';')
+        .next()
+        .map(<[u8]>::trim_ascii)
+}
+
+/// Whether `media_type` is `name`. Both parts are case-insensitive (RFC 9110
+/// section 8.3.1).
+fn is_media_type(media_type: Option<&[u8]>, name: &str) -> bool {
+    media_type.is_some_and(|value| value.eq_ignore_ascii_case(name.as_bytes()))
 }
 
 #[async_trait::async_trait(?Send)]
@@ -789,7 +804,8 @@ fn log_dictionary_skip(ctx: &mut HttpContext, skip: DeltaSkip) {
     );
 }
 
-fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool {
+fn has_broken_compression(user_agent: &str, media_type: Option<&[u8]>) -> bool {
+    let is_html = is_media_type(media_type, "text/html");
     // Netscape 4.x (non-IE) has broken compression for certain content types
     if let Some(stripped) = user_agent.strip_prefix("Mozilla/4.") {
         // Internet Explorer masquerading as Netscape 4.x is fine
@@ -803,13 +819,13 @@ fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool 
             return true;
         }
         // HTML compression is broken for all Netscape 4.x
-        if content_type == Some("text/html") {
+        if is_html {
             return true;
         }
     }
 
     // w3m browser has broken HTML compression
-    user_agent.starts_with("w3m/") && content_type == Some("text/html")
+    user_agent.starts_with("w3m/") && is_html
 }
 
 /// The coding with the highest weight in `Accept-Encoding`.
@@ -1070,7 +1086,7 @@ mod tests {
 
     #[test]
     fn test_has_broken_compression_netscape4_html() {
-        assert!(has_broken_compression("Mozilla/4.08", Some("text/html")));
+        assert!(has_broken_compression("Mozilla/4.08", Some(b"text/html")));
     }
 
     #[test]
@@ -1080,7 +1096,7 @@ mod tests {
             "Mozilla/4.07 [en]",
             "Mozilla/4.08 [en] (X11; I; Linux)",
         ] {
-            for content_type in [Some("text/css"), None] {
+            for content_type in [Some(&b"text/css"[..]), None] {
                 assert!(
                     has_broken_compression(user_agent, content_type),
                     "{user_agent} {content_type:?}"
@@ -1095,7 +1111,7 @@ mod tests {
             "Mozilla/4.6",
         ] {
             assert!(
-                !has_broken_compression(user_agent, Some("text/css")),
+                !has_broken_compression(user_agent, Some(b"text/css")),
                 "{user_agent}"
             );
         }
@@ -1105,20 +1121,20 @@ mod tests {
     fn test_has_broken_compression_ie_masquerading() {
         assert!(!has_broken_compression(
             "Mozilla/4.0 (compatible; MSIE 6.0)",
-            Some("text/html")
+            Some(b"text/html")
         ));
     }
 
     #[test]
     fn test_has_broken_compression_w3m_html() {
-        assert!(has_broken_compression("w3m/0.5.3", Some("text/html")));
+        assert!(has_broken_compression("w3m/0.5.3", Some(b"text/html")));
     }
 
     #[test]
     fn test_has_broken_compression_modern_browser() {
         assert!(!has_broken_compression(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            Some("text/html")
+            Some(b"text/html")
         ));
     }
 }
