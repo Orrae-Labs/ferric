@@ -93,13 +93,18 @@ impl ReplacedSettings {
 
     pub(crate) fn finish(mut self) -> Vec<ConfigurationValidatorDiagnostic> {
         self.diagnostics
-            .sort_by_cached_key(|diagnostic| diagnostic.message.clone());
-        self.diagnostics.sort_by_cached_key(|diagnostic| {
-            let span = diagnostic.span.clone().unwrap_or_default();
-            (span.file, span.line, span.column)
-        });
+            .sort_by(|left, right| report_order(left).cmp(&report_order(right)));
         self.diagnostics
     }
+}
+
+fn report_order(
+    diagnostic: &ConfigurationValidatorDiagnostic,
+) -> (Option<&str>, usize, usize, &str) {
+    let (file, line, column) = diagnostic.span.as_ref().map_or((None, 0, 0), |span| {
+        (span.file.as_deref(), span.line, span.column)
+    });
+    (file, line, column, &diagnostic.message)
 }
 
 fn setting_names(block: &ServerConfigurationBlock) -> String {
