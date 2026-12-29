@@ -237,6 +237,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`stale-if-error` works for its whole window**: with `max-age=300, stale-if-error=3600` and no `stale-while-revalidate`, the stored page was removed right after it expired, so an error of the backend reached the client from second 301 on. The page is now kept and used for the documented time, unless `must-revalidate` or a similar directive forbids it.
 - **Two writes at the same time no longer let an old page into the cache**: when two requests such as `POST` for one URL ended at the same moment, Ferric could remember the earlier time, and store a response that the backend had made before the later write.
 - **The check of the purge secret no longer shows its length**: a client could learn from the time of a `403` to a `PURGE` with `X-Purge-Source: propagation` whether its `X-Purge-Secret` was as long as `shared_secret`. A `shared_secret` with characters outside ASCII also works now. It was always refused.
+- **Evicted entries stay away after a restart**: with `persist`, an entry that `max_entries` evicted was not removed from the journal, so it could come back after a restart, and take the place of one that was still in use. A stored response that was too old to restore could also bring an even older one for the same key back.
+- **Concurrent requests, purges and expiries keep the cache consistent**: a response that was stored while the last entry for its URL was removed could become unreachable, and take up space until it expired. The cleanup of expired entries could remove a response that had just replaced one, and a `304 Not Modified` could bring back an entry that was purged at the same moment. Lowering `max_entries`, and restoring more entries than fit, left some memory in use for every entry that was dropped.
+- **A zone that a reload removes is released**: its entries stayed in memory until Ferric stopped.
 
 #### HTTP server core
 

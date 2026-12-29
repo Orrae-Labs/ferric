@@ -4,6 +4,8 @@ use ferric_http::entity_tag::EntityTag;
 use http::HeaderMap;
 use http::header::{self, HeaderValue};
 
+use super::types::StoredEntry;
+
 /// The validators that were sent to the upstream to revalidate an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
@@ -15,7 +17,14 @@ pub(crate) struct Validators<'a> {
     pub last_modified: Option<&'a HeaderValue>,
 }
 
-impl Validators<'_> {
+impl<'a> Validators<'a> {
+    pub(super) const fn of(entry: &'a StoredEntry) -> Self {
+        Self {
+            etag: entry.etag.as_ref(),
+            last_modified: entry.last_modified.as_ref(),
+        }
+    }
+
     /// What a `304` with these header fields says about the response that has
     /// these validators (RFC 9111 section 4.3.4).
     ///

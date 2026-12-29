@@ -1,3 +1,4 @@
+mod index;
 mod key;
 #[expect(
     clippy::redundant_pub_crate,
@@ -14,12 +15,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use ahash::{AHashMap, AHashSet, RandomState};
+use ahash::{AHashMap, AHashSet};
 use dashmap::Entry;
 use http::header::{self, HeaderMap};
-use quick_cache::sync::Cache;
+use parking_lot::Mutex;
+use quick_cache::sync::{Cache, EntryAction, EntryResult};
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use tokio::sync::Notify;
 
 use crate::lscache::{LiteSpeedCacheControl, PurgeOperation};
@@ -27,6 +29,8 @@ use crate::policy::{
     CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields, upstream_age,
 };
 use crate::store::persist::writer::ZonePersistState;
+
+use self::index::KeyIndex;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -60,10 +64,6 @@ pub(crate) use self::types::{
 )]
 pub(crate) use self::validators::{HeadMatch, NotModifiedMatch, Validators};
 use self::writes::RecentWrites;
-
-/// Maximum number of variants tracked per base key. Bounds the variant map so
-/// arbitrary `Vary` combinations cannot grow it without limit.
-const MAX_VARIANTS_PER_BASE: usize = 64;
 
 /// `cleanup_expired` iterates the whole entry cache, so it runs on this
 /// interval and not per request. Lookups skip expired entries between scans.
@@ -152,18 +152,16 @@ pub(crate) struct HeaderUpdate<'a> {
 )]
 pub(crate) struct CacheStore {
     entries: Cache<String, StoredEntry, UnitWeighter, DefaultHashBuilder, StoreLifecycle>,
-    base_key_entries: Arc<dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>>,
-    variants_by_base: dashmap::DashMap<String, Arc<Vec<StoredVariant>>, RandomState>,
-    /// The keys of `variants_by_base` by requested path and query, whatever
-    /// their host. Changed only while the entry of `variants_by_base` is locked.
-    base_keys_by_url: dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>,
+    index: KeyIndex,
     writes: RecentWrites,
     max_entries: AtomicUsize,
     inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
-    persist: OnceLock<Arc<ZonePersistState>>,
+    persist: SharedPersistence,
     expired_count: Arc<AtomicUsize>,
     cleanup_task_active: AtomicBool,
     cached_len: AtomicUsize,
+    /// Held while `cached_len` is updated.
+    counting: Mutex<()>,
 }
 
 /// Which of several entries that can answer a request does, by the first field
@@ -210,48 +208,39 @@ pub(crate) enum Fetch {
     Follower(Arc<Notify>),
 }
 
-/// Cache lifecycle hook, meant to write a `Delete` record for each eviction
-/// (size pressure, capacity shrink, rejected overweight inserts).
-// FIXME: `persist` is always `None`: `CacheStore::new` passes none, and
-// `attach_persistence` only sets the store's own field. Evictions write no
-// `Delete`, so replay can bring an evicted entry back.
-#[derive(Clone, Default)]
+/// The persistence state of a store, empty until one is attached.
+type SharedPersistence = Arc<OnceLock<Arc<ZonePersistState>>>;
+
+/// Handles the evictions of the entry cache, which happen under one of its locks.
+#[derive(Clone)]
 struct StoreLifecycle {
-    persist: Option<Arc<ZonePersistState>>,
-    base_key_entries: Arc<dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>>,
+    persist: SharedPersistence,
 }
 
-#[derive(Default)]
-struct StoreRequestState {
-    size_evictions: usize,
-    evicted_base_keys: Vec<String>,
+struct EvictedKey {
+    key: String,
+    base_key: String,
 }
 
 impl Lifecycle<String, StoredEntry> for StoreLifecycle {
-    type RequestState = StoreRequestState;
+    type RequestState = Vec<EvictedKey>;
 
+    // Not `on_evict`, which also gets the entries that another one for the same
+    // key replaces.
     #[inline]
-    fn before_evict(&self, _state: &mut Self::RequestState, key: &String, entry: &mut StoredEntry) {
-        // From quick_cache documentation:
-        // Note that value replacement (e.g. insertions for the same key) won’t call this method.
-        //
-        // This is why base key entry eviction is in `before_evict`, not `on_evict`.
-        if let Some(mut e) = self.base_key_entries.get_mut(&entry.base_key) {
-            e.remove(key);
-            if e.is_empty() {
-                drop(e);
-                self.base_key_entries.remove(&entry.base_key);
-            }
+    fn before_evict(
+        &self,
+        evicted: &mut Self::RequestState,
+        key: &String,
+        entry: &mut StoredEntry,
+    ) {
+        if let Some(persist) = self.persist.get() {
+            persist.record_delete(key);
         }
-    }
-
-    #[inline]
-    fn on_evict(&self, state: &mut Self::RequestState, key: String, entry: StoredEntry) {
-        state.size_evictions += 1;
-        state.evicted_base_keys.push(entry.base_key);
-        if let Some(persist) = &self.persist {
-            persist.record_delete(&key);
-        }
+        evicted.push(EvictedKey {
+            key: key.clone(),
+            base_key: entry.base_key.clone(),
+        });
     }
 }
 
@@ -259,13 +248,7 @@ impl CacheStore {
     #[inline]
     #[must_use]
     pub(crate) fn new(max_entries: usize) -> Self {
-        Self::with_persistence(max_entries, None)
-    }
-
-    /// Create a store that mirrors mutations to the given persistence state.
-    #[inline]
-    fn with_persistence(max_entries: usize, persist: Option<Arc<ZonePersistState>>) -> Self {
-        let base_key_entries = Arc::new(dashmap::DashMap::with_hasher(FxBuildHasher));
+        let persist = SharedPersistence::default();
         let store = Self {
             entries: Cache::with(
                 max_entries.max(1),
@@ -273,20 +256,18 @@ impl CacheStore {
                 UnitWeighter,
                 DefaultHashBuilder::default(),
                 StoreLifecycle {
-                    persist,
-                    base_key_entries: base_key_entries.clone(),
+                    persist: Arc::clone(&persist),
                 },
             ),
-            base_key_entries,
-            variants_by_base: dashmap::DashMap::with_hasher(RandomState::new()),
-            base_keys_by_url: dashmap::DashMap::with_hasher(FxBuildHasher),
+            index: KeyIndex::new(),
             writes: RecentWrites::default(),
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
-            persist: OnceLock::new(),
+            persist,
             expired_count: Arc::new(AtomicUsize::new(0)),
             cleanup_task_active: AtomicBool::new(false),
             cached_len: AtomicUsize::new(0),
+            counting: Mutex::new(()),
         };
         store.set_max_entries(max_entries);
         store
@@ -339,18 +320,18 @@ impl CacheStore {
             max_entries - remainder
         };
         self.entries.set_capacity(capacity as u64);
-        for base_key in self.trim(None) {
-            self.remove_orphaned_base_key(&base_key);
-        }
+        // The cache doesn't tell which entries that evicted.
+        self.index.retain(|key| self.is_stored(key));
+        self.trim(None);
         self.sync_cached_len();
     }
 
-    /// Removes entries other than `newest` until `max_entries` holds, and returns the base keys
-    /// of the removed ones. Only a store that was created for many more entries has shards
+    /// Removes entries other than `newest` until `max_entries` holds, and returns how many it
+    /// removed. Only a store that was created for many more entries has shards
     /// enough to need this, after a reload that lowers the limit.
-    fn trim(&self, newest: Option<&str>) -> Vec<String> {
+    fn trim(&self, newest: Option<&str>) -> usize {
         let max_entries = self.max_entries.load(Ordering::Relaxed);
-        let mut base_keys = Vec::new();
+        let mut trimmed = 0;
         while self.entries.len() > max_entries {
             let Some((key, _)) = self
                 .entries
@@ -359,12 +340,9 @@ impl CacheStore {
             else {
                 break;
             };
-            if let Some((_, entry)) = self.remove(&key) {
-                self.record_delete(&key);
-                base_keys.push(entry.base_key);
-            }
+            trimmed += usize::from(self.remove(&key).is_some());
         }
-        base_keys
+        trimmed
     }
 
     #[inline]
@@ -374,52 +352,47 @@ impl CacheStore {
 
     #[inline]
     fn sync_cached_len(&self) {
+        // Otherwise a slower thread could store an older length last.
+        let _counting = self.counting.lock();
         self.cached_len.store(self.entries.len(), Ordering::Relaxed);
     }
 
     #[inline]
-    fn insert_base_key_entry(&self, entry_key: &str, base_key: &str) {
-        self.base_key_entries
-            .entry(base_key.to_owned())
-            .or_default()
-            .insert(entry_key.to_owned());
+    fn is_stored(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
     }
 
     #[inline]
-    fn remove(&self, key: &str) -> Option<(String, StoredEntry)> {
-        let res = self.entries.remove(key)?;
-        let (ref orig_key, ref entry) = res;
-        if !self.entries.contains_key(orig_key)
-            && let Some(mut e) = self.base_key_entries.get_mut(&entry.base_key)
-        {
-            e.remove(orig_key.as_str());
-            if e.is_empty() {
-                drop(e);
-                self.base_key_entries.remove(&entry.base_key);
-            }
+    fn remove(&self, key: &str) -> Option<StoredEntry> {
+        self.remove_if(key, |_| true)
+    }
+
+    /// Removes the entry if it meets `condition` when it is removed.
+    fn remove_if(
+        &self,
+        key: &str,
+        condition: impl FnOnce(&StoredEntry) -> bool,
+    ) -> Option<StoredEntry> {
+        let (_, entry) = self.entries.remove_if(key, condition)?;
+        self.record_delete(key);
+        self.index
+            .forget(&entry.base_key, key, |key| self.is_stored(key));
+        self.sync_cached_len();
+        Some(entry)
+    }
+
+    /// Stores the entry and returns how many others were evicted for it.
+    #[inline]
+    fn insert(&self, key: String, entry: StoredEntry) -> usize {
+        let mut evicted = Vec::new();
+        self.index.add(key, entry, |key, entry| {
+            self.entries.insert_with_lifecycle(key, entry, &mut evicted);
+        });
+        for EvictedKey { key, base_key } in &evicted {
+            self.index.forget(base_key, key, |key| self.is_stored(key));
         }
         self.sync_cached_len();
-        Some(res)
-    }
-
-    #[inline]
-    fn insert(&self, key: String, entry: StoredEntry) {
-        self.insert_base_key_entry(&key, &entry.base_key);
-        self.entries.insert(key, entry);
-        self.sync_cached_len();
-    }
-
-    #[inline]
-    fn insert_with_lifecycle(
-        &self,
-        key: String,
-        entry: StoredEntry,
-        request_state: &mut StoreRequestState,
-    ) {
-        self.insert_base_key_entry(&key, &entry.base_key);
-        self.entries
-            .insert_with_lifecycle(key, entry, request_state);
-        self.sync_cached_len();
+        evicted.len()
     }
 
     /// Return the number of active in-flight upstream fetches currently
@@ -462,14 +435,13 @@ impl CacheStore {
             ..Default::default()
         };
 
-        let Some(variants) = self.variants_by_base.get(base_key) else {
+        let Some(variants) = self.index.variants(base_key) else {
             return LookupOutcome {
                 entry: Err(LookupMiss::UnknownBaseKey),
                 stats,
                 items: self.cached_len.load(Ordering::Relaxed),
             };
         };
-        let variants = Arc::clone(variants.value());
 
         let candidate_keys = build_candidate_keys(
             base_key,
@@ -532,11 +504,7 @@ impl CacheStore {
         private_key: Option<&str>,
         variables: &FxHashMap<String, String>,
     ) -> Vec<(String, LookupEntry)> {
-        let Some(variants) = self
-            .variants_by_base
-            .get(base_key)
-            .map(|list| Arc::clone(&list))
-        else {
+        let Some(variants) = self.index.variants(base_key) else {
             return Vec::new();
         };
         let mut ranked: Vec<_> = build_candidate_keys(
@@ -579,14 +547,14 @@ impl CacheStore {
         private_key: Option<&str>,
         variables: &FxHashMap<String, String>,
     ) -> Option<String> {
-        let variants = self.variants_by_base.get(base_key)?;
+        let variants = self.index.variants(base_key)?;
         build_candidate_keys(
             base_key,
             private_key,
             headers,
             cookies,
             variables,
-            variants.value(),
+            &variants,
         )
         .into_iter()
         .next()
@@ -625,22 +593,10 @@ impl CacheStore {
             entry.private_key = private_key.map(str::to_string);
         }
 
-        // Record before the insert, so that a `Delete` for an entry that is
-        // not admitted (overweight) comes after its `Put`. That `Delete` is
-        // still missing: see the FIXME on `StoreLifecycle`.
+        // Before the insert, so that the `Delete` of an eviction or a purge that
+        // comes right after it follows the `Put`.
         self.record_put(&key, &entry);
-
-        self.remember_variant(&entry);
-
-        let mut request_state = StoreRequestState::default();
-        self.insert_with_lifecycle(key.clone(), entry, &mut request_state);
-        let trimmed = self.trim(Some(&key));
-        request_state.size_evictions += trimmed.len();
-        request_state.evicted_base_keys.extend(trimmed);
-        stats.size_evictions = request_state.size_evictions;
-        for base_key in request_state.evicted_base_keys {
-            self.remove_orphaned_base_key(&base_key);
-        }
+        stats.size_evictions = self.insert(key.clone(), entry) + self.trim(Some(&key));
         (stats, self.cached_len.load(Ordering::Relaxed))
     }
 
@@ -662,17 +618,9 @@ impl CacheStore {
             }
         }
 
-        let mut affected_base_keys = AHashSet::default();
         stats.purged = keys_to_remove.len();
         for key in keys_to_remove {
-            if let Some((_, entry)) = self.remove(&key) {
-                self.record_delete(&key);
-                affected_base_keys.insert(entry.base_key);
-            }
-        }
-
-        for base_key in &affected_base_keys {
-            self.remove_orphaned_base_key(base_key);
+            self.remove(&key);
         }
 
         (stats, self.cached_len.load(Ordering::Relaxed))
@@ -695,33 +643,14 @@ impl CacheStore {
     /// Removes every entry of `host` for the path and query of `base_key`: all
     /// variants, scopes and clients, whatever listener stored them.
     pub(crate) fn remove_url(&self, host: &str, base_key: &str) -> InvalidatedEntries {
-        let base_keys: Vec<String> = self
-            .base_keys_by_url
-            .get(requested_url(base_key))
-            .map_or_default(|base_keys| base_keys.iter().cloned().collect());
         let mut invalidated = InvalidatedEntries::default();
-        for base_key in base_keys {
-            let entry_keys: Vec<String> = self
-                .base_key_entries
-                .get(&base_key)
-                .map_or_default(|keys| keys.iter().cloned().collect());
-            for key in entry_keys {
-                if self
-                    .entries
-                    .get(&key)
-                    .is_none_or(|entry| entry.purge_host != host)
-                {
-                    continue;
-                }
-                if let Some((_, entry)) = self.remove(&key) {
-                    self.record_delete(&key);
-                    match entry.scope {
-                        CacheScope::Public => invalidated.public += 1,
-                        CacheScope::Private => invalidated.private += 1,
-                    }
-                }
+        for key in self.index.entry_keys_of_url(requested_url(base_key)) {
+            let removed = self.remove_if(&key, |entry| entry.purge_host == host);
+            match removed.map(|entry| entry.scope) {
+                Some(CacheScope::Public) => invalidated.public += 1,
+                Some(CacheScope::Private) => invalidated.private += 1,
+                None => {}
             }
-            self.remove_orphaned_base_key(&base_key);
         }
         invalidated
     }
@@ -761,44 +690,46 @@ impl CacheStore {
 
     /// Makes the entry stale and keeps it.
     pub(crate) fn expire(&self, cache_key: &str) {
-        self.change_entry(cache_key, |entry| entry.ttl = Duration::ZERO);
+        self.change_entry(cache_key, |entry| {
+            entry.ttl = Duration::ZERO;
+            (EntryChange::Save, ())
+        });
     }
 
-    fn change_entry(&self, cache_key: &str, change: impl FnOnce(&mut StoredEntry)) {
-        let Some(mut entry) = self.entries.get(cache_key) else {
-            return;
-        };
-        change(&mut entry);
-        if self
+    /// Changes or removes an entry, so that nothing else can store, change or
+    /// remove it meanwhile. Returns the second value that `change` returned, or
+    /// `None` when there is no entry.
+    ///
+    /// `change` must not use the entry cache, which is locked.
+    fn change_entry<T>(
+        &self,
+        cache_key: &str,
+        change: impl FnOnce(&mut StoredEntry) -> (EntryChange, T),
+    ) -> Option<T> {
+        let mut answer = None;
+        let result = self
             .entries
-            .replace(cache_key.to_owned(), entry.clone(), false)
-            .is_ok()
-        {
-            self.record_put(cache_key, &entry);
+            .entry(cache_key, Some(Duration::ZERO), |key, entry| {
+                let (change, value) = change(entry);
+                answer = Some(value);
+                match change {
+                    EntryChange::Keep => EntryAction::Retain(()),
+                    EntryChange::Save => {
+                        self.record_put(key, entry);
+                        EntryAction::Retain(())
+                    }
+                    EntryChange::Remove => {
+                        self.record_delete(key);
+                        EntryAction::Remove
+                    }
+                }
+            });
+        if let EntryResult::Removed(key, entry) = result {
+            self.index
+                .forget(&entry.base_key, &key, |key| self.is_stored(key));
+            self.sync_cached_len();
         }
-    }
-
-    /// Drop a base key's variant registry once no entry references it, so the
-    /// map does not leak orphaned base keys after expiry, size eviction, or
-    /// purge.
-    #[inline]
-    fn remove_orphaned_base_key(&self, base_key: &str) {
-        let has_remaining = self
-            .base_key_entries
-            .get(base_key)
-            .is_some_and(|keys| !keys.is_empty());
-        if has_remaining {
-            return;
-        }
-        if let Entry::Occupied(variants) = self.variants_by_base.entry(base_key.to_owned()) {
-            let url = requested_url(base_key);
-            if let Some(mut base_keys) = self.base_keys_by_url.get_mut(url) {
-                base_keys.remove(base_key);
-            }
-            self.base_keys_by_url
-                .remove_if(url, |_, base_keys| base_keys.is_empty());
-            variants.remove();
-        }
+        answer
     }
 
     #[inline]
@@ -811,16 +742,9 @@ impl CacheStore {
             .collect();
 
         let mut count = 0;
-        let mut orphaned_base_keys = AHashSet::default();
         for key in expired_keys {
-            if let Some((_, entry)) = self.remove(&key) {
-                self.record_delete(&key);
-                count += 1;
-                orphaned_base_keys.insert(entry.base_key);
-            }
-        }
-        for base_key in orphaned_base_keys {
-            self.remove_orphaned_base_key(&base_key);
+            // A fresh response can have replaced the entry by now.
+            count += usize::from(self.remove_if(&key, StoredEntry::is_past_use).is_some());
         }
         self.expired_count.fetch_add(count, Ordering::Relaxed);
         count
@@ -843,115 +767,19 @@ impl CacheStore {
         cache_key: &str,
         update: HeaderUpdate<'_>,
     ) -> Option<Arc<HeaderMap>> {
-        let HeaderUpdate {
-            headers: mut new_headers,
-            vary,
-            ls_control,
-            litespeed_override_cache_control,
-            enable_stale_if_error,
-            has_authorization,
-            request_time,
-            validators,
-        } = update;
-        let has_set_cookie = new_headers.contains_key(header::SET_COOKIE);
-        let mut entry = self.entry_with_validators(cache_key, validators)?;
-        let age = upstream_age(&new_headers).unwrap_or_default();
-        strip_store_headers(&mut new_headers);
-        {
-            let headers = Arc::make_mut(&mut entry.headers);
-            headers.remove(header::SET_COOKIE);
-            merge_revalidation_headers(headers, new_headers);
-        }
-        entry.etag = entry.headers.get(header::ETAG).cloned();
-        entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
-
-        let merged_headers = Arc::clone(&entry.headers);
-        let reuse = vary
-            .filter(|vary| entry.vary.covers(vary))
-            .and_then(|_covered| {
-                reuse_after_revalidation(
-                    entry.scope,
-                    entry.status,
-                    &merged_headers,
-                    ls_control,
-                    litespeed_override_cache_control,
-                )
-            });
-        let Some(RevalidatedReuse {
-            freshness,
-            no_cache_field_names,
-        }) = reuse
-        else {
-            if self.remove(cache_key).is_some() {
-                self.record_delete(cache_key);
-                self.remove_orphaned_base_key(&entry.base_key);
+        self.change_entry(cache_key, |entry| {
+            if update.validators == Validators::of(entry) {
+                apply_header_update(entry, update)
+            } else {
+                (EntryChange::Keep, None)
             }
-            return Some(merged_headers);
-        };
-        let answers_authorized = crate::policy::permits_authorized_reuse(
-            &merged_headers,
-            ls_control,
-            litespeed_override_cache_control,
-        );
-        if entry.scope == CacheScope::Public {
-            // RFC 9111 section 3.5: a shared cache must not store the answer to such
-            // a request without this permission.
-            let lost_permission = has_authorization && !answers_authorized;
-            if lost_permission {
-                self.change_entry(cache_key, |entry| entry.answers_authorized = false);
-            }
-            if lost_permission || has_set_cookie {
-                return None;
-            }
-        }
-        if !no_cache_field_names.is_empty() {
-            strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
-        }
-        let (created_at, freshness) = freshness
-            .with_stale_if_error(enable_stale_if_error)
-            .counted_from(request_time, age);
-        entry.created_at = created_at;
-        entry.ttl = freshness.ttl;
-        entry.stale_while_revalidate = freshness.stale_while_revalidate;
-        entry.stale_if_error = freshness.stale_if_error;
-        entry.must_revalidate = freshness.must_revalidate;
-        entry.answers_authorized = answers_authorized;
-
-        let replaced = self
-            .entries
-            .replace(cache_key.to_string(), entry.clone(), false);
-        // Only mirror the revalidated state when it was actually admitted;
-        // an overweight replacement is evicted again by the lifecycle, so
-        // replaying a Put here would diverge from memory.
-        if replaced.is_ok() {
-            self.record_put(cache_key, &entry);
-        }
-        Some(merged_headers)
+        })
+        .flatten()
     }
 
     /// Removes the entry, unless it was replaced by one with other validators.
     pub(crate) fn remove_with_validators(&self, cache_key: &str, validators: Validators<'_>) {
-        if self.entry_with_validators(cache_key, validators).is_none() {
-            return;
-        }
-        if let Some((_, entry)) = self.remove(cache_key) {
-            self.record_delete(cache_key);
-            self.remove_orphaned_base_key(&entry.base_key);
-        }
-    }
-
-    fn entry_with_validators(
-        &self,
-        cache_key: &str,
-        validators: Validators<'_>,
-    ) -> Option<StoredEntry> {
-        self.entries.get(cache_key).filter(|entry| {
-            validators
-                == Validators {
-                    etag: entry.etag.as_ref(),
-                    last_modified: entry.last_modified.as_ref(),
-                }
-        })
+        self.remove_if(cache_key, |entry| validators == Validators::of(entry));
     }
 
     /// Replay a restored `Put` record into the store. Returns `false` when
@@ -962,48 +790,17 @@ impl CacheStore {
             return false;
         }
         if entry.is_past_use() {
+            // It replaced the entry that an earlier record stored.
+            self.remove(&key);
             return false;
         }
-
-        self.remember_variant(&entry);
 
         self.insert(key, entry);
         true
     }
 
-    /// Records `entry`'s scope and vary rule as a variant of its base key.
-    ///
-    /// Variant cardinality per base is bounded: the oldest variant (front of
-    /// the insertion-ordered list) is dropped before a new one is admitted.
-    fn remember_variant(&self, entry: &StoredEntry) {
-        let variant = StoredVariant {
-            scope: entry.scope,
-            vary: entry.vary.clone(),
-        };
-        let mut variants = self
-            .variants_by_base
-            .entry(entry.base_key.clone())
-            .or_insert_with(|| {
-                self.base_keys_by_url
-                    .entry(requested_url(&entry.base_key).to_owned())
-                    .or_default()
-                    .insert(entry.base_key.clone());
-                Arc::new(Vec::new())
-            });
-        if !variants.contains(&variant) {
-            let list = Arc::make_mut(&mut *variants);
-            if list.len() >= MAX_VARIANTS_PER_BASE {
-                list.remove(0);
-            }
-            list.push(variant);
-        }
-        drop(variants);
-    }
-
     pub(crate) fn restore_delete(&self, key: &str) {
-        if let Some((_, entry)) = self.remove(key) {
-            self.remove_orphaned_base_key(&entry.base_key);
-        }
+        self.remove(key);
     }
 
     #[inline]
@@ -1014,12 +811,16 @@ impl CacheStore {
         if self.cleanup_task_active.swap(true, Ordering::Relaxed) {
             return;
         }
-        let store = self.clone();
+        // A reload can drop the zone, and the task must not keep it.
+        let store = Arc::downgrade(self);
         secondary_runtime.spawn(async move {
             let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
+                let Some(store) = store.upgrade() else {
+                    return;
+                };
                 store.cleanup_expired();
             }
         });
@@ -1034,6 +835,95 @@ impl CacheStore {
     pub(crate) fn is_cleanup_active(&self) -> bool {
         self.cleanup_task_active.load(Ordering::Relaxed)
     }
+}
+
+/// What happens to an entry that was looked at under its lock.
+enum EntryChange {
+    Keep,
+    /// The entry was changed.
+    Save,
+    Remove,
+}
+
+/// Applies a header update to the entry it is about, see
+/// [`CacheStore::update_entry_headers_by_key`].
+fn apply_header_update(
+    stored: &mut StoredEntry,
+    update: HeaderUpdate<'_>,
+) -> (EntryChange, Option<Arc<HeaderMap>>) {
+    let HeaderUpdate {
+        headers: mut new_headers,
+        vary,
+        ls_control,
+        litespeed_override_cache_control,
+        enable_stale_if_error,
+        has_authorization,
+        request_time,
+        validators: _,
+    } = update;
+    let has_set_cookie = new_headers.contains_key(header::SET_COOKIE);
+    let mut entry = stored.clone();
+    let age = upstream_age(&new_headers).unwrap_or_default();
+    strip_store_headers(&mut new_headers);
+    {
+        let headers = Arc::make_mut(&mut entry.headers);
+        headers.remove(header::SET_COOKIE);
+        merge_revalidation_headers(headers, new_headers);
+    }
+    entry.etag = entry.headers.get(header::ETAG).cloned();
+    entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
+
+    let merged_headers = Arc::clone(&entry.headers);
+    let reuse = vary
+        .filter(|vary| entry.vary.covers(vary))
+        .and_then(|_covered| {
+            reuse_after_revalidation(
+                entry.scope,
+                entry.status,
+                &merged_headers,
+                ls_control,
+                litespeed_override_cache_control,
+            )
+        });
+    let Some(RevalidatedReuse {
+        freshness,
+        no_cache_field_names,
+    }) = reuse
+    else {
+        return (EntryChange::Remove, Some(merged_headers));
+    };
+    let answers_authorized = crate::policy::permits_authorized_reuse(
+        &merged_headers,
+        ls_control,
+        litespeed_override_cache_control,
+    );
+    if entry.scope == CacheScope::Public {
+        // RFC 9111 section 3.5: a shared cache must not store the answer to such
+        // a request without this permission.
+        let lost_permission = has_authorization && !answers_authorized;
+        if lost_permission {
+            stored.answers_authorized = false;
+            return (EntryChange::Save, None);
+        }
+        if has_set_cookie {
+            return (EntryChange::Keep, None);
+        }
+    }
+    if !no_cache_field_names.is_empty() {
+        strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
+    }
+    let (created_at, freshness) = freshness
+        .with_stale_if_error(enable_stale_if_error)
+        .counted_from(request_time, age);
+    entry.created_at = created_at;
+    entry.ttl = freshness.ttl;
+    entry.stale_while_revalidate = freshness.stale_while_revalidate;
+    entry.stale_if_error = freshness.stale_if_error;
+    entry.must_revalidate = freshness.must_revalidate;
+    entry.answers_authorized = answers_authorized;
+
+    *stored = entry;
+    (EntryChange::Save, Some(merged_headers))
 }
 
 /// Merge 304 revalidation headers into the stored headers.

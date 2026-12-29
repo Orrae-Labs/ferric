@@ -15,6 +15,7 @@ use crate::lscache::{PurgeMode, PurgeSelector, ScopedTag};
 
 mod basic;
 mod coalesce;
+mod consistency;
 mod persist;
 mod update;
 

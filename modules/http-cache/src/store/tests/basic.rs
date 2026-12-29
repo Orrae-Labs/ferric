@@ -203,7 +203,7 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
     let cookies = AHashMap::default();
     let base_key = "https://example.com/resource";
 
-    for index in 0..(super::MAX_VARIANTS_PER_BASE + 20) {
+    for index in 0..(super::index::MAX_VARIANTS_PER_BASE + 20) {
         let vary = VaryRule {
             header_names: Vec::new(),
             cookie_names: vec![format!("variant_{index}")],
@@ -220,10 +220,10 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
     }
 
     let variants = store
-        .variants_by_base
-        .get(base_key)
+        .index
+        .variants(base_key)
         .map_or(0, |variants| variants.len());
-    assert_eq!(variants, super::MAX_VARIANTS_PER_BASE);
+    assert_eq!(variants, super::index::MAX_VARIANTS_PER_BASE);
 
     // The oldest variants were evicted, so their entries are unreachable.
     let oldest = StoredVariant {
@@ -236,9 +236,9 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
         },
     };
     let evicted = store
-        .variants_by_base
-        .get(base_key)
-        .is_some_and(|variants| !variants.value().contains(&oldest));
+        .index
+        .variants(base_key)
+        .is_some_and(|variants| !variants.contains(&oldest));
     assert!(evicted, "oldest variant should be evicted");
 }
 
@@ -271,7 +271,7 @@ fn max_entries_is_never_exceeded() {
                 let newest = store.lookup(&url, &headers, &cookies, None, &variables);
                 assert!(newest.entry.is_ok(), "{url} with {max_entries}");
             }
-            assert_eq!(store.variants_by_base.len(), store.len());
+            assert_eq!(store.index.len(), store.len());
         }
     }
 }

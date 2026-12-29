@@ -291,6 +291,55 @@ fn evicted_entry_is_not_restored_at_the_same_capacity() {
         });
 }
 
+// Requirement: the journal alone gives the cache that the server had. An evicted
+// entry is not in it, whatever the capacity, and a replaced one is.
+#[test]
+fn the_journal_has_a_record_for_every_eviction() {
+    let dir = TempDir::new().unwrap();
+    let (store, persist) = attached_store(1, dir.path().to_path_buf());
+    for (url, body) in [("/a", "a1"), ("/a", "a2"), ("/b", "b")] {
+        store.insert_with_request(
+            stored_entry(url, CacheScope::Public, body, VaryRule::default()),
+            None,
+            &HeaderMap::new(),
+            &AHashMap::default(),
+            &FxHashMap::default(),
+        );
+    }
+    persist.flush_all_sync().unwrap();
+    let records: Vec<_> = decode_file(&persist.journal_path())
+        .into_iter()
+        .map(|record| match record {
+            DecodedRecord::Put { key, .. } => format!("put {key}"),
+            DecodedRecord::Delete { key } => format!("delete {key}"),
+        })
+        .collect();
+    assert_eq!(
+        records,
+        [
+            "put /a\nscope=public",
+            "put /a\nscope=public",
+            "put /b\nscope=public",
+            "delete /a\nscope=public",
+        ]
+    );
+}
+
+// Requirement: a record that is too old to restore still replaces the entry of
+// an earlier record for the same key.
+#[test]
+fn an_expired_record_removes_the_entry_before_it() {
+    let store = CacheStore::new(4);
+    let entry = public_entry();
+    assert!(store.restore_entry("key".to_owned(), entry.clone()));
+    let expired = StoredEntry {
+        ttl: Duration::ZERO,
+        ..entry
+    };
+    assert!(!store.restore_entry("key".to_owned(), expired));
+    assert_eq!(store.len(), 0);
+}
+
 #[test]
 fn restore_entry_drops_expired() {
     let store = Arc::new(CacheStore::new(16));

@@ -360,7 +360,7 @@ fn tag_purge_scoped_to_requesting_host() {
 }
 
 #[test]
-fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
+fn variants_cleaned_up_after_purge_removes_all_entries() {
     let store = CacheStore::new(8);
     let headers = HeaderMap::new();
     let cookies = AHashMap::default();
@@ -373,11 +373,7 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
     );
     store.insert_with_request(entry, None, &headers, &cookies, &FxHashMap::default());
 
-    assert!(
-        store
-            .variants_by_base
-            .contains_key("https://example.com/page")
-    );
+    assert!(store.index.variants("https://example.com/page").is_some());
 
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
@@ -386,15 +382,11 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
     }];
     store.purge(&operations, PrivatePurge::AllClients, None);
 
-    assert!(
-        !store
-            .variants_by_base
-            .contains_key("https://example.com/page")
-    );
+    assert!(store.index.variants("https://example.com/page").is_none());
 }
 
 #[test]
-fn variants_by_base_removed_after_size_eviction() {
+fn variants_removed_after_size_eviction() {
     let store = CacheStore::new(1);
     let headers = HeaderMap::new();
     let cookies = AHashMap::default();
@@ -418,12 +410,12 @@ fn variants_by_base_removed_after_size_eviction() {
 
     // Inserting b evicts a; a's orphaned base key must be dropped
     assert_eq!(stats.size_evictions, 1);
-    assert!(!store.variants_by_base.contains_key("https://example.com/a"));
-    assert!(store.variants_by_base.contains_key("https://example.com/b"));
+    assert!(store.index.variants("https://example.com/a").is_none());
+    assert!(store.index.variants("https://example.com/b").is_some());
 }
 
 #[test]
-fn variants_by_base_kept_when_other_variant_survives_eviction() {
+fn variants_kept_when_other_variant_survives_eviction() {
     let store = CacheStore::new(1);
     let vary = VaryRule {
         header_names: vec![HeaderName::from_static("accept-language")],
@@ -457,11 +449,7 @@ fn variants_by_base_kept_when_other_variant_survives_eviction() {
 
     // The en variant is evicted, but the fr variant still references the base
     assert_eq!(stats.size_evictions, 1);
-    assert!(
-        store
-            .variants_by_base
-            .contains_key("https://example.com/page")
-    );
+    assert!(store.index.variants("https://example.com/page").is_some());
     assert!(
         store
             .lookup(
@@ -830,15 +818,15 @@ fn the_url_index_holds_only_base_keys_with_entries() {
         entry.purge_host = "example.com".to_string();
         store.insert_with_request(entry, None, &headers, &cookies, &FxHashMap::default());
     }
-    let indexed = |store: &CacheStore| store.base_keys_by_url.get("/page").map(|keys| keys.len());
-    assert_eq!(indexed(&store), Some(2));
+    let indexed = |store: &CacheStore| store.index.base_keys_of_url("/page");
+    assert_eq!(indexed(&store), 2);
 
     let other_host = store.invalidate_url("other.test", "https://other.test\0/page");
     assert_eq!(other_host, InvalidatedEntries::default());
-    assert_eq!(indexed(&store), Some(2));
+    assert_eq!(indexed(&store), 2);
 
     let removed = store.invalidate_url("example.com", "https://example.com\0/page");
     assert_eq!(removed.public, 2);
-    assert_eq!(indexed(&store), None);
-    assert!(store.variants_by_base.is_empty());
+    assert_eq!(indexed(&store), 0);
+    assert_eq!(store.index.len(), 0);
 }
