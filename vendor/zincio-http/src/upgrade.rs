@@ -86,6 +86,9 @@ impl Upgraded {
     /// The stream of a `CONNECT` is reset with `CONNECT_ERROR` (RFC 9113 section 8.5, RFC 9114
     /// section 4.4), and that of an extended `CONNECT` over HTTP/2 with `CANCEL` (RFC 8441 section
     /// 5). HTTP/1 has no such signal, so that its connection is only dropped.
+    ///
+    /// The reset comes after what was written as far as the flow-control window of an HTTP/2 client
+    /// has room for it. What waits for the window can be lost, because the client may never open it.
     pub fn abort(self) {
         if let Some(is_aborted) = &self.is_aborted {
             is_aborted.store(true, Ordering::Release);
