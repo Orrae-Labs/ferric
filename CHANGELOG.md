@@ -85,6 +85,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ModuleLoader` requires `Send`**: the Windows service moves the loader list to its service thread. All loaders in this repository already are `Send`. This removes an unsafe raw-pointer hand-off in the entrypoint.
 - **`ModuleLoader::prepare_configuration`**: a new step for work that can fail, such as reading files. It runs for every module before the first `register_modules`, so that a refused reload changes nothing.
 
+#### OCSP stapling
+
+- **SHA-256 in OCSP requests**: Ferric asked responders with SHA-1 hashes first, as the replaced RFC 5019 required. It now uses SHA-256 (RFC 9919), and SHA-1 only when the responder does not know the certificate by its SHA-256 hash. FIPS builds still never use SHA-1. When all requests fail, the log has the error of the SHA-256 request.
+
 ### Fixed
 
 #### Installation

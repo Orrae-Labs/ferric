@@ -18,7 +18,7 @@ use rasn_pkix::AlgorithmIdentifier;
 use rustls_pki_types::CertificateDer;
 
 use crate::crypto::CertIdHash;
-use crate::verify::CurrentStatus;
+use crate::verify::{CurrentStatus, StatusError};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -102,25 +102,41 @@ pub(crate) enum FetchError {
     UnsupportedResponseType,
     DecodeBasicResponse(DecodeError),
     Verify(anyhow::Error),
+    Status(StatusError),
 }
 
 impl FetchError {
-    /// Whether the responder may have refused the SHA-1 `CertID`, so the fetch
-    /// is worth repeating with a SHA-256 `CertID`.
+    /// Whether the responder may not know the certificate under the SHA-256
+    /// `CertID` of the request.
     #[cfg(not(feature = "fips"))]
-    const fn retry_with_sha256(&self) -> bool {
+    const fn may_be_unknown_cert_id(&self) -> bool {
         match self {
-            Self::HttpStatus { .. } | Self::DecodeResponse(_) | Self::ResponderStatus(_) => true,
+            Self::HttpStatus { .. }
+            | Self::DecodeResponse(_)
+            | Self::ResponderStatus(
+                OcspResponseStatus::MalformedRequest
+                | OcspResponseStatus::InternalError
+                | OcspResponseStatus::Unauthorized,
+            )
+            | Self::Status(StatusError::NoEntry) => true,
             Self::ParseLeaf(_)
             | Self::ParseIssuer(_)
             | Self::EncodeRequest(_)
             | Self::BuildRequest { .. }
             | Self::Transport(_)
             | Self::ReadBody(_)
+            | Self::ResponderStatus(
+                OcspResponseStatus::Successful
+                | OcspResponseStatus::TryLater
+                | OcspResponseStatus::SigRequired,
+            )
             | Self::NoResponseBytes
             | Self::UnsupportedResponseType
             | Self::DecodeBasicResponse(_)
-            | Self::Verify(_) => false,
+            | Self::Verify(_)
+            | Self::Status(
+                StatusError::EncodeIssuer(_) | StatusError::NoNextUpdate | StatusError::NotCurrent,
+            ) => false,
         }
     }
 }
@@ -149,6 +165,7 @@ impl std::fmt::Display for FetchError {
                 write!(f, "Failed to decode BasicOcspResponse: {error}")
             }
             Self::Verify(error) => write!(f, "{error}"),
+            Self::Status(error) => write!(f, "{error}"),
         }
     }
 }
@@ -168,7 +185,8 @@ impl std::error::Error for FetchError {
             Self::HttpStatus { .. }
             | Self::ResponderStatus(_)
             | Self::NoResponseBytes
-            | Self::UnsupportedResponseType => None,
+            | Self::UnsupportedResponseType
+            | Self::Status(_) => None,
         }
     }
 }
@@ -183,77 +201,93 @@ pub(crate) async fn fetch_ocsp_response(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
 ) -> Result<FetchOutcome, FetchError> {
-    #[cfg(not(feature = "fips"))]
-    {
-        // RFC 5019 section 2.1.1 requires lightweight OCSP clients to use SHA-1
-        // for the CertID hashes, so SHA-1 is tried first.
-        match fetch_ocsp_response_inner(client, chain, CertIdHash::Sha1).await {
-            Err(error) if error.retry_with_sha256() => {}
-            response => return response,
-        }
-    }
-
-    fetch_ocsp_response_inner(client, chain, CertIdHash::Sha256).await
-}
-
-async fn fetch_ocsp_response_inner(
-    client: &OcspHttpClient,
-    chain: &[CertificateDer<'_>],
-    hash: CertIdHash,
-) -> Result<FetchOutcome, FetchError> {
     let [leaf, issuer, ..] = chain else {
         return Ok(FetchOutcome::NotApplicable);
     };
-
     let leaf_cert =
         rasn::der::decode::<rasn_pkix::Certificate>(leaf).map_err(FetchError::ParseLeaf)?;
     let issuer_cert =
         rasn::der::decode::<rasn_pkix::Certificate>(issuer).map_err(FetchError::ParseIssuer)?;
-
-    let Some(ocsp_url) = extract_ocsp_url(&leaf_cert) else {
+    let Some(url) = extract_ocsp_url(&leaf_cert) else {
         return Ok(FetchOutcome::NotApplicable);
     };
-
-    let req_der =
-        create_ocsp_request(&leaf_cert, &issuer_cert, hash).map_err(FetchError::EncodeRequest)?;
-
-    let req = Request::builder()
-        .method("POST")
-        .uri(&ocsp_url)
-        .header("Content-Type", "application/ocsp-request")
-        .body(Full::new(Bytes::from(req_der)));
-    let req = match req {
-        Ok(req) => req,
-        Err(source) => {
-            return Err(FetchError::BuildRequest {
-                url: ocsp_url,
-                source,
-            });
-        }
+    let query = OcspQuery {
+        client,
+        url,
+        leaf_cert,
+        issuer_cert,
     };
 
-    let res = client.request(req).await.map_err(FetchError::Transport)?;
-    if !res.status().is_success() {
-        return Err(FetchError::HttpStatus {
-            status: res.status(),
-            url: ocsp_url,
-        });
+    // RFC 9919 section 3.1.1: clients use SHA-256 for the CertID hashes.
+    let result = query.ask(CertIdHash::Sha256).await;
+
+    // Responders for the older RFC 5019 may only know certificates by SHA-1.
+    #[cfg(not(feature = "fips"))]
+    if is_certificate_unknown(&result)
+        && let Ok(response) = query.ask(CertIdHash::Sha1).await
+    {
+        return Ok(FetchOutcome::Stapled(response));
     }
 
-    let body_bytes = res
-        .collect()
-        .await
-        .map_err(FetchError::ReadBody)?
-        .to_bytes();
+    result.map(FetchOutcome::Stapled)
+}
 
-    accept_response(
-        body_bytes.to_vec(),
-        &leaf_cert,
-        &issuer_cert,
-        hash,
-        SystemTime::now(),
-    )
-    .map(FetchOutcome::Stapled)
+#[cfg(not(feature = "fips"))]
+const fn is_certificate_unknown(result: &Result<StapledResponse, FetchError>) -> bool {
+    match result {
+        Ok(response) => matches!(response.cert_status, rasn_ocsp::CertStatus::Unknown(())),
+        Err(error) => error.may_be_unknown_cert_id(),
+    }
+}
+
+/// A question to the responder of a certificate for its status.
+struct OcspQuery<'a> {
+    client: &'a OcspHttpClient,
+    /// The responder URL in the certificate.
+    url: String,
+    leaf_cert: rasn_pkix::Certificate,
+    issuer_cert: rasn_pkix::Certificate,
+}
+
+impl OcspQuery<'_> {
+    async fn ask(&self, hash: CertIdHash) -> Result<StapledResponse, FetchError> {
+        let request_der = create_ocsp_request(&self.leaf_cert, &self.issuer_cert, hash)
+            .map_err(FetchError::EncodeRequest)?;
+        let request = Request::builder()
+            .method("POST")
+            .uri(&self.url)
+            .header("Content-Type", "application/ocsp-request")
+            .body(Full::new(Bytes::from(request_der)))
+            .map_err(|source| FetchError::BuildRequest {
+                url: self.url.clone(),
+                source,
+            })?;
+        let response = self
+            .client
+            .request(request)
+            .await
+            .map_err(FetchError::Transport)?;
+        if !response.status().is_success() {
+            return Err(FetchError::HttpStatus {
+                status: response.status(),
+                url: self.url.clone(),
+            });
+        }
+        let response_der = response
+            .collect()
+            .await
+            .map_err(FetchError::ReadBody)?
+            .to_bytes()
+            .to_vec();
+
+        accept_response(
+            response_der,
+            &self.leaf_cert,
+            &self.issuer_cert,
+            hash,
+            SystemTime::now(),
+        )
+    }
 }
 
 /// Decodes and verifies the response to a request with a `hash` `CertID`.
@@ -299,7 +333,7 @@ fn accept_response(
         hash,
         now,
     )
-    .map_err(FetchError::Verify)?;
+    .map_err(FetchError::Status)?;
 
     Ok(StapledResponse {
         response_der,
@@ -390,156 +424,4 @@ fn create_ocsp_request(
 }
 
 #[cfg(test)]
-mod acceptance_tests {
-    use std::time::{Duration, SystemTime};
-
-    use rasn_ocsp::CertStatus;
-
-    use super::{FetchError, StapledResponse, accept_response};
-    use crate::crypto::CertIdHash;
-    use crate::test_pki::{Entry, TestPki};
-
-    fn accept(
-        pki: &TestPki,
-        entries: &[Entry<'_>],
-        now: SystemTime,
-    ) -> Result<StapledResponse, FetchError> {
-        accept_response(
-            pki.response(entries, now),
-            &pki.leaf,
-            &pki.issuer,
-            CertIdHash::Sha256,
-            now,
-        )
-    }
-
-    // Requirement (RFC 6960 section 3.2, RFC 9919 section 3.2.1): the response
-    // has to be for the requested certificate, and a responder may add entries
-    // for other certificates and other CertID hashes.
-    #[test]
-    fn the_entry_of_the_requested_certificate_counts() {
-        let pki = TestPki::new();
-        let now = SystemTime::now();
-        let leaf = Entry::good(&pki.leaf);
-        let other = Entry {
-            // Outdated, which must not matter for our certificate.
-            valid_for: Duration::ZERO,
-            age: Duration::from_secs(7200),
-            status: CertStatus::Unknown(()),
-            ..Entry::good(&pki.other_leaf)
-        };
-        let leaf_sha384 = Entry {
-            hash: CertIdHash::Sha384,
-            ..leaf.clone()
-        };
-
-        for entries in [
-            vec![leaf.clone()],
-            vec![other.clone(), leaf.clone()],
-            vec![leaf_sha384.clone()],
-        ] {
-            let accepted = accept(&pki, &entries, now).unwrap();
-            assert_eq!(accepted.cert_status, CertStatus::Good);
-            // GeneralizedTime has whole seconds.
-            let lifetime = accepted.next_update.duration_since(now).unwrap();
-            assert!((3599..=3600).contains(&lifetime.as_secs()), "{lifetime:?}");
-        }
-        for entries in [vec![], vec![other]] {
-            assert_eq!(
-                accept(&pki, &entries, now).unwrap_err().to_string(),
-                "OCSP response has no status for the certificate"
-            );
-        }
-
-        // The entry with the CertID hash of the request is preferred.
-        let unknown_sha384 = Entry {
-            status: CertStatus::Unknown(()),
-            ..leaf_sha384
-        };
-        let accepted = accept(&pki, &[unknown_sha384, leaf], now).unwrap();
-        assert_eq!(accepted.cert_status, CertStatus::Good);
-    }
-
-    // Requirement (RFC 6960 section 3.2): the signer has to be currently
-    // authorized, so a delegate of the CA only counts while its certificate is
-    // valid.
-    #[test]
-    fn a_delegated_signer_has_to_be_valid_now() {
-        let pki = TestPki::new();
-        let now = SystemTime::now();
-        let day = Duration::from_hours(24);
-        let (key, certificate) = pki.delegate(now - day, now + day);
-        let result_at = |time: SystemTime| {
-            accept_response(
-                pki.response_signed_by(
-                    &key,
-                    Some(certificate.clone()),
-                    &[Entry::good(&pki.leaf)],
-                    time,
-                ),
-                &pki.leaf,
-                &pki.issuer,
-                CertIdHash::Sha256,
-                time,
-            )
-            .map(|response| response.cert_status)
-            .map_err(|error| error.to_string())
-        };
-
-        assert_eq!(result_at(now), Ok(CertStatus::Good));
-        for time in [now - 2 * day, now + 2 * day] {
-            assert_eq!(
-                result_at(time),
-                Err("OCSP signer certificate is expired or not yet valid".to_string())
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[cfg(not(feature = "fips"))]
-mod tests {
-    use rasn_ocsp::OcspResponseStatus;
-
-    use super::FetchError;
-
-    fn decode_error() -> rasn::error::DecodeError {
-        rasn::der::decode::<rasn_ocsp::OcspResponse>(&[0xFF])
-            .expect_err("a single 0xFF byte is not an OcspResponse")
-    }
-
-    // Requirement: a responder answering a SHA-1 CertID with an HTTP error,
-    // an undecodable body or an unsuccessful OCSP status is asked again with
-    // a SHA-256 CertID.
-    #[test]
-    fn responder_refusals_retry_with_sha256() {
-        let refusals = [
-            FetchError::HttpStatus {
-                status: hyper::StatusCode::BAD_REQUEST,
-                url: "http://ocsp.example".to_string(),
-            },
-            FetchError::DecodeResponse(decode_error()),
-            FetchError::ResponderStatus(OcspResponseStatus::MalformedRequest),
-        ];
-        for error in refusals {
-            assert!(error.retry_with_sha256(), "{error}");
-        }
-    }
-
-    // Requirement: failures that do not depend on the CertID hash are not
-    // retried with SHA-256.
-    #[test]
-    fn hash_independent_failures_do_not_retry() {
-        let failures = [
-            FetchError::ParseLeaf(decode_error()),
-            FetchError::ParseIssuer(decode_error()),
-            FetchError::NoResponseBytes,
-            FetchError::UnsupportedResponseType,
-            FetchError::DecodeBasicResponse(decode_error()),
-            FetchError::Verify(anyhow::anyhow!("Signature verification failed")),
-        ];
-        for error in failures {
-            assert!(!error.retry_with_sha256(), "{error}");
-        }
-    }
-}
+mod tests;

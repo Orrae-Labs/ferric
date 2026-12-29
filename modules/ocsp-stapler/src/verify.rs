@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use rasn::error::EncodeError;
 use rasn::prelude::*;
 use rasn_ocsp::{BasicOcspResponse, CertStatus, SingleResponse};
 use rasn_pkix::{Certificate, Time};
@@ -255,6 +256,31 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
     Err(last_error)
 }
 
+/// Why a signed response gives no usable status of the certificate.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum StatusError {
+    EncodeIssuer(EncodeError),
+    /// No entry is for the certificate.
+    NoEntry,
+    NoNextUpdate,
+    NotCurrent,
+}
+
+impl std::fmt::Display for StatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EncodeIssuer(error) => write!(f, "{error}"),
+            Self::NoEntry => write!(f, "OCSP response has no status for the certificate"),
+            Self::NoNextUpdate => write!(f, "OCSP response has no nextUpdate"),
+            Self::NotCurrent => write!(f, "OCSP response is not current"),
+        }
+    }
+}
+
 /// A `SingleResponse` for the requested certificate that is current.
 #[derive(Debug)]
 #[expect(
@@ -286,8 +312,9 @@ pub(crate) fn find_current_status(
     issuer_cert: &Certificate,
     hash: CertIdHash,
     now: SystemTime,
-) -> Result<CurrentStatus> {
-    let issuer_name = rasn::der::encode(&issuer_cert.tbs_certificate.subject)?;
+) -> Result<CurrentStatus, StatusError> {
+    let issuer_name = rasn::der::encode(&issuer_cert.tbs_certificate.subject)
+        .map_err(StatusError::EncodeIssuer)?;
     let issuer_key = issuer_cert
         .tbs_certificate
         .subject_public_key_info
@@ -307,7 +334,7 @@ pub(crate) fn find_current_status(
     let entry = std::iter::once(hash)
         .chain(CertIdHash::ALL.iter().copied())
         .find_map(entry_hashed_with)
-        .ok_or_else(|| anyhow::anyhow!("OCSP response has no status for the certificate"))?;
+        .ok_or(StatusError::NoEntry)?;
 
     Ok(CurrentStatus {
         next_update: check_current(&entry.this_update, entry.next_update.as_ref(), now)?,
@@ -330,14 +357,12 @@ fn check_current(
     this_update: &GeneralizedTime,
     next_update: Option<&GeneralizedTime>,
     now: SystemTime,
-) -> Result<SystemTime> {
+) -> Result<SystemTime, StatusError> {
     // RFC 9919 section 5: a client rejects a response without nextUpdate.
-    let Some(next_update) = next_update else {
-        return Err(anyhow::anyhow!("OCSP response has no nextUpdate"));
-    };
+    let next_update = next_update.ok_or(StatusError::NoNextUpdate)?;
     let latest_this_update = DateTime::<Utc>::from(now + CLOCK_SKEW);
     if *this_update > latest_this_update || *next_update < DateTime::<Utc>::from(now) {
-        return Err(anyhow::anyhow!("OCSP response is not current"));
+        return Err(StatusError::NotCurrent);
     }
     Ok(SystemTime::from(*next_update))
 }

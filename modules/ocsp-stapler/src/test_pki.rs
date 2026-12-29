@@ -9,7 +9,7 @@ use rasn_ocsp::{
     BasicOcspResponse, CertId, CertStatus, OcspResponse, OcspResponseStatus, ResponderId,
     ResponseBytes, ResponseData, SingleResponse,
 };
-use rasn_pkix::{AlgorithmIdentifier, Certificate};
+use rasn_pkix::{AccessDescription, AlgorithmIdentifier, Certificate, GeneralName};
 
 use crate::crypto::CertIdHash;
 
@@ -61,6 +61,18 @@ fn generalized(time: SystemTime) -> GeneralizedTime {
 
 impl TestPki {
     pub(crate) fn new() -> Self {
+        Self::with_responder("http://ocsp.example")
+    }
+
+    /// Like [`Self::new`], with certificates that name the responder `url`.
+    pub(crate) fn with_responder(url: &str) -> Self {
+        let authority_information_access = rasn::der::encode(&vec![AccessDescription {
+            access_method:
+                Oid::ISO_IDENTIFIED_ORGANISATION_DOD_INTERNET_SECURITY_MECHANISMS_PKIX_AD_OCSP
+                    .to_owned(),
+            access_location: GeneralName::Uri(url.to_string().try_into().unwrap()),
+        }])
+        .unwrap();
         let issuer_key = rcgen::KeyPair::generate().unwrap();
         let mut issuer_params = rcgen::CertificateParams::default();
         issuer_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -68,10 +80,14 @@ impl TestPki {
         let issuer = rcgen::Issuer::from_params(&issuer_params, &issuer_key);
         let [leaf, other_leaf] = ["leaf.example", "other.example"].map(|name| {
             let key = rcgen::KeyPair::generate().unwrap();
-            let certificate = rcgen::CertificateParams::new(vec![name.to_string()])
-                .unwrap()
-                .signed_by(&key, &issuer)
-                .unwrap();
+            let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
+            params
+                .custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 5, 5, 7, 1, 1],
+                    authority_information_access.clone(),
+                ));
+            let certificate = params.signed_by(&key, &issuer).unwrap();
             rasn::der::decode(certificate.der()).unwrap()
         });
         Self {

@@ -38,10 +38,12 @@ chrono = "0.4.44"
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 
 [dev-dependencies]
+parking_lot = "0.12"
 rcgen = { version = "0.14.1", default-features = false, features = [
     "crypto",
     "aws_lc_rs",
 ] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
 
 [features]
 fips = ["aws-lc-rs/fips", "rustls/fips", "ferric-tls/fips"]
