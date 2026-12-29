@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http::Request;
 
 use super::support::{
-    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, tls_client,
+    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, statuses, tls_client,
 };
 use super::{GLOBAL, Lab, upstream};
 
@@ -40,21 +40,6 @@ impl Framing {
             .filter(|line| line.ends_with(" http/1.1"))
             .collect()
     }
-}
-
-/// Sends `bytes` and returns the status of each response, once the server has
-/// ended the connection.
-fn statuses(port: u16, bytes: &str) -> Vec<String> {
-    let mut stream = connect(port).unwrap();
-    stream.write_all(bytes.as_bytes()).unwrap();
-    let mut answer = Vec::new();
-    // The server can reset the connection, because it does not read the rest.
-    let _reset = stream.read_to_end(&mut answer);
-    String::from_utf8_lossy(&answer)
-        .split("HTTP/1.")
-        .skip(1)
-        .map(|response| response[2..5].to_owned())
-        .collect()
 }
 
 // Requirement: if the end of a request is not clear, no module and no backend

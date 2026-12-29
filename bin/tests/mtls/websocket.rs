@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::support::{
-    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, wait_until,
+    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, read_head, wait_until,
     websocket_accept,
 };
 use super::{GLOBAL, Lab, upstream};
@@ -289,22 +289,13 @@ fn upgrade(port: u16, protocol: &str, path: &str, fields: &str) -> (String, TcpS
          Upgrade: {protocol}\r\n{fields}\r\n"
     )
     .unwrap();
-    (read_head(&mut stream), stream)
+    (read_lowercase_head(&mut stream), stream)
 }
 
 /// Reads the head of a message in lower case, and nothing of what follows it.
-fn read_head(stream: &mut TcpStream) -> String {
-    read_raw_head(stream).to_lowercase()
-}
-
-fn read_raw_head(stream: &mut TcpStream) -> String {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        assert_eq!(stream.read(&mut byte).unwrap(), 1, "{head:?}");
-        head.extend(byte);
-    }
-    String::from_utf8(head).unwrap()
+fn read_lowercase_head(stream: &mut TcpStream) -> String {
+    let head = String::from_utf8(read_head(stream).unwrap()).unwrap();
+    head.to_lowercase()
 }
 
 fn websocket(port: u16, path: &str) -> (String, TcpStream) {
@@ -450,13 +441,7 @@ fn an_http2_websocket_reaches_an_http1_backend() {
             // One connection with the right answer, and one with a wrong one.
             for is_right in [true, false] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    stream.read_exact(&mut byte).unwrap();
-                    head.extend(byte);
-                }
-                let head = String::from_utf8(head).unwrap();
+                let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
                 assert!(head.starts_with("GET /chat HTTP/1.1\r\n"), "{head}");
                 let key = websocket_key(&head);
                 assert_eq!(key.len(), KEY.len(), "{head}");
@@ -773,11 +758,11 @@ fn only_the_forward_proxy_accepts_a_connect() {
             "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
         )
         .unwrap();
-        let head = read_head(&mut stream);
+        let head = read_lowercase_head(&mut stream);
         assert!(head.starts_with(&format!("http/1.1 {status} ")), "{head}");
         if status == 200 {
             stream.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
-            let head = read_head(&mut stream);
+            let head = read_lowercase_head(&mut stream);
             assert!(head.starts_with("http/1.1 200 "), "{head}");
         }
     }
@@ -823,13 +808,7 @@ fn http1_backend(name: &'static str) -> SocketAddr {
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
             std::thread::spawn(move || {
-                let mut head = Vec::new();
-                let mut byte = [0];
-                while matches!(stream.read(&mut byte), Ok(1)) {
-                    head.extend(byte);
-                    if !head.ends_with(b"\r\n\r\n") {
-                        continue;
-                    }
+                while let Ok(head) = read_head(&mut stream) {
                     if head.starts_with(b"GET /chat ") {
                         stream
                             .write_all(
@@ -841,7 +820,6 @@ fn http1_backend(name: &'static str) -> SocketAddr {
                         let _ended = std::io::copy(&mut reader, &mut stream);
                         return;
                     }
-                    head.clear();
                     let length = name.len();
                     write!(
                         stream,
@@ -932,7 +910,7 @@ fn stubborn_backend() -> (SocketAddr, Arc<AtomicUsize>) {
         while let Ok((mut stream, _)) = listener.accept() {
             let count = Arc::clone(&count);
             std::thread::spawn(move || {
-                let head = read_head(&mut stream);
+                let head = read_lowercase_head(&mut stream);
                 if !head.contains("upgrade: websocket") {
                     stream
                         .write_all(
@@ -1051,7 +1029,7 @@ fn a_backend_that_ends_first_gets_the_rest_of_the_client() {
     let address = listener.local_addr().unwrap();
     let backend = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let head = read_raw_head(&mut stream);
+        let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
         let accept = websocket_accept(websocket_key(&head));
         write!(
             stream,

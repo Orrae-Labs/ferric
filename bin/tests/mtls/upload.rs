@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::support::{
     Ferric, Response, block_on, connect, exchange, free_port, get, get_path, http2_frame,
-    http3_client, tls_client, wait_until,
+    http3_client, read_head, tls_client, wait_until,
 };
 use super::{GLOBAL, Lab, assert_ok, upstream};
 
@@ -59,12 +59,7 @@ impl Backend {
 
 fn serve(mut stream: TcpStream, upload: Upload, started: &AtomicUsize) -> std::io::Result<()> {
     loop {
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            head.extend(byte);
-        }
+        let head = read_head(&mut stream)?;
         if head.starts_with(b"POST") {
             started.fetch_add(1, Ordering::SeqCst);
             match upload {
@@ -239,12 +234,7 @@ fn a_slow_reader_does_not_count_as_latency_of_the_backend() {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                head.extend(byte);
-            }
+            read_head(&mut stream).unwrap();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",

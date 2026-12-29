@@ -11,7 +11,9 @@ use h2::ext::Protocol;
 use h2::{RecvStream, SendStream};
 use http::{Method, Request};
 
-use super::support::{Ferric, Http3Client, block_on, free_port, http3_client, websocket_accept};
+use super::support::{
+    Ferric, Http3Client, block_on, free_port, http3_client, read_head, websocket_accept,
+};
 use super::{GLOBAL, Lab};
 
 const LARGE: usize = 20_000_000;
@@ -36,13 +38,7 @@ fn start_backend() -> SocketAddr {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        stream.read_exact(&mut byte)?;
-        head.extend(byte);
-    }
-    let head = String::from_utf8(head).unwrap();
+    let head = String::from_utf8(read_head(&mut stream)?).unwrap();
     if head.starts_with("POST /stall") {
         std::thread::sleep(Duration::from_secs(120));
         return Ok(());

@@ -5,7 +5,9 @@ use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::support::{Ferric, connect, free_port, get_path, tls_client, wait_until};
+use super::support::{
+    Ferric, connect, free_port, get_path, read_head, statuses, tls_client, wait_until,
+};
 use super::{ECHO, GLOBAL, Lab};
 
 const NEXT: &str = "GET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
@@ -28,21 +30,6 @@ impl Server {
             _dir: dir,
         }
     }
-
-    /// Sends `bytes` and returns the status of each response, once the server has ended the
-    /// connection.
-    fn statuses(&self, bytes: &str) -> Vec<String> {
-        let mut stream = connect(self.port).unwrap();
-        stream.write_all(bytes.as_bytes()).unwrap();
-        let mut answer = Vec::new();
-        // The server can reset the connection, because it does not read the rest.
-        let _reset = stream.read_to_end(&mut answer);
-        String::from_utf8_lossy(&answer)
-            .split("HTTP/1.1 ")
-            .skip(1)
-            .map(|response| response[..3].to_owned())
-            .collect()
-    }
 }
 
 // Requirement: RFC 9112 sections 3.2, 6.1 and 6.3. Nothing after a refused request counts as a
@@ -63,7 +50,7 @@ fn a_request_without_a_clear_end_or_host_is_refused() {
         ("Host: a\r\nHost: b", "400"),
     ] {
         let request = format!("POST / HTTP/1.1\r\n{fields}\r\n\r\n{NEXT}");
-        assert_eq!(server.statuses(&request), [status], "{fields:?}");
+        assert_eq!(statuses(server.port, &request), [status], "{fields:?}");
     }
     for reason in [
         "400 request error: Invalid request framing: more than one Content-Length header",
@@ -72,7 +59,7 @@ fn a_request_without_a_clear_end_or_host_is_refused() {
     ] {
         wait_until(reason, || server.process.log().contains(reason));
     }
-    assert_eq!(server.statuses(NEXT), ["200"]);
+    assert_eq!(statuses(server.port, NEXT), ["200"]);
 }
 
 // Requirement: RFC 9112 sections 7.1.2 and 9.3. Trailers belong to the request before them, also if
@@ -88,7 +75,7 @@ fn trailers_are_not_a_request() {
     };
     let trailers = post("x:GET /trailer HTTP/1.1\r\nHost: b\r\n");
     let requests = [post(""), trailers, NEXT.to_owned()].concat();
-    assert_eq!(server.statuses(&requests), ["200", "200", "200"]);
+    assert_eq!(statuses(server.port, &requests), ["200", "200", "200"]);
 }
 
 // Requirement: RFC 9112 section 2.2. Lines end with CRLF, and empty ones before a request do not
@@ -97,8 +84,8 @@ fn trailers_are_not_a_request() {
 fn a_line_without_crlf_is_refused() {
     let server = Server::start();
     let request = format!("GET / HTTP/1.1\r\nHost: a\n\r\n{NEXT}");
-    assert_eq!(server.statuses(&request), ["400"]);
-    assert_eq!(server.statuses(&format!("\r\n\r\n{NEXT}")), ["200"]);
+    assert_eq!(statuses(server.port, &request), ["400"]);
+    assert_eq!(statuses(server.port, &format!("\r\n\r\n{NEXT}")), ["200"]);
 }
 
 // Requirement: a client gets the answer to a request that Ferric answers without its body, also if
@@ -113,7 +100,7 @@ fn an_answer_does_not_wait_for_the_body() {
     ] {
         let request = format!("POST / HTTP/1.1\r\nHost: a\r\n{fields}\r\n\r\n");
         let start = Instant::now();
-        assert_eq!(server.statuses(&request), ["200"], "{fields:?}");
+        assert_eq!(statuses(server.port, &request), ["200"], "{fields:?}");
         assert!(start.elapsed() < Duration::from_secs(5), "{fields:?}");
     }
 }
@@ -125,12 +112,7 @@ fn start_broken_backend() -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                head.extend(byte);
-            }
+            read_head(&mut stream).unwrap();
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
                 .unwrap();

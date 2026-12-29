@@ -2,13 +2,12 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferric_kdl2ferric::{Conversion, convert_file};
 
-use crate::support::{Ca, Ferric, Identity, connect, exchange, free_port, get_tls};
+use crate::support::{Ca, Ferric, Identity, connect, exchange, free_port, get_tls, validate};
 use crate::{GLOBAL, Lab};
 
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
@@ -19,16 +18,8 @@ fn convert(lab: &Lab, kdl: &str) -> Conversion {
 
 /// Fails unless `ferric validate` accepts `config`.
 fn assert_valid(lab: &Lab, config: &str) {
-    let path = lab.path().join("converted.conf");
-    std::fs::write(&path, config).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
-        .args(["validate", "--config"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    let text = String::from_utf8_lossy(&text);
-    assert!(output.status.success(), "{text}\n{config}");
+    let (is_valid, output) = validate(lab.path(), config);
+    assert!(is_valid, "{output}\n{config}");
 }
 
 // Requirement: the converted configuration loads, and asks for the client

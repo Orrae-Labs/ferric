@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use crate::support::{
     Ferric, connect, exchange, free_port, get, get_path, get_tls, get_unix, get_with_token,
-    tls_client, wait_until,
+    tls_client, validate, wait_until,
 };
 use crate::{GLOBAL, Lab, assert_ok, hosts_config};
 
@@ -818,20 +818,6 @@ fn a_unix_socket_of_another_program_is_left_alone() {
     });
 }
 
-/// Whether `ferric validate` accepts `config`, and what it prints.
-fn validate(lab: &Lab, config: &str) -> (bool, String) {
-    let path = lab.path().join("validated.conf");
-    std::fs::write(&path, config).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
-        .args(["validate", "--config"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    let text = String::from_utf8_lossy(&text).into_owned();
-    (output.status.success(), text)
-}
-
 // Requirement: `ferric validate`, startup and reload check a host that only the
 // default HTTPS port serves, as any other host.
 #[test]
@@ -849,7 +835,7 @@ fn hosts_without_an_http_port_are_validated() {
         )
     };
     let good = config("", "");
-    let (is_valid, output) = validate(&lab, &good);
+    let (is_valid, output) = validate(lab.path(), &good);
     assert!(is_valid, "{output}");
     let ferric = Ferric::start(lab.path(), "https-only", port, &good);
     for (refusals, (tls, directives, message)) in (1..).zip([
@@ -868,7 +854,7 @@ fn hosts_without_an_http_port_are_validated() {
         ("", "location /a {\nindex /index.php\n}", "`index`"),
     ]) {
         let config = config(tls, directives);
-        let (is_valid, output) = validate(&lab, &config);
+        let (is_valid, output) = validate(lab.path(), &config);
         assert!(!is_valid && output.contains(message), "{output}");
         let log = Ferric::refused(lab.path(), "refused", &config);
         assert!(log.contains(message), "{log}");
@@ -911,14 +897,14 @@ fn a_block_of_settings_does_not_replace_another() {
             (format!("{{\n{first}}}\n{{\n{second}}}\n"), false),
             (format!("{{\n{first}}}\ninclude \"included.conf\"\n"), false),
         ] {
-            let (accepted, output) = validate(&lab, &config);
+            let (accepted, output) = validate(lab.path(), &config);
             assert_eq!(accepted, is_valid, "{config}\n{output}");
             let message = format!("only one `{name}` block is allowed here");
             assert_eq!(output.contains(&message), !is_valid, "{output}");
         }
     }
     let host = "localhost {\nlocation /a {\ncors {\norigins *\n}\ncors false\n}\n}\n";
-    let (is_valid, output) = validate(&lab, host);
+    let (is_valid, output) = validate(lab.path(), host);
     assert!(is_valid, "{output}");
 }
 

@@ -46,7 +46,7 @@ use tempfile::TempDir;
 
 use support::{
     Ca, Ferric, Identity, RawBackend, Response, SlowPost, Validity, free_port, get, get_tls,
-    upgrade_and_echo, wait_until,
+    read_head, upgrade_and_echo, wait_until,
 };
 
 /// What the backend reports about the request it got.
@@ -577,16 +577,9 @@ fn cleartext_backend() -> u16 {
 }
 
 /// Answers requests on `stream` until the peer closes it.
-fn answer_with_heads(stream: TcpStream) -> std::io::Result<()> {
-    let mut stream = BufReader::new(stream);
+fn answer_with_heads(mut stream: TcpStream) -> std::io::Result<()> {
     loop {
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            if stream.read_until(b'\n', &mut head)? == 0 {
-                return Ok(());
-            }
-        }
-        let stream = stream.get_mut();
+        let head = read_head(&mut stream)?;
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -938,16 +931,12 @@ fn serve_unix(socket: &Path) {
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let mut stream = BufReader::new(stream.unwrap());
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                assert!(stream.read_until(b'\n', &mut head).unwrap() > 0);
-            }
-            let head = String::from_utf8(head).unwrap();
+            let mut stream = stream.unwrap();
+            let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
             let path = head.split(' ').nth(1).unwrap();
             // The proxy may close a connection that it no longer needs.
             let _closed = write!(
-                stream.get_mut(),
+                stream,
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{path}",
                 path.len()
             );

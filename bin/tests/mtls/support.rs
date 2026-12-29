@@ -5,7 +5,7 @@
     reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
 )]
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -324,7 +324,7 @@ pub fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result
     match stream.read_to_end(&mut bytes) {
         Ok(_) => {}
         // A peer may close the socket without a `close_notify`.
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => {}
         Err(e) => return Err(e),
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -340,6 +340,65 @@ pub fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result
             }
         })?;
     Ok(Response { status, text })
+}
+
+/// Reads the head of an HTTP/1 message, and nothing of what follows it.
+pub fn read_head(mut stream: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        head.extend(byte);
+    }
+    Ok(head)
+}
+
+/// Reads until the peer ends the connection, also if it resets it or sends no
+/// TLS closure alert. A connection that stays open is an error.
+pub fn read_until_closed(mut stream: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    match stream.read_to_end(&mut bytes) {
+        Ok(_) => Ok(bytes),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(bytes)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Sends `bytes` and returns the status of each response, once the server has
+/// ended the connection.
+pub fn statuses(port: u16, bytes: &str) -> Vec<String> {
+    let mut stream = connect(port).unwrap();
+    stream.write_all(bytes.as_bytes()).unwrap();
+    // The server can reset the connection, because it does not read the rest.
+    let answer = read_until_closed(stream).unwrap();
+    String::from_utf8_lossy(&answer)
+        .split("HTTP/1.")
+        .filter_map(|response| {
+            let status = response.strip_prefix(['0', '1'])?.strip_prefix(' ')?;
+            Some(status.get(..3)?.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `ferric validate` accepts `config`, and what it prints.
+pub fn validate(dir: &Path, config: &str) -> (bool, String) {
+    let path = dir.join("validated.conf");
+    std::fs::write(&path, config).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
+        .args(["validate", "--config"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    (output.status.success(), text)
 }
 
 pub fn connect(port: u16) -> std::io::Result<TcpStream> {
@@ -515,14 +574,7 @@ fn serve(
     let tls = rustls::ServerConnection::new(config).map_err(std::io::Error::other)?;
     let mut stream = rustls::StreamOwned::new(tls, stream);
     loop {
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            if stream.read(&mut byte)? == 0 {
-                return Ok(());
-            }
-            head.extend(byte);
-        }
+        let head = read_head(&mut stream)?;
         log.lock().push(Seen {
             connection,
             head: String::from_utf8_lossy(&head).to_lowercase(),
@@ -560,12 +612,7 @@ pub fn upgrade_with(connection: &str, port: u16, message: &str) -> String {
                 .as_bytes(),
         )
         .unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        assert_eq!(stream.read(&mut byte).unwrap(), 1, "{head:?}");
-        head.extend(byte);
-    }
+    let head = read_head(&mut stream).unwrap();
     assert!(head.starts_with(b"HTTP/1.1 101"), "{head:?}");
     stream.write_all(message.as_bytes()).unwrap();
     let mut echo = vec![0; message.len()];
