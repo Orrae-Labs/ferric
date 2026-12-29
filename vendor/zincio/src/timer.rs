@@ -11,7 +11,7 @@ const NANOS_PER_MILLI: u32 = 1_000_000;
 
 /// Identifies a submitted timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct TimerHandle {
+pub(crate) struct TimerHandle {
     /// First, so that the timers are ordered by it.
     tick: u64,
     id: u64,
@@ -63,14 +63,14 @@ impl TimerQueue {
 ///
 /// A tick is a millisecond since `start`. Every time is converted from there, and never from the
 /// time before it, so that no fraction of a tick is lost, however often the runtime looks.
-pub struct Timer {
+pub(crate) struct Timer {
     start: Instant,
     queue: RefCell<TimerQueue>,
 }
 
 impl Timer {
     #[inline]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             start: Instant::now(),
             queue: RefCell::new(TimerQueue::new()),
@@ -79,7 +79,7 @@ impl Timer {
 
     /// Wakes `waker` at `deadline`, or up to a tick later. Returns `None` if that is over already.
     #[inline]
-    pub fn submit(&self, deadline: Instant, waker: Waker) -> Option<TimerHandle> {
+    pub(crate) fn submit(&self, deadline: Instant, waker: Waker) -> Option<TimerHandle> {
         self.submit_at(Instant::now(), deadline, waker)
     }
 
@@ -96,7 +96,7 @@ impl Timer {
     }
 
     #[inline]
-    pub fn cancel(&self, handle: TimerHandle) {
+    pub(crate) fn cancel(&self, handle: TimerHandle) {
         let waker = self.queue.borrow_mut().remove(handle);
         // This can drop a task with other timers, which is why the queue is free again.
         drop(waker);
@@ -105,7 +105,7 @@ impl Timer {
     /// Wakes the tasks whose deadlines are over. Returns the time until the next deadline, and
     /// whether it has woken a task.
     #[inline]
-    pub fn spin_and_get_deadline(&self) -> (Option<Duration>, bool) {
+    pub(crate) fn spin_and_get_deadline(&self) -> (Option<Duration>, bool) {
         self.spin_at(Instant::now())
     }
 

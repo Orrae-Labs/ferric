@@ -5,14 +5,14 @@ use crate::driver::AnyDriver;
 use crate::fd_inner::InnerRawHandle;
 use crate::op::Op;
 
-pub struct ReadinessOp<'a> {
+pub(crate) struct ReadinessOp<'a> {
     handle: &'a InnerRawHandle,
     is_writable: bool,
 }
 
 impl<'a> ReadinessOp<'a> {
     #[inline]
-    pub const fn new_readable(handle: &'a InnerRawHandle) -> Self {
+    pub(crate) const fn new_readable(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             is_writable: false,
@@ -20,7 +20,7 @@ impl<'a> ReadinessOp<'a> {
     }
 
     #[inline]
-    pub const fn new_writable(handle: &'a InnerRawHandle) -> Self {
+    pub(crate) const fn new_writable(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             is_writable: true,

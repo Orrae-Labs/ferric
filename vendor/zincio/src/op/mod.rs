@@ -56,53 +56,53 @@ use std::task::Poll;
 #[cfg(target_os = "linux")]
 pub(crate) use late_accept::LateAccepts;
 
-pub use accept::AcceptOp;
+pub(crate) use accept::AcceptOp;
 #[cfg(unix)]
-pub use accept_unix::AcceptUnixOp;
-pub use connect::ConnectOp;
+pub(crate) use accept_unix::AcceptUnixOp;
+pub(crate) use connect::ConnectOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use fsync::FsyncOp;
+pub(crate) use fsync::FsyncOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use hard_link::HardLinkOp;
+pub(crate) use hard_link::HardLinkOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use mkdir::MkDirOp;
+pub(crate) use mkdir::MkDirOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use open::OpenOp;
-pub use read::ReadOp;
+pub(crate) use open::OpenOp;
+pub(crate) use read::ReadOp;
 #[cfg(feature = "fs")]
-pub use readat::ReadAtOp;
-pub use readiness::ReadinessOp;
-pub use readv::ReadvOp;
-pub use recv::RecvOp;
-pub use recvfrom::RecvfromOp;
+pub(crate) use readat::ReadAtOp;
+pub(crate) use readiness::ReadinessOp;
+pub(crate) use readv::ReadvOp;
+pub(crate) use recv::RecvOp;
+pub(crate) use recvfrom::RecvfromOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use rename::RenameOp;
-pub use send::SendOp;
+pub(crate) use rename::RenameOp;
+pub(crate) use send::SendOp;
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "splice"))]
-pub use sendfile::SendfileOp;
-pub use sendto::SendtoOp;
+pub(crate) use sendfile::SendfileOp;
+pub(crate) use sendto::SendtoOp;
 #[cfg(all(target_os = "linux", feature = "splice"))]
-pub use splice::SpliceOp;
+pub(crate) use splice::SpliceOp;
 #[cfg(all(
     target_os = "linux",
     any(target_env = "gnu", musl_v1_2_3),
     feature = "fs"
 ))]
-pub use statx::StatxOp;
+pub(crate) use statx::StatxOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use symlink::SymlinkOp;
+pub(crate) use symlink::SymlinkOp;
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub use unlink::UnlinkOp;
+pub(crate) use unlink::UnlinkOp;
 #[cfg(all(target_os = "linux", feature = "process"))]
-pub use waitpid::WaitPidOp;
-pub use write::WriteOp;
+pub(crate) use waitpid::WaitPidOp;
+pub(crate) use write::WriteOp;
 #[cfg(feature = "fs")]
-pub use writeat::WriteAtOp;
-pub use writev::WritevOp;
+pub(crate) use writeat::WriteAtOp;
+pub(crate) use writev::WritevOp;
 
 use crate::driver::AnyDriver;
 
-pub trait Op {
+pub(crate) trait Op {
     /// I/O operation return type
     type Output;
 

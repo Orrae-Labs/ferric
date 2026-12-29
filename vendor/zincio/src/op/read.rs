@@ -60,7 +60,7 @@ fn socket_read(socket: SOCKET, buf: &mut [u8]) -> io::Result<usize> {
 
 use crate::io::IoBufMut;
 
-pub struct ReadOp<'a, B: IoBufMut> {
+pub(crate) struct ReadOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     in_flight: Option<InFlight>,
@@ -70,7 +70,7 @@ pub struct ReadOp<'a, B: IoBufMut> {
 
 impl<'a, B: IoBufMut> ReadOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -81,7 +81,7 @@ impl<'a, B: IoBufMut> ReadOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("read op buffer must be present to take")

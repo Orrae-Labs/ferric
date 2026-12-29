@@ -18,7 +18,7 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
-pub struct WriteAtOp<'a, B: IoBuf> {
+pub(crate) struct WriteAtOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     offset: u64,
@@ -27,7 +27,7 @@ pub struct WriteAtOp<'a, B: IoBuf> {
 
 impl<'a, B: IoBuf> WriteAtOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -37,7 +37,7 @@ impl<'a, B: IoBuf> WriteAtOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("writeat op buffer must be present to take")

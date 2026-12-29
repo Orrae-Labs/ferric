@@ -23,13 +23,13 @@ use crate::op::Op;
 use crate::{driver::mock::MockDriver, fd_inner::InnerRawHandle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistrationMode {
+pub(crate) enum RegistrationMode {
     Poll,
     Completion,
 }
 
 /// What to do with the result of an operation that was dropped before its result was taken.
-pub enum LateResult {
+pub(crate) enum LateResult {
     /// The result says only how the operation ended.
     Nothing,
     /// The result is a descriptor that nobody knows yet. It is closed.
@@ -89,12 +89,12 @@ fn unsupported_poll_error() -> io::Error {
     )
 }
 
-pub trait Interruptor {
+pub(crate) trait Interruptor {
     /// Interrupts a waiting I/O operation.
     fn interrupt(&self);
 }
 
-pub enum AnyInterruptor {
+pub(crate) enum AnyInterruptor {
     Mock(MockInterruptor),
     #[cfg(windows)]
     Iocp(IocpInterruptor),
@@ -118,7 +118,7 @@ impl AnyInterruptor {
     }
 }
 
-pub trait Driver {
+pub(crate) trait Driver {
     type Interruptor: Interruptor;
 
     /// Flushes the driver's I/O.
@@ -195,7 +195,7 @@ pub trait Driver {
 }
 
 #[allow(clippy::large_enum_variant)]
-pub enum AnyDriver {
+pub(crate) enum AnyDriver {
     Mock(MockDriver),
     #[cfg(windows)]
     Iocp(IocpDriver),

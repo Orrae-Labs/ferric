@@ -18,7 +18,7 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
-pub struct ReadAtOp<'a, B: IoBufMut> {
+pub(crate) struct ReadAtOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     offset: u64,
@@ -27,7 +27,7 @@ pub struct ReadAtOp<'a, B: IoBufMut> {
 
 impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B, offset: u64) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -37,7 +37,7 @@ impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("readat op buffer must be present to take")

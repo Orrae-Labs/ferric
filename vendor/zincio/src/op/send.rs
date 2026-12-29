@@ -56,7 +56,7 @@ fn socket_send<B: IoBuf>(socket: SOCKET, buf: &B) -> io::Result<usize> {
     Ok(bytes as usize)
 }
 
-pub struct SendOp<'a, B: IoBuf> {
+pub(crate) struct SendOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     in_flight: Option<InFlight>,
@@ -66,7 +66,7 @@ pub struct SendOp<'a, B: IoBuf> {
 
 impl<'a, B: IoBuf> SendOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -77,7 +77,7 @@ impl<'a, B: IoBuf> SendOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("send op buffer must be present to take")

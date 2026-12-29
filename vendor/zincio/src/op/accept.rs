@@ -256,7 +256,7 @@ const ACCEPTEX_ADDR_LEN: usize = std::mem::size_of::<SOCKADDR_STORAGE>() + 16;
 #[cfg(windows)]
 const ACCEPTEX_OUTPUT_BUFFER_LEN: usize = ACCEPTEX_ADDR_LEN;
 
-pub struct AcceptOp<'a> {
+pub(crate) struct AcceptOp<'a> {
     handle: &'a InnerRawHandle,
     #[cfg(windows)]
     accept_ex: Option<WinSock::LPFN_ACCEPTEX>,
@@ -275,7 +275,7 @@ pub struct AcceptOp<'a> {
 
 impl<'a> AcceptOp<'a> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             #[cfg(windows)]

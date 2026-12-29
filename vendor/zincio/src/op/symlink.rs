@@ -7,7 +7,7 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub struct SymlinkOp {
+pub(crate) struct SymlinkOp {
     old_path: CString,
     new_path: CString,
     in_flight: Option<InFlight>,
@@ -15,7 +15,7 @@ pub struct SymlinkOp {
 
 impl SymlinkOp {
     #[inline]
-    pub const fn new(old_path: CString, new_path: CString) -> Self {
+    pub(crate) const fn new(old_path: CString, new_path: CString) -> Self {
         Self {
             old_path,
             new_path,

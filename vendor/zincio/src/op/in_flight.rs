@@ -13,7 +13,7 @@ use crate::op::Op;
 /// them to the driver that it was submitted to, which keeps them until the system is done.
 ///
 /// [`abandon`]: Self::abandon
-pub struct InFlight {
+pub(super) struct InFlight {
     driver: Rc<AnyDriver>,
     token: usize,
 }

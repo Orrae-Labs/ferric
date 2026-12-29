@@ -9,7 +9,7 @@ use crate::fd_inner::InnerRawHandle;
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
 
-pub struct SendfileOp<'a> {
+pub(crate) struct SendfileOp<'a> {
     fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
@@ -17,7 +17,7 @@ pub struct SendfileOp<'a> {
 
 impl<'a> SendfileOp<'a> {
     #[inline]
-    pub const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub(crate) const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self { fd_in, fd_out, len }
     }
 }

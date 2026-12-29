@@ -27,7 +27,7 @@ enum WaitPidState {
 /// `pidfd_open(2)`. The pidfd is registered with the I/O driver so the
 /// executor is woken only when the child actually terminates, no signals
 /// nor busy-polling.
-pub struct WaitPidOp {
+pub(crate) struct WaitPidOp {
     pid: libc::pid_t,
     state: WaitPidState,
 }
@@ -35,7 +35,7 @@ pub struct WaitPidOp {
 impl WaitPidOp {
     /// Create a new `WaitPidOp` for the given child PID.
     #[inline]
-    pub const fn new(pid: u32) -> Self {
+    pub(crate) const fn new(pid: u32) -> Self {
         Self {
             pid: pid.cast_signed(),
             state: WaitPidState::Init,

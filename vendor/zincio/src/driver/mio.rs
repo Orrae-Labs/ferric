@@ -11,7 +11,7 @@ use slab::Slab;
 use crate::driver::Interruptor;
 use crate::{driver::Driver, fd_inner::InnerRawHandle};
 
-pub struct MioInterruptor {
+pub(crate) struct MioInterruptor {
     waker: std::sync::Weak<MioWaker>,
 }
 
@@ -37,7 +37,7 @@ struct DriverState {
     registrations: Slab<Registration>,
 }
 
-pub struct MioDriver {
+pub(crate) struct MioDriver {
     poll: RefCell<Poll>,
     registry: Registry,
     events: RefCell<Events>,

@@ -59,7 +59,7 @@ fn socket_recv(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<usize> 
     Ok(bytes as usize)
 }
 
-pub struct RecvOp<'a, B: IoBufMut> {
+pub(crate) struct RecvOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     in_flight: Option<InFlight>,
@@ -70,7 +70,7 @@ pub struct RecvOp<'a, B: IoBufMut> {
 
 impl<'a, B: IoBufMut> RecvOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -81,7 +81,7 @@ impl<'a, B: IoBufMut> RecvOp<'a, B> {
         }
     }
 
-    pub fn new_peek(handle: &'a InnerRawHandle, buf: B) -> Self {
+    pub(crate) fn new_peek(handle: &'a InnerRawHandle, buf: B) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -93,7 +93,7 @@ impl<'a, B: IoBufMut> RecvOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("recv op buffer must be present to take")

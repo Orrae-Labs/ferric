@@ -11,7 +11,7 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
 
-pub struct SpliceOp<'a> {
+pub(crate) struct SpliceOp<'a> {
     fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
@@ -23,7 +23,7 @@ pub struct SpliceOp<'a> {
 
 impl<'a> SpliceOp<'a> {
     #[inline]
-    pub const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
+    pub(crate) const fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
         Self {
             fd_in,
             fd_out,

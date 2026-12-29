@@ -29,7 +29,7 @@ fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
     Ok(())
 }
 
-pub struct AcceptUnixOp<'a> {
+pub(crate) struct AcceptUnixOp<'a> {
     handle: &'a InnerRawHandle,
     in_flight: Option<InFlight>,
     #[cfg(target_os = "linux")]
@@ -38,7 +38,7 @@ pub struct AcceptUnixOp<'a> {
 
 impl<'a> AcceptUnixOp<'a> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle) -> Self {
         Self {
             handle,
             in_flight: None,

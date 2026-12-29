@@ -7,7 +7,7 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub struct UnlinkOp {
+pub(crate) struct UnlinkOp {
     path: CString,
     in_flight: Option<InFlight>,
     is_dir: bool,
@@ -15,7 +15,7 @@ pub struct UnlinkOp {
 
 impl UnlinkOp {
     #[inline]
-    pub const fn new(path: CString, is_dir: bool) -> Self {
+    pub(crate) const fn new(path: CString, is_dir: bool) -> Self {
         Self {
             path,
             in_flight: None,

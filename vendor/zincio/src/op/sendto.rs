@@ -205,7 +205,7 @@ struct SendtoLinuxCompletion {
     msghdr: libc::msghdr,
 }
 
-pub struct SendtoOp<'a, B: IoBuf> {
+pub(crate) struct SendtoOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     addr: SocketAddr,
@@ -218,7 +218,7 @@ pub struct SendtoOp<'a, B: IoBuf> {
 
 impl<'a, B: IoBuf> SendtoOp<'a, B> {
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, buf: B, addr: SocketAddr) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, buf: B, addr: SocketAddr) -> Self {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
@@ -232,7 +232,7 @@ impl<'a, B: IoBuf> SendtoOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.buf
             .take()
             .expect("sendto op buffer must be present to take")

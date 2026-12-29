@@ -174,7 +174,7 @@ fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
 }
 
 /// `A` is the type of the address.
-pub struct ConnectOp<'a, A: 'static> {
+pub(crate) struct ConnectOp<'a, A: 'static> {
     handle: &'a InnerRawHandle,
     /// The first `addr_len` bytes are a socket address. `None` once the operation is dropped.
     addr: Option<Box<A>>,
@@ -194,7 +194,7 @@ impl<'a, A: 'static> ConnectOp<'a, A> {
     /// # Panics
     /// Panics if `addr` is shorter.
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, addr: A, addr_len: SockaddrLen) -> Self {
+    pub(crate) fn new(handle: &'a InnerRawHandle, addr: A, addr_len: SockaddrLen) -> Self {
         assert!(usize::try_from(addr_len).is_ok_and(|length| length <= mem::size_of::<A>()));
         Self {
             handle,

@@ -8,7 +8,7 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub struct StatxOp {
+pub(crate) struct StatxOp {
     dirfd: libc::c_int,
     pathname: CString,
     flags: libc::c_int,
@@ -19,7 +19,7 @@ pub struct StatxOp {
 
 impl StatxOp {
     #[inline]
-    pub const fn new(
+    pub(crate) const fn new(
         dirfd: libc::c_int,
         pathname: CString,
         flags: libc::c_int,

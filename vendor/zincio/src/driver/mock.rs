@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::driver::{Driver, Interruptor};
 use mio::{Interest, Token};
 
-pub struct MockInterruptor {
+pub(crate) struct MockInterruptor {
     thread: std::thread::Thread,
 }
 
@@ -14,7 +14,7 @@ impl Interruptor for MockInterruptor {
     }
 }
 
-pub struct MockDriver;
+pub(crate) struct MockDriver;
 
 impl MockDriver {
     #[inline]

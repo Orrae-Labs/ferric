@@ -82,7 +82,7 @@ fn socket_read_vectored<B: IoVectoredBufMut>(socket: SOCKET, bufs: &mut B) -> io
     Ok(bytes as usize)
 }
 
-pub struct ReadvOp<'a, B: IoVectoredBufMut> {
+pub(crate) struct ReadvOp<'a, B: IoVectoredBufMut> {
     handle: &'a InnerRawHandle,
     bufs: Option<B>,
     in_flight: Option<InFlight>,
@@ -96,7 +96,7 @@ pub struct ReadvOp<'a, B: IoVectoredBufMut> {
 
 impl<'a, B: IoVectoredBufMut> ReadvOp<'a, B> {
     #[inline]
-    pub const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
+    pub(crate) const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
         Self {
             handle,
             bufs: Some(bufs),
@@ -111,7 +111,7 @@ impl<'a, B: IoVectoredBufMut> ReadvOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.bufs
             .take()
             .expect("readv op buffers must be present to take")

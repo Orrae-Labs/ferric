@@ -7,7 +7,7 @@ use crate::fd_inner::InnerRawHandle;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub struct FsyncOp<'a> {
+pub(crate) struct FsyncOp<'a> {
     handle: &'a InnerRawHandle,
     data_only: bool,
     in_flight: Option<InFlight>,
@@ -15,7 +15,7 @@ pub struct FsyncOp<'a> {
 
 impl<'a> FsyncOp<'a> {
     #[inline]
-    pub const fn new(handle: &'a InnerRawHandle, data_only: bool) -> Self {
+    pub(crate) const fn new(handle: &'a InnerRawHandle, data_only: bool) -> Self {
         Self {
             handle,
             data_only,

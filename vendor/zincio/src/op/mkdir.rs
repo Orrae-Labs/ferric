@@ -7,7 +7,7 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub struct MkDirOp {
+pub(crate) struct MkDirOp {
     path: CString,
     mode: libc::mode_t,
     in_flight: Option<InFlight>,
@@ -15,7 +15,7 @@ pub struct MkDirOp {
 
 impl MkDirOp {
     #[inline]
-    pub const fn new(path: CString, mode: libc::mode_t) -> Self {
+    pub(crate) const fn new(path: CString, mode: libc::mode_t) -> Self {
         Self {
             path,
             mode,

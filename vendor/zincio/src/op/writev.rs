@@ -81,7 +81,7 @@ fn socket_write_vectored<B: IoVectoredBuf>(socket: SOCKET, bufs: &B) -> io::Resu
     Ok(bytes as usize)
 }
 
-pub struct WritevOp<'a, B: IoVectoredBuf> {
+pub(crate) struct WritevOp<'a, B: IoVectoredBuf> {
     handle: &'a InnerRawHandle,
     bufs: Option<B>,
     in_flight: Option<InFlight>,
@@ -95,7 +95,7 @@ pub struct WritevOp<'a, B: IoVectoredBuf> {
 
 impl<'a, B: IoVectoredBuf> WritevOp<'a, B> {
     #[inline]
-    pub const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
+    pub(crate) const fn new(handle: &'a InnerRawHandle, bufs: B) -> Self {
         Self {
             handle,
             bufs: Some(bufs),
@@ -110,7 +110,7 @@ impl<'a, B: IoVectoredBuf> WritevOp<'a, B> {
     }
 
     #[inline]
-    pub fn take_bufs(mut self) -> B {
+    pub(crate) fn take_bufs(mut self) -> B {
         self.bufs
             .take()
             .expect("writev op buffers must be present to take")

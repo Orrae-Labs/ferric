@@ -8,9 +8,9 @@ use crate::driver::{AnyDriver, LateResult};
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
-pub type OpenRawHandle = RawFd;
+pub(super) type OpenRawHandle = RawFd;
 
-pub struct OpenOp {
+pub(crate) struct OpenOp {
     path: CString,
     flags: i32,
     mode: libc::mode_t,
@@ -19,7 +19,7 @@ pub struct OpenOp {
 
 impl OpenOp {
     #[inline]
-    pub const fn new(path: CString, flags: i32, mode: libc::mode_t) -> Self {
+    pub(crate) const fn new(path: CString, flags: i32, mode: libc::mode_t) -> Self {
         Self {
             path,
             flags,

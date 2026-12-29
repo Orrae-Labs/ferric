@@ -15,7 +15,7 @@ use crate::{
 };
 
 #[cfg(unix)]
-pub type RawOsHandle = std::os::fd::RawFd;
+pub(crate) type RawOsHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum RawOsHandle {
