@@ -296,6 +296,14 @@ When a request carries a `baggage` header, Ferric parses it and attaches the key
 
 OTLP metrics do not carry per-request trace or span IDs. Correlate metrics by semantic attributes, resource attributes, and timestamps. A metric data point does not join directly to a single trace.
 
+## Failed exports
+
+Ferric sends a batch up to three times if the collector can't be reached or answers with an error that may pass: 408, 429, 502, 503 or 504 over HTTP, or the retryable status codes of OTLP over gRPC. It waits about 1 second before the second attempt and about 2 seconds before the third.
+
+If the collector says how long to wait, with `Retry-After` over HTTP or `RetryInfo` over gRPC, Ferric waits for that time instead. An export takes at most 30 seconds, including all attempts and waits. If the collector asks for a longer wait, Ferric makes no further attempt, and gives up the batch when the 30 seconds are over. No other batch of this signal is sent in the meantime.
+
+Logs and traces of a batch that Ferric gives up are lost. Metrics are cumulative, so the next export contains them. While exports fail, up to 2048 finished log records and 2048 finished spans wait, and Ferric drops new ones after that.
+
 ## Export error logs
 
 Each provider logs a warning when an export error occurs:

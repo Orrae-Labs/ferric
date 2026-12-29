@@ -17,8 +17,6 @@ use super::signal::{LogsSignal, MetricsSignal, Signal, TracesSignal};
 
 /// Default cap on the exponential backoff delay between retries.
 const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
-/// Upper bound for a server-provided retry hint (`Retry-After` / `RetryInfo`).
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Max size of a request body sent to the OTLP receiver (spec recommendation).
 pub(super) const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
 /// Max size of a response body accepted from the OTLP receiver (spec
@@ -183,7 +181,8 @@ impl Default for RetryConfig {
 /// Attempts are spaced according to the backoff policy. `attempt` returns the outcome of
 /// one try; a server-provided retry hint (`Retry-After` for HTTP,
 /// `RetryInfo.retry_delay` for gRPC) overrides the exponential backoff for
-/// that attempt.
+/// that attempt, however long it is. The caller limits the time of the whole
+/// export; an attempt before the hint has passed would add to the overload.
 #[inline]
 pub(super) async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
 where
@@ -203,10 +202,8 @@ where
                 if attempt_number >= config.max_attempts {
                     return result;
                 }
-                let delay = retry_after.as_ref().map_or_else(
-                    || jittered(backoff).min(config.max_backoff),
-                    |delay| (*delay).min(MAX_RETRY_AFTER),
-                );
+                let delay =
+                    retry_after.unwrap_or_else(|| jittered(backoff).min(config.max_backoff));
                 tokio::time::sleep(delay).await;
                 backoff = (backoff * 2).min(config.max_backoff);
             }
@@ -364,6 +361,8 @@ fn build_signal<S: Signal>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use crate::proto::opentelemetry::proto::collector::{
         logs::v1::ExportLogsPartialSuccess, metrics::v1::ExportMetricsPartialSuccess,
         trace::v1::ExportTracePartialSuccess,
@@ -427,5 +426,27 @@ mod tests {
             ExportTraceServiceResponse::default().into_export_result(),
             ExportResult::Success
         );
+    }
+
+    // Requirement: OTLP specification, "OTLP/HTTP Throttling" and "OTLP/gRPC Throttling": no
+    // attempt comes before the time that the receiver gave, also when the export ends first.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_retry_hint_is_not_cut_short() {
+        let config = RetryConfig::default();
+        for (export_timeout, attempts) in [(30, 1), (299, 1), (301, 2)] {
+            let attempted = AtomicU32::new(0);
+            let export = retry_with_backoff(&config, || async {
+                if attempted.fetch_add(1, Ordering::Relaxed) > 0 {
+                    return ExportResult::Success;
+                }
+                ExportResult::Failure(ExportFailure::Retryable {
+                    retry_after: Some(Duration::from_mins(5)),
+                    reason: FailureReason::Transport(TransportFailure::Timeout),
+                })
+            });
+            let result = tokio::time::timeout(Duration::from_secs(export_timeout), export).await;
+            assert_eq!(result.is_ok(), attempts == 2, "{export_timeout}");
+            assert_eq!(attempted.load(Ordering::Relaxed), attempts);
+        }
     }
 }

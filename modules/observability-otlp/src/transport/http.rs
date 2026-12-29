@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::marker::PhantomData;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode};
@@ -223,7 +223,7 @@ impl<S: Signal> HttpSignal<S> {
         };
         let failure = if RETRYABLE_STATUSES.contains(&status) {
             ExportFailure::Retryable {
-                retry_after: parse_retry_after(response.headers()),
+                retry_after: parse_retry_after(response.headers(), SystemTime::now()),
                 reason,
             }
         } else {
@@ -247,18 +247,20 @@ impl<S: Signal> HttpSignal<S> {
     }
 }
 
-/// Parse the `Retry-After` header as delta-seconds (the form used by OTLP
-/// receivers).
+/// Parse the `Retry-After` header, which has a number of seconds or a date. A date in the past
+/// means no delay.
 #[inline]
-fn parse_retry_after(headers: &http::HeaderMap) -> Option<Duration> {
-    headers
+fn parse_retry_after(headers: &http::HeaderMap, now: SystemTime) -> Option<Duration> {
+    let value = headers
         .get(http::header::RETRY_AFTER)?
         .to_str()
         .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(Duration::from_secs)
+        .trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(date.duration_since(now).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -640,23 +642,22 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 
+    // Requirement: OTLP specification, "OTLP/HTTP Throttling": `Retry-After` is an HTTP-date or a
+    // number of seconds.
     #[test]
-    fn parse_retry_after_reads_delta_seconds() {
-        let mut headers = http::HeaderMap::new();
-        headers.insert(
-            http::header::RETRY_AFTER,
-            http::HeaderValue::from_static("120"),
-        );
-        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(120)));
-
-        headers.insert(
-            http::header::RETRY_AFTER,
-            http::HeaderValue::from_static("not-a-number"),
-        );
-        assert_eq!(parse_retry_after(&headers), None);
-
-        headers.remove(http::header::RETRY_AFTER);
-        assert_eq!(parse_retry_after(&headers), None);
+    fn retry_after_is_a_number_of_seconds_or_a_date() {
+        let now = httpdate::parse_http_date("Tue, 29 Dec 2026 23:59:50 GMT").unwrap();
+        for (value, seconds) in [
+            ("120", Some(120)),
+            ("Wed, 30 Dec 2026 00:00:20 GMT", Some(30)),
+            ("Tue, 29 Dec 2026 23:59:49 GMT", Some(0)),
+            ("not-a-number", None),
+        ] {
+            let retry_after = http::HeaderValue::from_static(value);
+            let headers = http::HeaderMap::from_iter([(http::header::RETRY_AFTER, retry_after)]);
+            let expected = seconds.map(Duration::from_secs);
+            assert_eq!(parse_retry_after(&headers, now), expected, "{value}");
+        }
     }
 
     // Requirement: OTLP specification, "Retryable Response Codes": these statuses, and no other
