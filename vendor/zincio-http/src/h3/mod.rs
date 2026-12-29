@@ -387,12 +387,12 @@ impl<'a> Cancellation<'a> {
     }
 }
 
-/// Ends a request whose response the client does not want or take (RFC 9114
-/// Section 4.1.1).
-async fn cancel(stream: &SharedRequest) {
-    let code = H3Error::RequestCancelled.code();
+/// Resets a response that will not be complete, so that the client sees that it
+/// was cut short: dropping the stream finishes it, as if it were whole.
+async fn reset(stream: &SharedRequest, error: H3Error) {
     // Fails if the connection is gone.
-    let _already_ended = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+    let _already_ended =
+        std::future::poll_fn(|cx| stream.lock().poll_reset(cx, error.code())).await;
 }
 
 /// Limits how long a response waits for the client, which has to take something
@@ -463,14 +463,6 @@ enum Served {
     Aborted,
     /// The application takes the stream over.
     Tunnel(upgrade::Tunnel),
-}
-
-/// Ends a response that cannot be completed with `H3_INTERNAL_ERROR`, so
-/// the client sees it was cut short: dropping the stream finishes it, as if
-/// it were whole.
-async fn abort(stream: &SharedRequest) {
-    let code = H3Error::Internal.code();
-    let _already_ended = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
 }
 
 /// Finishes the response (`FIN`).
@@ -595,7 +587,12 @@ impl<F> Exchange<F> {
             poll_headers.await
         };
         match headers {
-            Ok(request) => request,
+            Ok(Some(request)) => Some(request),
+            Ok(None) => {
+                // RFC 9114 Section 4.1: there is no request to respond to.
+                reset(&self.stream, H3Error::RequestIncomplete).await;
+                None
+            }
             Err(error) => {
                 self.end_unread_request(&error).await;
                 None
@@ -626,8 +623,20 @@ impl<F> Exchange<F> {
         if error.is_stream_scoped() {
             // The peer terminated the stream, which never reached the handler.
             self.report(error);
-            let mut stream = self.stream.lock();
-            conn_state.lock().count_unanswered_reset(&mut stream);
+            {
+                let mut stream = self.stream.lock();
+                conn_state.lock().count_unanswered_reset(&mut stream);
+            }
+            let stopped = matches!(
+                error,
+                StreamError::Transport(TransportError::Stopped { .. })
+            );
+            let code = if stopped {
+                H3Error::RequestCancelled
+            } else {
+                H3Error::RequestIncomplete
+            };
+            reset(&self.stream, code).await;
         } else if matches!(error, StreamError::FieldsTooLarge) {
             // The request can be answered without its headers (RFC 9114
             // Section 4.2.2). The drop of the stream tells the client that
@@ -806,7 +815,8 @@ where
                         .lock()
                         .count_unanswered_reset(&mut stream);
                 }
-                cancel(&self.stream).await;
+                // The client does not want or take it (RFC 9114 Section 4.1.1).
+                reset(&self.stream, H3Error::RequestCancelled).await;
             }
         }
     }
@@ -819,7 +829,7 @@ where
             Ok(None) => {}
             Err(error) => {
                 self.report(&error);
-                abort(&self.stream).await;
+                reset(&self.stream, H3Error::Internal).await;
                 return Served::Aborted;
             }
         }

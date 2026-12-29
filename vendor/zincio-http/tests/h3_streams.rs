@@ -1021,6 +1021,34 @@ async fn a_blocked_request_goes_on_with_the_encoder_stream() {
     .await;
 }
 
+// Requirement: a stream of the client that ends without a request gets a reset
+// response with H3_REQUEST_INCOMPLETE, not an empty one (RFC 9114 Section 4.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_request_is_reset_as_incomplete() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+        let _control = pair.settings().await;
+        // A frame of an unknown type is no request. The last one is cut short.
+        for (sent, finished) in [
+            (&[][..], true),
+            (&[0x21, 0x01, 0x00], true),
+            (&[0x01, 0x3f, 0x00], false),
+        ] {
+            let (mut send, recv) = pair.client.open_bi().await.unwrap();
+            send.write_all(sent).await.unwrap();
+            if finished {
+                send.finish().unwrap();
+            } else {
+                send.reset(0x010c_u32.into()).unwrap();
+            }
+            assert_eq!(Reply::new(recv).frame().await, Err(0x010d), "{sent:?}");
+        }
+        assert_eq!(pair.get().await.1, b"ok");
+        pair.stop().await;
+    })
+    .await;
+}
+
 // Requirement: a request whose headers wait for an encoder stream that never
 // comes ends with the header read timeout, and no longer counts toward the
 // streams that may wait (RFC 9204 Section 2.1.2).

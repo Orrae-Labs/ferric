@@ -581,6 +581,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 headers that need a missing compression table are refused**: without `h3_qpack_max_table_capacity`, a client could send compressed headers that claimed to need entries of the table, and Ferric served the request. It now closes such a connection with `QPACK_DECOMPRESSION_FAILED`, as with a table.
 - **The reserved HTTP/3 setting `0x00` is refused**: Ferric closes an HTTP/3 connection with `H3_SETTINGS_ERROR` when the client sends a setting that HTTP/3 reserves because of HTTP/2, but it ignored `0x00`, which is also reserved.
 - **HTTP/3 clients must send their settings first**: Ferric closes an HTTP/3 connection with `H3_MISSING_SETTINGS` when the control stream of the client starts with anything but `SETTINGS`, but it let a frame of an unknown type through. It now refuses this as well (RFC 9114 section 6.2.1).
+- **HTTP/3 streams without a request are reset**: when a client ended or reset a stream before its request was complete, Ferric ended its side as if it had sent a whole but empty response. It now resets it with `H3_REQUEST_INCOMPLETE`, so the client can tell that there is no response.
 
 #### HTTP basic authentication
 
