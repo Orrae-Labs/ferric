@@ -42,8 +42,6 @@ mod statx; // musl libc 1.1.x doesn't support statx
 mod symlink;
 #[cfg(all(target_os = "linux", feature = "fs"))]
 mod unlink;
-#[cfg(all(target_os = "linux", feature = "process"))]
-mod waitpid;
 mod write;
 #[cfg(feature = "fs")]
 mod writeat;
@@ -112,12 +110,6 @@ pub(crate) use splice::SpliceOp;
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use statx::StatxOp;
-#[cfg(all(target_os = "linux", feature = "process"))]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) use waitpid::WaitPidOp;
 
 use crate::driver::AnyDriver;
 
@@ -156,7 +148,7 @@ pub(crate) trait Op {
     }
 
     /// Polls the operation for readiness (automatically determined I/O).
-    #[cfg(all(target_os = "linux", any(feature = "fs", feature = "process")))]
+    #[cfg(all(target_os = "linux", feature = "fs"))]
     #[inline]
     fn poll(
         &mut self,

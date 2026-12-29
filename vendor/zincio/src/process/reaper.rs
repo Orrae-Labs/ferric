@@ -1,8 +1,18 @@
 use std::io;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::{
+    future::poll_fn,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+};
 
 use futures_util::FutureExt;
+#[cfg(target_os = "linux")]
+use mio::Interest;
+use parking_lot::Mutex;
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
@@ -15,69 +25,137 @@ use windows_sys::Win32::{
 use std::os::windows::io::AsRawHandle;
 
 use crate::current_zombie_reaper;
+#[cfg(target_os = "linux")]
+use crate::{driver::RegistrationMode, fd_inner::InnerRawHandle, op::ReadinessOp};
+
+/// A child that its owner and the reaper use.
+///
+/// Only the methods of the standard library reap it, each under the lock. They store the status, so
+/// that nobody signals the ID of the process after that, which can belong to another one.
+pub(super) type SharedChild = Arc<Mutex<std::process::Child>>;
 
 /// Gets the exit status of a child.
 type StatusSender = oneshot::Sender<io::Result<ExitStatus>>;
+pub(super) type StatusReceiver = oneshot::AsyncReceiver<io::Result<ExitStatus>>;
 
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) type ZombieReaperMessage = (std::process::Child, Option<StatusSender>);
-
-fn report(sender: Option<StatusSender>, result: io::Result<ExitStatus>) {
-    if let Some(sender) = sender {
-        let _nobody_may_wait_any_more = sender.send(result);
-    }
-}
+pub(crate) type ZombieReaperMessage = (SharedChild, Option<StatusSender>);
 
 /// Reports the status of a child that has exited, and returns the message if it still runs.
-#[cfg(any(windows, target_os = "linux", feature = "signal"))]
-fn report_if_exited((mut child, sender): ZombieReaperMessage) -> Option<ZombieReaperMessage> {
-    match child.try_wait() {
-        Ok(None) => return Some((child, sender)),
-        Ok(Some(status)) => report(sender, Ok(status)),
-        Err(error) => report(sender, Err(error)),
+fn report_if_exited((child, sender): ZombieReaperMessage) -> Option<ZombieReaperMessage> {
+    let result = child.lock().try_wait().transpose();
+    let Some(result) = result else {
+        return Some((child, sender));
+    };
+    if let Some(sender) = sender {
+        let _nobody_may_wait_any_more = sender.send(result);
     }
     None
 }
 
-/// Waits for `child` on a thread of its own, which needs no descriptor.
-fn wait_on_thread((mut child, sender): ZombieReaperMessage) {
-    let _the_waiting_task_sees_a_dropped_sender =
-        std::thread::Builder::new().spawn(move || report(sender, child.wait()));
+/// Children that a thread looks after, because nothing tells about their end.
+struct Watched {
+    children: Vec<ZombieReaperMessage>,
+    has_thread: bool,
+}
+
+static WATCHED: Mutex<Watched> = Mutex::new(Watched {
+    children: Vec::new(),
+    has_thread: false,
+});
+
+/// Looks after a child on a thread, which needs no descriptor. All children share it.
+fn watch(message: ZombieReaperMessage) {
+    let mut watched = WATCHED.lock();
+    watched.children.push(message);
+    if !watched.has_thread {
+        watched.has_thread = std::thread::Builder::new().spawn(watch_children).is_ok();
+    }
+}
+
+/// Reaps the children that have exited.
+fn check_watched() {
+    // A report can run any code, so this holds no lock then.
+    let children = std::mem::take(&mut WATCHED.lock().children);
+    let running: Vec<_> = children.into_iter().filter_map(report_if_exited).collect();
+    WATCHED.lock().children.extend(running);
+}
+
+fn watch_children() {
+    const SHORTEST_PAUSE: Duration = Duration::from_millis(1);
+    const LONGEST_PAUSE: Duration = Duration::from_millis(50);
+    let mut pause = SHORTEST_PAUSE;
+    loop {
+        check_watched();
+        let is_needed = {
+            let mut watched = WATCHED.lock();
+            watched.has_thread = !watched.children.is_empty();
+            watched.has_thread
+        };
+        if !is_needed {
+            return;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
 }
 
 /// Waits on a child process asynchronously using a zombie reaper.
+///
+/// `requested` is what the reaper answers to. It stays there if this future is dropped, and the next
+/// wait goes on with it.
 #[inline]
 #[expect(
     clippy::future_not_send,
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
-pub(super) async fn zombie_wait(mut child: std::process::Child) -> io::Result<ExitStatus> {
-    if let Some(reaper_send) = current_zombie_reaper().await {
-        let (sender, receiver) = oneshot::async_channel();
-        let _the_receiver_sees_a_dropped_sender = reaper_send.send((child, Some(sender))).await;
-        receiver
-            .await
-            .map_err(|_| io::Error::other("zombie reaper error"))?
-    } else {
-        child.wait()
+pub(super) async fn zombie_wait(
+    child: &SharedChild,
+    requested: &mut Option<StatusReceiver>,
+) -> io::Result<ExitStatus> {
+    loop {
+        let status = child.lock().try_wait()?;
+        if let Some(status) = status {
+            return Ok(status);
+        }
+        let receiver = if let Some(receiver) = requested {
+            receiver
+        } else {
+            let Some(reaper_send) = current_zombie_reaper().await else {
+                return child.lock().wait();
+            };
+            let (sender, receiver) = oneshot::async_channel();
+            reaper_send
+                .try_send((Arc::clone(child), Some(sender)))
+                .map_err(|_| io::Error::other("the runtime is shutting down"))?;
+            requested.insert(receiver)
+        };
+        let answer = receiver.await;
+        *requested = None;
+        // There is no answer if the runtime of an earlier wait is gone.
+        if let Ok(result) = answer {
+            return result;
+        }
     }
 }
 
 /// Reaps a child process on drop, waiting asynchronously if possible.
 #[inline]
-pub(super) fn zombie_reap_on_drop(mut child: std::process::Child) {
-    if let Ok(Some(_)) = child.try_wait() {
+pub(super) fn zombie_reap_on_drop(child: SharedChild) {
+    let Some(message) = report_if_exited((child, None)) else {
         return;
-    }
+    };
     if let Poll::Ready(Some(reaper_send)) =
         Box::pin(current_zombie_reaper()).poll_unpin(&mut Context::from_waker(Waker::noop()))
     {
-        let _a_reaper_that_is_gone_reaps_nothing = reaper_send.try_send((child, None));
+        if let Err(refused) = reaper_send.try_send(message) {
+            watch(refused.into_inner());
+        }
     } else {
-        wait_on_thread((child, None));
+        watch(message);
     }
 }
 
@@ -102,7 +180,8 @@ type ExitSender = Option<oneshot::Sender<()>>;
 /// this does before they go.
 #[cfg(windows)]
 struct RegisteredWait {
-    child: std::process::Child,
+    #[expect(dead_code, reason = "this keeps the handle of the process open")]
+    child: SharedChild,
     wait_handle: HANDLE,
     /// From `Box::into_raw`.
     context: *mut ExitSender,
@@ -110,12 +189,10 @@ struct RegisteredWait {
 
 #[cfg(windows)]
 impl RegisteredWait {
-    /// Sends to `exited` once the child has exited. Gives the child back if the system refuses.
-    fn new(
-        child: std::process::Child,
-        exited: oneshot::Sender<()>,
-    ) -> Result<Self, std::process::Child> {
+    /// Sends to `exited` once the child has exited. Returns `None` if the system refuses.
+    fn new(child: &SharedChild, exited: oneshot::Sender<()>) -> Option<Self> {
         let mut wait_handle: HANDLE = std::ptr::null_mut();
+        let process = child.lock().as_raw_handle();
         let context = Box::into_raw(Box::new(Some(exited)));
         // SAFETY: the process handle and the context stay valid until `drop` has unregistered the
         // wait. The system stores the wait handle before the call returns.
@@ -123,7 +200,7 @@ impl RegisteredWait {
         let is_registered = unsafe {
             RegisterWaitForSingleObject(
                 &raw mut wait_handle,
-                child.as_raw_handle(),
+                process,
                 Some(report_exit),
                 context.cast(),
                 INFINITE,
@@ -137,10 +214,10 @@ impl RegisteredWait {
                 reason = "the context was given away as a raw pointer, and has to be freed"
             )]
             drop(unsafe { Box::from_raw(context) });
-            return Err(child);
+            return None;
         }
-        Ok(Self {
-            child,
+        Some(Self {
+            child: Arc::clone(child),
             wait_handle,
             context,
         })
@@ -185,21 +262,23 @@ unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out
 #[cfg(windows)]
 async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
     while let Ok(message) = rx.recv().await {
-        let Some((child, sender)) = report_if_exited(message) else {
+        let Some(message) = report_if_exited(message) else {
             continue;
         };
 
         let (exited, has_exited) = oneshot::async_channel();
-        match RegisteredWait::new(child, exited) {
-            Ok(mut wait) => {
-                // A task per child lets the reaper go on with the next one.
-                crate::spawn(async move {
-                    let _the_callback_always_sends = has_exited.await;
-                    report(sender, wait.child.wait());
-                });
+        let Some(wait) = RegisteredWait::new(&message.0, exited) else {
+            watch(message);
+            continue;
+        };
+        // A task per child lets the reaper go on with the next one.
+        crate::spawn(async move {
+            let _the_callback_always_sends = has_exited.await;
+            drop(wait);
+            if let Some(message) = report_if_exited(message) {
+                watch(message);
             }
-            Err(child) => wait_on_thread((child, sender)),
-        }
+        });
     }
 }
 
@@ -224,45 +303,73 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
 #[inline]
 fn pidfd_available() -> bool {
     // Any other error means that the call is there, but failed for another reason.
-    crate::op::WaitPidOp::open_pidfd(std::process::id().cast_signed())
+    open_pidfd(std::process::id())
         .map_or_else(|error| error.raw_os_error() != Some(libc::ENOSYS), |_| true)
 }
 
-/// Convert a raw `waitpid` status into a `std::process::ExitStatus`.
+/// Opens a pidfd, which is close-on-exec, with the `pidfd_open` syscall (Linux 5.3+).
 #[cfg(target_os = "linux")]
-#[inline]
-fn exit_status_from_raw(raw: i32) -> ExitStatus {
-    use std::os::unix::process::ExitStatusExt;
-    ExitStatus::from_raw(raw)
+#[expect(
+    unsafe_code,
+    reason = "each call goes to the system, with raw descriptors and pointers"
+)]
+fn open_pidfd(id: u32) -> io::Result<OwnedFd> {
+    // SAFETY: `pidfd_open` takes a process ID and flags, and no pointer.
+    let result =
+        unsafe { libc::syscall(libc::SYS_pidfd_open, id.cast_signed(), 0 as libc::c_uint) };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let descriptor = RawFd::try_from(result).map_err(io::Error::other)?;
+    // SAFETY: the kernel has just opened this descriptor for the caller, and nothing else
+    // knows it.
+    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
+/// Waits until the child has exited, and reaps it.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
+async fn wait_with_pidfd(child: &SharedChild) -> io::Result<()> {
+    let pidfd = {
+        // The owner of the child cannot reap it meanwhile, so the ID is still that of the child.
+        let mut child = child.lock();
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        open_pidfd(child.id())?
+    };
+    // A pidfd can only be polled, also with io_uring.
+    let handle = InnerRawHandle::new_with_mode(
+        pidfd.as_raw_fd(),
+        Interest::READABLE,
+        RegistrationMode::Poll,
+    )?;
+    poll_fn(|cx| {
+        // The task registers for the exit before it looks for it, so an exit in between still
+        // wakes it.
+        let polled = handle.poll_op(cx, &mut ReadinessOp::new_readable(&handle));
+        if let Poll::Ready(Err(error)) = polled {
+            return Poll::Ready(Err(error));
+        }
+        let exited = child.lock().try_wait().transpose();
+        exited.map_or(Poll::Pending, |result| Poll::Ready(result.map(drop)))
+    })
+    .await
 }
 
 #[cfg(target_os = "linux")]
 #[inline]
 async fn zombie_reaper_fn_linux_pidfd(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    use std::future::poll_fn;
-
-    use crate::op::{Op, WaitPidOp};
-
     while let Ok(message) = rx.recv().await {
-        let Some((child, sender)) = report_if_exited(message) else {
-            continue;
-        };
-
         // A task per child lets the reaper go on with the next one.
         crate::spawn(async move {
-            let mut op = WaitPidOp::new(child.id());
-            let result = poll_fn(|cx| {
-                let Some(driver) = crate::executor::current_driver() else {
-                    return Poll::Ready(Err(io::Error::other("the runtime is gone")));
-                };
-                op.poll(cx, &driver)
-            })
-            .await;
-
-            match result {
-                Ok(status) => report(sender, Ok(exit_status_from_raw(status))),
-                // There may be no descriptor left for the pidfd.
-                Err(_) => wait_on_thread((child, sender)),
+            let _the_child_is_watched_after_a_failure = wait_with_pidfd(&message.0).await;
+            // There may be no descriptor left for the pidfd.
+            if let Some(message) = report_if_exited(message) {
+                watch(message);
             }
         });
     }
@@ -287,20 +394,20 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
                 Either::Right((Err(_), _)) => break,
             }
         }
-        running.into_iter().for_each(wait_on_thread);
+        running.into_iter().for_each(watch);
     }
     // No signal tells about the end of a child.
     while let Ok(message) = rx.recv().await {
-        wait_on_thread(message);
+        watch(message);
     }
 }
 
 #[inline]
 #[cfg(all(unix, not(feature = "signal")))]
 async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    while let Ok((mut child, sender)) = rx.recv().await {
-        crate::spawn(
-            async move { crate::spawn_blocking(move || report(sender, child.wait())).await },
-        );
+    while let Ok(message) = rx.recv().await {
+        if let Some(message) = report_if_exited(message) {
+            watch(message);
+        }
     }
 }

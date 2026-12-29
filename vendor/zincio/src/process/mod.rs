@@ -22,14 +22,17 @@
 mod reaper;
 
 pub(crate) use reaper::{start_zombie_reaper, ZombieReaperMessage};
+use reaper::{SharedChild, StatusReceiver};
 
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::future::poll_fn;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 #[cfg(unix)]
 use mio::Interest;
+use parking_lot::Mutex;
 
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
@@ -68,14 +71,6 @@ fn stdio_closed_error() -> io::Error {
 #[inline]
 fn command_consumed_error() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "command has been consumed")
-}
-
-#[inline]
-fn child_consumed_error() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "child process has been consumed",
-    )
 }
 
 #[inline]
@@ -598,7 +593,9 @@ impl IntoRawHandle for ChildStderr {
 /// println!("exit status: {}", status);
 /// ```
 pub struct Child {
-    inner: Option<std::process::Child>,
+    inner: SharedChild,
+    /// What the reaper answers to, if a `wait` has asked it and has not got the answer yet.
+    requested: Option<StatusReceiver>,
     id: u32,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
@@ -615,7 +612,8 @@ impl Child {
         let id = child.id();
 
         Self {
-            inner: Some(child),
+            inner: Arc::new(Mutex::new(child)),
+            requested: None,
             id,
             stdin,
             stdout,
@@ -630,30 +628,30 @@ impl Child {
         self.id
     }
 
-    #[inline]
-    fn inner_mut(&mut self) -> io::Result<&mut std::process::Child> {
-        self.inner.as_mut().ok_or_else(child_consumed_error)
-    }
-
-    #[inline]
-    fn take_inner(&mut self) -> io::Result<std::process::Child> {
-        self.inner.take().ok_or_else(child_consumed_error)
-    }
-
     /// Force kill the process.
+    ///
+    /// This does nothing if a wait has already returned the exit status.
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying child process cannot be killed.
     #[inline]
     pub fn kill(&mut self) -> io::Result<()> {
-        self.inner_mut()?.kill()
+        self.inner.lock().kill()
     }
 
     /// Asynchronously wait for the process to exit.
     ///
     /// This method returns a future that resolves to the process's exit status.
     /// The future completes when the process has fully exited and been reaped.
+    /// Later calls return the same status.
+    ///
+    /// The standard input is closed first, so that the process cannot wait for it.
+    ///
+    /// # Cancel safety
+    ///
+    /// The future can be dropped before it completes. The process then goes on, and the other
+    /// methods work as before, `wait` included.
     ///
     /// # Errors
     ///
@@ -665,8 +663,7 @@ impl Child {
     )]
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let _ = self.stdin.take(); // Similarly to std::process::Child::wait
-        let child = self.take_inner()?;
-        self::reaper::zombie_wait(child).await
+        self::reaper::zombie_wait(&self.inner, &mut self.requested).await
     }
 
     /// Check if the process has exited without blocking.
@@ -679,7 +676,7 @@ impl Child {
     /// Returns an error if checking the process status fails.
     #[inline]
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.inner_mut()?.try_wait()
+        self.inner.lock().try_wait()
     }
 }
 
@@ -687,8 +684,12 @@ impl Drop for Child {
     #[inline]
     fn drop(&mut self) {
         let _ = self.stdin.take(); // Similarly to std::process::Child::wait
-        if let Some(child) = self.inner.take() {
-            self::reaper::zombie_reap_on_drop(child);
+        let has_reaper = self
+            .requested
+            .as_ref()
+            .is_some_and(|requested| !requested.is_closed());
+        if !has_reaper {
+            self::reaper::zombie_reap_on_drop(Arc::clone(&self.inner));
         }
     }
 }
@@ -1036,6 +1037,39 @@ mod tests {
                 .expect("wait succeeds");
                 assert_eq!(status.code(), Some(7));
             }
+        });
+    }
+
+    // Requirement: a `wait` that is dropped changes nothing. The child can be asked for its status,
+    // killed and waited for after it, and the status stays the same.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_wait_can_be_canceled() {
+        make_runtime().block_on(async {
+            let (mut child, _stdin) = spawn_until_end_of_input();
+            for _ in 0..3 {
+                let mut status = std::pin::pin!(child.wait());
+                let mut polls = 0;
+                std::future::poll_fn(|cx| {
+                    assert!(status.as_mut().poll(cx).is_pending());
+                    polls += 1;
+                    if polls == 10 {
+                        // The reaper has been asked by now.
+                        return std::task::Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                })
+                .await;
+            }
+            assert!(child.try_wait().expect("the child is there").is_none());
+            child.kill().expect("the child runs");
+            let status = child.wait().await.expect("wait succeeds");
+            assert!(!status.success());
+            assert_ne!(status.code(), Some(7));
+            assert_eq!(child.wait().await.expect("wait succeeds"), status);
+            assert_eq!(child.try_wait().expect("the status stays"), Some(status));
+            child.kill().expect("there is nothing left to kill");
         });
     }
 
