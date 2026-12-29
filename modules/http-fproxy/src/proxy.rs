@@ -20,6 +20,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zincio::net::{PollTcpStream, TcpStream};
+use zincio_http::ServerWideOptions;
 use zincio_hyper::ZincioIo;
 
 use crate::config::{ForwardProxyConfig, domain_matches, ip_denied, port_allowed};
@@ -533,7 +534,17 @@ fn rewrite_for_backend(
         (Some(host), None) => HeaderValue::try_from(host)?,
         (None, _) => HeaderValue::from_static(""),
     };
-    let request_path = parts.uri.path();
+    // Unless `rewrite` has set another path.
+    let is_server_wide = parts.extensions.get::<ServerWideOptions>().is_some()
+        && parts
+            .uri
+            .path_and_query()
+            .is_none_or(|target| target == "/");
+    let request_path = if is_server_wide {
+        "*"
+    } else {
+        parts.uri.path()
+    };
     let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
 
     parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;

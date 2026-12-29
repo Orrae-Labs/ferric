@@ -122,6 +122,14 @@ pub(super) fn is_target(method: &Method, target: &str) -> bool {
         && (target != "*" || *method == Method::OPTIONS)
 }
 
+/// Whether an absolute-form `target` ends with its authority. [`http::Uri`] gives it the path `/`.
+pub(super) fn is_origin(target: &str) -> bool {
+    !target.starts_with('/')
+        && target
+            .split_once("://")
+            .is_some_and(|(_, rest)| !rest.contains(['/', '?']))
+}
+
 /// Where the body of a request ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BodyLength {

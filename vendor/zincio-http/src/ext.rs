@@ -40,3 +40,11 @@ impl std::fmt::Display for Protocol {
         f.write_str(&self.0)
     }
 }
+
+/// In the extensions of an HTTP/1 `OPTIONS` request with a target like `http://example.com`, which
+/// has neither a path nor a query.
+///
+/// The [`Uri`](http::Uri) of the request has the path `/`, as if the client had asked about that
+/// resource. The last proxy has to send `*` to the origin server instead (RFC 9112 section 3.2.4).
+#[derive(Clone, Copy, Debug)]
+pub struct ServerWideOptions;

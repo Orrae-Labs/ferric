@@ -108,7 +108,7 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 
 1. Validates the destination against the ACLs.
 2. Connects to the target host.
-3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI.
+3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI. An `OPTIONS` request for a URI without a path, such as `http://example.com`, becomes `OPTIONS *`.
 4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
 5. Adds itself to `Via`, after the proxies that are already in it, such as `Via: 1.1 ferric` (RFC 9110 section 7.6.3). The version is that of the message that Ferric received.
 6. Forwards the request over HTTP/1.1.

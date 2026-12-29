@@ -529,3 +529,27 @@ fn a_request_goes_through_no_more_proxies_than_it_allows() {
         }
     });
 }
+
+// Requirement: the last proxy sends `*` for an OPTIONS request whose target has neither a path nor a
+// query (RFC 9112 section 3.2.4).
+#[test]
+fn options_for_a_whole_server_stay_that() {
+    run(async {
+        for (method, suffix, target) in [
+            ("OPTIONS", "", "*"),
+            ("OPTIONS", "/", "/"),
+            ("OPTIONS", "?a", "/?a"),
+            ("OPTIONS", "/?a", "/?a"),
+            ("OPTIONS", "/a", "/a"),
+            ("GET", "", "/"),
+        ] {
+            let request = format!(
+                "{method} http://{{target}}{suffix} HTTP/1.1\r\nhost: {{target}}\r\n\
+                 connection: close\r\n\r\n"
+            );
+            let (seen, _) = forward(&request, "HTTP/1.1 204 No Content\r\n\r\n").await;
+            let seen = seen.unwrap();
+            assert_eq!(seen.split(' ').nth(1), Some(target), "{method} {suffix}");
+        }
+    });
+}

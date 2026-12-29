@@ -360,6 +360,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The forward proxy adds a `Via` header**: Ferric now adds itself to the `Via` of the HTTP requests and responses that it forwards, such as `Via: 1.1 ferric`, as HTTP requires of proxies. Targets can see from it that a request comes through a proxy. It is not added inside `CONNECT` tunnels.
 - **`Max-Forwards` is respected**: the forward proxy passed `OPTIONS` and `TRACE` requests on without a look at this header. It now lowers the number by one, and answers a request with `0` itself.
 - **Connections of HTTP/1.0 clients end after one request**: Ferric kept them open if the client asked for `Connection: keep-alive`, which a proxy must not do. An older proxy in between can pass that header on without knowing it, and then wait forever for the end of the connection.
+- **`OPTIONS` for a whole server reaches it**: Ferric forwarded an `OPTIONS` request for a URI without a path, such as `http://example.com`, as one for the page `/`. It now sends `OPTIONS *`, which asks about the server.
 
 #### Forwarded authentication
 

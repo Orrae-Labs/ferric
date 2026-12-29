@@ -25,7 +25,7 @@ use crate::{
         Http1,
         head::{
             BodyLength, LineError, RequestError, body_length, check_host, find_end_of_fields,
-            is_allowed_trailer, is_target,
+            is_allowed_trailer, is_origin, is_target,
         },
         io::{fill_buf, write_100_continue},
     },
@@ -476,14 +476,7 @@ where
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
             }
             if let Some(path) = req.path {
-                if path.len() > MAX_TARGET_LENGTH {
-                    return Err(RequestError::Rejected(RequestRejection::TargetTooLong));
-                }
-                if !is_target(request.method(), path) {
-                    return Err(LineError::RequestLine.into());
-                }
-                *request.uri_mut() =
-                    Uri::from_str(path).map_err(|e| std::io::Error::other(e.to_string()))?;
+                set_target(&mut request, path)?;
             }
             let mut header_map = self.cached_headers.take().unwrap_or_default();
             header_map.clear();
@@ -535,6 +528,21 @@ where
         };
         Ok(Some(read))
     }
+}
+
+/// Gives `request`, which has its method, the target from the request line.
+fn set_target(request: &mut Request<()>, target: &str) -> Result<(), RequestError> {
+    if target.len() > MAX_TARGET_LENGTH {
+        return Err(RequestError::Rejected(RequestRejection::TargetTooLong));
+    }
+    if !is_target(request.method(), target) {
+        return Err(LineError::RequestLine.into());
+    }
+    *request.uri_mut() = Uri::from_str(target).map_err(|e| std::io::Error::other(e.to_string()))?;
+    if *request.method() == Method::OPTIONS && is_origin(target) {
+        request.extensions_mut().insert(crate::ServerWideOptions);
+    }
+    Ok(())
 }
 
 #[expect(
