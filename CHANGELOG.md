@@ -186,6 +186,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ferric-precompress` never leaves half of a sidecar**: the `.gz`, `.deflate`, `.br` and `.zst` files were written in place, so a server could send a part of one, and an interrupted run or a failure of another file left it so. Each now gets its name when it is complete, and an error keeps the one of the last run. After a file that can't be compressed, the utility goes on with the others and exits with status 1 at the end.
 - **A file with an extension that isn't UTF-8 gets sidecars with the right name**: `ferric-precompress` replaced the extension, so the sidecars of `app.<0xFF>` were those of `app`.
 - **`ferric-precompress` stops at a file that it can't look at**: a file without permission or a link to a missing file was left out in silence, and the exit status was 0. The error names the file. A directory whose name ends like a compressed file, such as `v1.doc`, is no longer left out.
+- **A `--previous` directory that doesn't exist is an error**: `ferric-precompress` built no deltas against the previous build and said nothing, for example after a typing mistake.
 
 #### HTTP cache
 

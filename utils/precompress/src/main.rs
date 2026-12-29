@@ -609,6 +609,8 @@ fn read_options(args: &ArgMatches) -> Result<Options, MissingArgument> {
 
 #[derive(Debug)]
 enum CollectError {
+    /// The directory of `--previous` cannot be used.
+    Previous(PathError),
     List(PathError),
     ResolveDirectory {
         asset: PathBuf,
@@ -619,6 +621,7 @@ enum CollectError {
 impl std::fmt::Display for CollectError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Previous(error) => write!(formatter, "Error reading --previous {error}"),
             Self::List(error) => write!(formatter, "Error obtaining paths at {error}"),
             Self::ResolveDirectory { asset, error } => write!(
                 formatter,
@@ -632,7 +635,7 @@ impl std::fmt::Display for CollectError {
 impl std::error::Error for CollectError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::List(error) => std::error::Error::source(error),
+            Self::Previous(error) | Self::List(error) => std::error::Error::source(error),
             Self::ResolveDirectory { error, .. } => std::error::Error::source(error),
         }
     }
@@ -643,6 +646,12 @@ impl std::error::Error for CollectError {
 fn collect_paths(
     options: &Options,
 ) -> Result<Vec<(PathBuf, std::sync::Arc<DictionarySources>)>, CollectError> {
+    // A directory below it can be missing, as for a new part of the site.
+    if let Some(previous) = &options.previous {
+        std::fs::read_dir(previous)
+            .map_err(|error| CollectError::Previous(PathError::new(previous, error)))?;
+    }
+
     let mut paths = Vec::new();
 
     for assets_pathbuf in &options.assets {
@@ -971,6 +980,33 @@ mod tests {
         let error = get_paths(directory.path()).expect_err("refused");
         assert_eq!(error.path, dangling);
         assert_eq!(error.source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    // Requirement: a mistyped `--previous` is an error, not a build without deltas.
+    #[test]
+    fn a_previous_build_that_is_no_directory_is_refused() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let dist = directory.path().join("dist");
+        std::fs::create_dir_all(dist.join("new")).expect("mkdir");
+        let app = dist.join("new").join("app.js");
+        std::fs::write(&app, b"x").expect("write");
+        let collect = |previous: PathBuf| {
+            collect_paths(&Options {
+                assets: vec![dist.clone()],
+                previous: Some(previous),
+                max_dictionaries: 3,
+                mode: Mode::Check,
+            })
+        };
+        for unusable in [directory.path().join("distt"), app] {
+            let error = collect(unusable.clone()).expect_err("refused").to_string();
+            let expected = format!("Error reading --previous {}: ", unusable.display());
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        // Control: the previous build has no `new` directory.
+        let previous = directory.path().join("previous");
+        std::fs::create_dir(&previous).expect("mkdir");
+        assert_eq!(collect(previous).expect("collected").len(), 1);
     }
 
     #[test]

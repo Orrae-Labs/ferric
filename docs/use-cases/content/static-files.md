@@ -126,7 +126,7 @@ ferric-precompress --previous /var/www/html.previous /var/www/html
 | Option                   | Description                                                                                                   | Default |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |
 | `--dictionaries`         | Build `dcz` and `dcb` deltas of versioned assets against their earlier versions.                              | off     |
-| `--previous <dir>`       | Also look for earlier versions at the same relative path in `<dir>`. Implies `--dictionaries`.                | none    |
+| `--previous <dir>`       | Also look for earlier versions at the same relative path in `<dir>`, which must exist. Implies `--dictionaries`. | none    |
 | `--max-dictionaries <n>` | Build deltas against at most `<n>` earlier versions, newest first.                                            | `3`     |
 | `--check`                | Write nothing. Report deltas that are stale or have a wrong header, and note versioned assets without deltas. | off     |
 

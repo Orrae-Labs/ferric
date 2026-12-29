@@ -522,7 +522,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-precompress
 
-- `utils/precompress/src/dictionary.rs:380` (high confidence): A missing subdirectory of the previous build and a missing --previous root are treated the same. With a mistyped `--previous distt`, the run builds no deltas against the previous build, exits 0 and prints no warning. --check then has nothing to report for those assets either.
 - `utils/precompress/src/dictionary.rs:444` (high confidence): An earlier version whose bytes equal the current asset takes one of the max_dictionaries slots, and build_deltas filters it out afterwards (line 147). With --max-dictionaries 1, a newest earlier version identical to the asset (renamed only) yields no delta at all, even though an older, different version exists.
 - `utils/precompress/src/main.rs:163` (medium confidence): --threads takes one value but uses Append, and get_one returns the first occurrence (clap_builder-4.6.7 src/parser/matches/matched_arg.rs:102-103). `-t 64 -t 1` silently runs with 64.
 
