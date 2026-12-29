@@ -167,6 +167,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **No digests of other content**: a dynamic response that Ferric compressed kept the backend's `Content-Digest` and `Repr-Digest`, which did not match the compressed content, so a client that checks them refused the response. They are now removed (RFC 9530).
 - **`x-gzip` is another name of `gzip`**: a client that sends `Accept-Encoding: x-gzip` got uncompressed dynamic responses and static files. It now gets gzip, and `x-gzip;q=0` refuses it (RFC 9110 section 8.4.1.3).
 - **`Content-Type` is read in any case, and next to a non-ASCII parameter**: `Image/PNG` and `image/png; name="é"` were compressed though the format is already compressed, and the exceptions of old browsers for HTML missed `Text/HTML`.
+- **Event streams work with a compression dictionary**: with `dcz` and `dcb`, the events of a `text/event-stream` or the parts of a slow response stayed in the encoder until enough came together or the response ended. Ferric now sends what it has whenever the backend pauses, as with the other codings.
 
 #### HTTP response control
 

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use ferric_compression_dictionary::{DictionaryCoding, brotli_window_log, zstd_window_log};
 use futures_channel::mpsc;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, StreamBody};
 
@@ -67,9 +67,31 @@ async fn encode(
 ) -> io::Result<()> {
     let mut encoder = DeltaEncoder::new(dictionary, coding, expected_content_len)?;
     send(sender, encoder.take_output()).await?;
-    while let Some(frame) = body.frame().await {
+    let mut has_buffered_input = false;
+    loop {
+        // The next event of an event stream can take minutes, and the client
+        // needs the last one now.
+        let ready = if has_buffered_input {
+            body.frame().now_or_never()
+        } else {
+            None
+        };
+        let next = if let Some(next) = ready {
+            next
+        } else {
+            if has_buffered_input {
+                encoder.flush()?;
+                send(sender, encoder.take_output()).await?;
+                has_buffered_input = false;
+            }
+            body.frame().await
+        };
+        let Some(frame) = next else {
+            break;
+        };
         if let Ok(chunk) = frame?.into_data() {
             encoder.write(&chunk)?;
+            has_buffered_input = true;
             send(sender, encoder.take_output()).await?;
         }
     }
@@ -127,6 +149,17 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
             Self::Brotli(encoder) => encoder.run(
                 chunk,
                 brotli::enc::encode::BrotliEncoderOperation::BROTLI_OPERATION_PROCESS,
+            ),
+        }
+    }
+
+    /// Ends the current block, so that a decoder can read all input so far.
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Zstandard(encoder) => encoder.flush(),
+            Self::Brotli(encoder) => encoder.run(
+                &[],
+                brotli::enc::encode::BrotliEncoderOperation::BROTLI_OPERATION_FLUSH,
             ),
         }
     }
@@ -190,7 +223,7 @@ impl BrotliDelta {
         }
     }
 
-    /// Feeds `input` (empty for `FINISH`) and collects the output.
+    /// Feeds `input` (empty for `FLUSH` and `FINISH`) and collects the output.
     fn run(
         &mut self,
         input: &[u8],
@@ -397,5 +430,74 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{coding:?}");
         }
+    }
+
+    // Requirement: a client reads what the backend sent so far, while the backend is
+    // silent, as for `text/event-stream`.
+    #[test]
+    fn a_silent_backend_does_not_hold_back_what_it_sent() {
+        let dictionary = dictionary(b"event: price\ndata: ");
+        for (coding, decode) in [
+            (
+                DictionaryCoding::Zstandard,
+                decode_dcz_prefix as fn(&[u8], &LoadedDictionary) -> Vec<u8>,
+            ),
+            (DictionaryCoding::Brotli, decode_dcb_prefix),
+        ] {
+            let (backend, frames) = futures_channel::mpsc::unbounded();
+            let body = StreamBody::new(frames).boxed_unsync();
+            let mut encoded = compress_with_dictionary(body, Arc::clone(&dictionary), coding, 0);
+            let mut stream = Vec::new();
+            let mut sent = Vec::new();
+            for event in [
+                &b"event: price\ndata: 1\n\n"[..],
+                b"event: price\ndata: 2\n\n",
+            ] {
+                let frame = http_body::Frame::data(Bytes::from_static(event));
+                backend.unbounded_send(Ok(frame)).unwrap();
+                sent.extend_from_slice(event);
+                // The body is polled again when its producer has woken it: more
+                // often here than it takes.
+                for _ in 0..32 {
+                    if let Some(frame) = encoded.frame().now_or_never() {
+                        let frame = frame.expect("the body goes on").unwrap();
+                        stream.extend_from_slice(frame.data_ref().unwrap());
+                    }
+                }
+                assert_eq!(decode(&stream, &dictionary), sent, "{coding:?}");
+            }
+        }
+    }
+
+    /// Decodes the start of a `dcz` stream.
+    fn decode_dcz_prefix(stream: &[u8], dictionary: &LoadedDictionary) -> Vec<u8> {
+        let header = DictionaryCoding::Zstandard.header(dictionary.hash());
+        let compressed = stream.strip_prefix(header.as_slice()).expect("dcz header");
+        let decoder =
+            zstd::stream::read::Decoder::with_ref_prefix(compressed, dictionary.content()).unwrap();
+        read_until_error(decoder)
+    }
+
+    /// Decodes the start of a `dcb` stream.
+    fn decode_dcb_prefix(stream: &[u8], dictionary: &LoadedDictionary) -> Vec<u8> {
+        let header = DictionaryCoding::Brotli.header(dictionary.hash());
+        let compressed = stream.strip_prefix(header.as_slice()).expect("dcb header");
+        let mut decoded = Vec::new();
+        let result = brotli_decompressor::BrotliDecompressCustomDict(
+            &mut io::Cursor::new(compressed),
+            &mut decoded,
+            &mut [0_u8; 4096],
+            &mut [0_u8; 4096],
+            dictionary.content().to_vec(),
+        );
+        assert!(result.is_err(), "the stream has no end yet");
+        decoded
+    }
+
+    fn read_until_error(mut reader: impl io::Read) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        let error = reader.read_to_end(&mut decoded).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        decoded
     }
 }
