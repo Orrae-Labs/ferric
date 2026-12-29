@@ -294,11 +294,11 @@ fn http3_on_a_port_of_another_program_refuses_the_reload() {
 // HTTPS and does not advertise HTTP/3, and the next reload tries it again.
 //
 // Too few file descriptors make the setup fail. How many are too few for it
-// but enough for the rest is not known, so this tries several numbers.
+// but enough for the rest is not known and varies, so this tries several numbers.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_next_reload_tries_http3_again() {
-    let failed = (1..=12).any(|spare_files| {
+    let failed = (1..=12).cycle().take(36).any(|spare_files| {
         let lab = Lab::new();
         let (first_port, port) = (free_port(), free_port());
         let first = config(&lab, first_port, NO_HTTP3, "first", 1);
