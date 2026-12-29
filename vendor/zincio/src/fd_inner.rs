@@ -39,6 +39,9 @@ pub(crate) enum RawOsHandle {
     Handle(std::os::windows::io::RawHandle),
 }
 
+/// The token of a handle that is not registered. No registration has it.
+const UNREGISTERED: Token = Token(usize::MAX);
+
 pub struct InnerRawHandle {
     pub(crate) handle: RawOsHandle,
     pub(crate) token: Token,
@@ -96,7 +99,7 @@ impl InnerRawHandle {
         };
         let mut inner = Self {
             handle,
-            token: Token(0),
+            token: UNREGISTERED,
             interest,
             mode,
             driver: driver.clone(),
@@ -151,6 +154,8 @@ impl InnerRawHandle {
         }
 
         self.driver.deregister_handle(self)?;
+        // Another handle can get the old token if the registration fails.
+        self.token = UNREGISTERED;
         self.token = self
             .driver
             .register_handle_with_mode(self, self.interest, mode)?;

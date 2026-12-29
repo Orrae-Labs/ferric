@@ -293,6 +293,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::MioDriver;
+    use crate::{driver::AnyDriver, fd_inner::InnerRawHandle, op::ReadOp};
+    use std::{
+        io::Write,
+        os::fd::AsRawFd,
+        rc::Rc,
+        task::{Context, Poll},
+        time::Duration,
+    };
 
     struct TestWake {
         count: AtomicUsize,
@@ -327,16 +335,6 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn wait_wakes_task_for_ready_token() {
-        use std::{
-            io::Write,
-            os::fd::AsRawFd,
-            rc::Rc,
-            task::{Context, Poll},
-            time::Duration,
-        };
-
-        use crate::{driver::AnyDriver, fd_inner::InnerRawHandle, op::ReadOp};
-
         let driver = Rc::new(AnyDriver::Mio(
             MioDriver::new().expect("mio driver should initialize"),
         ));
@@ -366,6 +364,40 @@ mod tests {
 
         side2.write_all(b"!").expect("failed to write to pipe"); // Exact data written doesn't matter...
 
+        driver.wait(Some(Duration::from_millis(100)));
+        assert_eq!(wake.wake_count(), 1);
+    }
+
+    // Requirement: a handle that cannot be registered leaves the others alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_registration_keeps_the_first_handle() {
+        let driver = Rc::new(AnyDriver::Mio(
+            MioDriver::new().expect("mio driver should initialize"),
+        ));
+        let register = |fd| {
+            InnerRawHandle::new_with_driver_and_mode(
+                &driver,
+                fd,
+                mio::Interest::READABLE,
+                crate::driver::RegistrationMode::Poll,
+            )
+        };
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let first = register(reader.as_raw_fd()).unwrap();
+
+        // Linux does not poll regular files.
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert!(register(file.as_raw_fd()).is_err());
+
+        let wake = Arc::new(TestWake::new());
+        let waker = std::task::Waker::from(wake.clone());
+        let mut read = ReadOp::new(&first, [0_u8; 1]);
+        assert!(first
+            .poll_op(&mut Context::from_waker(&waker), &mut read)
+            .is_pending());
+        writer.write_all(b"!").unwrap();
         driver.wait(Some(Duration::from_millis(100)));
         assert_eq!(wake.wake_count(), 1);
     }
