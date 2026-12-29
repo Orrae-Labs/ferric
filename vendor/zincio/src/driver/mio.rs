@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use mio::{Events, Interest, Poll, Registry, Token, Waker as MioWaker};
 use slab::Slab;
+use smallvec::SmallVec;
 
 use crate::driver::Interruptor;
 use crate::{driver::Driver, fd_inner::InnerRawHandle};
@@ -73,17 +74,20 @@ impl MioDriver {
         })
     }
 
+    /// Stores the waker, and returns the one that is not needed any more.
+    ///
+    /// To drop a waker can run any code, so the caller drops it once nothing is borrowed.
     #[inline]
-    fn update_waiter(&self, waiter_slot: &mut Option<Waker>, waker: Waker) {
-        let was_none = waiter_slot.is_none();
-        if !waiter_slot
-            .as_ref()
-            .is_some_and(|waiter| waiter.will_wake(&waker))
-        {
-            *waiter_slot = Some(waker);
-        }
-        if was_none {
-            *self.waiter_count.borrow_mut() += 1;
+    #[must_use]
+    fn update_waiter(&self, waiter_slot: &mut Option<Waker>, waker: Waker) -> Option<Waker> {
+        match waiter_slot {
+            Some(waiter) if waiter.will_wake(&waker) => Some(waker),
+            Some(waiter) => Some(std::mem::replace(waiter, waker)),
+            None => {
+                *waiter_slot = Some(waker);
+                *self.waiter_count.borrow_mut() += 1;
+                None
+            }
         }
     }
 
@@ -107,6 +111,9 @@ impl MioDriver {
             Err(e) => panic!("mio poll failed while waiting for I/O events: {e}"),
         }
 
+        // A waker can run any code when it is woken, so this waits until nothing is borrowed. Up to
+        // 16 wakers stay on the stack.
+        let mut wakers = SmallVec::<[Waker; 16]>::new();
         {
             let mut state = self.state.borrow_mut();
             for event in events.iter() {
@@ -127,13 +134,18 @@ impl MioDriver {
                     ] {
                         if ready {
                             if let Some(task) = waiter.take() {
-                                task.wake();
+                                wakers.push(task);
                                 *self.waiter_count.borrow_mut() -= 1;
                             }
                         }
                     }
                 }
             }
+        }
+        drop(events);
+        drop(poll);
+        for waker in wakers {
+            waker.wake();
         }
     }
 }
@@ -212,8 +224,12 @@ impl Driver for MioDriver {
         let mut source = mio::unix::SourceFd(&fd);
         self.registry.deregister(&mut source)?;
 
-        let mut state = self.state.borrow_mut();
-        if let Some(r) = state.registrations.try_remove(handle.token.0) {
+        let removed = self
+            .state
+            .borrow_mut()
+            .registrations
+            .try_remove(handle.token.0);
+        if let Some(r) = removed {
             let waiting =
                 usize::from(r.waiter_read.is_some()) + usize::from(r.waiter_write.is_some());
             *self.waiter_count.borrow_mut() -= waiting;
@@ -259,12 +275,14 @@ impl Driver for MioDriver {
             registration.interest = Some(wanted);
         }
 
-        if interest.is_writable() {
-            self.update_waiter(&mut registration.waiter_write, waker.clone());
-        }
-        if interest.is_readable() {
-            self.update_waiter(&mut registration.waiter_read, waker);
-        }
+        let replaced_write = interest
+            .is_writable()
+            .then(|| self.update_waiter(&mut registration.waiter_write, waker.clone()));
+        let replaced_read = interest
+            .is_readable()
+            .then(|| self.update_waiter(&mut registration.waiter_read, waker));
+        drop(state);
+        drop((replaced_write, replaced_read));
         Ok(())
     }
 }

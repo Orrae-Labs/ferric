@@ -732,6 +732,13 @@ mod tests {
 
     // Requirement: a waker can run any code when it is woken or dropped, also code that uses the
     // driver.
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn wakers_can_use_the_mio_driver() {
+        enter_from_wakers(AnyDriver::new_mio().expect("a driver"));
+    }
+
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore)]
     #[test]
