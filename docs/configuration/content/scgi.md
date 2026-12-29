@@ -134,6 +134,10 @@ An `environment` directive overrides an automatically set variable with the same
 
 SCGI applications receive `REMOTE_USER` and `AUTH_TYPE` only with a module that sets the authenticated user, such as `http-basicauth`.
 
+## Redirects
+
+If the application sends `Location` without `Status`, the client gets a 302 redirect, whether `Location` is a full URL or a path such as `/login`. RFC 3875 section 6.2.2 asks the server to serve a path itself, without a redirect. Ferric deliberately doesn't do this, because the application could then reach a path past its access rules. The client requests the new path, and all rules apply. To choose another status code, send `Status` as well.
+
 ## Authentication
 
 With an authentication module such as `http-basicauth`, Ferric fills `AUTH_TYPE` and `REMOTE_USER` in the SCGI request. It takes the authentication type from the `Authorization` header, for example `Basic` or `Bearer`.

@@ -82,7 +82,9 @@ where
         response_builder = response_builder.header(header.name, header.value);
     }
 
-    // `Location` without a `Status` is a redirect (RFC 3875 section 6.2.3).
+    // `Location` without a `Status` is a redirect (RFC 3875 section 6.2.3). For a local path, section
+    // 6.2.2 lets the server answer with that resource itself. This is not done on purpose: the
+    // path could then skip the access rules that apply to a request of the client.
     let default_status_code = if is_redirect { 302 } else { 200 };
     let status_code = status_code.unwrap_or(default_status_code);
     if status_code < 200 {
@@ -265,7 +267,8 @@ mod tests {
         }
     }
 
-    // Requirement: `Location` alone redirects, and a status that the program sets stays.
+    // Requirement: `Location` alone redirects, and a status that the program sets stays. A local
+    // path redirects the client as well, unlike in RFC 3875 section 6.2.2.
     #[tokio::test]
     async fn a_location_redirects_only_without_a_status() {
         for (head, code) in [

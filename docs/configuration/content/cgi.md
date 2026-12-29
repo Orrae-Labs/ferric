@@ -230,6 +230,10 @@ Ferric sets these CGI environment variables automatically.
 
 An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
+## Redirects
+
+If the script sends `Location` without `Status`, the client gets a 302 redirect, whether `Location` is a full URL or a path such as `/login`. RFC 3875 section 6.2.2 asks the server to serve a path itself, without a redirect. Ferric deliberately doesn't do this, because the script could then reach a path past its access rules. The client requests the new path, and all rules apply. To choose another status code, send `Status` as well.
+
 ## Disconnected clients
 
 When the client goes away before the response is complete, Ferric stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. Each script runs in its own process group, and the signals go to the whole group, so they also stop the processes that the script has started. On Windows, Ferric ends the process of the script at once, but not other processes that it has started. A script whose response is complete can go on running.
