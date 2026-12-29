@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use mio::{Interest, Token};
 use slab::Slab;
+use smallvec::SmallVec;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FileReplaceCompletionInformation, NtCancelIoFileEx, NtCreateFile, NtSetInformationFile,
@@ -162,6 +163,24 @@ struct DriverState {
     poll_ops: Slab<PollOp>,
 }
 
+/// What a batch of completions leaves to do once the driver is free for other calls: a waker or an
+/// abandoned state can run any code when it is woken or dropped.
+#[derive(Default)]
+struct Finished {
+    // Up to 16 completions stay on the stack.
+    wakers: SmallVec<[Waker; 16]>,
+    abandoned: Vec<Box<dyn Any>>,
+}
+
+impl Finished {
+    fn settle(self) {
+        for waker in self.wakers {
+            waker.wake();
+        }
+        drop(self.abandoned);
+    }
+}
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
@@ -199,13 +218,19 @@ impl IocpDriver {
         })
     }
 
+    /// Stores the waker, and returns the one that is not needed any more.
+    ///
+    /// To drop a waker can run any code, so the caller drops it once nothing is borrowed.
     #[inline]
-    fn update_waiter(waiter_slot: &mut Option<Waker>, waker: Waker) {
-        if !waiter_slot
+    #[must_use]
+    fn update_waiter(waiter_slot: &mut Option<Waker>, waker: Waker) -> Option<Waker> {
+        if waiter_slot
             .as_ref()
             .is_some_and(|waiter| waiter.will_wake(&waker))
         {
-            *waiter_slot = Some(waker);
+            Some(waker)
+        } else {
+            waiter_slot.replace(waker)
         }
     }
 
@@ -575,6 +600,7 @@ impl IocpDriver {
 
     #[inline]
     fn process_entries<'a>(&self, entries: impl Iterator<Item = &'a OVERLAPPED_ENTRY>) {
+        let mut finished = Finished::default();
         let mut state = self.state.borrow_mut();
         for entry in entries {
             if entry.lpCompletionKey == INTERRUPT_KEY {
@@ -600,9 +626,7 @@ impl IocpDriver {
                         if registration.poll_token == Some(poll_token) {
                             registration.poll_token = None;
                         }
-                        if let Some(waiter) = registration.waiter.take() {
-                            waiter.wake();
-                        }
+                        finished.wakers.extend(registration.waiter.take());
                     }
                 }
                 continue;
@@ -623,14 +647,15 @@ impl IocpDriver {
             if let Some(completion) = state.completions.get_mut(completion_token) {
                 completion.completed = Some(Self::completion_result_from_entry(entry));
                 completion.overlapped = None;
-                if let Some(waiter) = completion.waiter.take() {
-                    waiter.wake();
-                }
-                if completion.abandoned.is_some() {
+                finished.wakers.extend(completion.waiter.take());
+                if let Some(abandoned) = completion.abandoned.take() {
+                    finished.abandoned.push(abandoned);
                     state.completions.remove(completion_token);
                 }
             }
         }
+        drop(state);
+        finished.settle();
     }
 
     #[inline]
@@ -763,20 +788,22 @@ impl Driver for IocpDriver {
 
     #[inline]
     fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), io::Error> {
-        let poll_token = {
-            let mut state = self.state.borrow_mut();
-            match state.registrations.try_remove(handle.token.0) {
-                Some(HandleRegistration::Completion) => None,
-                Some(HandleRegistration::Poll(registration)) => registration.poll_token,
-                None => {
-                    return Err(io::Error::new(
-                        ErrorKind::NotFound,
-                        format!(
-                            "I/O token {} is not registered with this driver",
-                            handle.token.0
-                        ),
-                    ))
-                }
+        let registration = self
+            .state
+            .borrow_mut()
+            .registrations
+            .try_remove(handle.token.0);
+        let poll_token = match registration {
+            Some(HandleRegistration::Completion) => None,
+            Some(HandleRegistration::Poll(registration)) => registration.poll_token,
+            None => {
+                return Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "I/O token {} is not registered with this driver",
+                        handle.token.0
+                    ),
+                ))
             }
         };
 
@@ -823,8 +850,12 @@ impl Driver for IocpDriver {
         };
 
         if let Err(err) = op.submit_windows(overlapped_ptr) {
-            let mut state = self.state.borrow_mut();
-            state.completions.remove(completion_token);
+            let unused = self
+                .state
+                .borrow_mut()
+                .completions
+                .try_remove(completion_token);
+            drop(unused);
             return Err(err);
         }
 
@@ -838,7 +869,7 @@ impl Driver for IocpDriver {
         waker: Waker,
         interest: Interest,
     ) -> Result<(), io::Error> {
-        let (socket, should_arm) = {
+        let (socket, should_arm, replaced) = {
             let mut state = self.state.borrow_mut();
             let registration = state.registrations.get_mut(handle.token.0).ok_or_else(|| {
                 io::Error::new(
@@ -861,9 +892,14 @@ impl Driver for IocpDriver {
             };
 
             registration.interest = interest;
-            Self::update_waiter(&mut registration.waiter, waker);
-            (registration.socket, registration.poll_token.is_none())
+            let replaced = Self::update_waiter(&mut registration.waiter, waker);
+            (
+                registration.socket,
+                registration.poll_token.is_none(),
+                replaced,
+            )
         };
+        drop(replaced);
 
         if should_arm {
             self.arm_poll_operation(handle.token.0, socket, interest)?;
@@ -889,7 +925,9 @@ impl Driver for IocpDriver {
                 Poll::Ready(result)
             }
             Some(completion) => {
-                Self::update_waiter(&mut completion.waiter, waker.clone());
+                let replaced = Self::update_waiter(&mut completion.waiter, waker.clone());
+                drop(state);
+                drop(replaced);
                 Poll::Pending
             }
             None => unreachable!("an operation in flight has a completion"),
@@ -905,20 +943,21 @@ impl Driver for IocpDriver {
 
     #[inline]
     fn abandon_completion(&self, token: usize, _late: LateResult, data: Box<dyn Any>) {
-        // `data` can hold code of the caller, so it is dropped after `state`.
-        let _finished = {
-            let mut state = self.state.borrow_mut();
-            match state.completions.get_mut(token) {
-                Some(completion) if completion.completed.is_none() => {
-                    completion.waiter = None;
-                    completion.abandoned = Some(data);
-                    return;
-                }
-                Some(_) => state.completions.try_remove(token),
-                None => None,
+        // The waker and `data` can hold code of the caller, so they are dropped after `state`.
+        let mut state = self.state.borrow_mut();
+        match state.completions.get_mut(token) {
+            Some(completion) if completion.completed.is_none() => {
+                let waiter = completion.waiter.take();
+                completion.abandoned = Some(data);
+                drop(state);
+                drop(waiter);
             }
-        };
-        drop(data);
+            Some(_) | None => {
+                let finished = state.completions.try_remove(token);
+                drop(state);
+                drop((finished, data));
+            }
+        }
     }
 }
 

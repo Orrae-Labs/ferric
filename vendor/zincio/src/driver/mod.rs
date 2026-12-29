@@ -487,10 +487,18 @@ impl AnyDriver {
 
 #[cfg(test)]
 mod tests {
-    use super::AnyDriver;
+    use super::{AnyDriver, RegistrationMode};
+    use crate::fd_inner::InnerRawHandle;
+    use crate::op::{Op, RecvOp};
+    use mio::Interest;
     use std::{
+        cell::{Cell, RefCell},
         future::poll_fn,
-        task::{Poll, Waker},
+        net::UdpSocket,
+        rc::Rc,
+        sync::Arc,
+        task::{Context, Poll, Waker},
+        time::Duration,
     };
 
     /// Microseconds this process's cgroup has spent with a task waiting on I/O ("some"),
@@ -613,5 +621,127 @@ mod tests {
                 Poll::Ready(())
             }
         }));
+    }
+
+    /// The driver that wakers use, and a socket to register there.
+    type Entered = (Rc<AnyDriver>, UdpSocket);
+
+    thread_local! {
+        static ENTERED: RefCell<Option<Entered>> = const { RefCell::new(None) };
+        static ENTRIES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn register(
+        driver: &Rc<AnyDriver>,
+        socket: &UdpSocket,
+        mode: RegistrationMode,
+    ) -> InnerRawHandle {
+        #[cfg(unix)]
+        let handle = std::os::fd::AsRawFd::as_raw_fd(socket);
+        #[cfg(windows)]
+        let handle = crate::fd_inner::RawOsHandle::Socket(
+            std::os::windows::io::AsRawSocket::as_raw_socket(socket),
+        );
+        InnerRawHandle::new_with_driver_and_mode(driver, handle, Interest::READABLE, mode)
+            .expect("the driver takes sockets")
+    }
+
+    /// A waker that uses the driver when it is woken or dropped, as a task does that closes a
+    /// connection then.
+    struct EnteringWaker;
+
+    impl EnteringWaker {
+        fn enter() {
+            ENTERED.with_borrow(|entered| {
+                if let Some((driver, socket)) = entered {
+                    drop(register(driver, socket, RegistrationMode::Poll));
+                    ENTRIES.set(ENTRIES.get() + 1);
+                }
+            });
+        }
+    }
+
+    impl std::task::Wake for EnteringWaker {
+        fn wake(self: Arc<Self>) {
+            Self::enter();
+        }
+    }
+
+    impl Drop for EnteringWaker {
+        fn drop(&mut self) {
+            Self::enter();
+        }
+    }
+
+    /// Runs `step`, during which wakers use the driver `entries` times.
+    fn expect_entries(entries: usize, step: impl FnOnce()) {
+        let before = ENTRIES.get();
+        step();
+        assert_eq!(ENTRIES.get() - before, entries);
+    }
+
+    /// Lets wakers use the driver when they are replaced, woken and dropped.
+    fn enter_from_wakers(driver: AnyDriver) {
+        const SOON: Duration = Duration::from_secs(5);
+        let waker = || Waker::from(Arc::new(EnteringWaker));
+        let bind = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let driver = Rc::new(driver);
+        let (receiver, sender) = (bind(), bind());
+        let send = || {
+            let address = receiver.local_addr().expect("an address");
+            sender.send_to(b"ping", address).expect("a datagram");
+        };
+        ENTERED.set(Some((Rc::clone(&driver), bind())));
+
+        let handle = register(&driver, &receiver, RegistrationMode::Poll);
+        let wait_with = |waker| {
+            driver
+                .submit_poll(&handle, waker, Interest::READABLE)
+                .expect("a poll");
+        };
+        expect_entries(0, || wait_with(waker()));
+        expect_entries(1, || wait_with(waker()));
+        send();
+        // To wake a waker also drops it.
+        expect_entries(2, || driver.wait(Some(SOON)));
+        receiver.recv(&mut [0; 4]).expect("the datagram");
+        expect_entries(0, || wait_with(waker()));
+        expect_entries(1, || drop(handle));
+
+        if driver.supports_completion() {
+            let handle = register(&driver, &receiver, RegistrationMode::Completion);
+            let mut operation = RecvOp::new(&handle, vec![0; 4]);
+            let mut poll_with = |waker: Waker| {
+                operation
+                    .poll_completion(&mut Context::from_waker(&waker), &driver)
+                    .map(|received| received.expect("the datagram"))
+            };
+            expect_entries(0, || assert_eq!(poll_with(waker()), Poll::Pending));
+            expect_entries(1, || assert_eq!(poll_with(waker()), Poll::Pending));
+            send();
+            expect_entries(2, || driver.wait(Some(SOON)));
+            assert_eq!(poll_with(Waker::noop().clone()), Poll::Ready(4));
+
+            let mut operation = RecvOp::new(&handle, vec![0; 4]);
+            let started = operation.poll_completion(&mut Context::from_waker(&waker()), &driver);
+            assert!(started.is_pending());
+            expect_entries(1, || drop(operation));
+        }
+        ENTERED.set(None);
+    }
+
+    // Requirement: a waker can run any code when it is woken or dropped, also code that uses the
+    // driver.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn wakers_can_use_the_uring_driver() {
+        enter_from_wakers(AnyDriver::new_uring().expect("a driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wakers_can_use_the_iocp_driver() {
+        enter_from_wakers(AnyDriver::new_iocp().expect("a driver"));
     }
 }
