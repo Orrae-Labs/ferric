@@ -241,21 +241,23 @@ async fn zombie_reaper_fn_unix(rx: async_channel::Receiver<ZombieReaperMessage>)
 
     use crate::signal::{Signal, SignalKind};
 
-    let Ok(mut signal) = Signal::new(SignalKind::child()) else {
-        while let Ok(message) = rx.recv().await {
-            wait_on_thread(message);
-        }
-        return;
-    };
-    let mut running = Vec::new();
-    loop {
-        match select(Box::pin(rx.recv()), Box::pin(signal.recv())).await {
-            Either::Left((Ok(message), _)) => running.extend(report_if_exited(message)),
-            Either::Right((Ok(()), _)) => {
-                running = running.into_iter().filter_map(report_if_exited).collect();
+    if let Ok(mut signal) = Signal::new(SignalKind::child()) {
+        let mut running = Vec::new();
+        loop {
+            match select(Box::pin(rx.recv()), Box::pin(signal.recv())).await {
+                Either::Left((Ok(message), _)) => running.extend(report_if_exited(message)),
+                Either::Right((Ok(()), _)) => {
+                    running = running.into_iter().filter_map(report_if_exited).collect();
+                }
+                Either::Left((Err(_), _)) => return,
+                Either::Right((Err(_), _)) => break,
             }
-            Either::Left((Err(_), _)) | Either::Right((Err(_), _)) => break,
         }
+        running.into_iter().for_each(wait_on_thread);
+    }
+    // No signal tells about the end of a child.
+    while let Ok(message) = rx.recv().await {
+        wait_on_thread(message);
     }
 }
 

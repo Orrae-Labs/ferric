@@ -11,10 +11,10 @@
 
 use std::collections::hash_map::Entry;
 use std::future::Future;
-use std::io::{self, PipeReader, Read};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::fd::{AsFd, IntoRawFd, RawFd};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -129,6 +129,8 @@ impl From<SignalKind> for libc::c_int {
 
 struct SignalState {
     counter: AtomicUsize,
+    /// Whether the dispatch thread has ended, so that no signal arrives any more.
+    is_ended: AtomicBool,
     wakers: Mutex<Vec<Waker>>,
 }
 
@@ -139,7 +141,8 @@ struct RegisteredSignal {
 }
 
 struct Registry {
-    signals: Mutex<FxHashMap<libc::c_int, RegisteredSignal>>,
+    /// `None` once the dispatch thread has ended.
+    signals: Mutex<Option<FxHashMap<libc::c_int, RegisteredSignal>>>,
 }
 
 static REGISTRY: OnceCell<Arc<Registry>> = OnceCell::new();
@@ -209,6 +212,9 @@ impl Signal {
         // The signal can have arrived before the waker was there to be woken.
         if self.take_received() {
             return Poll::Ready(Ok(()));
+        }
+        if self.state.is_ended.load(Ordering::Acquire) {
+            return Poll::Ready(Err(dispatch_ended()));
         }
         Poll::Pending
     }
@@ -299,7 +305,8 @@ fn register_waker(state: &SignalState, waker: &Waker) {
 )]
 fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
     let registry = registry()?;
-    let mut signals = registry.signals.lock();
+    let mut registered = registry.signals.lock();
+    let signals = registered.as_mut().ok_or_else(dispatch_ended)?;
     if let Some(entry) = signals.get_mut(&kind.0) {
         entry.refs += 1;
         return Ok(entry.state.clone());
@@ -308,6 +315,7 @@ fn register_signal(kind: SignalKind) -> io::Result<Arc<SignalState>> {
     let prev_action = install_handler(kind.0)?;
     let state = Arc::new(SignalState {
         counter: AtomicUsize::new(0),
+        is_ended: AtomicBool::new(false),
         wakers: Mutex::new(Vec::new()),
     });
 
@@ -332,7 +340,10 @@ fn unregister_signal(kind: SignalKind) {
         return;
     };
 
-    let mut signals = registry.signals.lock();
+    let mut registered = registry.signals.lock();
+    let Some(signals) = registered.as_mut() else {
+        return;
+    };
     let Entry::Occupied(mut entry) = signals.entry(kind.0) else {
         return;
     };
@@ -355,31 +366,42 @@ fn registry() -> io::Result<&'static Arc<Registry>> {
 }
 
 fn init_registry() -> io::Result<Arc<Registry>> {
-    let (reader, write_fd) = create_pipe()?;
-    SIGNAL_WRITE_FD.store(write_fd, Ordering::Release);
-
+    let (reader, writer) = create_pipe()?;
     let registry = Arc::new(Registry {
-        signals: Mutex::new(FxHashMap::default()),
+        signals: Mutex::new(Some(FxHashMap::default())),
     });
 
     start_dispatch_thread(reader, Arc::clone(&registry))?;
+    // The handler, which is installed after this, uses the descriptor for the rest of the process.
+    SIGNAL_WRITE_FD.store(writer.into_raw_fd(), Ordering::Release);
     Ok(registry)
 }
 
-fn start_dispatch_thread(reader: PipeReader, registry: Arc<Registry>) -> io::Result<()> {
+fn dispatch_ended() -> io::Error {
+    io::Error::other("the thread that passes signals on has ended")
+}
+
+fn start_dispatch_thread(mut reader: PipeReader, registry: Arc<Registry>) -> io::Result<()> {
     std::thread::Builder::new()
         .name("zincio-signal-dispatch".to_string())
-        .spawn(move || dispatch_loop(reader, &registry))
+        .spawn(move || {
+            dispatch_loop(&mut reader, &registry);
+            end_dispatch(&registry);
+        })
         .map_err(io::Error::other)?;
     Ok(())
 }
 
-fn dispatch_loop(mut reader: PipeReader, registry: &Registry) {
+/// Passes signals on until the pipe fails.
+fn dispatch_loop(reader: &mut impl Read, registry: &Registry) {
     let mut buf = [0u8; 128];
     let mut pending = Vec::with_capacity(4);
     loop {
-        let Ok(count) = reader.read(&mut buf) else {
-            continue;
+        let count = match reader.read(&mut buf) {
+            Ok(0) => return,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
         };
         for byte in buf.iter().take(count) {
             pending.push(*byte);
@@ -391,21 +413,45 @@ fn dispatch_loop(mut reader: PipeReader, registry: &Registry) {
     }
 }
 
+/// Gives the signals back to the actions of before, and tells the listeners.
+fn end_dispatch(registry: &Registry) {
+    let mut registered = registry.signals.lock();
+    let signals = registered.take().unwrap_or_default();
+    for (signum, signal) in &signals {
+        // SAFETY: `install_handler` got the action from the system for this signal.
+        #[expect(
+            unsafe_code,
+            reason = "only the caller knows that the action came from the system"
+        )]
+        let _there_is_nobody_to_tell = unsafe { restore_handler(*signum, &signal.prev_action) };
+    }
+    drop(registered);
+
+    for signal in signals.into_values() {
+        signal.state.is_ended.store(true, Ordering::Release);
+        wake_all(&signal.state);
+    }
+}
+
+fn wake_all(state: &SignalState) {
+    let wakers = std::mem::take(&mut *state.wakers.lock());
+    for waker in wakers {
+        waker.wake();
+    }
+}
+
 fn dispatch_signal(registry: &Registry, signum: libc::c_int) {
     let state = {
         let signals = registry.signals.lock();
-        signals.get(&signum).map(|entry| entry.state.clone())
+        signals
+            .as_ref()
+            .and_then(|signals| signals.get(&signum))
+            .map(|entry| entry.state.clone())
     };
 
     if let Some(state) = state {
         state.counter.fetch_add(1, Ordering::Release);
-        let wakers = {
-            let mut wakers = state.wakers.lock();
-            std::mem::take(&mut *wakers)
-        };
-        for waker in wakers {
-            waker.wake();
-        }
+        wake_all(&state);
     }
 }
 
@@ -462,10 +508,10 @@ unsafe fn restore_handler(signum: libc::c_int, prev: &libc::sigaction) -> io::Re
 
 /// Opens the pipe between the signal handler and the dispatch thread. The handler interrupts any
 /// code of the process, so its end must not block.
-fn create_pipe() -> io::Result<(PipeReader, RawFd)> {
+fn create_pipe() -> io::Result<(PipeReader, PipeWriter)> {
     let (read, write) = io::pipe()?;
     set_nonblocking(write.as_fd(), true)?;
-    Ok((read, write.into_raw_fd()))
+    Ok((read, write))
 }
 
 #[cfg(test)]
@@ -529,6 +575,7 @@ mod tests {
 
         let state = Arc::new(SignalState {
             counter: AtomicUsize::new(0),
+            is_ended: AtomicBool::new(false),
             wakers: Mutex::new(Vec::new()),
         });
         // Dropping it would unregister a signal that was never registered.
@@ -598,6 +645,55 @@ mod tests {
             thread.join().unwrap();
         }
         assert!(!is_handled(KIND.as_raw()));
+    }
+
+    /// Lets the calls to `read` end as listed, and fails after that.
+    struct FailingReader<'a>(std::slice::Iter<'a, io::ErrorKind>);
+
+    impl Read for FailingReader<'_> {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err((*self.0.next().expect("the reads should have ended")).into())
+        }
+    }
+
+    // Requirement: once signals cannot arrive any more, the thread ends, a waiting listener gets
+    // an error instead of waiting for ever, and the signal has the action of before.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_broken_pipe_ends_the_listeners() {
+        const SIGNUM: libc::c_int = libc::SIGURG;
+        let state = Arc::new(SignalState {
+            counter: AtomicUsize::new(0),
+            is_ended: AtomicBool::new(false),
+            wakers: Mutex::new(Vec::new()),
+        });
+        let registry = Registry {
+            signals: Mutex::new(Some(FxHashMap::from_iter([(
+                SIGNUM,
+                RegisteredSignal {
+                    state: Arc::clone(&state),
+                    refs: 1,
+                    prev_action: install_handler(SIGNUM).unwrap(),
+                },
+            )]))),
+        };
+        // Dropping it would unregister a signal from the registry of the process.
+        let mut signal = std::mem::ManuallyDrop::new(Signal {
+            kind: SignalKind::new(SIGNUM),
+            state,
+            last_seen: 0,
+        });
+        let context = Context::from_waker(Waker::noop());
+        assert!(signal.poll_recv(&context).is_pending());
+
+        let results = [io::ErrorKind::Interrupted, io::ErrorKind::Other];
+        dispatch_loop(&mut FailingReader(results.iter()), &registry);
+        dispatch_loop(&mut io::empty(), &registry);
+        end_dispatch(&registry);
+
+        assert!(!is_handled(SIGNUM));
+        assert!(matches!(signal.poll_recv(&context), Poll::Ready(Err(_))));
+        assert!(registry.signals.lock().is_none());
     }
 
     #[cfg_attr(miri, ignore)]
