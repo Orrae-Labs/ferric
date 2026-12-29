@@ -15,10 +15,8 @@ fn a_child_is_reaped_without_free_descriptors() {
             rlim_max: 0,
         };
         // SAFETY: `limit` is valid for reads during the call.
-        assert_eq!(
-            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
-            0
-        );
+        let result = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(result, 0);
         child.wait().await.unwrap()
     });
     assert!(status.success(), "{status}");

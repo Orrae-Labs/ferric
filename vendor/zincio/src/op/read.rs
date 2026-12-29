@@ -65,6 +65,7 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
 
         #[cfg(unix)]
         let result = {
+            // SAFETY: an `IoBufMut` is valid for writes of its capacity.
             let read = unsafe {
                 libc::read(
                     self.handle.handle,
@@ -94,6 +95,7 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
 
         match poll_result_or_wait(result, self.handle, cx, driver, Interest::READABLE) {
             Poll::Ready(Ok(read)) => {
+                // SAFETY: the system has written `read` bytes, and it was told the capacity.
                 unsafe { buf.set_buf_init(read) };
                 Poll::Ready(Ok(read))
             }
@@ -111,6 +113,7 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
     ) -> Poll<io::Result<Self::Output>> {
         let read = read_completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
+        // SAFETY: the system has written `read` bytes, and it was told the capacity.
         unsafe { buf.set_buf_init(read) };
         Poll::Ready(Ok(read))
     }

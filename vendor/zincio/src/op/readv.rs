@@ -90,6 +90,7 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         #[cfg(unix)]
         let result = {
             let mut iovecs = system_iovecs(&bufs.as_iovecs_mut());
+            // SAFETY: the entries of `as_iovecs_mut` are valid for writes of their length.
             let read = unsafe {
                 libc::readv(
                     self.handle.handle,

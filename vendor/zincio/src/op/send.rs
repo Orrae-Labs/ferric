@@ -61,6 +61,7 @@ impl<B: IoBuf> Op for SendOp<'_, B> {
 
         #[cfg(unix)]
         let result = {
+            // SAFETY: an `IoBuf` is valid for reads of its length.
             let written = unsafe {
                 libc::send(
                     self.handle.handle,

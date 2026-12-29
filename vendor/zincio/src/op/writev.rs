@@ -78,6 +78,7 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
         #[cfg(unix)]
         let result = {
             let iovecs = system_iovecs(&bufs.as_iovecs());
+            // SAFETY: the entries of `as_iovecs` are valid for reads of their length.
             let written =
                 unsafe { libc::writev(self.handle.handle, iovecs.as_ptr(), iovec_count(&iovecs)?) };
             syscall_result(written)

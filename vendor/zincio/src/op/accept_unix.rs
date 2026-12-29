@@ -42,6 +42,7 @@ impl Op for AcceptUnixOp<'_> {
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
         #[cfg(syscall_accept4)]
+        // SAFETY: the call may leave out the address of the peer.
         let accepted_fd = unsafe {
             libc::accept4(
                 self.handle.handle,
@@ -51,6 +52,7 @@ impl Op for AcceptUnixOp<'_> {
             )
         };
         #[cfg(not(syscall_accept4))]
+        // SAFETY: the call may leave out the address of the peer.
         let accepted_fd = unsafe {
             libc::accept(
                 self.handle.handle,

@@ -251,6 +251,7 @@ impl OpenOptions {
 
                     let mut op = self.build_open_op(path)?;
                     let raw = std::future::poll_fn(move |cx| op.poll(cx, &driver)).await?;
+                    // SAFETY: `openat` has just returned this descriptor, and nothing else has it.
                     unsafe { std::fs::File::from_raw_fd(raw) }
                 } else if crate::offload_fs() {
                     self.open_in_blocking_pool(path).await?

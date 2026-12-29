@@ -65,6 +65,7 @@ impl<B: IoBuf> Op for WriteOp<'_, B> {
 
         #[cfg(unix)]
         let result = {
+            // SAFETY: an `IoBuf` is valid for reads of its length.
             let written = unsafe {
                 libc::write(
                     self.handle.handle,

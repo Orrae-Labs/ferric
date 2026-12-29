@@ -17,6 +17,8 @@ use crate::fd_inner::RawOsHandle;
 use crate::io::IoBuf;
 use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
+#[cfg(target_os = "linux")]
+use crate::op::io_util::empty_message;
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
 use crate::sys::completion_result;
@@ -116,6 +118,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
         #[cfg(unix)]
         let result = {
             let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(self.addr);
+            // SAFETY: an `IoBuf` is valid for reads of its length, and so is `raw_addr`.
             let written = unsafe {
                 libc::sendto(
                     self.handle.handle,
@@ -227,7 +230,7 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
                     iov_base: std::ptr::null_mut(),
                     iov_len: 0,
                 },
-                msghdr: unsafe { std::mem::zeroed() },
+                msghdr: empty_message(),
             })
         });
         completion.addr = raw_addr;
@@ -237,14 +240,11 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
             iov_len: buf.buf_len(),
         };
 
-        completion.msghdr = unsafe { std::mem::zeroed::<libc::msghdr>() };
+        completion.msghdr = empty_message();
         completion.msghdr.msg_name = (&raw mut completion.addr).cast::<libc::c_void>();
         completion.msghdr.msg_namelen = completion.addr_len;
         completion.msghdr.msg_iov = &raw mut completion.iovec;
         completion.msghdr.msg_iovlen = 1;
-        completion.msghdr.msg_control = std::ptr::null_mut();
-        completion.msghdr.msg_controllen = 0;
-        completion.msghdr.msg_flags = 0;
 
         let entry =
             opcode::SendMsg::new(types::Fd(self.handle.handle), &raw const completion.msghdr)

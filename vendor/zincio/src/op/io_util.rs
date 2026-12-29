@@ -84,6 +84,13 @@ pub(crate) fn system_iovecs(bufs: &[IoVec]) -> Box<[libc::iovec]> {
         .collect()
 }
 
+/// A message without address, buffers and control data.
+#[cfg(target_os = "linux")]
+pub(crate) const fn empty_message() -> libc::msghdr {
+    // SAFETY: `msghdr` consists of integers and raw pointers, and zero is valid for them.
+    unsafe { std::mem::zeroed() }
+}
+
 /// The number of buffers in the type that `readv` and `writev` take it in.
 #[cfg(unix)]
 #[inline]

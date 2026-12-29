@@ -56,6 +56,7 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     ) -> Poll<io::Result<Self::Output>> {
         let read = read_completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
+        // SAFETY: the system has written `read` bytes, and it was told the capacity.
         unsafe { buf.set_buf_init(read) };
         Poll::Ready(Ok(read))
     }

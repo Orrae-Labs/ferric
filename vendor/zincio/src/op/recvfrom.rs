@@ -17,6 +17,8 @@ use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
 use crate::op::held::Held;
 use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
+#[cfg(target_os = "linux")]
+use crate::op::io_util::empty_message;
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 use crate::sys::completion_result;
@@ -137,6 +139,8 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
         let result = {
             let mut addr = empty_address();
             let mut addr_len = ADDRESS_STORAGE_LEN;
+            // SAFETY: an `IoBufMut` is valid for writes of its capacity, and the length of `addr`
+            // is that of its storage.
             let read = unsafe {
                 libc::recvfrom(
                     self.handle.handle,
@@ -179,6 +183,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
         match result {
             Ok((read, address)) => {
+                // SAFETY: the system has written `read` bytes, and it was told the capacity.
                 unsafe { buf.set_buf_init(read) };
                 Poll::Ready(Ok((read, address)))
             }
@@ -209,6 +214,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
                 .and_then(|state| socket_addr_from_raw(&state.addr));
             let buf = self.buf.get_mut().as_mut();
+            // SAFETY: the system has written `read` bytes, and it was told the capacity.
             unsafe { buf.set_buf_init(read) };
             Poll::Ready(address.map(|address| (read, address)))
         }
@@ -284,7 +290,7 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                     iov_base: std::ptr::null_mut(),
                     iov_len: 0,
                 },
-                msghdr: unsafe { std::mem::zeroed() },
+                msghdr: empty_message(),
             })
         });
         completion.addr = empty_address();
@@ -292,14 +298,11 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
             iov_base: buf.as_buf_mut_ptr().cast::<libc::c_void>(),
             iov_len: buf.buf_capacity(),
         };
-        completion.msghdr = unsafe { std::mem::zeroed::<libc::msghdr>() };
+        completion.msghdr = empty_message();
         completion.msghdr.msg_name = (&raw mut completion.addr).cast::<libc::c_void>();
         completion.msghdr.msg_namelen = ADDRESS_STORAGE_LEN;
         completion.msghdr.msg_iov = &raw mut completion.iovec;
         completion.msghdr.msg_iovlen = 1;
-        completion.msghdr.msg_control = std::ptr::null_mut();
-        completion.msghdr.msg_controllen = 0;
-        completion.msghdr.msg_flags = 0;
 
         let entry = opcode::RecvMsg::new(types::Fd(self.handle.handle), &raw mut completion.msghdr)
             .flags(if self.peek { libc::MSG_PEEK as u32 } else { 0 })
