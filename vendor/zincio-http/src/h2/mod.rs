@@ -27,7 +27,7 @@ mod upgrade;
 pub(crate) use stream::H2Body;
 
 /// Header fields a server must strip from a response before sending it
-/// on an HTTP/2 connection (RFC 9113 Section 8.1.2.2): these are
+/// on an HTTP/2 connection (RFC 9113 Section 8.2.2): these are
 /// connection-level concerns, not per-message headers.
 const HTTP2_INVALID_HEADERS: [http::header::HeaderName; 5] = [
     http::header::HeaderName::from_static("keep-alive"),

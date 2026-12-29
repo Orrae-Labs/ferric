@@ -463,7 +463,7 @@ fn malformed_request_block() -> Vec<u8> {
 fn local_reset_budget_closes_with_enhance_your_calm() {
     // A peer whose protocol errors would force more RST_STREAM frames
     // than the budget allows must cost the connection: GOAWAY with
-    // ENHANCE_YOUR_CALM (RFC 9113 Section 10.5.2).
+    // ENHANCE_YOUR_CALM (RFC 9113 Section 10.5).
     let block = malformed_request_block();
     let script = [client_script(|w, out| {
         for id in [1u32, 3, 5] {
@@ -539,7 +539,7 @@ fn inject_pending_stream(conn: &mut Connection<tokio::io::DuplexStream>, id: u32
 fn pending_accept_reset_budget_closes_with_enhance_your_calm() {
     // A peer that opens streams and resets them before their request
     // was dispatched churns through the pending-accept budget (RFC
-    // 9113 Section 10.5.2): on exceeding it the connection closes
+    // 9113 Section 10.5): on exceeding it the connection closes
     // with ENHANCE_YOUR_CALM.
     let (_client, server) = tokio::io::duplex(1 << 16);
     let mut conn = Connection::new(server, Some(Duration::from_secs(5)));

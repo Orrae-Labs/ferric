@@ -57,8 +57,8 @@ pub struct Http2Options {
     /// header field block (HEADERS or `PUSH_PROMISE` without `END_HEADERS`
     /// followed by CONTINUATION frames). A peer that keeps a field block
     /// open across more frames than this is running a CONTINUATION flood
-    /// (CVE-2024-27919 et al.) and the offending stream is reset with
-    /// `RST_STREAM` `PROTOCOL_ERROR`. `None` selects a safe default derived
+    /// (CVE-2024-27919 et al.), and the connection is closed with
+    /// `COMPRESSION_ERROR`. `None` selects a safe default derived
     /// from `max_header_list_size` / `max_frame_size` plus a packing buffer.
     pub(super) max_continuation_frames: Option<usize>,
 }
@@ -176,8 +176,8 @@ impl Http2Options {
     /// Sets the maximum size of an uncompressed header list the server will
     /// accept, announced as `SETTINGS_MAX_HEADER_LIST_SIZE`. Each field counts
     /// its name, its value and 32 octets more (RFC 9113 Section 6.5.2). A
-    /// request over the limit is reset. The connection is closed when the
-    /// compressed form exceeds the limit by more than 16 KiB. A list has at
+    /// request over the limit is answered with 431. The connection is closed when
+    /// the compressed form exceeds the limit by more than 256 KiB. A list has at
     /// most 1000 fields, whatever the limit. Defaults to `16_384`.
     #[inline]
     #[must_use]

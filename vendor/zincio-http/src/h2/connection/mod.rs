@@ -1,4 +1,4 @@
-//! HTTP/2 connection (RFC 9113 Sections 3.5, 5.1, 6.5, 8.1).
+//! HTTP/2 connection (RFC 9113 Sections 3.4, 5.1, 6.5, 8.1).
 //!
 //! Drives one HTTP/2 connection over an async I/O stream: reads the
 //! client's 24-octet preface (with a timeout), sends the server
@@ -550,7 +550,7 @@ where
             None => return Ok(()), // preface timeout: close quietly
             Some(false) => {
                 // Invalid preface: connection error PROTOCOL_ERROR
-                // (RFC 9113 Section 3.5), then close.
+                // (RFC 9113 Section 3.4), then close.
                 self.goaway(Reason::ProtocolError, b"invalid connection preface");
                 self.flush().await?;
                 return Err(self
@@ -717,7 +717,7 @@ where
     }
 
     /// Writes our connection preface: SETTINGS announcing our flow-control
-    /// windows, frame/header limits and concurrency (RFC 9113 Sections 3.5 and
+    /// windows, frame/header limits and concurrency (RFC 9113 Sections 3.4 and
     /// 6.5.2), and the credit of the connection.
     fn write_server_preface(&mut self) {
         self.writer.write_settings(

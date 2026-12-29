@@ -53,7 +53,7 @@ pub const STREAMS_PER_CONNECTION_WINDOW: u32 = 4;
 pub const DEFAULT_MAX_HEADER_LIST_SIZE: u32 = 16_384;
 /// The largest legal flow-control window (2^31-1).
 pub const MAX_WINDOW_SIZE: u32 = 2_147_483_647;
-/// The HTTP/2 connection preface (RFC 9113 Section 3.5).
+/// The HTTP/2 connection preface (RFC 9113 Section 3.4).
 pub const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 const DATA_TYPE: u8 = 0x00;

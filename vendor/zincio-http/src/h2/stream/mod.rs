@@ -195,8 +195,8 @@ impl StreamEntry {
 ///
 /// Fed by the connection task ([`recv`]) with DATA frames and trailers. A
 /// stream that ends before its body does is an error here. Polling marks the `send_continue_body` flag so
-/// the driver can emit `100 Continue` on first demand (RFC 9113
-/// Section 8.1.1).
+/// the driver can emit `100 Continue` on first demand (RFC 9110
+/// Section 10.1.1).
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -277,7 +277,7 @@ pub(super) struct ParsedRequest {
 }
 
 /// The HEADERS block was rejected as malformed (RFC 9113
-/// Section 8.1.2.6): the connection answers with a stream error
+/// Section 8.1.1): the connection answers with a stream error
 /// `PROTOCOL_ERROR`.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct MalformedRequest;
@@ -338,10 +338,10 @@ impl<'a> PseudoHeaders<'a> {
 /// `http::Request`-ready representation.
 ///
 /// Every violation is a *stream* error (malformed request, RFC 9113
-/// Section 8.1.2.6): pseudo-header rules (Section 8.1.2.1), required
-/// and unique request pseudo-headers (Section 8.1.2.3),
-/// connection-specific header fields (Section 8.1.2.2) and
-/// `content-length` syntax (Section 8.1.2.6). `connect_protocol`: the
+/// Section 8.1.1): pseudo-header rules (Section 8.3), required
+/// and unique request pseudo-headers (Section 8.3.1), field names and
+/// values (Section 8.2.1), connection-specific fields (Section 8.2.2) and
+/// `content-length` syntax (RFC 9110 Section 8.6). `connect_protocol`: the
 /// server sent `SETTINGS_ENABLE_CONNECT_PROTOCOL`, so an extended CONNECT
 /// is allowed (RFC 8441).
 #[inline]
@@ -362,8 +362,7 @@ pub(super) fn parse_request(
         }
         if name.first() == Some(&b':') {
             if !pseudo_phase {
-                // A pseudo-header after a regular header (Section
-                // 8.1.2.1).
+                // A pseudo-header after a regular header (Section 8.3).
                 return Err(MalformedRequest);
             }
             pseudo_headers.set(name, value)?;
@@ -381,7 +380,7 @@ pub(super) fn parse_request(
             content_length = Some(length);
         }
         if name.iter().any(u8::is_ascii_uppercase) {
-            // Field names must be lowercase (Section 8.1.2.1);
+            // Field names must be lowercase (Section 8.2.1);
             // `HeaderName::from_bytes` would quietly normalize.
             return Err(MalformedRequest);
         }
