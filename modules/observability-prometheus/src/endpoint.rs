@@ -84,11 +84,9 @@ pub(crate) async fn endpoint_listener_fn(
     endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some((_held_port, listener)) = listen_when_released(listen, &configuration_token).await?
-    else {
+    let Some(listener) = listen_when_released(listen, &configuration_token).await? else {
         return Ok(());
     };
-    let listener = tokio::net::TcpListener::from_std(listener)?;
     ferric_core::log_info!("Prometheus endpoint listening on {}", listen);
     let server = async {
         let mut accept_backoff = ACCEPT_BACKOFF_MIN;

@@ -91,6 +91,23 @@ impl Drop for HeldPort {
     }
 }
 
+/// A listener that marks its port as held until its socket is closed.
+#[derive(Debug)]
+pub struct HeldListener {
+    // Fields are dropped in this order.
+    listener: tokio::net::TcpListener,
+    _held_port: HeldPort,
+}
+
+impl HeldListener {
+    /// # Errors
+    ///
+    /// Returns the error of accepting a connection.
+    pub async fn accept(&self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+        self.listener.accept().await
+    }
+}
+
 /// Whether Ferric listens on `port`, or did a moment ago.
 fn is_held(port: u16) -> bool {
     let mut ports = HELD_PORTS.lock();
@@ -138,23 +155,31 @@ pub async fn bind_when_released<T>(
 }
 
 /// Listens on the TCP port of `address` once the previous listener of Ferric on
-/// that port has ended. Drop the [`HeldPort`] after the listener.
+/// that port has ended.
 ///
 /// Returns `None` once `replaced` is cancelled, so that a configuration that
 /// another one has replaced does not delay the listener of its successor.
 ///
 /// # Errors
 ///
-/// Returns the error of binding the port.
+/// Returns the error of binding the port, or of registering the socket with the
+/// runtime.
+///
+/// # Panics
+///
+/// Panics outside of a Tokio runtime with I/O enabled.
 pub async fn listen_when_released(
     address: SocketAddr,
     replaced: &CancellationToken,
-) -> io::Result<Option<(HeldPort, TcpListener)>> {
+) -> io::Result<Option<HeldListener>> {
     let port = address.port();
     let listen = bind_when_released(port, || {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
-        Ok((HeldPort::new(port), listener))
+        Ok(HeldListener {
+            listener: tokio::net::TcpListener::from_std(listener)?,
+            _held_port: HeldPort::new(port),
+        })
     });
     replaced.run_until_cancelled(listen).await.transpose()
 }

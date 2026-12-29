@@ -100,18 +100,9 @@ impl Module for AdminApiModule {
                 events,
             };
 
-            let bound = listen_when_released(config.listen, &reload_token)
-                .await
-                .and_then(|bound| {
-                    bound
-                        .map(|(port, socket)| {
-                            Ok((port, tokio::net::TcpListener::from_std(socket)?))
-                        })
-                        .transpose()
-                });
-            match bound {
+            match listen_when_released(config.listen, &reload_token).await {
                 Ok(None) => {}
-                Ok(Some((held_port, listener))) => {
+                Ok(Some(listener)) => {
                     ferric_core::log_info!("Admin API listening on {}", config.listen);
                     let accept_loop_reload_token = reload_token.clone();
                     let mut server = Box::pin(async move {
@@ -180,7 +171,6 @@ impl Module for AdminApiModule {
                         }
                         () = &mut server => {}
                     }
-                    drop(held_port);
                 }
                 Err(e) => {
                     ferric_core::log_error!(
