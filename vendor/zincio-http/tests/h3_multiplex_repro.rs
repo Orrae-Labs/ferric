@@ -18,11 +18,18 @@
     reason = "a failed step must fail the test"
 )]
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod h3_client;
+
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
+use h3_client::finish_request;
 use http::{Request, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::combinators::BoxBody;
@@ -202,7 +209,7 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
             tokio::spawn(async move {
                 let req = Request::get("https://localhost/large").body(()).unwrap();
                 let mut stream = sr.send_request(req).await.expect("large request");
-                stream.finish().await.expect("large finish");
+                finish_request(&mut stream).await.expect("large finish");
                 let resp = stream.recv_response().await.expect("large response");
                 assert_eq!(resp.status(), StatusCode::OK);
                 let mut got = 0usize;
@@ -236,7 +243,7 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
                         let req = Request::get("https://localhost/small").body(()).unwrap();
                         let mut stream =
                             sr.send_request(req).await.map_err(|e| format!("{e:?}"))?;
-                        stream.finish().await.map_err(|e| format!("{e:?}"))?;
+                        finish_request(&mut stream).await?;
                         let resp = stream.recv_response().await.map_err(|e| format!("{e:?}"))?;
                         assert_eq!(resp.status(), StatusCode::OK);
                         let mut got = 0usize;
@@ -270,7 +277,7 @@ async fn run_scenario_inner(tiny: bool, cancel_large: bool) {
                 send_request.clone();
             let req = Request::get("https://localhost/small").body(()).unwrap();
             let mut stream = sr.send_request(req).await.map_err(|e| format!("{e:?}"))?;
-            stream.finish().await.map_err(|e| format!("{e:?}"))?;
+            finish_request(&mut stream).await?;
             let resp = stream.recv_response().await.map_err(|e| format!("{e:?}"))?;
             assert_eq!(resp.status(), StatusCode::OK);
             Ok::<_, String>(())

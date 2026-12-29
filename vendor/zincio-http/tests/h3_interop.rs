@@ -29,6 +29,12 @@
     reason = "each test runs one of them, so the copies do not matter"
 )]
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod h3_client;
+
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -38,6 +44,7 @@ use std::{
 };
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+use h3_client::finish_request;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use quinn::Endpoint;
@@ -785,7 +792,7 @@ async fn h3_client_idle_connection_closes_after_accept_timeout() {
         let request = Request::get("https://localhost/").body(()).unwrap();
         let mut stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes> =
             send_request.send_request(request).await.expect("request");
-        stream.finish().await.expect("finish");
+        finish_request(&mut stream).await.expect("finish");
         let response = stream.recv_response().await.expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         while stream.recv_data().await.expect("data").is_some() {}
@@ -862,7 +869,7 @@ async fn h3_accept_timeout_ignores_in_flight_requests() {
                 .unwrap();
             let mut stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes> =
                 send_request.send_request(request).await.expect(path);
-            stream.finish().await.expect("finish");
+            finish_request(&mut stream).await.expect("finish");
             let response = stream.recv_response().await.expect("response");
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             let mut body = Vec::new();
