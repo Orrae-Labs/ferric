@@ -18,6 +18,7 @@ The configuration file is encoded in UTF-8 and contains:
 ### 2.2 Whitespace and comments
 
 - **Whitespace** (spaces, tabs, newlines) is discarded by the lexer except where syntactically significant.
+- **Lines** end with a line feed, a carriage return, or both in this order. Each of the three is one line end, also for the line numbers of errors.
 - **Comments** begin with `#` and extend to the end of the line.
 - **Line continuation** — a backslash (`\`) at the end of a line (optionally followed by a comment) causes the newline to be treated as whitespace, joining the current line with the next. This is useful for splitting long directives across multiple lines.
 

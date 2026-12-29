@@ -35,17 +35,14 @@ pub(crate) fn analyze_input(input: &str) -> SourceAnalysis<'_> {
     let mut raw_positions = HashSet::new();
     let mut name_offsets = HashMap::new();
     let mut lexer = Lexer::new(input);
-    let mut offsets = offsets_by_position(input);
 
     // A lexer error ends the scan; the parser reports it separately.
     while let Ok(Some(token)) = lexer.next_token() {
         let position = (token.span.line, token.span.column);
         if token.kind == TokenKind::StringRaw {
             raw_positions.insert(position);
-        } else if token.kind == TokenKind::Identifier
-            && let Some((_, offset)) = offsets.find(|(found, _)| *found == position)
-        {
-            name_offsets.insert(position, offset);
+        } else if token.kind == TokenKind::Identifier {
+            name_offsets.insert(position, token.offset);
         }
     }
 
@@ -54,21 +51,6 @@ pub(crate) fn analyze_input(input: &str) -> SourceAnalysis<'_> {
         raw_positions,
         name_offsets,
     }
-}
-
-/// The position of each character, counted as the lexer does, and its byte offset.
-fn offsets_by_position(text: &str) -> impl Iterator<Item = ((usize, usize), usize)> {
-    let mut next = (1, 1);
-    text.char_indices().map(move |(offset, character)| {
-        let position = next;
-        let (line, column) = position;
-        next = if character == '\n' {
-            (line + 1, 1)
-        } else {
-            (line, column + 1)
-        };
-        (position, offset)
-    })
 }
 
 #[cfg(test)]

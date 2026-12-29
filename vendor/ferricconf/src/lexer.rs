@@ -76,6 +76,8 @@ pub struct Token {
     /// quotes and escapes, and empty for other tokens.
     pub lexeme: String,
     pub span: Span,
+    /// The bytes in the text before this token.
+    pub offset: usize,
     pub gap: Gap,
     /// Whether a comma separates this token from the one before it. The lexer skips commas,
     /// but a host after one starts a new pattern.
@@ -133,7 +135,8 @@ impl Cursor<'_> {
 
     fn advance(&mut self) -> Option<char> {
         let character = self.rest.next()?;
-        if character == '\n' {
+        // The two characters of a Windows line end are one line end.
+        if is_line_end(character) && (character, self.peek()) != ('\r', Some('\n')) {
             self.position.line += 1;
             self.position.column = 1;
         } else {
@@ -166,6 +169,7 @@ struct PreviousToken {
 }
 
 pub struct Lexer<'a> {
+    text: &'a str,
     cursor: Cursor<'a>,
     /// The last token that is not a comment.
     previous: Option<PreviousToken>,
@@ -177,6 +181,7 @@ impl<'a> Lexer<'a> {
     #[must_use]
     pub fn new(text: &'a str) -> Self {
         Self {
+            text,
             cursor: Cursor {
                 rest: text.chars(),
                 position: Span { line: 1, column: 1 },
@@ -191,6 +196,11 @@ impl<'a> Lexer<'a> {
         self.cursor.position
     }
 
+    /// The bytes before the next character.
+    pub(crate) fn offset(&self) -> usize {
+        self.text.len() - self.cursor.rest.as_str().len()
+    }
+
     /// Returns `None` at the end of the text.
     ///
     /// # Errors
@@ -201,6 +211,7 @@ impl<'a> Lexer<'a> {
         loop {
             let gap = self.skip_whitespace();
             let span = self.cursor.position;
+            let offset = self.offset();
             let Some(first) = self.cursor.peek() else {
                 return Ok(None);
             };
@@ -231,6 +242,7 @@ impl<'a> Lexer<'a> {
                 kind,
                 lexeme,
                 span,
+                offset,
                 gap,
                 had_comma: !is_comment && std::mem::take(&mut self.has_pending_comma),
             }));
@@ -238,14 +250,16 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_whitespace(&mut self) -> Gap {
-        let mut line_feeds: usize = 0;
+        let mut line_ends: usize = 0;
         let mut gap = Gap::None;
         loop {
+            let mut line = self.cursor.position.line;
             while let Some(character) = self.cursor.advance_if(char::is_whitespace) {
-                line_feeds += usize::from(character == '\n');
-                gap = if gap.has_newline() || matches!(character, '\n' | '\r') {
+                line_ends += self.cursor.position.line - line;
+                line = self.cursor.position.line;
+                gap = if gap.has_newline() || is_line_end(character) {
                     Gap::NewLine {
-                        blank_lines: line_feeds.saturating_sub(1),
+                        blank_lines: line_ends.saturating_sub(1),
                     }
                 } else {
                     Gap::SameLine
@@ -263,7 +277,6 @@ impl<'a> Lexer<'a> {
     /// Skips a backslash at the end of a line, which can have a comment behind it, together
     /// with the end of the line.
     fn skip_line_continuation(&mut self) -> bool {
-        let is_line_end = |character| matches!(character, '\n' | '\r');
         let mut cursor = self.cursor.clone();
         if cursor.advance_if(|c| c == '\\').is_none() {
             return false;
@@ -286,8 +299,7 @@ impl<'a> Lexer<'a> {
         let line = self.cursor.position.line;
         let is_behind_token =
             !gap.has_newline() && self.previous.is_some_and(|previous| previous.line == line);
-        let mut text = self.cursor.take_while(|c| c != '\n');
-        text.truncate(text.trim_end_matches('\r').len());
+        let text = self.cursor.take_while(|c| !is_line_end(c));
         let kind = if is_behind_token {
             TokenKind::TrailingComment
         } else {
@@ -407,6 +419,10 @@ const fn symbol(first: char, second: Option<char>) -> Option<(TokenKind, usize)>
         (';', _) => (TokenKind::Semicolon, 1),
         _ => return None,
     })
+}
+
+const fn is_line_end(character: char) -> bool {
+    matches!(character, '\n' | '\r')
 }
 
 const fn is_bare_string_character(character: char) -> bool {

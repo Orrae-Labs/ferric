@@ -2305,6 +2305,37 @@ fn a_comment_ends_before_all_carriage_returns() {
     assert_eq!(config.to_string(), "# a\n\nb # c ");
 }
 
+// Requirement: a line ends with LF, CR LF or CR alone (sections 2.2 and 9.1), and no text after
+// a comment is lost.
+#[test]
+fn each_kind_of_line_end_ends_a_line() {
+    let text = "# a\nroot /x # b\n\n\nx \"c\nd\" r\"e\nf\" \\ # g\n 1\ny";
+    let expected = Config::from_str(text).unwrap();
+    assert_eq!(expected.find_directives("root").len(), 1);
+    for line_end in ["\r\n", "\r"] {
+        // The line ends in strings are a part of their values.
+        let with_line_end = |text: &str| text.replace('\n', line_end);
+        let config = Config::from_str(&with_line_end(text)).unwrap();
+        assert_eq!(
+            config
+                .to_string()
+                .replace("\\r\\n", "\\n")
+                .replace("\\r", "\\n"),
+            expected.to_string()
+        );
+        assert_eq!(
+            blank_lines_of(&config.statements),
+            blank_lines_of(&expected.statements)
+        );
+        let error = Config::from_str(&with_line_end(&format!("{text}\n  _z"))).unwrap_err();
+        assert_eq!(
+            (error.span.line, error.span.column),
+            (10, 3),
+            "{line_end:?}"
+        );
+    }
+}
+
 fn blank_lines_of(statements: &[ListedStatement]) -> Vec<usize> {
     let blank_lines = statements.iter().map(|listed| listed.blank_lines_before);
     blank_lines.collect()

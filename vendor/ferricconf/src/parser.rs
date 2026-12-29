@@ -30,7 +30,7 @@ impl FromStr for Config {
         while let Some(token) = lexer.next_token()? {
             tokens.push(token);
         }
-        Parser::new(tokens, lexer.position()).parse_config()
+        Parser::new(tokens, lexer.position(), lexer.offset()).parse_config()
     }
 }
 
@@ -46,14 +46,15 @@ struct Parser {
 }
 
 impl Parser {
-    /// `end` is the position after the last token.
-    fn new(tokens: Vec<Token>, end: Span) -> Self {
+    /// `end` is the position after the last token, and `length` the bytes in the text.
+    fn new(tokens: Vec<Token>, end: Span, length: usize) -> Self {
         Self {
             tokens: tokens.into_iter(),
             end: Token {
                 kind: TokenKind::Eof,
                 lexeme: String::new(),
                 span: end,
+                offset: length,
                 gap: Gap::NewLine { blank_lines: 0 },
                 had_comma: false,
             },

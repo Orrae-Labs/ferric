@@ -306,7 +306,10 @@ fn continuation_gaps(source: &str, arg_count: usize) -> HashSet<usize> {
                 skip_string(&mut chars, false);
             }
             '#' => {
-                while chars.next_if(|&next| next != '\n').is_some() {}
+                while chars
+                    .next_if(|&next| !matches!(next, '\n' | '\r'))
+                    .is_some()
+                {}
                 in_bare_token = false;
             }
             '\\' if !in_bare_token && skip_line_continuation(&mut chars) => {
@@ -314,7 +317,7 @@ fn continuation_gaps(source: &str, arg_count: usize) -> HashSet<usize> {
                     gaps.insert(arg_idx);
                 }
             }
-            '\n' | ';' | '{' | '}' => break,
+            '\n' | '\r' | ';' | '{' | '}' => break,
             c if c.is_whitespace() => in_bare_token = false,
             _ => {
                 if !in_bare_token {
@@ -883,6 +886,22 @@ example.com:443 {
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.starts_with("proxy \"http://a:1\" {\n"), "{output}");
         assert!(output.contains("upstream x \\\n"), "{output}");
+    }
+
+    // Requirement: a comment ends at each kind of line end, and nothing after it is lost.
+    #[test]
+    fn a_comment_ends_at_each_kind_of_line_end() {
+        let input = "# a\nroot /x # b\nindex a \\ # c\n    b\ncors\n";
+        for line_end in ["\n", "\r\n", "\r"] {
+            let input = input.replace('\n', line_end);
+            let config = Config::from_str(&input).unwrap();
+            let analysis = crate::source_analysis::analyze_input(&input);
+            let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
+            assert_eq!(
+                output, "# a\nroot /x # b\nindex a \\\nb\ncors\n",
+                "{line_end:?}"
+            );
+        }
     }
 
     #[test]
