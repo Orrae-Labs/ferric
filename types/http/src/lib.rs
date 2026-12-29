@@ -29,6 +29,7 @@ pub mod digest;
 pub mod entity_tag;
 pub mod field_list;
 pub mod file_descriptor;
+pub mod forwarding;
 #[cfg(feature = "mtls")]
 pub mod mtls;
 pub mod path;

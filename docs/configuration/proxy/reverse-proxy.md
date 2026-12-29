@@ -479,6 +479,11 @@ The reverse proxy manages these headers automatically:
 
 The client IP is the address of the connecting peer, or the one that [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers) finds. Ferric sends no client address for connections on a `unix` listener.
 
+Ferric also adds itself to `Via`, after the proxies that are already in it (RFC 9110 section 7.6.3). The version is that of the request that Ferric received: `Via: 1.1 ferric` for HTTP/1.1, `2.0` for HTTP/2 and `3.0` for HTTP/3. To remove the header, set `request_header -Via`.
+
+> [!info]
+> nginx does not compress its responses to requests with `Via`, unless [`gzip_proxied`](https://nginx.org/en/docs/http/ngx_http_gzip_module.html#gzip_proxied) allows it. If an nginx backend should compress, set `gzip_proxied any` there, or remove `Via` in Ferric. Ferric can also compress the responses itself.
+
 ## Trace context injection
 
 When a trace context exists, the reverse proxy injects W3C Trace Context headers into the upstream request. This enables distributed tracing across Ferric and your backend services.

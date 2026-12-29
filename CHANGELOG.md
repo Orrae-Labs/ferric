@@ -66,6 +66,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Shorter TLS handshakes with `cert` or `ca`**: new connections to a backend with a client certificate or with its own `ca` now resume the TLS session of an earlier one, as other connections to backends already did. Each new connection needed a full handshake before.
 - **Extended CONNECT support for HTTP/2 backends**: the reverse proxy now "upgrades" HTTP/2 requests via extended CONNECT, if the request specifies an HTTP upgrade.
+- **Backends get a `Via` header**: Ferric now adds itself to `Via`, such as `Via: 1.1 ferric`, as HTTP requires of gateways. nginx backends do not compress responses to such requests unless `gzip_proxied` allows it. `request_header -Via` removes the header.
 
 #### Forwarded authentication
 

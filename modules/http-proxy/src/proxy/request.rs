@@ -221,6 +221,9 @@ pub(super) fn construct_proxy_request(
     // Before Ferric sets its own, which can have either spelling.
     strip_aliases(&mut parts.headers, config);
 
+    // Before the configured changes, so that they can remove it.
+    ferric_http::forwarding::add_via(parts.version, &mut parts.headers);
+
     for name in &config.headers_to_remove {
         parts.headers.remove(name);
     }
@@ -804,6 +807,34 @@ mod tests {
                 is_http2,
             );
             assert_eq!(request.uri.path(), "*", "{is_http2}");
+        }
+    }
+
+    // Requirement: a gateway adds itself to `Via` in every request that it sends on (RFC 9110
+    // section 7.6.3). `request_header` has the last word.
+    #[test]
+    fn a_request_has_via_unless_it_is_removed() {
+        let without = ProxyConfig {
+            headers_to_remove: vec![http::header::VIA],
+            ..ProxyConfig::default()
+        };
+        let other = ProxyConfig {
+            headers_to_replace: vec![(http::header::VIA, "1.1 edge".to_owned())],
+            ..ProxyConfig::default()
+        };
+        for (config, via) in [
+            (&ProxyConfig::default(), &["1.0 a, 2.0 ferric"][..]),
+            (&without, &[]),
+            (&other, &["1.1 edge"]),
+        ] {
+            for is_http2 in [false, true] {
+                let request = Request::get("/")
+                    .version(Version::HTTP_2)
+                    .header("host", "app.example")
+                    .header("via", "1.0 a");
+                let request = forwarded(request, "http://backend", config, is_http2);
+                assert_eq!(lines(&request.headers, "via"), via);
+            }
         }
     }
 }
