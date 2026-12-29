@@ -424,6 +424,14 @@ impl PartialEq for CaBundle {
 
 impl Eq for CaBundle {}
 
+impl std::hash::Hash for CaBundle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for root in &self.0.roots {
+            root.subject.as_ref().hash(state);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

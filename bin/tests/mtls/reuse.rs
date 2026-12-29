@@ -251,3 +251,47 @@ fn a_response_without_a_body_is_not_truncated() {
         assert!(!edge.log().contains("ended prematurely"), "{}", edge.log());
     }
 }
+
+// Requirement: new connections with a client certificate resume the TLS session of
+// earlier ones, and none resumes a session from before a reload, which can
+// belong to another certificate.
+#[test]
+fn connections_with_a_client_certificate_resume_tls_sessions() {
+    let lab = Lab::new();
+    let identity = lab.ca.client("edge");
+    let backend = RawBackend::start(
+        "127.0.0.1:0",
+        &lab.ca,
+        &lab.server,
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello",
+    );
+    let (port, edge) = lab.edge(&upstream(
+        &format!("https://{}", backend.address),
+        &lab.ca,
+        &identity,
+        "",
+    ));
+    let request = || {
+        assert_ok(&get(port, "app.example", &[]), "hello");
+        let seen = backend.take_seen().remove(0);
+        (seen.resumed, seen.client_cert.unwrap())
+    };
+    let old = identity.chain().remove(0);
+    assert_eq!(request(), (false, old.clone()));
+    for _ in 0..3 {
+        assert_eq!(request(), (true, old.clone()));
+    }
+
+    let renewed = lab.ca.client("edge-renewed");
+    let new = renewed.chain().remove(0);
+    identity.replace_with(&renewed);
+    edge.reload();
+    let mut resumed = false;
+    wait_until("the edge presents the new certificate", || {
+        let (is_resumed, certificate) = request();
+        resumed = is_resumed;
+        certificate == new
+    });
+    assert!(!resumed);
+    assert_eq!(request(), (true, new));
+}

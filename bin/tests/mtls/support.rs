@@ -20,9 +20,9 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     PKCS_ECDSA_P256_SHA256, SanType, SignatureAlgorithm, date_time_ymd,
 };
-use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{HandshakeKind, RootCertStore};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -437,6 +437,8 @@ pub struct Seen {
     pub connection: usize,
     /// The request line and the header fields, in lowercase.
     pub head: String,
+    /// Whether the connection resumed the TLS session of an earlier one.
+    pub resumed: bool,
     /// The first certificate of the client.
     pub client_cert: Option<CertificateDer<'static>>,
 }
@@ -523,6 +525,7 @@ fn serve(
         log.lock().push(Seen {
             connection,
             head: String::from_utf8_lossy(&head).to_lowercase(),
+            resumed: stream.conn.handshake_kind() == Some(HandshakeKind::Resumed),
             client_cert: stream
                 .conn
                 .peer_certificates()

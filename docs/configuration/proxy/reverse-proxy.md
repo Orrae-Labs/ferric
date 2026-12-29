@@ -563,6 +563,8 @@ HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x255
 
 Ferron resumes TLS sessions, so that most new connections to a backend need a shorter handshake. A resumed session does not check the certificate of the backend again. For new connections, Ferron therefore makes a full handshake with each backend at least once an hour, and after each configuration reload. A connection that is already open stays in use, also after the certificate has expired.
 
+Connections share sessions only if they present the same client certificate, trust the same `ca`, and use the same `no_verification` and `http2` settings. The backend decides whether sessions can be resumed. A Ferron host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) doesn't allow it, so that it checks the client certificate on each connection.
+
 ### Client certificate authentication (mTLS)
 
 To authenticate to an HTTPS upstream, present a client certificate with `cert` and `key` on the upstream:

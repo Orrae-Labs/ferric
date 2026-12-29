@@ -54,6 +54,7 @@
 
 #### Reverse proxy
 
+- **Shorter TLS handshakes with `cert` or `ca`**: new connections to a backend with a client certificate or with its own `ca` now resume the TLS session of an earlier one, as other connections to backends already did. Each new connection needed a full handshake before.
 - **Extended CONNECT support for HTTP/2 backends**: the reverse proxy now "upgrades" HTTP/2 requests via extended CONNECT, if the request specifies an HTTP upgrade.
 
 #### Forwarded authentication
