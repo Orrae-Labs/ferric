@@ -158,6 +158,8 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
 }
 
 /// Writes a number that is read as a float again, also if it is a whole one.
+// FIXME: infinity and NaN, which only a tree that was not read can have, are written as `inf.0`
+// and `NaN.0`.
 fn write_float(f: &mut fmt::Formatter<'_>, number: f64) -> fmt::Result {
     let text = number.to_string();
     f.write_str(&text)?;
@@ -222,8 +224,9 @@ impl fmt::Display for Block {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            // Only a raw string can have braces that are not a variable. It can't
-            // have quotes, so text with both can't be written.
+            // Only a raw string can have braces that are not a variable.
+            // FIXME: a raw string can't have quotes, so text with `{{` and a quote is written as a
+            // quoted string, which is read as a variable or an error.
             Self::String(s, _) if s.contains("{{") && !s.contains('"') => write!(f, "r\"{s}\""),
             Self::String(s, _) => write_quoted(f, s),
             Self::Integer(i, _) => write!(f, "{i}"),
