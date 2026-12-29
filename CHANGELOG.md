@@ -592,6 +592,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 clients can retry requests that timed out early**: when the headers of a request did not arrive within the header timeout, Ferric reset the stream with `H3_REQUEST_CANCELLED`. It now uses `H3_REQUEST_REJECTED`, which tells the client that nothing of the request was processed, so it can send it again.
 - **A replaced answer no longer opens a tunnel**: when the reverse proxy had opened a WebSocket or another upgrade and a later step replaced the `101` response, for example with an error page, Ferric still passed data between the client and the backend after that response. The same happened to a `CONNECT` over HTTP/2 and HTTP/3. Now only a `101`, or a 2xx for a `CONNECT`, opens a tunnel, and the connection stays usable for other requests.
 - **Cookies with other than ASCII characters no longer get lost**: browsers send cookies over HTTP/2 and HTTP/3 in several headers, which Ferric joins into one. It dropped each of them that had a byte outside of ASCII, such as `theme=café`, if another one had none. All are kept now, byte for byte.
+- **Invalid HTTP/1.1 request targets are refused**: Ferric served `GET /a#b` as `/a`, and passed `*` on for every method, although it is only valid with `OPTIONS`. Both now get `400`, as over HTTP/2 and HTTP/3.
 
 #### HTTP basic authentication
 

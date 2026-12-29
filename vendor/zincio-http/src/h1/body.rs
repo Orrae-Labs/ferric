@@ -24,8 +24,8 @@ use crate::{
     h1::{
         Http1,
         head::{
-            BodyLength, RequestError, body_length, check_host, find_end_of_fields,
-            is_allowed_trailer,
+            BodyLength, LineError, RequestError, body_length, check_host, find_end_of_fields,
+            is_allowed_trailer, is_target,
         },
         io::{fill_buf, write_100_continue},
     },
@@ -478,6 +478,9 @@ where
             if let Some(path) = req.path {
                 if path.len() > MAX_TARGET_LENGTH {
                     return Err(RequestError::Rejected(RequestRejection::TargetTooLong));
+                }
+                if !is_target(request.method(), path) {
+                    return Err(LineError::RequestLine.into());
                 }
                 *request.uri_mut() =
                     Uri::from_str(path).map_err(|e| std::io::Error::other(e.to_string()))?;

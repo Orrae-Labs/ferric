@@ -3,7 +3,7 @@
 use std::{fmt, net::Ipv6Addr};
 
 use http::{
-    HeaderMap, HeaderName, HeaderValue, Version,
+    HeaderMap, HeaderName, HeaderValue, Method, Version,
     header::{self, CONTENT_LENGTH, HOST, TRANSFER_ENCODING},
 };
 
@@ -110,6 +110,16 @@ pub(super) fn is_request_line_complete(head: &[u8]) -> Result<bool, LineError> {
         0 | 1 if end.is_some() => Err(LineError::RequestLine),
         0..=2 => Ok(end.is_some()),
     }
+}
+
+/// Whether `target` can be the target of a request with `method`, which the server must not repair
+/// if it cannot (RFC 9112 section 3.2).
+///
+/// A fragment is not part of a request, and [`http::Uri`] would drop it silently. The asterisk is
+/// only for `OPTIONS` (RFC 9112 section 3.2.4).
+pub(super) fn is_target(method: &Method, target: &str) -> bool {
+    memchr::memchr(b'#', target.as_bytes()).is_none()
+        && (target != "*" || *method == Method::OPTIONS)
 }
 
 /// Where the body of a request ends.

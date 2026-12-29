@@ -467,3 +467,26 @@ async fn a_target_that_is_too_long_has_its_own_status() {
     let served = serve_with(options, &[&request]).await;
     assert_eq!(served.statuses(), ["200"]);
 }
+
+// Requirement: RFC 9112 section 3.2. A server refuses a target that cannot be one, and does not
+// repair it. The asterisk is only for `OPTIONS` (section 3.2.4), and no form has a fragment.
+#[tokio::test]
+async fn an_invalid_target_is_refused() {
+    for line in [
+        "GET /a#b",
+        "GET /a?b#",
+        "GET http://a/#b",
+        "OPTIONS *#b",
+        "GET *",
+        "POST *",
+        "options *",
+    ] {
+        let request = format!("{line} HTTP/1.1\r\nHost: a\r\n\r\n{NEXT}");
+        assert_refused(&serve(&[&request]).await, "400", line);
+    }
+    let request = format!(
+        "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\nGET /a%23b* HTTP/1.1\r\nHost: a\r\n\r\n{NEXT}"
+    );
+    let served = serve(&[&request]).await;
+    assert_eq!(served.targets(), ["*", "/a%23b*", "/next"]);
+}
