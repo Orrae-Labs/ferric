@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use ahash::AHashMap;
 use async_trait::async_trait;
@@ -56,6 +57,9 @@ struct RequestState {
     request_policy: RequestCachePolicy,
     has_authorization: bool,
     method: Method,
+    /// When the request was handed on, which is the earliest that the upstream
+    /// can have answered it.
+    request_time: Instant,
     lookup_result: LookupResult,
     store: Arc<CacheStore>,
     /// When present, notifies coalesced waiters when the leader completes.

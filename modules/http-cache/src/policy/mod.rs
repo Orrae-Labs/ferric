@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ferric_http::cache_control;
 use http::header::HeaderName;
@@ -139,6 +139,41 @@ pub(crate) struct Freshness {
     pub stale_while_revalidate: Option<Duration>,
     pub stale_if_error: Option<Duration>,
     pub must_revalidate: bool,
+}
+
+impl Freshness {
+    /// The time from which the age of a response counts, and its freshness from
+    /// then on. `age` is the one that the upstream reported.
+    ///
+    /// The upstream's age counts from the time of the request, so the time that
+    /// the response took is part of the age (RFC 9111 section 4.2.3). A response
+    /// that is older than the earliest `Instant` is expired.
+    pub(crate) fn counted_from(self, request_time: Instant, age: Duration) -> (Instant, Self) {
+        request_time.checked_sub(age).map_or(
+            (
+                request_time,
+                Self {
+                    ttl: Duration::ZERO,
+                    stale_while_revalidate: None,
+                    stale_if_error: None,
+                    must_revalidate: self.must_revalidate,
+                },
+            ),
+            |created_at| (created_at, self),
+        )
+    }
+}
+
+/// The age in the `Age` field of a response. Only the first member counts, and
+/// an invalid value is ignored (RFC 9111 section 5.1).
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn upstream_age(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(header::AGE)?.as_bytes();
+    let first = value.split(|&byte| byte == b',').next()?;
+    cache_control::delta_seconds(first.trim_ascii()).map(Duration::from_secs)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

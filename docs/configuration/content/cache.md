@@ -176,6 +176,7 @@ Ferric reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferric store a response to an authorized request.
 - An `Expires` value that is not a valid HTTP date, such as `Expires: 0`, means that the response is already expired. `max-age` and `s-maxage` take precedence over `Expires`.
 - A `max-age` or `s-maxage` value that is not a whole number of seconds gives the response a lifetime of zero, so it is stale as soon as it is stored. Values over 2147483648 seconds are capped at that value.
+- The `Age` of an upstream response, as a CDN or another cache sends it, and the time that the upstream took to answer count toward the lifetime. A response with `max-age=3600` and `Age: 3500` stays fresh for 100 seconds. A response from the cache has the current age in `Age`. Any other response keeps the `Age` of the upstream.
 - `no-cache=X-Request-Id`, the token form, works like `no-cache="X-Request-Id"`. `Set-Cookie` is never stored anyway, and a public response with `Set-Cookie` is not stored at all (see [Public and private cache behavior](#public-and-private-cache-behavior)). `private="X-Request-Id"` is treated as plain `private`.
 - `Pragma: no-cache` on a request asks for revalidation, even when the request also has `Cache-Control`. RFC 9111 deprecates `Pragma`, and revalidating is always allowed.
 

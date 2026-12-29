@@ -23,7 +23,7 @@ use tokio::sync::Notify;
 
 use crate::lscache::{LiteSpeedCacheControl, PurgeOperation};
 use crate::policy::{
-    CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields,
+    CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields, upstream_age,
 };
 use crate::store::persist::writer::ZonePersistState;
 
@@ -123,6 +123,8 @@ pub(crate) struct HeaderUpdate<'a> {
     pub vary: Option<&'a VaryRule>,
     pub ls_control: Option<&'a LiteSpeedCacheControl>,
     pub litespeed_override_cache_control: bool,
+    /// When the revalidation request was sent.
+    pub request_time: Instant,
     /// The validators of the entry that was revalidated.
     pub validators: Validators<'a>,
 }
@@ -727,9 +729,11 @@ impl CacheStore {
             vary,
             ls_control,
             litespeed_override_cache_control,
+            request_time,
             validators,
         } = update;
         let mut entry = self.entry_with_validators(cache_key, validators)?;
+        let age = upstream_age(&new_headers).unwrap_or_default();
         strip_store_headers(&mut new_headers);
         {
             let headers = Arc::make_mut(&mut entry.headers);
@@ -738,7 +742,6 @@ impl CacheStore {
         }
         entry.etag = entry.headers.get(header::ETAG).cloned();
         entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
-        entry.created_at = Instant::now();
 
         let merged_headers = Arc::clone(&entry.headers);
         let reuse = vary
@@ -766,6 +769,8 @@ impl CacheStore {
         if !no_cache_field_names.is_empty() {
             strip_no_cache_fields(Arc::make_mut(&mut entry.headers), &no_cache_field_names);
         }
+        let (created_at, freshness) = freshness.counted_from(request_time, age);
+        entry.created_at = created_at;
         entry.ttl = freshness.ttl;
         entry.stale_while_revalidate = freshness.stale_while_revalidate;
         entry.stale_if_error = freshness.stale_if_error;

@@ -1,4 +1,5 @@
 use std::io;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{self, HeaderValue};
@@ -19,7 +20,10 @@ use super::response_helpers::{
 pub(super) enum ServedState {
     Hit,
     StaleWhileRevalidate,
-    Revalidated,
+    Revalidated {
+        /// The age of the 304, if a cache between Ferric and the origin sent it.
+        age: Option<Duration>,
+    },
     StaleIfError,
 }
 
@@ -60,7 +64,7 @@ pub(super) fn serve(
     headers.remove(header::AGE);
     headers.remove(CACHE_STATUS_HEADER);
     headers.remove(header::SET_COOKIE);
-    if !matches!(state, ServedState::Revalidated) {
+    if !matches!(state, ServedState::Revalidated { .. }) {
         append_lsc_cookies_as_set_cookie(&mut headers, &entry.lsc_cookies);
     }
     let annotation = match state {
@@ -76,7 +80,12 @@ pub(super) fn serve(
             scope: entry.scope,
             age: entry.age,
         },
-        ServedState::Revalidated => CacheHeaderState::Revalidated,
+        ServedState::Revalidated { age } => {
+            if let Some(age) = age {
+                headers.insert(header::AGE, HeaderValue::from(age.as_secs()));
+            }
+            CacheHeaderState::Revalidated
+        }
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
 
@@ -124,8 +133,6 @@ pub(super) fn serve_not_modified(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
     use crate::policy::CacheScope;
@@ -202,7 +209,12 @@ mod tests {
 
     #[tokio::test]
     async fn revalidated_response_annotates_revalidated() {
-        let response = serve(test_entry(), ServedState::Revalidated, false, false);
+        let response = serve(
+            test_entry(),
+            ServedState::Revalidated { age: None },
+            false,
+            false,
+        );
         let status = response
             .headers()
             .get(CACHE_STATUS_HEADER)

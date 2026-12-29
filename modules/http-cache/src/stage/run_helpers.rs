@@ -6,6 +6,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ahash::AHashMap;
 use ferric_core::pipeline::{PipelineError, StageOutcome};
@@ -20,6 +21,7 @@ use crate::lscache::{
 use crate::policy::{
     CacheScope, RejectReason, RequestCachePolicy, RequestReason, ResponseCacheDecision, STORABLE,
     StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
+    upstream_age,
 };
 use crate::store::{
     CacheStore, Fetch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
@@ -307,6 +309,7 @@ pub(super) async fn run_forward(
         request_policy,
         has_authorization,
         method,
+        request_time: Instant::now(),
         lookup_result,
         store,
         _inflight_guard: inflight_guard,
@@ -575,7 +578,7 @@ async fn coalesce_expired(
     fwd: Forward<'_>,
     stats: StoreStats,
 ) -> Option<LookupResult> {
-    let coalesce_start = std::time::Instant::now();
+    let coalesce_start = Instant::now();
     let coalesce_key = fwd
         .store
         .primary_candidate_key(
@@ -930,7 +933,9 @@ fn serve_revalidated(
     entry.headers = refreshed_headers(state, cached_entry, cache_key, response.headers());
     let response_200 = serve(
         entry,
-        ServedState::Revalidated,
+        ServedState::Revalidated {
+            age: upstream_age(response.headers()),
+        },
         state.head_only(),
         state.config.emit_litespeed_headers,
     );
@@ -993,6 +998,7 @@ fn refreshed_headers(
                 vary: vary_rule.as_ref(),
                 ls_control: ls_control.as_ref(),
                 litespeed_override_cache_control: state.config.litespeed_override_cache_control,
+                request_time: state.request_time,
                 validators,
             },
         )
@@ -1185,6 +1191,8 @@ fn store_complete(
         answers_authorized,
     } = plan;
     let scope = terms.scope;
+    let age = upstream_age(&parts.headers).unwrap_or_default();
+    let (created_at, freshness) = terms.freshness.counted_from(state.request_time, age);
     // An SWR leader revalidated the entry with the upstream and stores the
     // fresh response; it is served the fresh response instead of the stale
     // entry it triggered the revalidation for.
@@ -1229,8 +1237,8 @@ fn store_complete(
         headers: Arc::new(stored_headers),
         body: body_bytes,
         lsc_cookies: Arc::new(lsc_cookies),
-        created_at: std::time::Instant::now(),
-        ttl: terms.freshness.ttl,
+        created_at,
+        ttl: freshness.ttl,
         private_key: None,
         tags,
         purge_url: state.purge_url,
@@ -1238,9 +1246,9 @@ fn store_complete(
         purge_host: state.host.into_name().unwrap_or_default(),
         etag,
         last_modified,
-        stale_while_revalidate: terms.freshness.stale_while_revalidate,
-        stale_if_error: terms.freshness.stale_if_error,
-        must_revalidate: terms.freshness.must_revalidate,
+        stale_while_revalidate: freshness.stale_while_revalidate,
+        stale_if_error: freshness.stale_if_error,
+        must_revalidate: freshness.must_revalidate,
         answers_authorized,
     };
     let (evictions, items) = state.store.insert_with_request(

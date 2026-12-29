@@ -2593,3 +2593,101 @@ fn a_write_removes_every_variant_and_scope_of_its_url_only() {
         }
     });
 }
+
+// Requirement: RFC 9111 section 4.2.3: the age that the upstream reports is part
+// of the age of the stored response, and section 4: "a cache MUST generate an
+// Age header field, replacing any present in the response with a value equal to
+// the stored response's current_age".
+#[test]
+fn the_upstream_age_counts_toward_the_stored_age() {
+    for (age, expected) in [
+        (Some("3500"), Some("3500")),
+        // Only the first member of a list counts.
+        (Some("3500, 7"), Some("3500")),
+        (Some("3700"), None),
+        // Controls: no age, and values that are not delta-seconds.
+        (None, Some("0")),
+        (Some("-5"), Some("0")),
+        (Some("1.5"), Some("0")),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let mut headers = vec![("cache-control", "public, max-age=3600")];
+            headers.extend(age.map(|age| ("age", age)));
+            let page = upstream_response(http::StatusCode::OK, &headers, "page");
+            let mut ctx = cached_context("/page", &[]);
+            let (_, response) = exchange_response(&stage, &mut ctx, page).await;
+            let forwarded = response.headers().get("age");
+            assert_eq!(forwarded.map(|age| age.to_str().unwrap()), age);
+
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, response) = exchange_response(&stage, &mut ctx, unused).await;
+            assert_eq!(asked_upstream, expected.is_none(), "{age:?}");
+            if let Some(expected) = expected {
+                assert_eq!(response.headers()["age"], expected, "{age:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn the_age_of_a_304_counts_toward_the_stored_age() {
+    block_on(async {
+        let stage = test_stage();
+        let stored = [("cache-control", "public, max-age=3600"), ("age", "9")];
+        let page = upstream_response(http::StatusCode::OK, &stored, "page");
+        exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+        for (update, revalidated_age, next_age) in [
+            (&[("age", "100")][..], Some("100"), "100"),
+            (&[], None, "0"),
+        ] {
+            let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, update, "");
+            let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+            let (_, response) = exchange_response(&stage, &mut ctx, not_modified).await;
+            let age = response.headers().get("age");
+            assert_eq!(age.map(|age| age.to_str().unwrap()), revalidated_age);
+
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, response) = exchange_response(&stage, &mut ctx, unused).await;
+            assert!(!asked_upstream);
+            assert_eq!(response.headers()["age"], next_age);
+        }
+    });
+}
+
+#[test]
+fn a_response_that_is_not_stored_keeps_the_upstream_age() {
+    block_on(async {
+        let stage = test_stage();
+        for method in [http::Method::GET, http::Method::POST] {
+            let headers = [("cache-control", "no-store"), ("age", "42")];
+            let answer = upstream_response(http::StatusCode::OK, &headers, "answer");
+            let mut ctx = method_context(method, "/page", &[]);
+            let (_, response) = exchange_response(&stage, &mut ctx, answer).await;
+            assert_eq!(response.headers()["age"], "42");
+        }
+    });
+}
+
+// Requirement: RFC 9111 section 4.2.3: "A cache MUST interpret this value
+// relative to the time the request was initiated".
+#[test]
+fn the_time_the_response_took_counts_toward_its_age() {
+    block_on(async {
+        let stage = test_stage();
+        let mut ctx = cached_context("/slow", &[]);
+        stage.run(&mut ctx).await.unwrap();
+        let pending = ctx.extensions.get_mut::<super::RequestStateKey>().unwrap();
+        pending.request_time -= std::time::Duration::from_secs(30);
+        ctx.res = Some(public_page("slow"));
+        stage.run_inverse(&mut ctx).await.unwrap();
+
+        let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+        let mut ctx = cached_context("/slow", &[]);
+        let (_, response) = exchange_response(&stage, &mut ctx, unused).await;
+        assert_eq!(response.headers()["age"], "30");
+    });
+}

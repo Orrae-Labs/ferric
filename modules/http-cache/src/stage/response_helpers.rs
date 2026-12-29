@@ -34,6 +34,10 @@ pub(super) enum CollectBodyOutcome {
     },
 }
 
+/// Writes the cache state to the response.
+///
+/// `Age` is replaced only in a response served without asking the upstream. In
+/// any other one the value is the upstream's own (RFC 9111 section 5.1).
 pub(super) fn annotate_response_headers(
     headers: &mut HeaderMap,
     state: CacheHeaderState<'_>,
@@ -43,7 +47,6 @@ pub(super) fn annotate_response_headers(
         headers.remove(&LS_CACHE);
     }
     headers.remove(CACHE_STATUS_HEADER);
-    headers.remove(header::AGE);
 
     match state {
         CacheHeaderState::Hit { scope, age } => {
