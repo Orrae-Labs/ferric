@@ -252,6 +252,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`enable_stale_while_revalidate "false"` is a configuration error**: a value in quotes is not a boolean, and turned `enable_stale_while_revalidate` and `enable_stale_if_error` on whatever it said.
 - **`ferric doctor` warns about `persist_private` in a `zone` block too**: it did so only for the `cache` block.
 - **`ferric directives` lists `persist`, `persist_interval` and `persist_private`**: it also no longer says that `purge_propagation` takes a boolean.
+- **`X-LiteSpeed-Purge: *~s` marks everything as stale**: it was read as a tag with the name `*`, so nothing was purged. An empty tag or URL, as in `tag=`, is now ignored.
 
 #### HTTP server core
 

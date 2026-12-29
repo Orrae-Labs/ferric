@@ -350,6 +350,26 @@ pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> 
     tags
 }
 
+/// The selector that an element of `X-LiteSpeed-Purge` names, or `None` when the
+/// tag or the URL is empty.
+fn parse_purge_selector(element: &str) -> Option<PurgeSelector> {
+    if element == "*" {
+        return Some(PurgeSelector::All);
+    }
+    let (name, is_url) = element.strip_prefix("url=").map_or_else(
+        || (element.strip_prefix("tag=").unwrap_or(element), false),
+        |url| (url, true),
+    );
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        None
+    } else if is_url {
+        Some(PurgeSelector::Url(name))
+    } else {
+        Some(PurgeSelector::Tag(name))
+    }
+}
+
 #[must_use]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -373,24 +393,16 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
                     "public" => scope = CacheScope::Public,
                     "private" => scope = CacheScope::Private,
                     "stale" => mode = PurgeMode::Expire,
-                    "*" => selectors.push(PurgeSelector::All),
                     _ => {
-                        let (token, stale_postfix) = token
+                        let (name, is_stale) = token
                             .strip_suffix("~s")
-                            .map_or((token, false), |t| (t, true));
-                        let selector = token.strip_prefix("tag=").map_or_else(
-                            || {
-                                token.strip_prefix("url=").map_or_else(
-                                    || PurgeSelector::Tag(token.to_string()),
-                                    |url| PurgeSelector::Url(url.trim().to_string()),
-                                )
-                            },
-                            |tag| PurgeSelector::Tag(tag.trim().to_string()),
-                        );
-                        if stale_postfix {
-                            stale_selectors.push(selector);
-                        } else {
-                            selectors.push(selector);
+                            .map_or((token, false), |name| (name.trim_end(), true));
+                        if let Some(selector) = parse_purge_selector(name) {
+                            if is_stale {
+                                stale_selectors.push(selector);
+                            } else {
+                                selectors.push(selector);
+                            }
                         }
                     }
                 }
@@ -429,6 +441,44 @@ pub(crate) fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: LSCache lets the backend add `~s` to a tag, to mark what it
+    // names as stale. An empty name is no tag.
+    #[test]
+    fn a_stale_postfix_counts_for_every_selector() {
+        let tag = |name: &str| PurgeSelector::Tag(name.to_owned());
+        for (line, expected) in [
+            ("*", vec![(PurgeMode::Delete, PurgeSelector::All)]),
+            ("*~s", vec![(PurgeMode::Expire, PurgeSelector::All)]),
+            ("tag=news~s", vec![(PurgeMode::Expire, tag("news"))]),
+            (
+                "news, sport~s",
+                vec![
+                    (PurgeMode::Delete, tag("news")),
+                    (PurgeMode::Expire, tag("sport")),
+                ],
+            ),
+            (
+                "url=/a~s",
+                vec![(PurgeMode::Expire, PurgeSelector::Url("/a".to_owned()))],
+            ),
+            ("~s, tag=~s, tag=, url=, url=~s", vec![]),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(&LS_PURGE, HeaderValue::from_static(line));
+            let received: Vec<_> = parse_litespeed_purge(&headers)
+                .into_iter()
+                .flat_map(|operation| {
+                    let mode = operation.mode;
+                    operation
+                        .selectors
+                        .into_iter()
+                        .map(move |selector| (mode, selector))
+                })
+                .collect();
+            assert_eq!(received, expected, "{line}");
+        }
+    }
 
     #[test]
     fn a_field_with_nothing_usable_is_absent() {
