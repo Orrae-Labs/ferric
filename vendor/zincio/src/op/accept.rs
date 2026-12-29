@@ -184,6 +184,10 @@ fn accept_poll_unix(
     };
     #[cfg(not(syscall_accept4))]
     // SAFETY: the call may leave out the address of the peer.
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let accepted_fd = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
     if accepted_fd == -1 {
         let error = io::Error::last_os_error();

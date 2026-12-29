@@ -57,6 +57,10 @@ impl Op for AcceptUnixOp<'_> {
         };
         #[cfg(not(syscall_accept4))]
         // SAFETY: the call may leave out the address of the peer.
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
         let accepted_fd = unsafe {
             libc::accept(
                 self.handle.handle,

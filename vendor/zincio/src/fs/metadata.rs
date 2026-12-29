@@ -1,7 +1,7 @@
 use std::io;
 use std::time::SystemTime;
 
-#[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+#[cfg(target_vendor = "apple")]
 use std::os::darwin::fs::MetadataExt as AppleMetadataExt;
 #[cfg(target_os = "linux")]
 use std::os::linux::fs::MetadataExt as LinuxMetadataExt;
@@ -587,8 +587,9 @@ impl Metadata {
     }
 
     /// Returns the device ID on which this file resides.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_dev(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_dev(),
@@ -596,8 +597,9 @@ impl Metadata {
     }
 
     /// Returns the inode number.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_ino(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_ino(),
@@ -605,8 +607,9 @@ impl Metadata {
     }
 
     /// Returns the file type and mode.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_mode(&self) -> u32 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_mode(),
@@ -614,8 +617,9 @@ impl Metadata {
     }
 
     /// Returns the number of hard links to file.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_nlink(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_nlink(),
@@ -623,8 +627,9 @@ impl Metadata {
     }
 
     /// Returns the user ID of the file owner.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_uid(&self) -> u32 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_uid(),
@@ -632,8 +637,9 @@ impl Metadata {
     }
 
     /// Returns the group ID of the file owner.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_gid(&self) -> u32 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_gid(),
@@ -641,8 +647,9 @@ impl Metadata {
     }
 
     /// Returns the device ID that this file represents (if it is a special one).
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_rdev(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_rdev(),
@@ -650,8 +657,9 @@ impl Metadata {
     }
 
     /// Returns the size of the file (if it is a regular file or a symbolic link) in bytes.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_size(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_size(),
@@ -659,8 +667,9 @@ impl Metadata {
     }
 
     /// Returns the last access time of the file, in seconds since Unix Epoch.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_atime(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_atime(),
@@ -668,8 +677,9 @@ impl Metadata {
     }
 
     /// Returns the last access time of the file, in nanoseconds since `st_atime`.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_atime_nsec(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_atime_nsec(),
@@ -677,8 +687,9 @@ impl Metadata {
     }
 
     /// Returns the last modification time of the file, in seconds since Unix Epoch.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_mtime(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_mtime(),
@@ -686,8 +697,9 @@ impl Metadata {
     }
 
     /// Returns the last modification time of the file, in nanoseconds since `st_mtime`.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_mtime_nsec(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_mtime_nsec(),
@@ -695,8 +707,9 @@ impl Metadata {
     }
 
     /// Returns the last status change time of the file, in seconds since Unix Epoch.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_ctime(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_ctime(),
@@ -704,8 +717,9 @@ impl Metadata {
     }
 
     /// Returns the last status change time of the file, in nanoseconds since `st_ctime`.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_ctime_nsec(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_ctime_nsec(),
@@ -713,8 +727,9 @@ impl Metadata {
     }
 
     /// Returns the birth time of the file, in seconds since Unix Epoch.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_birthtime(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_birthtime(),
@@ -722,8 +737,9 @@ impl Metadata {
     }
 
     /// Returns the birth time of the file, in nanoseconds since `st_birthtime`.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_birthtime_nsec(&self) -> i64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_birthtime_nsec(),
@@ -731,8 +747,9 @@ impl Metadata {
     }
 
     /// Returns the block size for filesystem I/O.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_blksize(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_blksize(),
@@ -740,8 +757,9 @@ impl Metadata {
     }
 
     /// Returns the number of blocks allocated to the file, in 512-byte units.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_blocks(&self) -> u64 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_blocks(),
@@ -749,8 +767,9 @@ impl Metadata {
     }
 
     /// Returns the generation number of the file.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_gen(&self) -> u32 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_gen(),
@@ -758,8 +777,9 @@ impl Metadata {
     }
 
     /// Returns the file flags.
-    #[cfg(all(target_vendor = "apple", not(any(target_os = "linux"))))]
+    #[cfg(target_vendor = "apple")]
     #[inline]
+    #[must_use]
     pub fn st_flags(&self) -> u32 {
         match &self.inner {
             MetadataInner::Std(md) => md.st_flags(),

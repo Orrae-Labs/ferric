@@ -55,6 +55,10 @@ impl Op for SendfileOp<'_> {
                 // On FreeBSD, sendfile returns 0 on success, and bytes sent inside `sbytes`,
                 // unlike on Linux, where it returns the number of bytes sent directly.
                 // SAFETY: `sbytes` is valid for writes, and the system takes a null header.
+                #[expect(
+                    unsafe_code,
+                    reason = "system call through libc, which has no safe wrapper"
+                )]
                 let result = unsafe {
                     libc::sendfile(
                         self.fd_in,

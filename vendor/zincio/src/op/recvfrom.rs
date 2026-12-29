@@ -235,10 +235,11 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
 
         #[cfg(all(unix, not(target_os = "linux")))]
         {
-            return Poll::Ready(Err(io::Error::new(
+            let _no_buffer_was_filled = read;
+            Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "completion-based recvfrom is unsupported on this Unix platform",
-            )));
+            )))
         }
     }
 

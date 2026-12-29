@@ -76,6 +76,10 @@ fn new_stream_socket(domain: libc::c_int) -> Result<OwnedFd, std::io::Error> {
     let socket_fd = unsafe { libc::socket(domain, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     // SAFETY: `socket` takes no pointer.
     #[cfg(not(syscall_accept4))]
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     let socket_fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) };
     if socket_fd == -1 {
         return Err(std::io::Error::last_os_error());
