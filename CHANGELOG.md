@@ -651,6 +651,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Reloads that remove a port or socket**: Ferric closed its connections without a request at once. They now get 5 seconds, like the connections of the ports that stay.
 - **`tcp` settings at a reload**: Ferric ignored changes to `listen`, `backlog`, `send_buf`, `recv_buf` and `multipath` until a restart. A reload now applies them.
 - **UDP port in use**: with HTTP/3, Ferric could share its UDP port with another program that allows this, and each got a part of the packets. This is now an error, as it is for TCP.
+- **Systems without IPv6**: Ferric did not start there without a `listen` directive. It now listens on all IPv4 addresses.
 
 #### HTTP basic authentication
 

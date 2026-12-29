@@ -117,7 +117,7 @@ The global `tcp` block holds these directives. There can be only one, so put all
 
 `listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferric listens on the addresses of all of them. A socket address must use the same port that Ferric starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
 
-Default: `[::]:<http-port>`.
+Default: all IPv4 and IPv6 addresses, which is `[::]:<http-port>` on most systems. If IPv6 is turned off, Ferric listens on `0.0.0.0:<http-port>`.
 
 `send_buf <size: integer>` sets the TCP send buffer size. The value must resolve to a non-negative integer at runtime. Default: OS default.
 

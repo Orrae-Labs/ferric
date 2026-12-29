@@ -24,7 +24,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -58,6 +58,7 @@ mod client_auth_suppliers;
 #[cfg(test)]
 mod client_auth_tests;
 mod common;
+mod default_address;
 mod fair_io;
 mod ignored_client_auth;
 mod native_sockets;
@@ -416,8 +417,8 @@ fn resolve_tcp_buffer_size(
     })?))
 }
 
-/// The addresses of all `listen` directives, without repeated ones, or every address if there is
-/// no such directive.
+/// The addresses of all `listen` directives, without repeated ones, or every address of the
+/// system if there is no such directive.
 fn resolve_tcp_addresses(
     tcp_config: Option<&ServerConfigurationBlock>,
     port: u16,
@@ -450,7 +451,8 @@ fn resolve_tcp_addresses(
         }
     }
     if addresses.is_empty() {
-        addresses.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port));
+        let defaults = default_address::default_addresses().iter();
+        addresses.extend(defaults.map(|address| SocketAddr::new(*address, port)));
     }
     Ok(addresses)
 }
@@ -2184,6 +2186,8 @@ impl Module for UnixHttpModule {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use super::*;
     use ferric_core::config::ServerConfigurationValue;
     use rustc_hash::FxHashMap;
@@ -2257,7 +2261,11 @@ mod tests {
             addresses(&[&["127.0.0.1"], &["127.0.0.2", "127.0.0.1:8080"]]),
             both
         );
-        assert_eq!(addresses(&[]), ["[::]:8080"]);
+        let defaults = default_address::default_addresses().iter();
+        let defaults: Vec<_> = defaults
+            .map(|address| SocketAddr::new(*address, 8080).to_string())
+            .collect();
+        assert_eq!(addresses(&[]), defaults);
     }
 
     #[test]

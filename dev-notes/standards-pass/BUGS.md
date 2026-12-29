@@ -607,4 +607,3 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - Hosts that share a backend but set a different `max_fails` share one failure history, which each failure cuts to the limit of its own host. A host with a small limit can keep the circuit of another from opening. (from reading)
 - The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
 - `rewrite` checks whether a file exists with the percent-encoded path. (from reading)
-- Ferron does not start with its default listeners if the system has IPv6 turned off.
