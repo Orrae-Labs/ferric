@@ -95,6 +95,10 @@ impl TcpStream {
     /// - Network unreachable
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(address: impl ToSocketAddrs) -> Result<Self, io::Error> {
         let addresses = address.to_socket_addrs()?;
         let mut last_error = None;
@@ -109,6 +113,10 @@ impl TcpStream {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn connect_one(address: SocketAddr) -> Result<Self, io::Error> {
         let (inner, raw_addr, raw_addr_len) = new_socket(address)?;
         let stream = Self::from_std(inner)?;
@@ -183,6 +191,10 @@ impl TcpStream {
     ///
     /// This function will return an error if the underlying socket is not connected.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek<B: IoBufMut>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = RecvOp::new_peek(handle, buf);
@@ -271,6 +283,10 @@ impl PollTcpStream {
     ///
     /// Returns an error if the underlying I/O operation fails.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(address: impl ToSocketAddrs) -> Result<Self, io::Error> {
         let addresses = address.to_socket_addrs()?;
         let mut last_error = None;
@@ -285,6 +301,10 @@ impl PollTcpStream {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn connect_one(address: SocketAddr) -> Result<Self, io::Error> {
         let (inner, raw_addr, raw_addr_len) = new_socket(address)?;
         let stream = Self::from_std(inner)?;
@@ -389,6 +409,10 @@ impl PollTcpStream {
     ///
     /// Returns an error if the underlying I/O operation fails.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek(&self, buf: &mut [u8]) -> Result<usize, io::Error> {
         let handle = &self.stream.handle;
         poll_fn(|cx| handle.poll_read_into(cx, buf, RecvOp::new_peek)).await

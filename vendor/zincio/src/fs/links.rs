@@ -26,6 +26,10 @@ use crate::op::{HardLinkOp, Op, SymlinkOp};
 /// - `dst` already exists
 /// - The source and destination are on different filesystems
 /// - The process lacks permissions
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn hard_link(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -71,6 +75,10 @@ pub async fn hard_link(
 /// - `dst` already exists
 /// - The process lacks permissions to create the symlink
 /// - The platform does not support symbolic links
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn symlink_dir(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -126,6 +134,10 @@ pub async fn symlink_dir(
 /// - `dst` already exists
 /// - The process lacks permissions to create the symlink
 /// - The platform does not support symbolic links
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn symlink_file(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,
@@ -177,6 +189,10 @@ pub async fn symlink_file(
 /// # Errors
 ///
 /// See [`symlink_file`] for error conditions.
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn symlink(
     src: impl AsRef<std::path::Path>,
     dst: impl AsRef<std::path::Path>,

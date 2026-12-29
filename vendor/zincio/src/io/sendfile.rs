@@ -17,6 +17,10 @@ use crate::sys::set_nonblocking;
 use super::splice::splice;
 
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn sendfile_exact_completion<'a, 'b>(
     from: &'a impl AsRawFd,
     to: &'b impl AsInnerRawHandle<'b>,
@@ -73,6 +77,10 @@ async fn sendfile_exact_completion<'a, 'b>(
     Ok(total_to_socket)
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn sendfile_exact_poll<'a, 'b>(
     from: &'a impl AsRawFd,
     to: &'b impl AsInnerRawHandle<'b>,
@@ -111,6 +119,10 @@ async fn sendfile_exact_poll<'a, 'b>(
 ///
 /// # Errors
 /// Returns an error if the underlying data transfer fails.
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn sendfile_exact<'a, 'b>(
     from: &'a impl AsRawFd,
     to: &'b impl AsInnerRawHandle<'b>,

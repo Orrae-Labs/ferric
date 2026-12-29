@@ -28,6 +28,10 @@ use crate::op::{MkDirOp, Op, RenameOp, UnlinkOp};
 /// - `to` already exists and is not overwritable
 /// - The source and destination are on different filesystems
 /// - The process lacks permissions
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn rename(
     from: impl AsRef<std::path::Path>,
     to: impl AsRef<std::path::Path>,
@@ -71,6 +75,10 @@ pub async fn rename(
 /// - `path` is not a directory
 /// - The directory is not empty
 /// - The process lacks permissions
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn remove_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
@@ -106,6 +114,10 @@ pub async fn remove_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
@@ -143,6 +155,10 @@ pub async fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<(
 /// - A component in the path is not a directory
 /// - The process lacks permissions
 /// - The directory already exists
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
 
@@ -179,6 +195,10 @@ pub async fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()
 /// - A component in the path cannot be created
 /// - A component in the path is not a directory
 /// - The process lacks permissions
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn create_dir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     let mut stack = Vec::new();

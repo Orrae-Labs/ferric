@@ -72,6 +72,10 @@ impl Interval {
         clippy::expect_used,
         reason = "a documented panic: even a period of 1 ns has to be late by 584 years"
     )]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn tick(&mut self) -> u64 {
         let now = Instant::now();
 

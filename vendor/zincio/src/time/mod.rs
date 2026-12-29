@@ -70,6 +70,10 @@ pub const fn sleep_until(deadline: Instant) -> Sleep {
 /// # Errors
 /// Returns an error if `future` does not complete before `deadline`.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn timeout_at<T>(
     deadline: Instant,
     future: impl std::future::Future<Output = T>,

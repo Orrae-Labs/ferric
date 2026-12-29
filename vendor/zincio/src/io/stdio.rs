@@ -75,6 +75,10 @@ pub const fn stderr() -> Stderr {
 
 impl AsyncRead for Stdin {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read<B: IoBufMut>(&mut self, mut buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -101,6 +105,10 @@ impl AsyncRead for Stdin {
 
 impl AsyncWrite for Stdout {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write<B: IoBuf>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -125,6 +133,10 @@ impl AsyncWrite for Stdout {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn flush(&mut self) -> Result<(), io::Error> {
         if current_driver().is_some() {
             crate::spawn_blocking(|| std::io::stdout().flush())
@@ -138,6 +150,10 @@ impl AsyncWrite for Stdout {
 
 impl AsyncWrite for Stderr {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write<B: IoBuf>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -162,6 +178,10 @@ impl AsyncWrite for Stderr {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn flush(&mut self) -> Result<(), io::Error> {
         if current_driver().is_some() {
             crate::spawn_blocking(|| std::io::stderr().flush())

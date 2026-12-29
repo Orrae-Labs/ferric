@@ -246,6 +246,10 @@ impl OpenOptions {
             reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
         )
     )]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         self.validate()?;
         let path = path.as_ref();
@@ -288,6 +292,10 @@ impl OpenOptions {
     ///
     /// This is an internal method used when `io_uring` is not available.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn open_in_blocking_pool(&self, path: &Path) -> io::Result<std::fs::File> {
         let path = path.to_path_buf();
         let read = self.flags.read();

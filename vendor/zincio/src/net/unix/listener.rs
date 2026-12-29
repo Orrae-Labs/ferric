@@ -103,6 +103,10 @@ impl UnixListener {
     /// - The listener is not bound to an address
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn accept(&self) -> Result<(UnixStream, SocketAddr), io::Error> {
         let mut op = AcceptUnixOp::new(&self.handle);
         let socket = poll_fn(move |cx| self.handle.poll_op(cx, &mut op)).await?;

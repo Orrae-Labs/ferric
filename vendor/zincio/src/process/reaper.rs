@@ -42,6 +42,10 @@ fn wait_on_thread((mut child, sender): ZombieReaperMessage) {
 
 /// Waits on a child process asynchronously using a zombie reaper.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub(super) async fn zombie_wait(mut child: std::process::Child) -> io::Result<ExitStatus> {
     if let Some(reaper_send) = current_zombie_reaper().await {
         let (sender, receiver) = oneshot::async_channel();

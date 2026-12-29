@@ -39,6 +39,10 @@ pub trait BlockingThreadPool: 'static {
 ///
 /// This function is a convenience wrapper around a blocking thread pool.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub(crate) async fn spawn_blocking<T, F>(
     pool: &dyn BlockingThreadPool,
     f: F,

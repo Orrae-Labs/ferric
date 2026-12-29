@@ -32,6 +32,10 @@ pub use poll::PollUdpSocket;
 
 #[cfg(unix)]
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn connect_one(handle: &InnerRawHandle, address: SocketAddr) -> Result<(), io::Error> {
     let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
     let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
@@ -40,6 +44,10 @@ async fn connect_one(handle: &InnerRawHandle, address: SocketAddr) -> Result<(),
 
 #[cfg(windows)]
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn connect_one(
     handle: &mut InnerRawHandle,
     socket: &StdUdpSocket,
@@ -196,6 +204,10 @@ impl UdpSocket {
     /// - Connection fails
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(&mut self, address: impl ToSocketAddrs) -> Result<(), io::Error> {
         let addresses = address.to_socket_addrs()?;
         let mut last_error = None;
@@ -223,6 +235,10 @@ impl UdpSocket {
     /// - The socket is not bound
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn recv<B: IoBufMut>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = RecvOp::new(handle, buf);
@@ -240,6 +256,10 @@ impl UdpSocket {
     /// - The socket is not bound
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn recv_from<B: IoBufMut>(
         &self,
         buf: B,
@@ -260,6 +280,10 @@ impl UdpSocket {
     /// - The socket is not connected
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn send<B: IoBuf>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = SendOp::new(handle, buf);
@@ -278,6 +302,10 @@ impl UdpSocket {
     /// - The send operation fails
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn send_to<B: IoBuf>(
         &self,
         mut buf: B,
@@ -318,6 +346,10 @@ impl UdpSocket {
     /// - The socket is not bound
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek<B: IoBufMut>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = RecvOp::new_peek(handle, buf);
@@ -336,6 +368,10 @@ impl UdpSocket {
     /// - The socket is not bound
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek_from<B: IoBufMut>(
         &self,
         buf: B,

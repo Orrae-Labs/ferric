@@ -97,6 +97,10 @@ impl PollUdpSocket {
     /// - Connection fails
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(&mut self, address: impl ToSocketAddrs) -> Result<(), io::Error> {
         self.socket.connect(address).await
     }
@@ -125,6 +129,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::recv`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn recv<B: IoBufMut>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         self.socket.recv(buf).await
     }
@@ -133,6 +141,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::recv_from`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn recv_from<B: IoBufMut>(
         &self,
         buf: B,
@@ -144,6 +156,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::send`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn send<B: IoBuf>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         self.socket.send(buf).await
     }
@@ -152,6 +168,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::send_to`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn send_to<B: IoBuf>(
         &self,
         buf: B,
@@ -164,6 +184,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::peek`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek<B: IoBufMut>(&self, buf: B) -> (Result<usize, io::Error>, B) {
         self.socket.peek(buf).await
     }
@@ -173,6 +197,10 @@ impl PollUdpSocket {
     ///
     /// This is the poll-based version of [`UdpSocket::peek_from`].
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn peek_from<B: IoBufMut>(
         &self,
         buf: B,

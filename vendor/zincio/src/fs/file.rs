@@ -82,6 +82,10 @@ impl File {
     /// let file = File::open("hello.txt").await?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         OpenOptions::new().read(true).open(path).await
     }
@@ -110,6 +114,10 @@ impl File {
     /// let file = File::create("hello.txt").await?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn create(path: impl AsRef<Path>) -> io::Result<Self> {
         OpenOptions::new()
             .write(true)
@@ -209,6 +217,10 @@ impl File {
     /// let read = read?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn read_at<B: IoBufMut>(&self, mut buf: B, offset: u64) -> (io::Result<usize>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -255,6 +267,10 @@ impl File {
     /// result?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn read_exact_at<B: IoBufMut>(&self, buf: B, mut offset: u64) -> (io::Result<()>, B) {
         let mut buf = IoBufWithCursor::new(buf);
         while buf.buf_len() > 0 {
@@ -311,6 +327,10 @@ impl File {
     /// let written = written?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn write_at<B: IoBuf>(&self, buf: B, offset: u64) -> (io::Result<usize>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -357,6 +377,10 @@ impl File {
     /// result?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn write_exact_at<B: IoBuf>(&self, buf: B, mut offset: u64) -> (io::Result<()>, B) {
         let mut buf = IoBufWithCursor::new(buf);
         while buf.buf_len() > 0 {
@@ -409,6 +433,10 @@ impl File {
     /// file.sync_all().await?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn sync_all(&self) -> io::Result<()> {
         if let Some(handle) = self.completion_handle() {
             #[cfg(target_os = "linux")]
@@ -452,6 +480,10 @@ impl File {
     /// file.sync_data().await?;
     /// ```
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn sync_data(&self) -> io::Result<()> {
         if let Some(handle) = self.completion_handle() {
             #[cfg(target_os = "linux")]
@@ -501,6 +533,10 @@ impl File {
     /// Panics on platforms where the `statx` syscall is used and the empty path
     /// cannot be converted into a C string (which is never expected to happen).
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn metadata(&self) -> io::Result<Metadata> {
         if let Some(handle) = self.completion_handle() {
             #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
@@ -576,6 +612,10 @@ pub(crate) fn blocking_pool_io_error() -> io::Error {
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn read_at_in_blocking_pool<B: IoBufMut>(
     file: &std::fs::File,
     buf: B,
@@ -599,6 +639,10 @@ async fn read_at_in_blocking_pool<B: IoBufMut>(
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn write_at_in_blocking_pool<B: IoBuf>(
     file: &std::fs::File,
     buf: B,
@@ -623,6 +667,10 @@ async fn write_at_in_blocking_pool<B: IoBuf>(
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn sync_all_in_blocking_pool(file: &std::fs::File) -> io::Result<()> {
     let file = file.try_clone()?;
     crate::spawn_blocking(move || sync_all_blocking(&file))
@@ -631,6 +679,10 @@ async fn sync_all_in_blocking_pool(file: &std::fs::File) -> io::Result<()> {
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn sync_data_in_blocking_pool(file: &std::fs::File) -> io::Result<()> {
     let file = file.try_clone()?;
     crate::spawn_blocking(move || sync_data_blocking(&file))
@@ -639,6 +691,10 @@ async fn sync_data_in_blocking_pool(file: &std::fs::File) -> io::Result<()> {
 }
 
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 async fn metadata_in_blocking_pool(file: &std::fs::File) -> io::Result<Metadata> {
     let file = file.try_clone()?;
     crate::spawn_blocking(move || metadata_blocking(&file))
@@ -648,6 +704,10 @@ async fn metadata_in_blocking_pool(file: &std::fs::File) -> io::Result<Metadata>
 
 impl AsyncRead for File {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read<B: IoBufMut>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         let (read, buf) = self.read_at(buf, self.cursor).await;
         if let Ok(read) = read {
@@ -659,6 +719,10 @@ impl AsyncRead for File {
 
 impl AsyncWrite for File {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write<B: IoBuf>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         let (written, buf) = self.write_at(buf, self.cursor).await;
         if let Ok(written) = written {

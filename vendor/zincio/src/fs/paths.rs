@@ -24,6 +24,10 @@ use crate::io::{AsyncRead, AsyncWrite};
 /// - `path` does not exist
 /// - A component in the path is not a directory
 /// - The process lacks permissions to access components of the path
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn canonicalize<P: AsRef<std::path::Path>>(path: P) -> std::io::Result<PathBuf> {
     let path = path.as_ref().to_path_buf();
     if crate::executor::offload_fs() {
@@ -49,6 +53,10 @@ pub async fn canonicalize<P: AsRef<std::path::Path>>(path: P) -> std::io::Result
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions to read the file
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub fn read(
     path: impl AsRef<std::path::Path>,
 ) -> impl std::future::Future<Output = std::io::Result<Vec<u8>>> {
@@ -87,6 +95,10 @@ pub fn read(
 /// This function will return an error in the following situations:
 /// - [`read`] fails
 /// - The file contents are not valid UTF-8
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn read_to_string(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
     let bytes = read(path).await?;
     String::from_utf8(bytes)
@@ -107,6 +119,10 @@ pub async fn read_to_string(path: impl AsRef<std::path::Path>) -> std::io::Resul
 /// This function will return an error in the following situations:
 /// - The file cannot be opened for writing
 /// - The write operation fails
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub fn write(
     path: impl AsRef<std::path::Path>,
     contents: impl AsRef<[u8]>,

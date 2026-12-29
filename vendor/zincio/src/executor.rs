@@ -300,6 +300,10 @@ pub(crate) fn current_timer() -> Option<Rc<Timer>> {
 ///
 /// Returns `None` if called outside a runtime context or if process support is not enabled.
 #[cfg(feature = "process")]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<ZombieReaperMessage>> {
     let runtime = CURRENT_RUNTIME.with_borrow(Clone::clone)?;
     let option = runtime
@@ -369,6 +373,10 @@ pub fn spawn_detached(future: impl Future<Output = ()> + 'static) {
 ///     42
 /// }).await?;
 /// ```
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn spawn_blocking<T, F>(f: F) -> Result<T, SpawnBlockingError>
 where
     T: Send + 'static,
@@ -449,6 +457,10 @@ impl RuntimeInner {
 
     /// Spawn a blocking task on this runtime's thread pool.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub(crate) async fn spawn_blocking<T, F>(&self, f: F) -> Result<T, SpawnBlockingError>
     where
         T: Send + 'static,
@@ -535,6 +547,10 @@ impl Runtime {
     /// # Errors
     /// Returns an error if spawning the blocking task fails, or if the runtime has no thread pool.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn spawn_blocking<T, F>(&self, f: F) -> Result<T, SpawnBlockingError>
     where
         T: Send + 'static,

@@ -26,6 +26,10 @@ use crate::op::Op;
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions to access the path
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Metadata> {
     let path = path.as_ref();
 
@@ -65,6 +69,10 @@ pub async fn metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Meta
 /// This function will return an error in the following situations:
 /// - `path` does not exist
 /// - The process lacks permissions to access the path
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn symlink_metadata(path: impl AsRef<std::path::Path>) -> std::io::Result<Metadata> {
     let path = path.as_ref();
 

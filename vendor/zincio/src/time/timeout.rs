@@ -91,6 +91,10 @@ where
 /// # Errors
 /// Returns an error if `future` does not complete within `duration`.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn timeout<T>(
     duration: Duration,
     future: impl Future<Output = T>,

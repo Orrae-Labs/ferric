@@ -167,6 +167,10 @@ impl UnixStream {
     /// - Connection refused
     /// - The runtime is not active
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, io::Error> {
         let (inner, raw_addr, raw_addr_len) = new_socket(path.as_ref())?;
         let stream = Self::from_std(inner)?;
@@ -305,6 +309,10 @@ impl PollUnixStream {
     ///
     /// Returns an error if the underlying I/O operation fails.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, io::Error> {
         let (inner, raw_addr, raw_addr_len) = new_socket(path.as_ref())?;
         let stream = Self::from_std(inner)?;

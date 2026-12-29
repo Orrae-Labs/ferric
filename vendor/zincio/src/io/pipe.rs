@@ -177,6 +177,10 @@ impl<'a> AsInnerRawHandle<'a> for PollPipe {
 
 impl AsyncRead for Pipe {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read<B: IoBufMut>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = ReadOp::new(handle, buf);
@@ -185,6 +189,10 @@ impl AsyncRead for Pipe {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read_vectored<B: IoVectoredBufMut>(
         &mut self,
         bufs: B,
@@ -212,6 +220,10 @@ impl TokioAsyncRead for PollPipe {
 
 impl AsyncWrite for Pipe {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write<B: IoBuf>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         let handle = &self.handle;
         let mut op = WriteOp::new(handle, buf);
@@ -220,6 +232,10 @@ impl AsyncWrite for Pipe {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write_vectored<B: IoVectoredBuf>(&mut self, bufs: B) -> (Result<usize, io::Error>, B) {
         if bufs.is_empty() {
             return (Ok(0), bufs);

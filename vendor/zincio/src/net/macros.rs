@@ -214,6 +214,10 @@ macro_rules! impl_handle_io_traits {
 
         impl crate::io::AsyncRead for $t {
             #[inline]
+            #[expect(
+                clippy::future_not_send,
+                reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+            )]
             async fn read<B: crate::io::IoBufMut>(
                 &mut self,
                 buf: B,
@@ -225,6 +229,10 @@ macro_rules! impl_handle_io_traits {
             }
 
             #[inline]
+            #[expect(
+                clippy::future_not_send,
+                reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+            )]
             async fn read_vectored<B: crate::io::IoVectoredBufMut>(
                 &mut self,
                 bufs: B,
@@ -241,6 +249,10 @@ macro_rules! impl_handle_io_traits {
 
         impl crate::io::AsyncWrite for $t {
             #[inline]
+            #[expect(
+                clippy::future_not_send,
+                reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+            )]
             async fn write<B: crate::io::IoBuf>(
                 &mut self,
                 buf: B,
@@ -252,6 +264,10 @@ macro_rules! impl_handle_io_traits {
             }
 
             #[inline]
+            #[expect(
+                clippy::future_not_send,
+                reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+            )]
             async fn write_vectored<B: crate::io::IoVectoredBuf>(
                 &mut self,
                 bufs: B,

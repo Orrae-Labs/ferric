@@ -256,6 +256,10 @@ impl<S> Drop for Lent<S> {
     clippy::expect_used,
     reason = "`Lent` always gives its state back, and has it until then"
 )]
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub(crate) async fn run_blocking_with_state<S, R>(
     state: S,
     f: impl FnOnce(&mut S) -> R + Send + 'static,

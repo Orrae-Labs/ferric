@@ -32,6 +32,10 @@ use crate::{io::AsInnerRawHandle, op::SpliceOp};
 ///
 /// # Errors
 /// Returns an error if the underlying `splice` operation fails.
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn splice<'a, 'b>(
     from: &'a impl AsRawFd,
     to: &'b impl AsInnerRawHandle<'b>,
@@ -56,6 +60,10 @@ pub async fn splice<'a, 'b>(
 ///
 /// Panics if the remaining number of bytes to transfer cannot be represented
 /// as `usize` on the target platform (only possible with an enormous `len`).
+#[expect(
+    clippy::future_not_send,
+    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
 pub async fn splice_exact<'a, 'b>(
     from: &'a impl AsRawFd,
     to: &'b impl AsInnerRawHandle<'b>,

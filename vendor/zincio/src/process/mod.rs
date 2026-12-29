@@ -284,6 +284,10 @@ impl ChildStderr {
 
 impl AsyncWrite for ChildStdin {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn write<B: IoBuf>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -323,6 +327,10 @@ impl AsyncWrite for ChildStdin {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn flush(&mut self) -> Result<(), io::Error> {
         #[cfg(unix)]
         if let ChildIo::Async(_) = &self.io {
@@ -347,6 +355,10 @@ impl AsyncWrite for ChildStdin {
 
 impl AsyncRead for ChildStdout {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read<B: IoBufMut>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -389,6 +401,10 @@ impl AsyncRead for ChildStdout {
 
 impl AsyncRead for ChildStderr {
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     async fn read<B: IoBufMut>(&mut self, buf: B) -> (Result<usize, io::Error>, B) {
         if buf.buf_len() == 0 {
             return (Ok(0), buf);
@@ -643,6 +659,10 @@ impl Child {
     ///
     /// Returns an error if waiting for the process to exit fails.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let _ = self.stdin.take(); // Similarly to std::process::Child::wait
         let child = self.take_inner()?;
@@ -824,6 +844,10 @@ impl Command {
     /// Returns an error if the process cannot be spawned or its status cannot
     /// be retrieved.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn status(&mut self) -> io::Result<ExitStatus> {
         if current_driver().is_none() {
             let command = self.inner.as_mut().ok_or_else(command_consumed_error)?;
@@ -845,6 +869,10 @@ impl Command {
     /// Returns an error if the process cannot be spawned or its output cannot
     /// be retrieved.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    )]
     pub async fn output(&mut self) -> io::Result<Output> {
         if current_driver().is_none() {
             let command = self.inner.as_mut().ok_or_else(command_consumed_error)?;
