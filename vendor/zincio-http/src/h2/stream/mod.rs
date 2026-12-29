@@ -298,6 +298,13 @@ pub(super) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
     CONNECTION_SPECIFIC.contains(&name) || (name == b"te" && !te_is_trailers(value))
 }
 
+/// Whether SP or HTAB is at an end of a field value, which makes the message
+/// malformed (RFC 9113 Section 8.2.1).
+#[inline]
+const fn has_outer_whitespace(value: &[u8]) -> bool {
+    matches!(value, [b' ' | b'\t', ..] | [.., b' ' | b'\t'])
+}
+
 /// The pseudo-headers of a request (RFC 9113 Section 8.3.1, RFC 8441).
 #[derive(Default)]
 struct PseudoHeaders<'a> {
@@ -350,6 +357,9 @@ pub(super) fn parse_request(
     for header in headers {
         let name = header.name();
         let value = header.value_bytes();
+        if has_outer_whitespace(value) {
+            return Err(MalformedRequest);
+        }
         if name.first() == Some(&b':') {
             if !pseudo_phase {
                 // A pseudo-header after a regular header (Section
@@ -498,17 +508,13 @@ fn te_is_trailers(value: &[u8]) -> bool {
 }
 
 /// Parses a content-length header value into a `u64`; anything but
-/// bare digits (optionally framed by OWS) is malformed.
+/// digits is malformed.
 #[inline]
 pub(super) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest> {
-    let mut digits = value;
-    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = digits {
-        digits = rest;
-    }
-    if digits.is_empty() || digits.iter().any(|byte| !byte.is_ascii_digit()) {
+    if value.is_empty() || value.iter().any(|byte| !byte.is_ascii_digit()) {
         return Err(MalformedRequest);
     }
-    digits
+    value
         .iter()
         .try_fold(0_u64, |length, byte| {
             length.checked_mul(10)?.checked_add(u64::from(byte - b'0'))
@@ -523,7 +529,11 @@ pub(super) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
     let mut trailers = HeaderMap::new();
     for header in headers {
         let name = header.name();
-        if name.first() == Some(&b':') || is_connection_specific(name, header.value_bytes()) {
+        let value = header.value_bytes();
+        if name.first() == Some(&b':')
+            || is_connection_specific(name, value)
+            || has_outer_whitespace(value)
+        {
             return Err(MalformedRequest);
         }
         if name.iter().any(u8::is_ascii_uppercase) {

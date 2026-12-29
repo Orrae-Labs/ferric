@@ -192,6 +192,36 @@ fn rejects_uppercase_and_invalid_header_names_and_values() {
     assert!(parse_request(&headers).is_err());
 }
 
+// Requirement: a field value does not start or end with SP or HTAB, in headers,
+// pseudo-headers and trailers (RFC 9113 Section 8.2.1). Inside, both are fine.
+#[test]
+fn rejects_whitespace_around_field_values() {
+    let base = [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+        ("x-role", "admin user\there"),
+        ("x-empty", ""),
+    ];
+    parse_ok(&base);
+    assert!(parse_trailers(&base[4..].iter().map(pair_header).collect::<Vec<_>>()).is_ok());
+    for (index, (name, value)) in base.into_iter().enumerate() {
+        for invalid in [
+            format!(" {value}"),
+            format!("\t{value}"),
+            format!("{value} "),
+            format!("{value}\t"),
+        ] {
+            let field = Header::new(name, invalid);
+            let mut request: Vec<_> = base.iter().map(pair_header).collect();
+            request[index] = field.clone();
+            assert!(parse_request(&request).is_err(), "{field:?}");
+            assert!(parse_trailers(&[field]).is_err(), "{name}");
+        }
+    }
+}
+
 #[test]
 fn connect_rejects_scheme_path_and_protocol_misuse() {
     // :protocol outside CONNECT.
@@ -216,7 +246,9 @@ fn trailers_reject_pseudo_headers() {
 #[test]
 fn content_length_parser() {
     assert_eq!(parse_content_length(b"42"), Ok(42));
-    assert_eq!(parse_content_length(b" 42 "), Ok(42));
+    // This was allowed, but no field value has whitespace around it (RFC 9113
+    // Section 8.2.1).
+    assert!(parse_content_length(b" 42 ").is_err());
     assert!(parse_content_length(b"").is_err());
     assert!(parse_content_length(b"-1").is_err());
     assert!(parse_function_overflow());

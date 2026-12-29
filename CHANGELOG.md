@@ -570,6 +570,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Old priority signals do not end an HTTP/2 connection**: when a client sent a priority that made a request depend on itself, Ferric closed the connection with all its requests. The current HTTP/2 standard no longer has that rule, and Ferric does not use these priorities, so it now ignores them.
 - **HTTP/2 clients must begin with their settings**: Ferric served requests of an HTTP/2 client that sent no `SETTINGS` frame at the start of the connection. The standard requires that frame, so Ferric now closes such a connection with an error.
 - **Headers in the middle of an HTTP/2 tunnel are refused**: when a client sent trailers on a tunnel, such as a WebSocket connection, Ferric stopped reading from the client, which got no error. A tunnel carries only data, so Ferric now resets it with a protocol error. Other requests on the connection go on.
+- **HTTP/2 header values cannot have spaces around them**: a client could send a header or trailer whose value began or ended with a space or a tab. Ferric passed it on as it was, so a matcher in the configuration saw another value than a backend that removes the spaces. HTTP/2 does not allow such values, and Ferric now resets the request.
 
 #### HTTP basic authentication
 
