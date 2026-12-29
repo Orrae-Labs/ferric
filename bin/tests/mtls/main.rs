@@ -576,7 +576,7 @@ fn cleartext_backend() -> u16 {
 
 /// Answers requests on `stream` until the peer closes it.
 fn answer_with_heads(mut stream: TcpStream) -> std::io::Result<()> {
-    loop {
+    while stream.peek(&mut [0])? > 0 {
         let head = read_head(&mut stream)?;
         write!(
             stream,
@@ -585,6 +585,7 @@ fn answer_with_heads(mut stream: TcpStream) -> std::io::Result<()> {
         )?;
         stream.write_all(&head)?;
     }
+    Ok(())
 }
 
 /// The value of `proxy_concurrent_conns` that allows each thread `per_thread`

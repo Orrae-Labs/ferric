@@ -126,7 +126,8 @@ fn a_wrong_length_does_not_reach_the_next_response() {
     let is_read = lab.path().join("is-read");
     let script = format!(
         "#!/bin/sh\nprintf 'Content-Type: text/plain\\nContent-Length: 500\\n\\nhello world'\n\
-         until [ -e '{}' ]; do sleep 0.1; done\n",
+         while [ -d '{}' ] && ! [ -e '{}' ]; do sleep 0.1; done\n",
+        root.display(),
         is_read.display()
     );
     add_program(&root, "short.sh", &script);
