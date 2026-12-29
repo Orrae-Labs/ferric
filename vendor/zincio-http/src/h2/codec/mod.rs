@@ -219,17 +219,14 @@ impl FrameDecoder {
     /// bytes are needed.
     #[inline]
     pub fn next_frame(&mut self) -> Result<Option<Frame>, H2Error> {
-        if self.buf.len() < FRAME_HEADER_LEN {
+        let Some(&[len0, len1, len2, typ, flags, id0, id1, id2, id3]) =
+            self.buf.first_chunk::<FRAME_HEADER_LEN>()
+        else {
             return Ok(None);
-        }
+        };
 
-        // 24-bit big-endian payload length. The zero padding leads the
-        // three length octets.
-        let payload_len = u32::from_be_bytes([0, self.buf[0], self.buf[1], self.buf[2]]) as usize;
-        let typ = self.buf[3];
-        let flags = self.buf[4];
-        let raw_stream_id =
-            u32::from_be_bytes([self.buf[5], self.buf[6], self.buf[7], self.buf[8]]);
+        let payload_len = u32::from_be_bytes([0, len0, len1, len2]) as usize;
+        let raw_stream_id = u32::from_be_bytes([id0, id1, id2, id3]);
         // RFC 9113 Section 4.1: the high bit of the stream identifier
         // field is reserved and MUST be ignored, not treated as an
         // error.
@@ -331,14 +328,14 @@ fn parse_frame(
         }
         RST_STREAM_TYPE => {
             require_stream(stream_id)?;
-            if body.len() != 4 {
+            let Ok(error_code) = <[u8; 4]>::try_from(body) else {
                 return Err(H2Error::frame_size(
                     "RST_STREAM frame payload must be exactly 4 octets",
                 ));
-            }
+            };
             Frame::Reset {
                 stream_id,
-                error_code: read_u32(body),
+                error_code: u32::from_be_bytes(error_code),
             }
         }
         SETTINGS_TYPE => {
@@ -353,18 +350,17 @@ fn parse_frame(
                     "SETTINGS frame with ACK flag must have an empty payload",
                 ));
             }
-            if !body.len().is_multiple_of(6) {
+            let (entries, []) = body.as_chunks::<6>() else {
                 return Err(H2Error::frame_size(
                     "SETTINGS frame payload must be a multiple of 6 octets",
                 ));
-            }
-            let mut settings = Vec::with_capacity(body.len() / 6);
-            while !body.is_empty() {
-                let id = u16::from_be_bytes([body[0], body[1]]);
-                let value = u32::from_be_bytes([body[2], body[3], body[4], body[5]]);
+            };
+            let mut settings = Vec::with_capacity(entries.len());
+            for &[id0, id1, value0, value1, value2, value3] in entries {
+                let id = u16::from_be_bytes([id0, id1]);
+                let value = u32::from_be_bytes([value0, value1, value2, value3]);
                 validate_setting(id, value)?;
                 settings.push(Setting { id, value });
-                body = &body[6..];
             }
             Frame::Settings { ack, settings }
         }
@@ -372,12 +368,12 @@ fn parse_frame(
             require_stream(stream_id)?;
             let end_headers = flags & FLAG_END_HEADERS != 0;
             let pad_len = take_padding(&mut body, flags & FLAG_PADDED != 0)?;
-            if body.len() < 4 {
+            let Some((&promised_stream_id, block)) = body.split_first_chunk() else {
                 return Err(H2Error::frame_size(
                     "PUSH_PROMISE frame payload must be at least 4 octets",
                 ));
-            }
-            let promised_stream_id = read_u32(&body[..4]) & 0x7fff_ffff;
+            };
+            let promised_stream_id = u32::from_be_bytes(promised_stream_id) & 0x7fff_ffff;
             if promised_stream_id == 0 {
                 return Err(H2Error::protocol(
                     "PUSH_PROMISE promised stream identifier is 0",
@@ -386,28 +382,25 @@ fn parse_frame(
             if !end_headers {
                 decoder.block_stream = Some(stream_id);
             }
-            body = &body[4..];
             Frame::PushPromise {
                 stream_id,
                 end_headers,
                 promised_stream_id,
-                block: payload_slice(&payload, body, pad_len),
+                block: payload_slice(&payload, block, pad_len),
             }
         }
         PING_TYPE => {
             if stream_id != 0 {
                 return Err(H2Error::protocol("PING frame must use stream identifier 0"));
             }
-            if body.len() != 8 {
+            let Ok(payload) = body.try_into() else {
                 return Err(H2Error::frame_size(
                     "PING frame payload must be exactly 8 octets",
                 ));
-            }
+            };
             Frame::Ping {
                 ack: flags & FLAG_ACK != 0,
-                payload: body[..8]
-                    .try_into()
-                    .expect("PING payload is exactly 8 octets (validated above)"),
+                payload,
             }
         }
         GOAWAY_TYPE => {
@@ -416,13 +409,14 @@ fn parse_frame(
                     "GOAWAY frame must use stream identifier 0",
                 ));
             }
-            if body.len() < 8 {
+            let Some(&[id0, id1, id2, id3, code0, code1, code2, code3]) = body.first_chunk::<8>()
+            else {
                 return Err(H2Error::frame_size(
                     "GOAWAY frame payload must be at least 8 octets",
                 ));
-            }
-            let last_stream_id = read_u32(&body[..4]) & 0x7fff_ffff;
-            let error_code = read_u32(&body[4..8]);
+            };
+            let last_stream_id = u32::from_be_bytes([id0, id1, id2, id3]) & 0x7fff_ffff;
+            let error_code = u32::from_be_bytes([code0, code1, code2, code3]);
             Frame::GoAway {
                 last_stream_id,
                 error_code,
@@ -430,12 +424,12 @@ fn parse_frame(
             }
         }
         WINDOW_UPDATE_TYPE => {
-            if body.len() != 4 {
+            let Ok(increment) = <[u8; 4]>::try_from(body) else {
                 return Err(H2Error::frame_size(
                     "WINDOW_UPDATE frame payload must be exactly 4 octets",
                 ));
-            }
-            let increment = read_u32(body) & 0x7fff_ffff;
+            };
+            let increment = u32::from_be_bytes(increment) & 0x7fff_ffff;
             if increment == 0 {
                 return Err(H2Error::protocol("WINDOW_UPDATE frame with zero increment"));
             }
@@ -485,16 +479,17 @@ fn take_padding(body: &mut &[u8], padded: bool) -> Result<usize, H2Error> {
     if !padded {
         return Ok(0);
     }
-    let pad_len = *body
-        .first()
-        .ok_or_else(|| H2Error::frame_size("PADDED frame payload too short for pad length"))?
-        as usize;
-    if pad_len >= body.len() {
-        return Err(H2Error::protocol(
-            "padding length is the length of the frame payload or greater",
-        ));
-    }
-    *body = &body[1..body.len() - pad_len];
+    let (&pad_len, padded_content) = body
+        .split_first()
+        .ok_or_else(|| H2Error::frame_size("PADDED frame payload too short for pad length"))?;
+    let pad_len = usize::from(pad_len);
+    *body = padded_content
+        .len()
+        .checked_sub(pad_len)
+        .and_then(|content_len| padded_content.get(..content_len))
+        .ok_or_else(|| {
+            H2Error::protocol("padding length is the length of the frame payload or greater")
+        })?;
     Ok(pad_len)
 }
 
@@ -502,20 +497,19 @@ fn take_padding(body: &mut &[u8], padded: bool) -> Result<usize, H2Error> {
 /// Weight).
 #[inline]
 fn read_priority(body: &mut &[u8], stream_id: u32) -> Result<Priority, H2Error> {
-    if body.len() < 5 {
+    let Some((&[id0, id1, id2, id3, weight], rest)) = body.split_first_chunk() else {
         return Err(H2Error::frame_size(
             "frame payload too short for priority fields",
         ));
-    }
-    let exclusive = body[0] & 0x80 != 0;
-    let dependency = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) & 0x7fff_ffff;
+    };
+    let exclusive = id0 & 0x80 != 0;
+    let dependency = u32::from_be_bytes([id0, id1, id2, id3]) & 0x7fff_ffff;
     if dependency == stream_id {
         return Err(H2Error::protocol(
             "stream priority depends on its own stream identifier",
         ));
     }
-    let weight = body[4];
-    *body = &body[5..];
+    *body = rest;
     Ok(Priority {
         exclusive,
         dependency,
@@ -565,11 +559,6 @@ fn validate_setting(id: u16, value: u32) -> Result<(), H2Error> {
         _ => {}
     }
     Ok(())
-}
-
-#[inline]
-const fn read_u32(bytes: &[u8]) -> u32 {
-    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
 /// Writes frames to an output buffer. The field-block writer
@@ -639,6 +628,14 @@ impl FrameWriter {
         out.extend_from_slice(block);
     }
 
+    /// Splits a fragment that fills a frame from `block`, unless all of it fits one.
+    #[inline]
+    fn split_off_frame<'a>(&self, block: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+        block
+            .split_at_checked(self.max_frame_size)
+            .filter(|(_, rest)| !rest.is_empty())
+    }
+
     /// Writes a field block as a HEADERS frame (optionally with
     /// `END_STREAM`) followed by as many CONTINUATION frames as needed to
     /// stay within the peer's frame-size limit.
@@ -650,17 +647,14 @@ impl FrameWriter {
         end_stream: bool,
         block: &[u8],
     ) {
-        let capacity = self.max_frame_size;
-        if block.len() <= capacity {
+        let Some((first, mut rest)) = self.split_off_frame(block) else {
             self.write_headers(out, stream_id, end_stream, true, None, block);
             return;
-        }
-        let first = &block[..capacity];
+        };
         self.write_headers(out, stream_id, end_stream, false, None, first);
-        let mut rest = &block[capacity..];
-        while rest.len() > capacity {
-            self.write_continuation(out, stream_id, false, &rest[..capacity]);
-            rest = &rest[capacity..];
+        while let Some((fragment, after)) = self.split_off_frame(rest) {
+            self.write_continuation(out, stream_id, false, fragment);
+            rest = after;
         }
         self.write_continuation(out, stream_id, true, rest);
     }

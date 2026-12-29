@@ -965,17 +965,23 @@ async fn rejection_response(
 /// Writes the chunk size to the given buffer in hexadecimal format, followed by `\r\n`.
 #[inline]
 fn write_chunk_size(dst: &mut [u8; 18], len: usize) -> &[u8] {
-    let mut n = len;
-    let mut pos = dst.len() - 2;
-    loop {
-        pos -= 1;
-        dst[pos] = HEX_DIGITS[n & 0xF];
-        n >>= 4;
-        if n == 0 {
+    let [digits @ .., cr, lf] = dst;
+    *cr = b'\r';
+    *lf = b'\n';
+    let mut rest = len;
+    let mut start = digits.len();
+    for digit in digits.iter_mut().rev() {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the mask keeps the index within the 16 digits"
+        )]
+        let hex = HEX_DIGITS[rest & 0xF];
+        *digit = hex;
+        start -= 1;
+        rest >>= 4;
+        if rest == 0 {
             break;
         }
     }
-    dst[dst.len() - 2] = b'\r';
-    dst[dst.len() - 1] = b'\n';
-    &dst[pos..]
+    dst.split_at(start).1
 }

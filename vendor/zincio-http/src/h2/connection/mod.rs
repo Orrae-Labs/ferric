@@ -670,6 +670,10 @@ where
                     if n == 0 {
                         break; // peer closed; nothing more to say
                     }
+                    #[expect(
+                        clippy::indexing_slicing,
+                        reason = "`read` returns how much of `buf` it filled"
+                    )]
                     self.decoder.extend(&buf[..n]);
                     close = self.process_frames(&request_fn).await?;
                     self.drain_outbound();

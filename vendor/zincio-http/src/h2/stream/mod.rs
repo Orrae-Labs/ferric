@@ -511,30 +511,19 @@ fn te_is_trailers(value: &[u8]) -> bool {
 /// bare digits (optionally framed by OWS) is malformed.
 #[inline]
 pub(super) fn parse_content_length(value: &[u8]) -> Result<u64, MalformedRequest> {
-    let start = match value
-        .iter()
-        .position(|byte| *byte != b' ' && *byte != b'\t')
-    {
-        // Empty or all-whitespace.
-        None => return Err(MalformedRequest),
-        Some(start) => start,
-    };
-    let end = value
-        .iter()
-        .rposition(|byte| *byte != b' ' && *byte != b'\t')
-        .unwrap_or(start);
-    let value = &value[start..=end];
-    if value.is_empty() || value.iter().any(|byte| !byte.is_ascii_digit()) {
+    let mut digits = value;
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = digits {
+        digits = rest;
+    }
+    if digits.is_empty() || digits.iter().any(|byte| !byte.is_ascii_digit()) {
         return Err(MalformedRequest);
     }
-    let mut result: u64 = 0;
-    for &byte in value {
-        result = result
-            .checked_mul(10)
-            .and_then(|n| n.checked_add(u64::from(byte - b'0')))
-            .ok_or(MalformedRequest)?;
-    }
-    Ok(result)
+    digits
+        .iter()
+        .try_fold(0_u64, |length, byte| {
+            length.checked_mul(10)?.checked_add(u64::from(byte - b'0'))
+        })
+        .ok_or(MalformedRequest)
 }
 
 /// Validates a trailer field block, which must not have pseudo-header fields

@@ -123,7 +123,9 @@ async fn write_interim(
         if written == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
-        unsent = &unsent[written..];
+        unsent = unsent
+            .get(written..)
+            .ok_or_else(|| std::io::Error::other("the stream took more than it was given"))?;
     }
     within(limit, io.flush()).await
 }

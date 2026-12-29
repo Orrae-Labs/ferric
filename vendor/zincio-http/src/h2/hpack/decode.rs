@@ -110,8 +110,7 @@ impl Decoder {
         // (RFC 7541 Section 6.3).
         let mut can_resize = true;
 
-        while off < buf.len() {
-            let byte = buf[off];
+        while let Some(&byte) = buf.get(off) {
             // The first octet carries the representation prefix and part
             // of the index/size; `integer::decode` reads on from here.
             off += 1;

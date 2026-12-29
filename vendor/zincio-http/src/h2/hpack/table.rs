@@ -325,18 +325,13 @@ impl Table {
     /// table, 62.. the dynamic table (newest first).
     #[inline]
     pub(in crate::h2) fn get(&self, index: usize) -> Option<Header> {
-        if index == 0 {
-            return None;
+        let index = index.checked_sub(1)?;
+        if let Some(dynamic_index) = index.checked_sub(STATIC_LEN) {
+            return self.entries.get(dynamic_index).cloned();
         }
-        if index <= STATIC_LEN {
-            let (name, value) = STATIC_TABLE[index - 1];
-            // `from_static` is zero-copy.
-            return Some(Header::new(
-                Bytes::from_static(name),
-                Bytes::from_static(value),
-            ));
-        }
-        self.entries.get(index - STATIC_LEN - 1).cloned()
+        STATIC_TABLE
+            .get(index)
+            .map(|&(name, value)| Header::new(Bytes::from_static(name), Bytes::from_static(value)))
     }
 
     /// Number of dynamic entries.

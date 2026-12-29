@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes};
 use tokio::io::{AsyncWrite, ReadBuf};
 
 use super::stream::send::ToConnection;
@@ -101,9 +101,8 @@ impl tokio::io::AsyncRead for H2Upgraded {
                 }
             };
         }
-        let cnt = std::cmp::min(self.buf.len(), read_buf.remaining());
-        read_buf.put_slice(&self.buf[..cnt]);
-        self.buf.advance(cnt);
+        let count = std::cmp::min(self.buf.len(), read_buf.remaining());
+        read_buf.put((&mut self.buf).take(count));
         Poll::Ready(Ok(()))
     }
 }
