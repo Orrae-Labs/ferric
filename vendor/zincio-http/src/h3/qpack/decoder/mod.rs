@@ -386,7 +386,9 @@ impl Decoder {
         // instruction is bounded by the dynamic table capacity, so a much
         // larger buffered prefix can never become one and is rejected to bound
         // memory against a peer that streams continuation bytes.
-        let cap = (self.max_capacity as usize).saturating_add(1024);
+        let cap = usize::try_from(self.max_capacity)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1024);
         if self.encoder_stream_pending.len() > cap {
             return Err(QpackError::EncoderStream);
         }

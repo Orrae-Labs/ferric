@@ -22,7 +22,9 @@ use bytes::{Bytes, BytesMut};
 /// Length of the fixed frame header (RFC 9113 Section 4.1).
 pub const FRAME_HEADER_LEN: usize = 9;
 /// The initial maximum frame payload size (RFC 9113 Section 4.2).
-pub const DEFAULT_MAX_FRAME_SIZE: usize = 16_384;
+pub const DEFAULT_MAX_FRAME_SIZE: usize = INITIAL_MAX_FRAME_SIZE_SETTING as usize;
+/// [`DEFAULT_MAX_FRAME_SIZE`] as the value of `SETTINGS_MAX_FRAME_SIZE`.
+pub(super) const INITIAL_MAX_FRAME_SIZE_SETTING: u32 = 16_384;
 /// The largest settable frame payload size (2^24-1).
 pub const MAX_FRAME_SIZE_LIMIT: usize = 16_777_215;
 /// The initial connection flow-control window (RFC 9113 Section 6.9.1).
@@ -579,15 +581,9 @@ impl FrameWriter {
 
     #[inline]
     fn header(out: &mut Vec<u8>, payload_len: usize, typ: u8, flags: u8, stream_id: u32) {
-        out.push(((payload_len >> 16) & 0xff) as u8);
-        out.push(((payload_len >> 8) & 0xff) as u8);
-        out.push((payload_len & 0xff) as u8);
-        out.push(typ);
-        out.push(flags);
-        out.push(((stream_id >> 24) & 0x7f) as u8);
-        out.push(((stream_id >> 16) & 0xff) as u8);
-        out.push(((stream_id >> 8) & 0xff) as u8);
-        out.push((stream_id & 0xff) as u8);
+        let [.., len0, len1, len2] = payload_len.to_be_bytes();
+        let [id0, id1, id2, id3] = (stream_id & 0x7fff_ffff).to_be_bytes();
+        out.extend_from_slice(&[len0, len1, len2, typ, flags, id0, id1, id2, id3]);
     }
 
     #[inline]

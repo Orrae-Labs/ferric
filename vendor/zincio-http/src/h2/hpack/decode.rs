@@ -118,7 +118,8 @@ impl Decoder {
             match rep {
                 Representation::Indexed => {
                     can_resize = false;
-                    let index = integer::decode(buf, &mut off, 7, byte)? as usize;
+                    let index = integer::decode(buf, &mut off, 7, byte)?;
+                    let index = usize::try_from(index).map_err(|_| HpackError::InvalidIndex)?;
                     let entry = self.table.get(index).ok_or(HpackError::InvalidIndex)?;
                     list.push(entry);
                 }
@@ -126,16 +127,13 @@ impl Decoder {
                 | Representation::LiteralWithoutIndexing
                 | Representation::LiteralNeverIndexed => {
                     can_resize = false;
-                    let index = integer::decode(
-                        buf,
-                        &mut off,
-                        if rep == Representation::LiteralWithIndexing {
-                            6
-                        } else {
-                            4
-                        },
-                        byte,
-                    )? as usize;
+                    let prefix_bits = if rep == Representation::LiteralWithIndexing {
+                        6
+                    } else {
+                        4
+                    };
+                    let index = integer::decode(buf, &mut off, prefix_bits, byte)?;
+                    let index = usize::try_from(index).map_err(|_| HpackError::InvalidIndex)?;
 
                     // Name: from the table when index > 0, else literal.
                     let name = if index == 0 {
@@ -158,7 +156,8 @@ impl Decoder {
                     if !can_resize {
                         return Err(HpackError::InvalidMaxSize);
                     }
-                    let size = integer::decode(buf, &mut off, 5, byte)? as usize;
+                    let size = integer::decode(buf, &mut off, 5, byte)?;
+                    let size = usize::try_from(size).map_err(|_| HpackError::InvalidMaxSize)?;
                     if size > self.max_table_size {
                         return Err(HpackError::InvalidMaxSize);
                     }

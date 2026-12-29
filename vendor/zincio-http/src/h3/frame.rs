@@ -426,7 +426,7 @@ impl FrameDecoder {
                 return Ok(None);
             };
             let header_len = type_len + len_len;
-            if ty == FRAME_DATA {
+            let FrameType::Whole(kind) = ty else {
                 self.advance(header_len);
                 if len == 0 {
                     self.ignored += 1;
@@ -434,62 +434,23 @@ impl FrameDecoder {
                 }
                 self.data_left = len;
                 continue;
-            }
-            // Bound per-frame buffering before waiting for (or allocating)
-            // the payload: oversized SETTINGS are a settings violation,
-            // anything else absurdly large is a frame error. Checking the
-            // declared length first means a multi-megabyte abusive frame
-            // is rejected from its ~10-byte header without buffering.
-            if ty == FRAME_SETTINGS && len > MAX_SETTINGS_PAYLOAD {
-                return Err(FrameError::Settings);
-            }
-            if len > MAX_FRAME_PAYLOAD {
-                return Err(FrameError::ExcessiveLoad);
-            }
-            if matches!(ty, FRAME_HEADERS | FRAME_PUSH_PROMISE)
-                && self.max_field_section.is_some_and(|max| len > max)
-            {
-                return Err(FrameError::ExcessiveLoad);
-            }
-            // CANCEL_PUSH, GOAWAY and MAX_PUSH_ID hold one varint, at most 8
-            // bytes: a longer payload cannot match (so it is not
-            // buffered first).
-            if matches!(ty, FRAME_CANCEL_PUSH | FRAME_GOAWAY | FRAME_MAX_PUSH_ID) && len > 8 {
-                return Err(FrameError::Frame);
-            }
-            let Some(total) = header_len.checked_add(len as usize) else {
-                return Err(FrameError::Frame);
             };
-            if total > self.len {
+            // Checked before the payload is awaited, so that an abusive
+            // length costs no more than the header that declares it.
+            let len = kind.check_len(len, self.max_field_section)?;
+            if header_len + len > self.len {
                 return Ok(None);
             }
             self.advance(header_len);
-            let payload = self.take_bytes(len as usize);
-            let frame = match ty {
-                FRAME_HEADERS => Frame::Headers(payload),
-                FRAME_CANCEL_PUSH => Frame::CancelPush(take_varint(&payload)?),
-                FRAME_SETTINGS => Frame::Settings(parse_settings(&payload)?),
-                FRAME_PUSH_PROMISE => {
-                    let Some((push_id, id_len)) = parse_varint(&payload) else {
-                        return Err(FrameError::Frame);
-                    };
-                    Frame::PushPromise {
-                        push_id,
-                        field_section: payload.slice(id_len..),
-                    }
-                }
-                FRAME_GOAWAY => Frame::Goaway(take_varint(&payload)?),
-                FRAME_MAX_PUSH_ID => Frame::MaxPushId(take_varint(&payload)?),
-                _ => unreachable!("DATA and unknown types are handled above"),
-            };
-            return Ok(Some(frame));
+            let payload = self.take_bytes(len);
+            return kind.parse(payload).map(Some);
         }
     }
 
     /// Skips unknown frames, then returns the type of the frame that follows
     /// and the length of its type field.
     #[inline]
-    fn next_known_type(&mut self) -> Result<Option<(u64, usize)>, FrameError> {
+    fn next_known_type(&mut self) -> Result<Option<(FrameType, usize)>, FrameError> {
         loop {
             while self.skip_left > 0 {
                 let Some(skipped) = self.take_front(self.skip_left) else {
@@ -503,8 +464,8 @@ impl FrameDecoder {
             if matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
                 return Err(FrameError::Unexpected(ty));
             }
-            if is_known_frame_type(ty) {
-                return Ok(Some((ty, type_len)));
+            if let Some(known) = FrameType::from_code(ty) {
+                return Ok(Some((known, type_len)));
             }
             let Some((len, len_len)) = self.parse_varint_at(type_len) else {
                 return Ok(None);
@@ -520,7 +481,7 @@ impl FrameDecoder {
     /// frames on request streams (RFC 9114 Sections 7.2.3-7.2.7) before the
     /// decoder parses (and would otherwise accept or mismatch) them.
     #[inline]
-    pub fn peek_frame_type(&mut self) -> Option<u64> {
+    pub(super) fn peek_frame_type(&mut self) -> Option<FrameType> {
         if self.data_left > 0 {
             return None;
         }
@@ -611,18 +572,83 @@ impl FrameDecoder {
     }
 }
 
-#[inline]
-const fn is_known_frame_type(ty: u64) -> bool {
-    matches!(
-        ty,
-        FRAME_DATA
-            | FRAME_HEADERS
-            | FRAME_CANCEL_PUSH
-            | FRAME_SETTINGS
-            | FRAME_PUSH_PROMISE
-            | FRAME_GOAWAY
-            | FRAME_MAX_PUSH_ID
-    )
+/// A frame type that HTTP/3 defines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameType {
+    /// `DATA`, whose payload is returned as it arrives.
+    Data,
+    /// A type whose payload is awaited and parsed as a whole.
+    Whole(WholeFrame),
+}
+
+/// The types of the frames that are parsed as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WholeFrame {
+    Headers,
+    CancelPush,
+    Settings,
+    PushPromise,
+    Goaway,
+    MaxPushId,
+}
+
+impl FrameType {
+    /// The type with this code, or `None` for an unknown or reserved one.
+    #[inline]
+    const fn from_code(code: u64) -> Option<Self> {
+        Some(match code {
+            FRAME_DATA => Self::Data,
+            FRAME_HEADERS => Self::Whole(WholeFrame::Headers),
+            FRAME_CANCEL_PUSH => Self::Whole(WholeFrame::CancelPush),
+            FRAME_SETTINGS => Self::Whole(WholeFrame::Settings),
+            FRAME_PUSH_PROMISE => Self::Whole(WholeFrame::PushPromise),
+            FRAME_GOAWAY => Self::Whole(WholeFrame::Goaway),
+            FRAME_MAX_PUSH_ID => Self::Whole(WholeFrame::MaxPushId),
+            _ => return None,
+        })
+    }
+}
+
+impl WholeFrame {
+    /// Refuses a declared payload length that this type cannot have, or that
+    /// is more than this endpoint buffers.
+    #[inline]
+    fn check_len(self, len: u64, max_field_section: Option<u64>) -> Result<usize, FrameError> {
+        let max = match self {
+            Self::Settings if len > MAX_SETTINGS_PAYLOAD => return Err(FrameError::Settings),
+            Self::Headers | Self::PushPromise => {
+                max_field_section.map_or(MAX_FRAME_PAYLOAD, |max| max.min(MAX_FRAME_PAYLOAD))
+            }
+            Self::Settings | Self::CancelPush | Self::Goaway | Self::MaxPushId => MAX_FRAME_PAYLOAD,
+        };
+        if len > max {
+            return Err(FrameError::ExcessiveLoad);
+        }
+        // One varint, of at most 8 bytes.
+        if matches!(self, Self::CancelPush | Self::Goaway | Self::MaxPushId) && len > 8 {
+            return Err(FrameError::Frame);
+        }
+        usize::try_from(len).map_err(|_| FrameError::ExcessiveLoad)
+    }
+
+    /// Parses the complete payload of a frame of this type.
+    #[inline]
+    fn parse(self, payload: Bytes) -> Result<Frame, FrameError> {
+        Ok(match self {
+            Self::Headers => Frame::Headers(payload),
+            Self::CancelPush => Frame::CancelPush(take_varint(&payload)?),
+            Self::Settings => Frame::Settings(parse_settings(&payload)?),
+            Self::PushPromise => {
+                let (push_id, id_len) = parse_varint(&payload).ok_or(FrameError::Frame)?;
+                Frame::PushPromise {
+                    push_id,
+                    field_section: payload.slice(id_len..),
+                }
+            }
+            Self::Goaway => Frame::Goaway(take_varint(&payload)?),
+            Self::MaxPushId => Frame::MaxPushId(take_varint(&payload)?),
+        })
+    }
 }
 
 /// Reserved grease identifiers: `0x1f * N + 0x21` (RFC 9114 Sections 7.2.8
@@ -735,12 +761,13 @@ pub(super) const fn varint_size(value: u64) -> usize {
 #[inline]
 pub(super) fn write_varint(value: u64, dst: &mut BytesMut) {
     debug_assert!(value <= MAX_VARINT, "varint out of range: {value:#x}");
+    let [.., b4, b5, b6, b7] = value.to_be_bytes();
     if value < (1 << 6) {
-        dst.put_u8(value as u8);
+        dst.put_u8(b7);
     } else if value < (1 << 14) {
-        dst.put_u16((0b01 << 14) | value as u16);
+        dst.put_slice(&[0b0100_0000 | b6, b7]);
     } else if value < (1 << 30) {
-        dst.put_u32((0b10 << 30) | value as u32);
+        dst.put_slice(&[0b1000_0000 | b4, b5, b6, b7]);
     } else {
         dst.put_u64((0b11 << 62) | value);
     }

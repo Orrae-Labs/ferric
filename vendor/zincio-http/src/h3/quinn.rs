@@ -116,7 +116,7 @@ impl OpenStreams for Connection {
         match ready!(stream.poll_next_unpin(cx)) {
             Some(Ok(stream)) => Poll::Ready(Ok(Box::new(UniStream::Send(Send::new(stream))))),
             Some(Err(err)) => Poll::Ready(Err(map_connection_error(err))),
-            None => unreachable!("unfold stream never ends"),
+            None => Poll::Ready(Err(TransportError::Other)),
         }
     }
 }
@@ -135,8 +135,7 @@ impl Accept for Connection {
             // The accept stream yields `Err` once the connection is closed
             // and every already-received stream has been drained; the trait
             // contract says that is `Ok(None)`.
-            Some(Err(_)) => Poll::Ready(Ok(None)),
-            None => unreachable!("unfold stream never ends"),
+            Some(Err(_)) | None => Poll::Ready(Ok(None)),
         }
     }
 
@@ -147,8 +146,7 @@ impl Accept for Connection {
     ) -> Poll<Result<Option<Box<dyn UniStreamTrait>>, TransportError>> {
         match ready!(self.accept_uni.as_mut().poll_next_unpin(cx)) {
             Some(Ok(stream)) => Poll::Ready(Ok(Some(Box::new(UniStream::Recv(Recv::new(stream)))))),
-            Some(Err(_)) => Poll::Ready(Ok(None)),
-            None => unreachable!("unfold stream never ends"),
+            Some(Err(_)) | None => Poll::Ready(Ok(None)),
         }
     }
 }

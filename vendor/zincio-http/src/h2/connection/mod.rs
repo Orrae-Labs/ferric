@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use super::codec::{
     CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE,
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE, Frame, FrameDecoder, FrameWriter,
-    MAX_FRAME_SIZE_LIMIT, MIN_CONNECTION_RECEIVE_WINDOW, Setting,
+    INITIAL_MAX_FRAME_SIZE_SETTING, MAX_FRAME_SIZE_LIMIT, MIN_CONNECTION_RECEIVE_WINDOW, Setting,
 };
 use super::date::DateCache;
 use super::error::Reason;
@@ -126,7 +126,7 @@ impl Default for ConnectionOptions {
             max_concurrent_streams: 100,
             initial_stream_window_size: DEFAULT_INITIAL_WINDOW_SIZE,
             initial_connection_window_size: MIN_CONNECTION_RECEIVE_WINDOW,
-            max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
+            max_frame_size: INITIAL_MAX_FRAME_SIZE_SETTING,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),

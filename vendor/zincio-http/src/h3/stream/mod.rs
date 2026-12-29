@@ -43,8 +43,7 @@ use rustc_hash::FxHashMap;
 use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
-    FRAME_CANCEL_PUSH, FRAME_DATA, FRAME_GOAWAY, FRAME_HEADERS, FRAME_MAX_PUSH_ID,
-    FRAME_PUSH_PROMISE, FRAME_SETTINGS, Frame, FrameDecoder, FrameError, write_varint,
+    FRAME_DATA, FRAME_HEADERS, Frame, FrameDecoder, FrameError, FrameType, WholeFrame, write_varint,
 };
 use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection, decoder::FIELD_OVERHEAD};
 use crate::h3::settings::LocalSettings;
@@ -219,7 +218,7 @@ impl SharedCodecs {
     pub(super) fn new(local: &LocalSettings) -> Self {
         let mut decoder = Decoder::new(
             local.qpack_max_table_capacity,
-            local.qpack_blocked_streams as usize,
+            usize::try_from(local.qpack_blocked_streams).unwrap_or(usize::MAX),
         );
         // The decoder rejects inbound field sections larger than the limit
         // this endpoint advertised (RFC 9114 Section 7.2.4.1); `None` means
@@ -227,7 +226,8 @@ impl SharedCodecs {
         decoder.set_max_field_section_size(
             local
                 .max_field_section_size
-                .map_or(usize::MAX, |v| v as usize),
+                .and_then(|limit| usize::try_from(limit).ok())
+                .unwrap_or(usize::MAX),
         );
         Self {
             decoder: Mutex::new(decoder),
@@ -928,15 +928,13 @@ impl RequestStream {
             // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID) MUST NOT appear on a
             // request stream and are H3_FRAME_UNEXPECTED — even when malformed,
             // so reject them at the type level before the decoder parses them.
-            if let Some(ty) = self.frame_decoder.peek_frame_type()
-                && matches!(
-                    ty,
-                    FRAME_CANCEL_PUSH
-                        | FRAME_SETTINGS
-                        | FRAME_PUSH_PROMISE
-                        | FRAME_GOAWAY
-                        | FRAME_MAX_PUSH_ID
-                )
+            if let Some(FrameType::Whole(
+                WholeFrame::CancelPush
+                | WholeFrame::Settings
+                | WholeFrame::PushPromise
+                | WholeFrame::Goaway
+                | WholeFrame::MaxPushId,
+            )) = self.frame_decoder.peek_frame_type()
             {
                 return Poll::Ready(Err(StreamError::FrameUnexpected));
             }
@@ -1065,10 +1063,10 @@ fn take_unblocked_for(
 /// The monotonic clock the QPACK decoder records blocked sections with.
 #[inline]
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
+        .unwrap_or_default();
+    u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Builds an `http::Request` from a decoded field section, enforcing the

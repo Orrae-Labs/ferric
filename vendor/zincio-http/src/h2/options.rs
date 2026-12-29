@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::budget::DEFAULT_UNANSWERED_RESETS;
 use crate::h2::codec::{
-    DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE,
+    DEFAULT_INITIAL_WINDOW_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE, INITIAL_MAX_FRAME_SIZE_SETTING,
 };
 use crate::h2::connection::{
     DEFAULT_IDLE_TIMEOUT, DEFAULT_STREAM_WRITE_TIMEOUT, DEFAULT_WRITE_TIMEOUT,
@@ -74,7 +74,7 @@ impl Default for Http2Options {
             max_concurrent_streams: 200,
             initial_stream_window_size: DEFAULT_INITIAL_WINDOW_SIZE,
             initial_connection_window_size: None,
-            max_frame_size: DEFAULT_MAX_FRAME_SIZE as u32,
+            max_frame_size: INITIAL_MAX_FRAME_SIZE_SETTING,
             max_header_list_size: DEFAULT_MAX_HEADER_LIST_SIZE,
             enable_connect_protocol: false,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),

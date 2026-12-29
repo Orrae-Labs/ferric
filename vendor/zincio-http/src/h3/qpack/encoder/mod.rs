@@ -507,21 +507,21 @@ impl Encoder {
         let (huffman, len) = if self.huffman {
             let huffman_bits = huffman::encoded_len(value);
             if huffman_bits < value.len() * 8 {
-                (true, huffman_bits.div_ceil(8) as u64)
+                (true, huffman_bits.div_ceil(8))
             } else {
-                (false, value.len() as u64)
+                (false, value.len())
             }
         } else {
-            (false, value.len() as u64)
+            (false, value.len())
         };
         integer::encode(
             out,
-            len,
+            len as u64,
             prefix - 1,
             header | (u8::from(huffman) << (prefix - 1)),
         );
         if huffman {
-            huffman::encode_with_len(value, out, len as usize);
+            huffman::encode_with_len(value, out, len);
         } else {
             out.extend_from_slice(value);
         }

@@ -175,7 +175,7 @@ where
             self.mark_closed(stream_id, closed);
             return;
         }
-        if self.streams.len() as u32 >= self.opts.max_concurrent_streams {
+        if self.streams.len() as u64 >= u64::from(self.opts.max_concurrent_streams) {
             self.report_stream_error(
                 stream_id,
                 format!(
@@ -639,14 +639,13 @@ where
                     // SETTINGS_MAX_FRAME_SIZE: bounds-checked, since the
                     // value MUST be in [2^14, 2^24-1] (RFC 9113 Section
                     // 6.5.2). Anything else is a connection error.
-                    if setting.value < DEFAULT_MAX_FRAME_SIZE as u32
-                        || setting.value > MAX_FRAME_SIZE_LIMIT as u32
-                    {
+                    let max_frame_size = setting.value as usize;
+                    if !(DEFAULT_MAX_FRAME_SIZE..=MAX_FRAME_SIZE_LIMIT).contains(&max_frame_size) {
                         self.goaway(Reason::ProtocolError, b"invalid SETTINGS_MAX_FRAME_SIZE");
                         return false;
                     }
-                    self.peer.max_frame_size = setting.value as usize;
-                    self.writer.max_frame_size = setting.value as usize;
+                    self.peer.max_frame_size = max_frame_size;
+                    self.writer.max_frame_size = max_frame_size;
                 }
                 0x06 => self.peer.max_header_list_size = setting.value,
                 _ => {}
@@ -1129,15 +1128,8 @@ where
         status: StatusCode,
         headers: &http::HeaderMap,
     ) {
-        // Fast 3-digit status without per-response `to_string` allocation.
-        // Well-known codes reuse static bytes, skipping the 3-byte heap
-        // copy entirely (every response pays this otherwise).
-        let code = status.as_u16();
-        let mut status_buf = [b'0'; 3];
-        status_buf[0] = b'0' + (code / 100) as u8;
-        status_buf[1] = b'0' + ((code / 10) % 10) as u8;
-        status_buf[2] = b'0' + (code % 10) as u8;
-        let status_value = match &status_buf {
+        // Well-known codes reuse static bytes, which saves a heap copy.
+        let status_value = match status.as_str().as_bytes() {
             b"200" => Bytes::from_static(b"200"),
             b"201" => Bytes::from_static(b"201"),
             b"204" => Bytes::from_static(b"204"),
@@ -1151,7 +1143,7 @@ where
             b"500" => Bytes::from_static(b"500"),
             b"502" => Bytes::from_static(b"502"),
             b"503" => Bytes::from_static(b"503"),
-            _ => Bytes::copy_from_slice(&status_buf),
+            digits => Bytes::copy_from_slice(digits),
         };
         let mut fields: SmallVec<[HpackHeader; 8]> = SmallVec::with_capacity(headers.len() + 1);
         fields.push(HpackHeader::new(

@@ -54,7 +54,8 @@ pub(super) fn encode(out: &mut Vec<u8>, value: &[u8], huffman_len: Option<usize>
 pub(super) fn decode(buf: &[u8], off: &mut usize) -> Result<(bool, Vec<u8>), HpackError> {
     let first = *buf.get(*off).ok_or(HpackError::InvalidString)?;
     *off += 1;
-    let len = integer::decode(buf, off, 7, first)? as usize;
+    let len = integer::decode(buf, off, 7, first)?;
+    let len = usize::try_from(len).map_err(|_| HpackError::InvalidString)?;
     let end = off.checked_add(len).ok_or(HpackError::InvalidString)?;
     let slice = buf.get(*off..end).ok_or(HpackError::InvalidString)?;
     *off = end;

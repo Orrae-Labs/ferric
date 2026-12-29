@@ -14,18 +14,24 @@ use super::HpackError;
 /// other bits) are replaced with the encoded value.
 #[inline]
 pub(crate) fn encode(out: &mut Vec<u8>, value: u64, prefix_bits: u8, header: u8) {
-    let mask = (1u64 << prefix_bits) - 1;
-    if value < mask {
-        out.push((u64::from(header) & !mask | value) as u8);
+    let mask = u8::MAX >> (8 - prefix_bits);
+    if let Ok(value) = u8::try_from(value)
+        && value < mask
+    {
+        out.push(header & !mask | value);
         return;
     }
-    out.push((u64::from(header) & !mask | mask) as u8);
-    let mut v = value - mask;
-    while v >= 128 {
-        out.push((v & 0x7f) as u8 | 0x80);
-        v >>= 7;
+    out.push(header | mask);
+    let mut rest = value - u64::from(mask);
+    loop {
+        let [low, ..] = rest.to_le_bytes();
+        rest >>= 7;
+        if rest == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
     }
-    out.push(v as u8);
 }
 
 /// Decodes an `prefix_bits`-bit-prefixed integer.

@@ -78,6 +78,10 @@ impl Upgraded {
         if !(**self.io).is_a(std::any::TypeId::of::<T>()) {
             return Err(self);
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "the check above looks at the same value, which `into_any` has consumed"
+        )]
         let io = self
             .io
             .take()

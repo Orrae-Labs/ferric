@@ -42,9 +42,7 @@ use bytes::{Bytes, BytesMut};
 use futures_util::ready;
 
 use crate::h3::error::{H3Error, TransportError};
-use crate::h3::frame::{
-    self, FRAME_DATA, FRAME_HEADERS, FRAME_PUSH_PROMISE, Frame, FrameDecoder, FrameError,
-};
+use crate::h3::frame::{self, Frame, FrameDecoder, FrameError, FrameType, WholeFrame};
 use crate::h3::qpack::{Encoder, QpackError, UnblockedSection};
 use crate::h3::settings::{LocalSettings, PeerSettings};
 use crate::h3::stream::SharedCodecs;
@@ -58,6 +56,10 @@ pub(super) const STREAM_TYPE_PUSH: u64 = 0x1;
 pub(super) const STREAM_TYPE_QPACK_ENCODER: u64 = 0x2;
 /// Uni stream type: QPACK decoder stream (RFC 9204 Section 4.4).
 pub(super) const STREAM_TYPE_QPACK_DECODER: u64 = 0x3;
+/// [`STREAM_TYPE_QPACK_ENCODER`] as it is sent.
+const QPACK_ENCODER_STREAM_START: &[u8] = &[0x02];
+/// [`STREAM_TYPE_QPACK_DECODER`] as it is sent.
+const QPACK_DECODER_STREAM_START: &[u8] = &[0x03];
 
 /// A control-plane failure, each mapped to the connection error code the
 /// driver closes with (see [`ControlError::h3_code`]).
@@ -328,7 +330,7 @@ impl ControlStreams {
             // RFC 9204 Section 4.2: the encoder stream starts with its
             // type byte before any instruction.
             self.encoder_pending
-                .push_back(Bytes::from_static(&[STREAM_TYPE_QPACK_ENCODER as u8]));
+                .push_back(Bytes::from_static(QPACK_ENCODER_STREAM_START));
         }
         if self.out_decoder.is_none() {
             let stream = ready!(conn.poll_open_uni(cx).map_err(ControlError::from))?;
@@ -336,7 +338,7 @@ impl ControlStreams {
             // RFC 9204 Section 4.4: the decoder stream starts with its
             // type byte before any instruction.
             self.decoder_pending
-                .push_back(Bytes::from_static(&[STREAM_TYPE_QPACK_DECODER as u8]));
+                .push_back(Bytes::from_static(QPACK_DECODER_STREAM_START));
         }
         Poll::Ready(Ok(()))
     }
@@ -520,8 +522,10 @@ impl ControlStreams {
                     };
                     // RFC 9114 Sections 7.2.1, 7.2.2 and 7.2.5: these are not
                     // permitted here, so their payload is not awaited.
-                    if let Some(FRAME_DATA | FRAME_HEADERS | FRAME_PUSH_PROMISE) =
-                        control.decoder.peek_frame_type()
+                    if let Some(
+                        FrameType::Data
+                        | FrameType::Whole(WholeFrame::Headers | WholeFrame::PushPromise),
+                    ) = control.decoder.peek_frame_type()
                     {
                         return Poll::Ready(Err(if self.settings_received {
                             ControlError::FrameUnexpected
