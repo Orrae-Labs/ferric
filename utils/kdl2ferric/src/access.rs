@@ -523,7 +523,10 @@ impl Scope {
             }
             // The converted blocks exclude the requests for longer locations.
             (Self::Location(_), Self::Location(_)) => false,
-            (Self::If(_) | Self::IfNot(_) | Self::Location(_), _) => true,
+            (Self::If(_), Self::If(_))
+            | (Self::IfNot(_), Self::IfNot(_))
+            | (Self::If(_) | Self::IfNot(_), Self::Location(_))
+            | (Self::Location(_), Self::If(_) | Self::IfNot(_)) => true,
         }
     }
 }
