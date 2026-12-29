@@ -68,7 +68,6 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    /// A built-in error page with optional extra headers.
     pub(super) const fn builtin(status: u16, headers: Option<HeaderMap>, outcome: Outcome) -> Self {
         Self {
             response: HttpResponse::BuiltinError(status, headers),
@@ -82,7 +81,6 @@ impl Reply {
         Self::builtin(500, None, Outcome::InternalError)
     }
 
-    /// Builds a custom response, or the 500 reply if a header is invalid.
     pub(super) fn custom(builder: Builder, body: ResponseBody, outcome: Outcome) -> Self {
         builder.body(body).map_or_else(
             |_| Self::build_failure(),
