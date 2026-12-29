@@ -169,6 +169,23 @@ mod tests {
         });
     }
 
+    // Requirement: ticks fall on multiples of the period after the start, also the first one after
+    // missed ticks (as with `MissedTickBehavior::Burst` of tokio, which returns them one by one).
+    #[test]
+    fn an_interval_that_catches_up_keeps_its_cadence() {
+        const PERIOD: Duration = Duration::from_secs(2);
+        let runtime = crate::executor::Runtime::new(AnyDriver::new_mock());
+        runtime.block_on(async {
+            let start = Instant::now()
+                .checked_sub(PERIOD * 5 / 2)
+                .expect("the system runs for longer than this test looks back");
+            let mut ticks = interval_at(start, PERIOD);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::CatchUp);
+            assert_eq!(ticks.tick().await, 3);
+            assert_eq!(ticks.next_deadline, Some(start + PERIOD * 3));
+        });
+    }
+
     // Requirement: a task that is always ready does not hold up the timers of the others.
     #[test]
     fn timers_fire_on_a_busy_runtime() {

@@ -144,14 +144,13 @@ impl Interval {
                         .expect("tick count fits in u64")
                         + 1;
 
-                    // Advance base_next by `missed` periods to compute the next deadline.
+                    // The first multiple of the period after now.
                     let mut new_next = base_next;
                     for _ in 0..missed {
                         new_next = deadline_after(new_next, self.period);
                     }
 
-                    // Set next_deadline to the instant after the catch-up window.
-                    self.next_deadline = Some(deadline_after(new_next, self.period));
+                    self.next_deadline = Some(new_next);
 
                     missed
                 }
