@@ -69,7 +69,7 @@ impl PoolTarget<'_> {
         if self.http1_only {
             UpstreamProtocol::Http1
         } else {
-            self.upstream.inner.settings.connection.protocol()
+            self.upstream.inner.settings.connection.protocol
         }
     }
 

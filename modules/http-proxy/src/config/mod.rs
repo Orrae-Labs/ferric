@@ -56,7 +56,7 @@ use self::resilience::{parse_circuit_breaker, parse_retry_budget};
 pub(crate) use self::upstream::parse_dns_servers;
 use self::upstream::parse_upstream_entry;
 use crate::types::lb::LoadBalancerAlgorithm;
-use crate::types::upstream::ProxyHeader;
+use crate::types::upstream::{ConnectionSetup, ProxyHeader, UpstreamProtocol};
 
 fn entries_of<'a>(
     block: Option<&'a ServerConfigurationBlock>,
@@ -188,9 +188,8 @@ pub(crate) fn parse_proxy_config(
     if cfg.upstreams.is_empty() {
         return Ok(None);
     }
-    let connection = crate::types::upstream::ConnectionSetup {
-        http2: cfg.http2,
-        http2_only: cfg.http2_only,
+    let connection = ConnectionSetup {
+        protocol: UpstreamProtocol::from_flags(cfg.http2, cfg.http2_only),
         no_verification: cfg.no_verification,
         ca_bundle: cfg.ca_bundle.clone(),
         proxy_header: cfg.proxy_header,

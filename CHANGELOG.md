@@ -405,6 +405,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The log says why a health check failed**: a response that was too slow or did not contain `body_match` was logged as `Status 200 (expected ...)`.
 - **A change of the system clock doesn't fail health checks**: the response time of a probe no longer depends on it.
 - **`ferric.proxy.upstream.consecutive_failures` counts only consecutive failures**: a health check that passes starts the count of an unhealthy backend anew.
+- **Hosts with `http2_only` share their backends**: hosts whose settings differed only in `http2`, which has no effect with `http2_only`, had their own connections, connection limit and health for the same backend.
+- **Unix sockets report `static` as `ferric.proxy.dns_status`**: with `logical_dns` set, they reported `logical_dns`, although Ferric looks up no name for them.
 
 #### Forward proxy
 

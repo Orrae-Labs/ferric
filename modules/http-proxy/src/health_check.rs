@@ -199,7 +199,7 @@ fn probe_connector<C>(
     let builder = HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http();
-    match connection.protocol() {
+    match connection.protocol {
         UpstreamProtocol::Http1 => builder.enable_http1().wrap_connector(inner),
         UpstreamProtocol::PreferHttp2 => {
             builder.enable_http1().enable_http2().wrap_connector(inner)
@@ -378,7 +378,7 @@ async fn send_probe(
         connection,
     } = options;
     let mut tls_config = crate::proxy::cached_tls_config(
-        connection.protocol(),
+        connection.protocol,
         verification,
         mtls,
         connection.ca_bundle.clone(),
@@ -391,7 +391,7 @@ async fn send_probe(
     // Without TLS nothing negotiates the protocol, so `http2` alone means that
     // the backend speaks HTTP/2.
     let is_https = request.uri().scheme() == Some(&http::uri::Scheme::HTTPS);
-    client.http2_only(match connection.protocol() {
+    client.http2_only(match connection.protocol {
         UpstreamProtocol::Http1 => false,
         UpstreamProtocol::PreferHttp2 => !is_https,
         UpstreamProtocol::Http2Only => true,
@@ -808,7 +808,7 @@ type AggregatedProbeResults =
 fn upstream_description(upstream: &Upstream) -> String {
     match upstream {
         Upstream::Static(cfg) => match &cfg.target {
-            ConnectTarget::UnixSocket { path, .. } => format!("StaticUnix({path} => {})", cfg.url),
+            ConnectTarget::UnixSocket { path } => format!("StaticUnix({path} => {})", cfg.url),
             ConnectTarget::LogicalDns | ConnectTarget::Literal => format!("Static({})", cfg.url),
             ConnectTarget::StrictDns { .. } => format!("StrictDns({})", cfg.url),
         },

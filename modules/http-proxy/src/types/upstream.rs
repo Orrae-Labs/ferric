@@ -64,13 +64,7 @@ pub struct BackendSettings {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ConnectionSetup {
-    /// Offer HTTP/2 as well as HTTP/1.1.
-    // FIXME: `http2` has no effect with `http2_only`, but it still tells
-    // backends apart. Hosts with `http2_only` that differ only in it share
-    // neither connections, the connection limit nor the health of the backend.
-    pub http2: bool,
-    /// Use HTTP/2 only.
-    pub http2_only: bool,
+    pub protocol: UpstreamProtocol,
     /// Accept any server certificate.
     pub no_verification: bool,
     /// The certificate authorities to trust instead of the default ones.
@@ -79,31 +73,33 @@ pub(crate) struct ConnectionSetup {
     pub proxy_header: Option<ProxyHeader>,
 }
 
-impl ConnectionSetup {
-    #[inline]
-    #[must_use]
-    pub(crate) const fn protocol(&self) -> UpstreamProtocol {
-        if self.http2_only {
-            UpstreamProtocol::Http2Only
-        } else if self.http2 {
-            UpstreamProtocol::PreferHttp2
-        } else {
-            UpstreamProtocol::Http1
-        }
-    }
-}
-
 /// The HTTP versions that Ferric speaks with a backend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum UpstreamProtocol {
+    #[default]
     Http1,
     /// HTTP/2 if TLS negotiates it, and else HTTP/1.1. Without TLS, HTTP/2.
     PreferHttp2,
     Http2Only,
+}
+
+impl UpstreamProtocol {
+    /// `http2` has no effect with `http2_only`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_flags(http2: bool, http2_only: bool) -> Self {
+        if http2_only {
+            Self::Http2Only
+        } else if http2 {
+            Self::PreferHttp2
+        } else {
+            Self::Http1
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -191,9 +187,6 @@ pub(crate) struct StaticUpstream {
 pub(crate) enum ConnectTarget {
     UnixSocket {
         path: String,
-        // FIXME: a Unix socket needs no DNS lookup, but `logical_dns` still
-        // makes its metrics report `logical_dns` instead of `static`.
-        is_logical_dns_set: bool,
     },
     /// The host is looked up for each connection, and is one backend.
     LogicalDns,
@@ -207,6 +200,7 @@ pub(crate) enum ConnectTarget {
 }
 
 impl ConnectTarget {
+    /// A Unix socket needs no DNS lookup, whatever `logical_dns` says.
     /// `dns_servers` has no effect unless the host needs strict DNS.
     pub(crate) fn new(
         url: &str,
@@ -215,10 +209,7 @@ impl ConnectTarget {
         dns_servers: Vec<std::net::IpAddr>,
     ) -> Self {
         if let Some(path) = unix_socket {
-            return Self::UnixSocket {
-                path,
-                is_logical_dns_set,
-            };
+            return Self::UnixSocket { path };
         }
         if is_logical_dns_set {
             Self::LogicalDns
@@ -284,14 +275,9 @@ impl Upstream {
                         return super::strict_dns::resolve_strict_dns(url, dns_servers, inner, dns)
                             .await;
                     }
-                    ConnectTarget::UnixSocket {
-                        path,
-                        is_logical_dns_set: true,
-                    } => (Some(path), DnsResolutionStatus::LogicalDns),
-                    ConnectTarget::UnixSocket {
-                        path,
-                        is_logical_dns_set: false,
-                    } => (Some(path), DnsResolutionStatus::NotApplicable),
+                    ConnectTarget::UnixSocket { path } => {
+                        (Some(path), DnsResolutionStatus::NotApplicable)
+                    }
                     ConnectTarget::LogicalDns => (None, DnsResolutionStatus::LogicalDns),
                     ConnectTarget::Literal => (None, DnsResolutionStatus::NotApplicable),
                 };
@@ -448,10 +434,14 @@ mod tests {
         };
 
         for url in ["http://backend", "http://192.0.2.1"] {
-            std::assert_matches!(
-                target(url, Some("/run/app.sock"), false),
-                ConnectTarget::UnixSocket { path, .. } if path == "/run/app.sock"
-            );
+            for is_logical_dns_set in [false, true] {
+                assert_eq!(
+                    target(url, Some("/run/app.sock"), is_logical_dns_set),
+                    ConnectTarget::UnixSocket {
+                        path: "/run/app.sock".to_owned()
+                    }
+                );
+            }
             assert_eq!(target(url, None, true), ConnectTarget::LogicalDns);
         }
         assert_eq!(
@@ -464,6 +454,20 @@ mod tests {
                 dns_servers: dns_servers.clone()
             }
         );
+    }
+
+    // Requirement: hosts share a backend with the same settings, and `http2`
+    // changes nothing about a backend with `http2_only`.
+    #[test]
+    fn only_the_protocols_in_use_tell_backends_apart() {
+        let setup = |http2, http2_only| ConnectionSetup {
+            protocol: UpstreamProtocol::from_flags(http2, http2_only),
+            ..ConnectionSetup::default()
+        };
+        assert_eq!(setup(false, true), setup(true, true));
+        assert_ne!(setup(true, false), setup(true, true));
+        assert_ne!(setup(true, false), setup(false, false));
+        assert_eq!(setup(false, false), ConnectionSetup::default());
     }
 
     #[test]
