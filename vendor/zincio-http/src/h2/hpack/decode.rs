@@ -4,10 +4,7 @@
 //! already assembled by the caller) into a header list, maintaining the
 //! dynamic table across blocks.
 
-use super::{
-    HpackError, integer, string,
-    table::{Header, Table},
-};
+use super::{Header, HpackError, integer, string, table::Table};
 use bytes::Bytes;
 
 /// The representation prefixes defined in RFC 7541 Section 6.

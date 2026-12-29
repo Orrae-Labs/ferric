@@ -2,8 +2,8 @@ use super::*;
 use crate::h3::qpack::encoder::Encoder;
 
 #[inline]
-fn hdr(name: &str, value: &str) -> (Bytes, Bytes) {
-    (
+fn hdr(name: &str, value: &str) -> Header {
+    Header::new(
         Bytes::copy_from_slice(name.as_bytes()),
         Bytes::copy_from_slice(value.as_bytes()),
     )
@@ -295,8 +295,12 @@ fn a_blocked_stream_holds_back_only_itself() {
         assert_eq!(dec.decode_block(block, stream_id), Ok(None));
     }
     let ids = |sections: Vec<UnblockedSection>| -> Vec<(u64, Bytes)> {
-        let id =
-            |section: UnblockedSection| (section.stream_id, section.headers.unwrap()[0].0.clone());
+        let id = |section: UnblockedSection| {
+            (
+                section.stream_id,
+                section.headers.unwrap()[0].name_bytes().clone(),
+            )
+        };
         sections.into_iter().map(id).collect()
     };
     let (a, b) = (Bytes::from_static(b"a"), Bytes::from_static(b"b"));

@@ -145,18 +145,18 @@ fn shared_and_peer_encoder() -> (Arc<SharedCodecs>, Encoder) {
 }
 
 #[inline]
-fn request_lines(method: &str, path: &str) -> Vec<(Bytes, Bytes)> {
+fn request_lines(method: &str, path: &str) -> Vec<Header> {
     vec![
-        (
+        Header::new(
             Bytes::from_static(b":method"),
             Bytes::copy_from_slice(method.as_bytes()),
         ),
-        (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-        (
+        Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+        Header::new(
             Bytes::from_static(b":authority"),
             Bytes::from_static(b"example.com"),
         ),
-        (
+        Header::new(
             Bytes::from_static(b":path"),
             Bytes::copy_from_slice(path.as_bytes()),
         ),
@@ -179,7 +179,7 @@ fn full_request_exchange() {
     Frame::Data(body2).encode(&mut wire);
     let section = enc.encode_section(
         0,
-        &[(
+        &[Header::new(
             Bytes::from_static(b"x-checksum"),
             Bytes::from_static(b"sum"),
         )],
@@ -327,7 +327,13 @@ fn empty_body_with_trailers() {
         .feed_encoder_stream(&section.encoder_stream)
         .expect("valid");
     Frame::Headers(section.block).encode(&mut wire);
-    let section = enc.encode_section(0, &[(Bytes::from_static(b"x-a"), Bytes::from_static(b"1"))]);
+    let section = enc.encode_section(
+        0,
+        &[Header::new(
+            Bytes::from_static(b"x-a"),
+            Bytes::from_static(b"1"),
+        )],
+    );
     shared
         .decoder
         .lock()
@@ -362,7 +368,10 @@ fn trailers_with_pseudo_headers_are_message_error() {
     Frame::Headers(section.block).encode(&mut wire);
     let section = enc.encode_section(
         0,
-        &[(Bytes::from_static(b":status"), Bytes::from_static(b"200"))],
+        &[Header::new(
+            Bytes::from_static(b":status"),
+            Bytes::from_static(b"200"),
+        )],
     );
     shared
         .decoder
@@ -461,7 +470,7 @@ fn headers_blocked_then_unblocked_by_encoder_stream() {
     // encoder inserts it and the section carries a non-zero Required
     // Insert Count.
     let mut lines = request_lines("GET", "/blocked");
-    lines.push((
+    lines.push(Header::new(
         Bytes::from_static(b"x-warmup"),
         Bytes::from_static(b"wednesday"),
     ));
@@ -679,9 +688,9 @@ fn missing_method_is_message_error() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-            (Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
-            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+            Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+            Header::new(Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
+            Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
         ],
     );
     shared
@@ -710,11 +719,11 @@ fn unknown_pseudo_header_is_message_error() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
-            (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-            (Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
-            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
-            (Bytes::from_static(b":frobnicate"), Bytes::from_static(b"1")),
+            Header::new(Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
+            Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+            Header::new(Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
+            Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+            Header::new(Bytes::from_static(b":frobnicate"), Bytes::from_static(b"1")),
         ],
     );
     shared
@@ -740,12 +749,12 @@ fn pseudo_header_after_regular_is_message_error() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
-            (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-            (Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
-            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
-            (Bytes::from_static(b"host"), Bytes::from_static(b"x")),
-            (
+            Header::new(Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
+            Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+            Header::new(Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
+            Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+            Header::new(Bytes::from_static(b"host"), Bytes::from_static(b"x")),
+            Header::new(
                 Bytes::from_static(b":trailer-late"),
                 Bytes::from_static(b"1"),
             ),
@@ -775,11 +784,11 @@ fn connect_request_shape() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (
+            Header::new(
                 Bytes::from_static(b":method"),
                 Bytes::from_static(b"CONNECT"),
             ),
-            (
+            Header::new(
                 Bytes::from_static(b":authority"),
                 Bytes::from_static(b"example.com:443"),
             ),
@@ -813,17 +822,17 @@ fn connect_request_shape() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (
+            Header::new(
                 Bytes::from_static(b":method"),
                 Bytes::from_static(b"CONNECT"),
             ),
-            (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-            (
+            Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+            Header::new(
                 Bytes::from_static(b":authority"),
                 Bytes::from_static(b"example.com"),
             ),
-            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
-            (
+            Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+            Header::new(
                 Bytes::from_static(b":protocol"),
                 Bytes::from_static(b"webtransport"),
             ),
@@ -855,13 +864,13 @@ fn connect_with_path_is_message_error() {
     let section = peer_enc.encode_section(
         0,
         &[
-            (
+            Header::new(
                 Bytes::from_static(b":method"),
                 Bytes::from_static(b"CONNECT"),
             ),
-            (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-            (Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
-            (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+            Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+            Header::new(Bytes::from_static(b":authority"), Bytes::from_static(b"x")),
+            Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
         ],
     );
     shared
@@ -912,16 +921,19 @@ fn build_request_rejects_more_headers_than_the_header_map_holds() {
     // is overfilled. A field section can carry more distinct names than
     // that, so the request is rejected instead of panicking.
     let mut headers = vec![
-        (Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
-        (Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
-        (Bytes::from_static(b":path"), Bytes::from_static(b"/")),
-        (
+        Header::new(Bytes::from_static(b":method"), Bytes::from_static(b"GET")),
+        Header::new(Bytes::from_static(b":scheme"), Bytes::from_static(b"https")),
+        Header::new(Bytes::from_static(b":path"), Bytes::from_static(b"/")),
+        Header::new(
             Bytes::from_static(b":authority"),
             Bytes::from_static(b"example.com"),
         ),
     ];
     for i in 0..30_000 {
-        headers.push((Bytes::from(format!("x{i:05}")), Bytes::from_static(b"v")));
+        headers.push(Header::new(
+            Bytes::from(format!("x{i:05}")),
+            Bytes::from_static(b"v"),
+        ));
     }
     assert!(matches!(
         build_request(headers, false),
@@ -934,8 +946,8 @@ fn header_map_rejects_more_headers_than_the_header_map_holds() {
     // The trailer field section goes through the same container; a
     // section with more fields than the map can hold is a message error,
     // not a panic.
-    let headers: Vec<(Bytes, Bytes)> = (0..30_000)
-        .map(|i| (Bytes::from(format!("x{i:05}")), Bytes::from_static(b"v")))
+    let headers: Vec<Header> = (0..30_000)
+        .map(|i| Header::new(Bytes::from(format!("x{i:05}")), Bytes::from_static(b"v")))
         .collect();
     assert!(matches!(header_map(headers), Err(StreamError::Message)));
 }
@@ -944,8 +956,8 @@ fn header_map_rejects_more_headers_than_the_header_map_holds() {
 fn header_map_accepts_repeated_names() {
     // Repeated names are stored as extra values, which the map does not
     // count against its entry capacity.
-    let headers: Vec<(Bytes, Bytes)> = (0..30_000)
-        .map(|_| (Bytes::from_static(b"x-repeat"), Bytes::from_static(b"v")))
+    let headers: Vec<Header> = (0..30_000)
+        .map(|_| Header::new(Bytes::from_static(b"x-repeat"), Bytes::from_static(b"v")))
         .collect();
     let map = header_map(headers).expect("repeated names fit");
     assert_eq!(map.len(), 30_000);
@@ -970,7 +982,10 @@ fn oversized_trailer_section_is_rejected() {
     // A trailer section with more fields than the budget allows.
     let mut trailer_lines = Vec::new();
     for i in 0..4_000 {
-        trailer_lines.push((Bytes::from(format!("x{i:05}")), Bytes::from_static(b"v")));
+        trailer_lines.push(Header::new(
+            Bytes::from(format!("x{i:05}")),
+            Bytes::from_static(b"v"),
+        ));
     }
     let section = enc.encode_section(0, &trailer_lines);
     shared
@@ -994,11 +1009,11 @@ fn oversized_trailer_section_is_rejected() {
 }
 
 /// Pseudo-headers of a request as `build_request` gets them.
-fn lines(fields: &[(&'static str, &'static str)]) -> Vec<(Bytes, Bytes)> {
+fn lines(fields: &[(&'static str, &'static str)]) -> Vec<Header> {
     fields
         .iter()
         .map(|(name, value)| {
-            (
+            Header::new(
                 Bytes::from_static(name.as_bytes()),
                 Bytes::from_static(value.as_bytes()),
             )
@@ -1164,7 +1179,10 @@ fn a_dropped_stream_leaves_nothing_behind() {
         (":path", "/"),
     ]);
     for (id, end) in [(0, "finished"), (4, "unread"), (8, "blocked")] {
-        fields.push((Bytes::from(format!("x-{end}")), Bytes::from_static(b"1")));
+        fields.push(Header::new(
+            Bytes::from(format!("x-{end}")),
+            Bytes::from_static(b"1"),
+        ));
         let section = peer_encoder.encode_section(id, &fields);
         if end != "blocked" {
             let mut decoder = shared.decoder.lock();
@@ -1212,7 +1230,7 @@ fn a_dropped_stream_leaves_nothing_behind() {
 fn a_blocked_field_section_registers_its_waker() {
     let mut lines = request_lines("POST", "/x");
     let plain = Encoder::new(0, true).encode_section(0, &lines).block;
-    lines.push(("x-warmup".into(), "wednesday".into()));
+    lines.push(Header::new("x-warmup", "wednesday"));
     let blocked = Encoder::new(4096, true).encode_section(0, &lines).block;
     let request = |sections: &[&Bytes]| {
         let shared = shared_with_encoder();

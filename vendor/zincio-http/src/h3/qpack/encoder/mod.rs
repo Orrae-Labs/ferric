@@ -36,7 +36,7 @@ use bytes::Bytes;
 
 use crate::h3::qpack::table::DynamicTable;
 use crate::h3::qpack::{QpackError, static_table};
-use crate::hpack::{huffman, integer};
+use crate::hpack::{Header, huffman, integer};
 
 /// `001` + 5-bit capacity: Set Dynamic Table Capacity (RFC 9204 4.3.1).
 const SET_CAPACITY: u8 = 0b0010_0000;
@@ -206,7 +206,7 @@ impl Encoder {
     /// at least one entry (RFC 9204 Section 3.2.3): a maximum capacity below
     /// 32 bytes cannot hold any entry and disables the dynamic table.
     #[inline]
-    pub fn encode_section(&mut self, stream_id: u64, headers: &[(Bytes, Bytes)]) -> EncodedSection {
+    pub fn encode_section(&mut self, stream_id: u64, headers: &[Header]) -> EncodedSection {
         self.encode_section_with_base(stream_id, headers, self.dynamic.inserted())
     }
 
@@ -230,7 +230,7 @@ impl Encoder {
     pub(crate) fn encode_section_with_ack_base(
         &mut self,
         stream_id: u64,
-        headers: &[(Bytes, Bytes)],
+        headers: &[Header],
     ) -> EncodedSection {
         self.encode_section_with_base(stream_id, headers, self.known_received)
     }
@@ -247,7 +247,7 @@ impl Encoder {
     fn encode_section_with_base(
         &mut self,
         stream_id: u64,
-        headers: &[(Bytes, Bytes)],
+        headers: &[Header],
         base: u64,
     ) -> EncodedSection {
         let usable =
@@ -270,7 +270,8 @@ impl Encoder {
         // static entries does not inflate it.
         let mut ric = 0u64;
 
-        for (name, value) in headers {
+        for header in headers {
+            let (name, value) = (header.name_bytes(), header.value_bytes());
             let sensitive = NEVER_INDEXED.contains(&name.as_ref());
 
             if sensitive {

@@ -2,8 +2,8 @@ use super::*;
 use crate::h3::qpack::Decoder;
 
 #[inline]
-fn hdr(name: &str, value: &str) -> (Bytes, Bytes) {
-    (
+fn hdr(name: &str, value: &str) -> Header {
+    Header::new(
         Bytes::copy_from_slice(name.as_bytes()),
         Bytes::copy_from_slice(value.as_bytes()),
     )
@@ -431,7 +431,7 @@ fn neqo_ici_roundtrip_repro() {
     for i in 0..64u64 {
         let name = Bytes::from(format!("x-header-{i}"));
         let value = Bytes::from(format!("value-{i}"));
-        let section = enc.encode_section_with_ack_base(2, &[(name, value)]);
+        let section = enc.encode_section_with_ack_base(2, &[Header::new(name, value)]);
         let _ = dec
             .feed_encoder_stream(&section.encoder_stream)
             .expect("client decoder ingests inserts");
@@ -566,8 +566,8 @@ fn encoder_should_not_block_too_much() {
 }
 
 /// A header section of one field that is not in the static table.
-fn field(name: String, value: &str) -> [(Bytes, Bytes); 1] {
-    [(name.into(), Bytes::copy_from_slice(value.as_bytes()))]
+fn field(name: String, value: &str) -> [Header; 1] {
+    [Header::new(name, Bytes::copy_from_slice(value.as_bytes()))]
 }
 
 // Requirement: the dynamic table stays small, whatever the decoder allows,

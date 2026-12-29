@@ -45,6 +45,7 @@ use tokio_util::sync::CancellationToken;
 use zincio::RuntimeBuilder;
 use zincio_http::{
     Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings,
+    hpack::Header,
     qpack::{Decoder, Encoder, UnblockedSection},
 };
 
@@ -241,10 +242,7 @@ impl Fixture {
 
     /// Opens a request stream and writes the HEADERS frame for `headers`.
     /// The send half is returned unfinished so the caller can stream DATA.
-    async fn request_open(
-        &mut self,
-        headers: &[(Bytes, Bytes)],
-    ) -> (quinn::SendStream, quinn::RecvStream) {
+    async fn request_open(&mut self, headers: &[Header]) -> (quinn::SendStream, quinn::RecvStream) {
         let (mut send, recv) = self.conn.open_bi().await.expect("open request stream");
         let section = self.encoder.encode_section(0, headers);
         if !section.encoder_stream.is_empty() {
@@ -268,7 +266,7 @@ impl Fixture {
 
     /// Decodes a response HEADERS block. The server is advertised a QPACK
     /// table capacity of 0, so blocks decode statelessly.
-    fn decode(&mut self, block: &Bytes, stream_id: u64) -> Vec<(Bytes, Bytes)> {
+    fn decode(&mut self, block: &Bytes, stream_id: u64) -> Vec<Header> {
         self.decoder
             .decode_block(block, stream_id)
             .expect("decode response headers")
@@ -332,7 +330,7 @@ impl Fixture {
     /// Decodes a response HEADERS block against a dynamic-table-capable
     /// decoder, pumping the server's encoder stream until the block
     /// unblocks. This mirrors Chromium's blocked-decoding flow.
-    async fn decode_dynamic(&mut self, block: &[u8], stream_id: u64) -> Vec<(Bytes, Bytes)> {
+    async fn decode_dynamic(&mut self, block: &[u8], stream_id: u64) -> Vec<Header> {
         if let Some(headers) = self
             .decoder
             .decode_block(block, stream_id)
@@ -422,23 +420,23 @@ async fn fixture_response(
     (sections, data)
 }
 
-fn field_map(fields: Vec<(Bytes, Bytes)>) -> HashMap<String, String> {
+fn field_map(fields: Vec<Header>) -> HashMap<String, String> {
     fields
         .into_iter()
-        .map(|(name, value)| {
+        .map(|field| {
             (
-                String::from_utf8_lossy(&name).into_owned(),
-                String::from_utf8_lossy(&value).into_owned(),
+                String::from_utf8_lossy(field.name()).into_owned(),
+                String::from_utf8_lossy(field.value()).into_owned(),
             )
         })
         .collect()
 }
 
-fn pseudo(headers: &[(&str, &str)]) -> Vec<(Bytes, Bytes)> {
+fn pseudo(headers: &[(&str, &str)]) -> Vec<Header> {
     headers
         .iter()
         .map(|(name, value)| {
-            (
+            Header::new(
                 Bytes::copy_from_slice(name.as_bytes()),
                 Bytes::copy_from_slice(value.as_bytes()),
             )
@@ -1171,8 +1169,8 @@ async fn fixture_client_expect_100_continue() {
         assert_eq!(
             interim
                 .iter()
-                .find(|(name, _)| name.as_ref() == b":status")
-                .map(|(_, value)| value.as_ref()),
+                .find(|field| field.name() == b":status")
+                .map(Header::value),
             Some(b"100".as_slice()),
             "server sends 100 Continue before the body is sent"
         );

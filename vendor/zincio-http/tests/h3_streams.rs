@@ -36,6 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use zincio_http::{
     Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings, Upgraded,
+    hpack::Header,
     prepare_upgrade,
     qpack::{Decoder, Encoder},
 };
@@ -206,7 +207,7 @@ fn headers(fields: &[(&str, &str)]) -> Bytes {
     let fields: Vec<_> = fields
         .iter()
         .map(|(name, value)| {
-            (
+            Header::new(
                 Bytes::copy_from_slice(name.as_bytes()),
                 Bytes::copy_from_slice(value.as_bytes()),
             )
@@ -270,8 +271,8 @@ impl Reply {
             panic!("expected a response head");
         };
         let fields = Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap();
-        assert_eq!(fields[0].0, ":status");
-        Ok(String::from_utf8(fields[0].1.to_vec()).unwrap())
+        assert_eq!(fields[0].name(), b":status");
+        Ok(String::from_utf8(fields[0].value().to_vec()).unwrap())
     }
 
     /// Reads a response to its end.
@@ -818,9 +819,9 @@ async fn qpack_acknowledgments_do_not_wait_for_the_encoder_stream() {
         let _control = pair.settings().await;
         let mut encoder = Encoder::new(4096, false);
         let mut fields: Vec<_> = GET
-            .map(|(name, value)| (Bytes::from(name), Bytes::from(value)))
+            .map(|(name, value)| Header::new(Bytes::from(name), Bytes::from(value)))
             .to_vec();
-        fields.push(("x-name".into(), "value".into()));
+        fields.push(Header::new("x-name", "value"));
         let mut encoder_stream = pair.client.open_uni().await.unwrap();
         encoder_stream.write_all(&[0x02]).await.unwrap();
         let mut acknowledgments = Vec::new();
@@ -878,10 +879,10 @@ async fn a_blocked_request_goes_on_with_the_encoder_stream() {
         let mut encoder_stream = pair.client.open_uni().await.unwrap();
         encoder_stream.write_all(&[0x02]).await.unwrap();
         let mut encoder = Encoder::new(4096, false);
-        let fields = |fields: &[(&str, &str)]| -> Vec<(Bytes, Bytes)> {
+        let fields = |fields: &[(&str, &str)]| -> Vec<Header> {
             fields
                 .iter()
-                .map(|(name, value)| (Bytes::from(name.to_string()), value.to_string().into()))
+                .map(|(name, value)| Header::new(name.to_string(), value.to_string()))
                 .collect()
         };
         let mut blocked_headers = GET.to_vec();
@@ -926,9 +927,9 @@ async fn a_blocked_request_ends_with_the_header_read_timeout() {
         let pair = Pair::new(options, |_| Box::pin(async { respond("ok") })).await;
         let _control = pair.settings().await;
         let mut fields: Vec<_> = GET
-            .map(|(name, value)| (Bytes::from(name), Bytes::from(value)))
+            .map(|(name, value)| Header::new(Bytes::from(name), Bytes::from(value)))
             .to_vec();
-        fields.push(("x-name".into(), "value".into()));
+        fields.push(Header::new("x-name", "value"));
         let mut decoder_stream = pair.server_uni(0x03).await;
         // More blocked requests than allowed at once, one after the other.
         for id in [0_u64, 4, 8] {

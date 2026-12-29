@@ -23,7 +23,10 @@ use std::{
 
 use bytes::Bytes;
 use serde_json::Value;
-use zincio_http::qpack::{Decoder, Encoder};
+use zincio_http::{
+    hpack::Header,
+    qpack::{Decoder, Encoder},
+};
 
 const STORIES_DIR: &str = "tests/fixtures/qpack/stories";
 
@@ -187,13 +190,13 @@ fn replay_decode(path: &Path, story: &Story) {
             .unwrap_or_else(|e| panic!("stream {}: decode error: {e:?}", case.stream_id))
         {
             Some(headers) => {
-                let expected: Vec<(Bytes, Bytes)> = case
+                let expected: Vec<Header> = case
                     .headers
                     .as_ref()
                     .expect("decoded section has expected headers")
                     .iter()
                     .map(|(name, value)| {
-                        (Bytes::copy_from_slice(name), Bytes::copy_from_slice(value))
+                        Header::new(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value))
                     })
                     .collect();
                 assert_headers(&headers, &expected);
@@ -243,25 +246,27 @@ fn feed_encoder(
                     section.stream_id
                 )
             });
-        let expected: Vec<(Bytes, Bytes)> = parked_case
+        let expected: Vec<Header> = parked_case
             .headers
             .expect("parked section has expected headers")
             .iter()
-            .map(|(name, value)| (Bytes::copy_from_slice(name), Bytes::copy_from_slice(value)))
+            .map(|(name, value)| {
+                Header::new(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value))
+            })
             .collect();
         assert_headers(section.headers.as_ref().expect("field section"), &expected);
     }
 }
 
-fn assert_headers(actual: &[(Bytes, Bytes)], expected: &[(Bytes, Bytes)]) {
+fn assert_headers(actual: &[Header], expected: &[Header]) {
     assert_eq!(
         actual.len(),
         expected.len(),
         "header count: got {actual:?} expected {expected:?}"
     );
-    for ((name, value), (exp_name, exp_value)) in actual.iter().zip(expected) {
-        assert_eq!(name.as_ref(), exp_name.as_ref(), "header name");
-        assert_eq!(value.as_ref(), exp_value.as_ref(), "header value");
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert_eq!(actual.name(), expected.name(), "header name");
+        assert_eq!(actual.value(), expected.value(), "header value");
     }
 }
 
@@ -278,15 +283,17 @@ fn replay_encode(story: &Story) {
             .expect("set-capacity accepted");
     }
 
-    let mut parked: VecDeque<(u64, Vec<(Bytes, Bytes)>)> = VecDeque::new();
+    let mut parked: VecDeque<(u64, Vec<Header>)> = VecDeque::new();
 
     for case in &story.cases {
         let Some(headers) = &case.headers else {
             continue;
         };
-        let headers: Vec<(Bytes, Bytes)> = headers
+        let headers: Vec<Header> = headers
             .iter()
-            .map(|(name, value)| (Bytes::copy_from_slice(name), Bytes::copy_from_slice(value)))
+            .map(|(name, value)| {
+                Header::new(Bytes::copy_from_slice(name), Bytes::copy_from_slice(value))
+            })
             .collect();
         let section = encoder.encode_section(0, &headers);
         for unblocked in decoder

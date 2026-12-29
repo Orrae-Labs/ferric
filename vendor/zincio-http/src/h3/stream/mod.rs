@@ -44,9 +44,10 @@ use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
     FRAME_DATA, FRAME_HEADERS, Frame, FrameDecoder, FrameError, FrameType, WholeFrame, write_varint,
 };
-use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection, decoder::FIELD_OVERHEAD};
+use crate::h3::qpack::{Decoder, Encoder, QpackError, UnblockedSection};
 use crate::h3::settings::LocalSettings;
 use crate::h3::transport::BidiStream;
+use crate::hpack::Header;
 
 /// A failure on a request stream.
 ///
@@ -312,7 +313,7 @@ pub(super) struct RequestStream {
     awaiting_headers: bool,
     headers_blocked: bool,
     recv_data: VecDeque<Bytes>,
-    trailers_lines: Option<Vec<(Bytes, Bytes)>>,
+    trailers_lines: Option<Vec<Header>>,
     trailers_blocked: bool,
     trailers_done: bool,
     recv_finished: bool,
@@ -370,10 +371,7 @@ impl RequestStream {
 
     /// Builds the request and notes how much content it announces.
     #[inline]
-    fn accept_request(
-        &mut self,
-        headers: Vec<(Bytes, Bytes)>,
-    ) -> Result<Option<Request<()>>, StreamError> {
+    fn accept_request(&mut self, headers: Vec<Header>) -> Result<Option<Request<()>>, StreamError> {
         self.shared.ignored_frames.lock().give(IGNORED_PER_REQUEST);
         let (request, content_length) = build_request(headers, self.enable_connect)?;
         self.tunnel = request.method() == Method::CONNECT;
@@ -631,7 +629,7 @@ impl RequestStream {
             }
             PendingSend::None => {
                 let mut lines = Vec::with_capacity(headers.len() + 1);
-                lines.push((
+                lines.push(Header::new(
                     Bytes::from_static(b":status"),
                     Bytes::copy_from_slice(status.as_str().as_bytes()),
                 ));
@@ -639,7 +637,7 @@ impl RequestStream {
                     if name.as_str().starts_with(':') {
                         return Poll::Ready(Err(StreamError::Message));
                     }
-                    lines.push((
+                    lines.push(Header::new(
                         Bytes::copy_from_slice(name.as_str().as_bytes()),
                         Bytes::copy_from_slice(value.as_bytes()),
                     ));
@@ -715,7 +713,7 @@ impl RequestStream {
                     if connection_specific(name.as_str().as_bytes(), value.as_bytes()) {
                         continue;
                     }
-                    lines.push((
+                    lines.push(Header::new(
                         Bytes::copy_from_slice(name.as_str().as_bytes()),
                         Bytes::copy_from_slice(value.as_bytes()),
                     ));
@@ -810,15 +808,12 @@ impl RequestStream {
     /// its field section as separate byte ranges. Keeping the body separate
     /// lets the transport write the QPACK output without copying it again.
     #[inline]
-    fn encode_headers(&self, lines: &[(Bytes, Bytes)]) -> Result<(Bytes, Bytes), StreamError> {
+    fn encode_headers(&self, lines: &[Header]) -> Result<(Bytes, Bytes), StreamError> {
         // Before the encoder adds fields to its table: the peer has to learn
         // of each addition (RFC 9204 Section 4.3).
         let limit = *self.shared.peer_max_field_section_size.lock();
         if let Some(limit) = limit {
-            let size = lines
-                .iter()
-                .map(|(name, value)| (name.len() + value.len() + FIELD_OVERHEAD) as u64)
-                .sum();
+            let size = lines.iter().map(|header| header.size() as u64).sum();
             if size > limit {
                 return Err(StreamError::HeadersTooBig { size, limit });
             }
@@ -844,7 +839,7 @@ impl RequestStream {
     /// Decodes one encoded field section with the shared decoder, marking
     /// it blocked when a dynamic table entry is missing.
     #[inline]
-    fn decode_block(&self, block: &[u8]) -> Result<Option<Vec<(Bytes, Bytes)>>, StreamError> {
+    fn decode_block(&self, block: &[u8]) -> Result<Option<Vec<Header>>, StreamError> {
         let mut decoder = self.shared.decoder.lock();
         let headers = decoder.decode_block(block, self.stream_id);
         let acknowledged = decoder.has_decoder_stream();
@@ -1046,7 +1041,7 @@ fn take_unblocked_for(
 /// Also returns the declared `content-length`.
 #[inline]
 fn build_request(
-    headers: Vec<(Bytes, Bytes)>,
+    headers: Vec<Header>,
     enable_connect: bool,
 ) -> Result<(Request<()>, Option<u64>), StreamError> {
     let mut method = None;
@@ -1058,14 +1053,16 @@ fn build_request(
     let mut pseudo_done = false;
     let mut content_length = None;
 
-    for (name, value) in headers {
+    for header in headers {
+        let name = header.name();
+        let value = header.value_bytes().clone();
         if name.first() == Some(&b':') {
             if pseudo_done {
                 // RFC 9114 Section 4.1: pseudo-headers must precede
                 // regular fields.
                 return Err(StreamError::Message);
             }
-            match name.as_ref() {
+            match name {
                 b":method" => take_pseudo(&mut method, value)?,
                 b":scheme" => take_pseudo(&mut scheme, value)?,
                 b":authority" => take_pseudo(&mut authority, value)?,
@@ -1075,10 +1072,10 @@ fn build_request(
             }
         } else {
             pseudo_done = true;
-            if connection_specific(&name, &value) {
+            if connection_specific(name, &value) {
                 return Err(StreamError::Message);
             }
-            if name.as_ref() == b"content-length" {
+            if name == b"content-length" {
                 let length = parse_content_length(&value)?;
                 match content_length.replace(length) {
                     None => {}
@@ -1089,7 +1086,7 @@ fn build_request(
                 }
             }
             regular.push((
-                field_name(&name)?,
+                field_name(name)?,
                 HeaderValue::from_maybe_shared(value).map_err(|_| StreamError::Message)?,
             ));
         }
@@ -1238,15 +1235,17 @@ fn field_name(name: &[u8]) -> Result<HeaderName, StreamError> {
 }
 
 #[inline]
-fn header_map(headers: Vec<(Bytes, Bytes)>) -> Result<HeaderMap, StreamError> {
+fn header_map(headers: Vec<Header>) -> Result<HeaderMap, StreamError> {
     // `try_with_capacity` reports the map's capacity instead of panicking
     // on a section with more fields than the map can ever hold.
     let mut map = HeaderMap::try_with_capacity(headers.len()).unwrap_or_default();
-    for (name, value) in headers {
-        if name.first() == Some(&b':') || connection_specific(&name, &value) {
+    for header in headers {
+        let name = header.name();
+        let value = header.value_bytes().clone();
+        if name.first() == Some(&b':') || connection_specific(name, &value) {
             return Err(StreamError::Message);
         }
-        let name = field_name(&name)?;
+        let name = field_name(name)?;
         let value = HeaderValue::from_maybe_shared(value).map_err(|_| StreamError::Message)?;
         // `try_append` reports the map's capacity instead of panicking.
         if map.try_append(name, value).is_err() {

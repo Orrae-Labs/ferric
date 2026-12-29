@@ -9,9 +9,9 @@
 //! Consumers: `h2::hpack` (HPACK) and `h3::qpack` (QPACK).
 //!
 //! This module is also the public `zincio_http::hpack` path: the HPACK
-//! codec surface (`Decoder`, `Encoder`, `Header`) is re-exported from
-//! `h2::hpack`.
+//! codec surface (`Decoder`, `Encoder`) is re-exported from `h2::hpack`.
 
+mod header;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -25,7 +25,8 @@ mod huffman_table;
 pub(crate) mod integer;
 
 #[cfg(feature = "h2")]
-pub use crate::h2::hpack::{Decoder, Encoder, Header};
+pub use crate::h2::hpack::{Decoder, Encoder};
+pub use header::Header;
 
 /// Errors produced by the shared HPACK/QPACK primitives.
 ///

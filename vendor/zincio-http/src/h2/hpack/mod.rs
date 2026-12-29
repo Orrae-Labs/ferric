@@ -11,7 +11,6 @@ pub(super) mod encode;
 pub(super) mod string;
 pub(super) mod table;
 
-pub(super) use crate::hpack::HpackError;
+pub(super) use crate::hpack::{Header, HpackError};
 pub use decode::Decoder;
 pub use encode::Encoder;
-pub use table::Header;

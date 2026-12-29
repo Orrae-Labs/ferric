@@ -4,6 +4,8 @@ use bytes::Bytes;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
+use super::Header;
+
 /// Perfect-hash lookup of the static table by exact `(name, value)`. Built once
 /// at compile time, so `find` never scans the 61-entry table (RFC 7541
 /// Appendix A) on the hot path.
@@ -207,61 +209,6 @@ pub(super) const STATIC_LEN: usize = 61;
 /// perfect-hash static maps plus the hash-map dynamic index. Tiny tables
 /// favour the scan; large tables favour the hash map.
 const HYBRID_THRESHOLD: usize = 32;
-
-/// The entry-size overhead (RFC 7541 Section 4.1).
-const ENTRY_OVERHEAD: usize = 32;
-
-/// A header field name/value pair stored in or fetched from a table.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Header {
-    name: Bytes,
-    value: Bytes,
-    /// Cached RFC 7541 Section 4.1 size (overhead + name + value), so
-    /// eviction and accounting never recompute it.
-    size: usize,
-}
-
-impl Header {
-    /// Creates a header field from raw name/value bytes. Names are used
-    /// verbatim (no case normalization), which allows HTTP/2 pseudo
-    /// headers (`:method`, `:status`, ...).
-    #[inline]
-    pub fn new(name: impl Into<Bytes>, value: impl Into<Bytes>) -> Self {
-        let name = name.into();
-        let value = value.into();
-        let size = ENTRY_OVERHEAD + name.len() + value.len();
-        Self { name, value, size }
-    }
-
-    /// Size in octets as defined in RFC 7541 Section 4.1: the sum of the
-    /// name and value lengths (without Huffman encoding) plus 32.
-    #[inline]
-    pub(in crate::h2) const fn size(&self) -> usize {
-        self.size
-    }
-
-    #[inline]
-    pub fn name(&self) -> &[u8] {
-        &self.name
-    }
-
-    #[inline]
-    pub fn value(&self) -> &[u8] {
-        &self.value
-    }
-
-    /// Owned `Bytes` view of the name (a refcount bump, no copy).
-    #[inline]
-    pub(in crate::h2) const fn name_bytes(&self) -> &Bytes {
-        &self.name
-    }
-
-    /// Owned `Bytes` view of the value (a refcount bump, no copy).
-    #[inline]
-    pub(in crate::h2) const fn value_bytes(&self) -> &Bytes {
-        &self.value
-    }
-}
 
 /// The HPACK header table: the immutable static table followed by a
 /// dynamically sized FIFO (RFC 7541 Section 4).

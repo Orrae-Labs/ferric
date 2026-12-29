@@ -9,10 +9,7 @@
 //! rejects HTTP/2 pseudo-headers (`:method`, ...) while they are a
 //! first-class part of HPACK header blocks.
 
-use super::{
-    integer, string,
-    table::{Header, Table},
-};
+use super::{Header, integer, string, table::Table};
 
 /// The representation prefixes defined in RFC 7541 Section 6.
 const INDEXED: u8 = 0b1000_0000;

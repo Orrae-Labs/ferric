@@ -35,7 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::h3::qpack::error::QpackError;
 use crate::h3::qpack::static_table;
 use crate::h3::qpack::table::DynamicTable;
-use crate::hpack::{HpackError, huffman, integer};
+use crate::hpack::{Header, HpackError, huffman, integer};
 
 /// `1` + 7-bit stream ID: Section Acknowledgment (RFC 9204 4.4.1).
 const SECTION_ACK: u8 = 0x80;
@@ -44,22 +44,10 @@ const STREAM_CANCELLATION: u8 = 0x40;
 /// `00` + 6-bit increment: Insert Count Increment (RFC 9204 4.4.3).
 const INSERT_COUNT_INCREMENT: u8 = 0x00;
 
-/// The per-field overhead that the size of a field list includes.
-///
-/// RFC 9114 Section 4.2.2: "the size of a field list is calculated based on the uncompressed
-/// size of fields, including the length of the name and value in bytes plus
-/// an overhead of 32 bytes for each field".
-///
-/// Charging it per field is what keeps a field section's cost proportional
-/// to the number of fields it carries: without it, a field line with an
-/// empty name and an empty value would cost nothing, and a section could
-/// hold millions of fields while staying "within" the advertised limit.
-pub const FIELD_OVERHEAD: usize = 32;
-
 /// The maximum number of fields a single field section may carry.
 ///
 /// The field-section size limit already bounds the number of fields (each
-/// one costs at least [`FIELD_OVERHEAD`] bytes of it), but that limit can
+/// one costs at least 32 bytes of it), but that limit can
 /// be disabled. This cap does not depend on it: it keeps one section's
 /// decoded fields within a few hundred kilobytes, and it stays below the
 /// 24 576 entries an `http::HeaderMap` holds, so a section that fits the
@@ -73,7 +61,7 @@ pub struct UnblockedSection {
     /// The stream the encoded field section was received on.
     pub stream_id: u64,
     /// The decoded header list, or [`QpackError::SectionTooLarge`].
-    pub headers: Result<Vec<(Bytes, Bytes)>, QpackError>,
+    pub headers: Result<Vec<Header>, QpackError>,
 }
 
 /// A field section buffered because its Required Insert Count had not been
@@ -130,7 +118,7 @@ pub struct Decoder {
     max_blocked_streams: usize,
     /// Cap on the total size of a decoded field section (the sum of the
     /// lengths of the names and values of its field lines, plus the
-    /// per-field overhead of [`FIELD_OVERHEAD`]), the locally advertised
+    /// 32 octets of overhead per field), the locally advertised
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (RFC 9114 Section 7.2.4.1).
     /// Exceeding it is [`QpackError::SectionTooLarge`].
     ///
@@ -238,7 +226,7 @@ impl Decoder {
     /// `QPACK_DECOMPRESSION_FAILED` (RFC 9204 Section 4.5).
     ///
     /// The size of a field list is the sum of its fields' name and value
-    /// lengths plus [`FIELD_OVERHEAD`] per field (RFC 9114 Section 4.2.2).
+    /// lengths plus 32 per field (RFC 9114 Section 4.2.2).
     #[inline]
     pub const fn set_max_field_section_size(&mut self, size: usize) {
         self.max_field_section_size = size;
@@ -509,7 +497,7 @@ impl Decoder {
         &mut self,
         buf: &[u8],
         stream_id: u64,
-    ) -> Result<Option<Vec<(Bytes, Bytes)>>, QpackError> {
+    ) -> Result<Option<Vec<Header>>, QpackError> {
         let (ric, _, _) = self.read_prefix(buf)?;
         let stream_blocked = self.stream_has_blocked(stream_id);
         if ric > self.dynamic.inserted() || stream_blocked {
@@ -585,7 +573,7 @@ impl Decoder {
         &self,
         buf: &[u8],
         budget: Option<usize>,
-    ) -> Result<(Vec<(Bytes, Bytes)>, usize), QpackError> {
+    ) -> Result<(Vec<Header>, usize), QpackError> {
         let (ric, base, mut off) = self.read_prefix(buf)?;
         let mut headers = Vec::new();
         let mut needed = 0u64;
@@ -662,11 +650,12 @@ impl Decoder {
             // memory a single field section can cost, so a section that does
             // not fit is rejected while it is decoded rather than after it
             // has been materialized (RFC 9114 Section 4.2.2).
-            size = size.saturating_add(name.len() + value.len() + FIELD_OVERHEAD);
+            let header = Header::new(name, value);
+            size = size.saturating_add(header.size());
             if budget.is_some_and(|limit| size > limit) || headers.len() >= MAX_FIELDS_PER_SECTION {
                 return Err(QpackError::SectionTooLarge);
             }
-            headers.push((name, value));
+            headers.push(header);
         }
         if ric != needed {
             return Err(QpackError::DecompressionFailed);
@@ -810,7 +799,7 @@ impl Decoder {
     /// first use.
     ///
     /// `size` is the decoded size of the field lines (the name and value
-    /// octets plus [`FIELD_OVERHEAD`] per field), not the size of the
+    /// octets plus 32 per field), not the size of the
     /// encoded block: Huffman encoding and index references make the two
     /// diverge arbitrarily (RFC 9114 Section 7.2.4.1).
     #[inline]
