@@ -710,6 +710,17 @@ async fn reject_without_certificate(
     }
 }
 
+/// Has a socket on `[::]` accept IPv4 clients too. A socket on another address
+/// has none.
+pub(super) fn accept_ipv4(socket: &socket2::Socket, address: SocketAddr) {
+    if address.is_ipv6()
+        && address.ip().is_unspecified()
+        && let Err(error) = socket.set_only_v6(false)
+    {
+        log_warn!("The listener on {address} accepts only IPv6 clients: {error}");
+    }
+}
+
 fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpListener> {
     let TcpListenerOptions {
         address,
@@ -761,17 +772,20 @@ fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpLi
         socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?
     };
 
-    // A listener also works without these options, so a failure is ignored.
-    let _best_effort = listener_socket.set_reuse_address(!cfg!(windows));
-    if let Some(send_buffer_size) = send_buffer_size {
-        let _best_effort = listener_socket.set_send_buffer_size(send_buffer_size);
+    if let Err(error) = listener_socket.set_reuse_address(!cfg!(windows)) {
+        log_warn!("A restart may have to wait for the port of {address}: {error}");
     }
-    if let Some(recv_buffer_size) = recv_buffer_size {
-        let _best_effort = listener_socket.set_recv_buffer_size(recv_buffer_size);
+    if let Some(size) = send_buffer_size
+        && let Err(error) = listener_socket.set_send_buffer_size(size)
+    {
+        log_warn!("Cannot set `send_buf` to {size} on {address}: {error}");
     }
-    if address.is_ipv6() {
-        let _best_effort = listener_socket.set_only_v6(false);
+    if let Some(size) = recv_buffer_size
+        && let Err(error) = listener_socket.set_recv_buffer_size(size)
+    {
+        log_warn!("Cannot set `recv_buf` to {size} on {address}: {error}");
     }
+    accept_ipv4(&listener_socket, address);
 
     listener_socket.bind(&address.into())?;
     listener_socket.listen(backlog.unwrap_or(DEFAULT_SOCKET_BACKLOG))?;

@@ -530,11 +530,8 @@ fn bind_udp_socket(address: SocketAddr) -> io::Result<std::net::UdpSocket> {
         Some(socket2::Protocol::UDP),
     )?;
 
-    // A listener also works without this option, so a failure is ignored. The
-    // address is not reused: two sockets would share the datagrams.
-    if address.is_ipv6() {
-        let _best_effort = listener_socket2.set_only_v6(false);
-    }
+    // The address is not reused: two sockets would share the datagrams.
+    super::tcp::accept_ipv4(&listener_socket2, address);
 
     listener_socket2.bind(&address.into())?;
 
