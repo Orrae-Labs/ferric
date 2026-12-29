@@ -96,6 +96,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Failed orders are repeated less often**: after a failed order, Ferric tried again every 10 to 12 seconds, which uses up the rate limits of an ACME server. It now waits 30 seconds, then four times as long after every failure, up to 4 hours. Reload the configuration to try again at once. The log message about the failure says when the next order follows.
 - **Breaking: `HMAC-MD5` is refused for RFC 2136 DNS updates**: Ferric no longer loads a configuration with `key_algorithm "HMAC-MD5"`, which RFC 8945 forbids because MD5 is insecure. Create a new TSIG key for `HMAC-SHA256` on the DNS server and use it with `key_algorithm "HMAC-SHA256"`. Ferric also warns about `HMAC-SHA1`, which still works.
 
+#### CGI, FastCGI and SCGI
+
+- **Applications no longer get the password that `basic_auth` has checked**: with `basic_auth` in front of `cgi`, `fcgi`, `fcgi_php` or `scgi`, the application got the username and the password of the client in `HTTP_AUTHORIZATION`. It now gets only `REMOTE_USER` and `AUTH_TYPE`. Without `basic_auth`, it still gets `Authorization`. If an application needs both, for example PHP code that reads `PHP_AUTH_USER`, set the new `pass_authorization` in the block of the gateway. Applications never get `Proxy-Authorization` any more.
+
 ### Fixed
 
 #### Installation

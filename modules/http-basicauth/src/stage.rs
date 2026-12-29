@@ -12,6 +12,7 @@ use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
 use ferric_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpResponse};
 use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
@@ -462,6 +463,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                     trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
                 }));
                 ctx.auth_user = Some(username.clone());
+                ctx.insert::<AcceptedCredentials>(http::header::AUTHORIZATION);
                 record_auth_result(ctx, AuthResult::Success);
                 ctx.get_span_attributes()
                     .insert("user.name", TraceAttributeValue::String(username));
@@ -1045,6 +1047,33 @@ mod tests {
                 }
                 assert_eq!(statuses[..4], [401; 4]);
                 assert_eq!(statuses[5], 429);
+            }
+        });
+    }
+
+    // Requirement: other modules can tell that the header held credentials for Ferric.
+    #[test]
+    fn an_accepted_login_names_its_header() {
+        let rt = zincio::RuntimeBuilder::new()
+            .driver(zincio::DriverKind::Mock)
+            .default_blocking_pool(64)
+            .build()
+            .expect("failed to build runtime");
+        rt.block_on(async {
+            for (password, expected) in [
+                ("right", Some(&http::header::AUTHORIZATION)),
+                ("wrong", None),
+            ] {
+                let stage = BasicAuthStage::new(Arc::default());
+                let mut ctx = make_test_context_with_auth_header(
+                    Some(&make_basic_auth_header("alice", password)),
+                    Some(make_basicauth_config(vec![(
+                        "alice",
+                        "$pbkdf2-sha256$1$c2FsdHNhbHQ$VOXPETF6Rd9XkFFDfSCLc5Dvz8sP5fAnraBdWuFL7Vk",
+                    )])),
+                );
+                stage.run(&mut ctx).await.unwrap();
+                assert_eq!(ctx.get::<AcceptedCredentials>(), expected, "{password}");
             }
         });
     }

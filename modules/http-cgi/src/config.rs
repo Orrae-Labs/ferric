@@ -28,6 +28,8 @@ pub(crate) struct CgiConfiguration {
     pub output_timeout: Option<Duration>,
     /// The most bytes of a body without a length to keep in the memory.
     pub request_buffer: usize,
+    /// Whether the program gets the `Authorization` that Ferric has accepted.
+    pub passes_authorization: bool,
 }
 
 #[expect(
@@ -55,6 +57,7 @@ impl CgiConfiguration {
                 environment: HashMap::new(),
                 output_timeout: default_output_timeout(ctx),
                 request_buffer: ferric_http::cgi::request_buffer(None),
+                passes_authorization: ferric_http::cgi::passes_authorization(None),
             });
         };
 
@@ -115,6 +118,7 @@ impl CgiConfiguration {
             environment,
             output_timeout,
             request_buffer: ferric_http::cgi::request_buffer(Some(cgi_children)),
+            passes_authorization: ferric_http::cgi::passes_authorization(Some(cgi_children)),
         })
     }
 }

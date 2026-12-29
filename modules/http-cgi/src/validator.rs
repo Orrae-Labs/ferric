@@ -74,6 +74,8 @@ impl ferric_core::config::validator::ConfigurationValidator for CgiConfiguration
             }
             ferric_http::cgi::validate_request_buffer(cgi)?;
             sub.insert("request_buffer".to_string());
+            ferric_http::cgi::validate_pass_authorization(cgi)?;
+            sub.insert("pass_authorization".to_string());
             ferric_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 

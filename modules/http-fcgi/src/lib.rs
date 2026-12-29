@@ -213,6 +213,17 @@ fn register_subblock_directives(registry: &mut ferric_core::directives::Directiv
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_fcgi"),
+            )
+            .register(
+                Directive {
+                    name: "pass_authorization",
+                    usage: "pass_authorization [bool]",
+                    description: "This directive passes the Authorization header to the FastCGI application also when Ferric authenticated the request with it.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_fcgi"),
             );
 }
 

@@ -19,6 +19,8 @@ impl ferric_core::config::validator::ConfigurationValidator for ScgiConfiguratio
             ferric_core::validate_nested!(scgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
             ferric_http::cgi::validate_request_buffer(scgi)?;
             sub.insert("request_buffer".to_string());
+            ferric_http::cgi::validate_pass_authorization(scgi)?;
+            sub.insert("pass_authorization".to_string());
             ferric_core::check_unused_subdirectives!(scgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 

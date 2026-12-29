@@ -94,6 +94,11 @@ impl Stage<HttpFileContext> for CgiStage {
             request.headers_mut(),
             config.environment.keys(),
         );
+        ferric_http::cgi::remove_credentials(
+            &ctx.http,
+            request.headers_mut(),
+            config.passes_authorization,
+        );
 
         let process_start = Instant::now();
         let executable_params = resolve_executable(&ctx.file_path, &config.interpreters).await?;
@@ -663,6 +668,15 @@ mod tests {
     /// Runs a CGI program that prints its variables and returns its output.
     #[cfg(unix)]
     fn variables_received(headers: &[(&'static str, &str)]) -> String {
+        variables_received_after(headers, |_ctx| {})
+    }
+
+    /// Like `variables_received`, for a request that `prepare` has changed.
+    #[cfg(unix)]
+    fn variables_received_after(
+        headers: &[(&'static str, &str)],
+        prepare: impl FnOnce(&mut super::HttpFileContext),
+    ) -> String {
         use http_body_util::BodyExt;
 
         let (_root, mut ctx) = program_request(
@@ -670,6 +684,7 @@ mod tests {
             http::Method::GET,
             headers,
         );
+        prepare(&mut ctx);
         zincio::RuntimeBuilder::new()
             .enable_timer(true)
             .build()
@@ -1317,6 +1332,55 @@ mod tests {
                 .lines()
                 .any(|line| line == "SERVER_SOFTWARE=Ferric")
         );
+    }
+
+    // Requirement: RFC 3875 section 4.1.18, a script does not get the password that Ferric checked
+    // itself, unless `pass_authorization` asks for it. `AUTH_TYPE` and `REMOTE_USER` name the user.
+    #[cfg(unix)]
+    #[test]
+    fn a_checked_password_does_not_reach_the_program() {
+        use ferric_core::config::ServerConfigurationValue::Boolean;
+        use ferric_http::credentials::AcceptedCredentials;
+
+        for (is_checked, passes, expected) in [
+            (true, false, vec!["AUTH_TYPE=Basic", "REMOTE_USER=alice"]),
+            (
+                true,
+                true,
+                vec![
+                    "AUTH_TYPE=Basic",
+                    "HTTP_AUTHORIZATION=Basic YTpi",
+                    "REMOTE_USER=alice",
+                ],
+            ),
+            (false, false, vec!["HTTP_AUTHORIZATION=Basic YTpi"]),
+        ] {
+            let variables = variables_received_after(
+                &[
+                    ("authorization", "Basic YTpi"),
+                    ("proxy-authorization", "Basic YTpi"),
+                ],
+                |ctx| {
+                    set_nested(
+                        ctx,
+                        "cgi",
+                        "pass_authorization",
+                        Some(Boolean(passes, None)),
+                    );
+                    if is_checked {
+                        ctx.http.auth_user = Some("alice".to_owned());
+                        ctx.http
+                            .insert::<AcceptedCredentials>(http::header::AUTHORIZATION);
+                    }
+                },
+            );
+            let mut received: Vec<_> = variables
+                .lines()
+                .filter(|line| line.contains("AUTH") || line.starts_with("REMOTE_USER="))
+                .collect();
+            received.sort_unstable();
+            assert_eq!(received, expected);
+        }
     }
 
     // Requirement: a script gets no variable of the server's own environment, which can hold

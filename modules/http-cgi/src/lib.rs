@@ -93,6 +93,17 @@ impl ferric_core::loader::ModuleLoader for CgiModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_cgi"),
+            )
+            .register(
+                Directive {
+                    name: "pass_authorization",
+                    usage: "pass_authorization [bool]",
+                    description: "This directive passes the Authorization header to the script also when Ferric authenticated the request with it.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_cgi"),
             );
     }
 

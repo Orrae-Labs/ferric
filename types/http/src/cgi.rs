@@ -5,10 +5,14 @@ use std::net::IpAddr;
 use bytes::BytesMut;
 use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
-use http::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
+use http::header::{
+    AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
+    TRANSFER_ENCODING,
+};
 use http::uri::Authority;
 use http_body_util::{BodyExt, Full};
 
+use crate::credentials::AcceptedCredentials;
 use crate::{HttpContext, HttpRequest, HttpResponse};
 
 /// The directive for the largest request body whose length Ferric finds out itself.
@@ -51,6 +55,55 @@ pub fn validate_request_buffer(
         }
     }
     Ok(())
+}
+
+/// The directive that passes on the credentials that Ferric has accepted.
+const PASS_AUTHORIZATION: &str = "pass_authorization";
+
+/// The `pass_authorization` in the block of a CGI-like directive.
+#[must_use]
+pub fn passes_authorization(block: Option<&ServerConfigurationBlock>) -> bool {
+    block.is_some_and(|block| block.get_flag(PASS_AUTHORIZATION))
+}
+
+/// Checks each `pass_authorization` in the block of a CGI-like directive.
+///
+/// # Errors
+///
+/// Returns an error for anything but one boolean or no argument.
+pub fn validate_pass_authorization(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block
+        .directives
+        .get(PASS_AUTHORIZATION)
+        .into_iter()
+        .flatten()
+    {
+        let is_usable = matches!(
+            entry.args.as_slice(),
+            [] | [ServerConfigurationValue::Boolean(_, _)]
+        );
+        if !is_usable {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `pass_authorization`: expected `true`, `false` or no argument",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
+/// Removes the credentials that are not for the program (RFC 3875 sections 4.1.18 and 9.2).
+///
+/// These are the ones for a proxy, and the `Authorization` with which Ferric authenticated the
+/// request. Without such a login, `Authorization` stays, because many applications check it
+/// themselves.
+pub fn remove_credentials(ctx: &HttpContext, headers: &mut HeaderMap, passes_authorization: bool) {
+    headers.remove(PROXY_AUTHORIZATION);
+    if !passes_authorization && ctx.get::<AcceptedCredentials>() == Some(&AUTHORIZATION) {
+        headers.remove(AUTHORIZATION);
+    }
 }
 
 /// Makes sure that a request with a body has a `Content-Length`, which a CGI-like program needs
@@ -222,6 +275,68 @@ mod tests {
             }
         }
         assert_eq!(request_buffer(None), DEFAULT_REQUEST_BUFFER);
+    }
+
+    // Requirement: a value that is no boolean is refused, because it would turn the directive on.
+    #[test]
+    fn pass_authorization_is_a_boolean() {
+        use ServerConfigurationValue::{Boolean, String as Text};
+        use ferric_core::config::ServerConfigurationDirectiveEntry;
+
+        for (args, expected) in [
+            (vec![], Some(true)),
+            (vec![Boolean(true, None)], Some(true)),
+            (vec![Boolean(false, None)], Some(false)),
+            (vec![Text("no".to_string(), None)], None),
+            (vec![Boolean(false, None), Boolean(false, None)], None),
+        ] {
+            let case = format!("{args:?}");
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                children: None,
+                span: None,
+            };
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(
+                    std::iter::once((PASS_AUTHORIZATION.to_string(), vec![entry])).collect(),
+                ),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_pass_authorization(&block).is_ok(),
+                expected.is_some(),
+                "{case}"
+            );
+            if let Some(expected) = expected {
+                assert_eq!(passes_authorization(Some(&block)), expected, "{case}");
+            }
+        }
+        assert!(!passes_authorization(None));
+    }
+
+    // Requirement: RFC 3875 section 4.1.18, a program does not get the credentials that Ferric
+    // checked itself. It gets those that only it can check.
+    #[test]
+    fn credentials_for_ferric_do_not_reach_the_program() {
+        for (accepted, passes_authorization, stays) in [
+            (None, false, true),
+            (Some(PROXY_AUTHORIZATION), false, true),
+            (Some(AUTHORIZATION), false, false),
+            (Some(AUTHORIZATION), true, true),
+        ] {
+            let mut ctx = HttpContext::default();
+            if let Some(header) = accepted.clone() {
+                ctx.insert::<AcceptedCredentials>(header);
+            }
+            let mut headers = HeaderMap::new();
+            for name in [AUTHORIZATION, PROXY_AUTHORIZATION] {
+                headers.append(name.clone(), HeaderValue::from_static("Basic YTpi"));
+                headers.append(name, HeaderValue::from_static("Basic YTpj"));
+            }
+            remove_credentials(&ctx, &mut headers, passes_authorization);
+            assert_eq!(headers.contains_key(AUTHORIZATION), stays, "{accepted:?}");
+            assert!(!headers.contains_key(PROXY_AUTHORIZATION), "{accepted:?}");
+        }
     }
 
     #[test]

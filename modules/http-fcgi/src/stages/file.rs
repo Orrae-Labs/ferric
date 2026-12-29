@@ -90,6 +90,11 @@ impl FcgiFileStage {
             request.headers_mut(),
             config.environment.keys(),
         );
+        ferric_http::cgi::remove_credentials(
+            &ctx.http,
+            request.headers_mut(),
+            config.passes_authorization,
+        );
 
         let backend = Backend {
             url: &config.backend_server,

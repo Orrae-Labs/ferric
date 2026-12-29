@@ -74,6 +74,11 @@ impl Stage<HttpContext> for ScgiStage {
             request.headers_mut(),
             config.environment.keys(),
         );
+        ferric_http::cgi::remove_credentials(
+            ctx,
+            request.headers_mut(),
+            config.passes_authorization,
+        );
 
         let scgi_to_fixed = if let Some(stripped) = config.backend_server.strip_prefix("unix:///") {
             // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
@@ -371,6 +376,14 @@ mod tests {
 
     /// Runs the stage against a local backend and returns the variables that it received.
     fn variables_sent(headers: &[(&'static str, &str)]) -> HashMap<String, String> {
+        variables_sent_after(headers, |_ctx| {})
+    }
+
+    /// Like `variables_sent`, for a request that `prepare` has changed.
+    fn variables_sent_after(
+        headers: &[(&'static str, &str)],
+        prepare: impl FnOnce(&mut HttpContext),
+    ) -> HashMap<String, String> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let backend = format!("tcp://{}", listener.local_addr().unwrap());
         let received = std::thread::spawn(move || {
@@ -438,6 +451,7 @@ mod tests {
                 ),
                 ..Default::default()
             }));
+        prepare(&mut ctx);
         zincio::RuntimeBuilder::new()
             .build()
             .unwrap()
@@ -467,6 +481,59 @@ mod tests {
         ]);
         assert_eq!(variables["HTTP_REMOTE_USER"], "alice");
         assert!(!variables.contains_key("HTTP_PROXY"));
+    }
+
+    /// Turns `pass_authorization` on in the `scgi` block.
+    fn pass_authorization(ctx: &mut HttpContext) {
+        let scgi = Arc::make_mut(&mut ctx.configuration.layers)
+            .iter_mut()
+            .flat_map(|layer| Arc::make_mut(&mut Arc::make_mut(layer).directives).values_mut());
+        for block in scgi.flatten().filter_map(|entry| entry.children.as_mut()) {
+            Arc::make_mut(&mut block.directives).insert(
+                "pass_authorization".to_owned(),
+                vec![ServerConfigurationDirectiveEntry {
+                    args: Vec::new(),
+                    children: None,
+                    span: None,
+                }],
+            );
+        }
+    }
+
+    // Requirement: RFC 3875 section 4.1.18, the application does not get the password that Ferric
+    // checked itself, unless `pass_authorization` asks for it. `AUTH_TYPE` and `REMOTE_USER` name
+    // the user.
+    #[test]
+    fn a_checked_password_does_not_reach_the_backend() {
+        use ferric_http::credentials::AcceptedCredentials;
+
+        let password = "Basic YTpi";
+        for (is_checked, passes, expected) in [
+            (true, false, None),
+            (true, true, Some(password)),
+            (false, false, Some(password)),
+        ] {
+            let variables = variables_sent_after(
+                &[
+                    ("authorization", password),
+                    ("proxy-authorization", password),
+                ],
+                |ctx| {
+                    if passes {
+                        pass_authorization(ctx);
+                    }
+                    if is_checked {
+                        ctx.auth_user = Some("alice".to_owned());
+                        ctx.insert::<AcceptedCredentials>(http::header::AUTHORIZATION);
+                    }
+                },
+            );
+            let value = |name: &str| variables.get(name).map(String::as_str);
+            assert_eq!(value("HTTP_AUTHORIZATION"), expected);
+            assert_eq!(value("HTTP_PROXY_AUTHORIZATION"), None);
+            assert_eq!(value("AUTH_TYPE"), is_checked.then_some("Basic"));
+            assert_eq!(value("REMOTE_USER"), is_checked.then_some("alice"));
+        }
     }
 
     #[test]

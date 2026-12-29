@@ -1,5 +1,6 @@
 //! Exchanges with an application on a real socket.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -11,13 +12,14 @@ use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use ferric_core::pipeline::{PipelineError, Stage};
-use ferric_http::{HttpContext, HttpResponse};
+use ferric_http::credentials::AcceptedCredentials;
+use ferric_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferric_observability::{CompositeEventSink, Event, EventSink};
 use futures_util::stream::{self, StreamExt};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 
-use super::FcgiPassStage;
+use super::{FcgiFileStage, FcgiPassStage};
 use crate::ProxyBody;
 use crate::client::FcgiClient;
 
@@ -767,5 +769,134 @@ fn a_body_without_a_length_is_measured() {
         assert_eq!(body, content.as_bytes());
         assert_eq!(params.contains("CONTENT_LENGTH8"), !content.is_empty());
         assert!(!params.contains("TRANSFER_ENCODING"), "{params}");
+    }
+}
+
+/// Takes a length of the `FastCGI` parameters, which has four bytes if the first bit is set.
+fn take_length(params: &mut &[u8]) -> usize {
+    let (length, rest) = match **params {
+        [short @ 0..=127, ref rest @ ..] => (u32::from(short), rest),
+        [a, b, c, d, ref rest @ ..] => (u32::from_be_bytes([a & 127, b, c, d]), rest),
+        _ => panic!("the parameters end in a length"),
+    };
+    *params = rest;
+    usize::try_from(length).unwrap()
+}
+
+/// How the application gets a request.
+#[derive(Clone, Copy, Debug)]
+enum Sent {
+    /// `pass true`, for a request with this path.
+    Pass(&'static str),
+    /// `pass false`, for the file `/srv/app/index.php` with this path info.
+    Script(Option<&'static str>),
+}
+
+/// Runs the stage for a request that `prepare` has changed, and returns the variables that the
+/// application received.
+fn variables_sent(
+    sent: Sent,
+    nested: (&str, Vec<ServerConfigurationValue>),
+    prepare: impl FnOnce(&mut HttpContext),
+) -> HashMap<String, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let backend = format!("tcp://{}", listener.local_addr().unwrap());
+    let application = std::thread::spawn(move || {
+        let mut application = Application::accept(&listener);
+        let params = application.read_params().unwrap();
+        application.read_body();
+        application.send(STDOUT, b"Status: 200\n\n");
+        application.end_request();
+        params
+    });
+
+    let (name, args) = nested;
+    let mut nested = block(name, args, None);
+    let directives = Arc::make_mut(&mut nested.directives);
+    if let Sent::Script(_) = sent {
+        for (name, value) in [
+            ("pass", ServerConfigurationValue::Boolean(false, None)),
+            (
+                "extension",
+                ServerConfigurationValue::String(".php".to_owned(), None),
+            ),
+        ] {
+            directives.extend(Arc::unwrap_or_clone(
+                block(name, vec![value], None).directives,
+            ));
+        }
+    }
+    let backend = ServerConfigurationValue::String(backend, None);
+    let mut http = HttpContext::default();
+    let mut request = upload(Vec::new());
+    if let Sent::Pass(path) = sent {
+        *request.uri_mut() = path.parse().unwrap();
+    }
+    http.req = Some(request);
+    http.configuration
+        .add_layer(Arc::new(block("fcgi", vec![backend], Some(nested))));
+    prepare(&mut http);
+
+    let client = Arc::new(FcgiClient::new(None));
+    run(async move {
+        match sent {
+            Sent::Pass(_) => FcgiPassStage::new(client).run(&mut http).await,
+            Sent::Script(path_info) => {
+                let mut ctx = HttpFileContext::default();
+                ctx.http = http;
+                ctx.file_root = "/srv/app".into();
+                ctx.file_path = "/srv/app/index.php".into();
+                ctx.path_info = path_info.map(str::to_owned);
+                FcgiFileStage::new(client).run(&mut ctx).await
+            }
+        }
+        .map(|_outcome| ())
+    })
+    .unwrap();
+
+    let params = application.join().unwrap();
+    let mut params = params.as_slice();
+    let mut variables = HashMap::new();
+    while !params.is_empty() {
+        let lengths = [take_length(&mut params), take_length(&mut params)];
+        let [name, value] = lengths.map(|length| {
+            let (text, rest) = params.split_at(length);
+            params = rest;
+            String::from_utf8(text.to_vec()).unwrap()
+        });
+        assert_eq!(variables.insert(name, value), None);
+    }
+    variables
+}
+
+// Requirement: RFC 3875 section 4.1.18, the application does not get the password that Ferric
+// checked itself, unless `pass_authorization` asks for it. `AUTH_TYPE` and `REMOTE_USER` name the
+// user.
+#[test]
+fn a_checked_password_does_not_reach_the_application() {
+    let password = "Basic YTpi";
+    for sent in [Sent::Pass("/"), Sent::Script(None)] {
+        for (is_checked, passes, expected) in [
+            (true, false, None),
+            (true, true, Some(password)),
+            (false, false, Some(password)),
+        ] {
+            let passes = vec![ServerConfigurationValue::Boolean(passes, None)];
+            let variables = variables_sent(sent, ("pass_authorization", passes), |ctx| {
+                for name in ["authorization", "proxy-authorization"] {
+                    let headers = ctx.req.as_mut().unwrap().headers_mut();
+                    headers.insert(name, password.parse().unwrap());
+                }
+                if is_checked {
+                    ctx.auth_user = Some("alice".to_owned());
+                    ctx.insert::<AcceptedCredentials>(http::header::AUTHORIZATION);
+                }
+            });
+            let value = |name: &str| variables.get(name).map(String::as_str);
+            assert_eq!(value("HTTP_AUTHORIZATION"), expected, "{sent:?}");
+            assert_eq!(value("HTTP_PROXY_AUTHORIZATION"), None, "{sent:?}");
+            assert_eq!(value("AUTH_TYPE"), is_checked.then_some("Basic"));
+            assert_eq!(value("REMOTE_USER"), is_checked.then_some("alice"));
+        }
     }
 }

@@ -182,6 +182,10 @@ example.com {
 > [!warning]
 > Disabling brute-force protection exposes your users to credential-guessing attacks. Only do this if you have equivalent protection at another layer.
 
+## Applications behind basic_auth
+
+CGI, FastCGI and SCGI applications don't get the `Authorization` header that `basic_auth` has accepted, unless [`pass_authorization`](/docs/configuration/content/fastcgi#pass_authorization) is on. They get the username in `REMOTE_USER`. A backend of [`proxy`](/docs/configuration/proxy/reverse-proxy) gets the header as the client sent it.
+
 ## Security considerations
 
 Basic Auth credentials travel in the `Authorization` header as base64, which is encoding, not encryption. Without TLS, an attacker can intercept them in transit. Always use TLS for authenticated hosts.

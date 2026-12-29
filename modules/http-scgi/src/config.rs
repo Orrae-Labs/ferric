@@ -11,6 +11,8 @@ pub(crate) struct ScgiConfiguration {
     pub environment: HashMap<String, String>,
     /// The most bytes of a body without a length to keep in the memory.
     pub request_buffer: usize,
+    /// Whether the program gets the `Authorization` that Ferric has accepted.
+    pub passes_authorization: bool,
 }
 
 impl ScgiConfiguration {
@@ -36,6 +38,7 @@ impl ScgiConfiguration {
             backend_server,
             environment,
             request_buffer: ferric_http::cgi::request_buffer(scgi_children),
+            passes_authorization: ferric_http::cgi::passes_authorization(scgi_children),
         })
     }
 }

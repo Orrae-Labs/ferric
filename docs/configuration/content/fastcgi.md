@@ -155,6 +155,27 @@ Each such request can take this much memory, so choose the value with the number
 
 `request_buffer` also works in an `fcgi_php` block.
 
+### `pass_authorization`
+
+| Nested directive     | Arguments             | Description                                                                              | Default |
+| -------------------- | --------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `pass_authorization` | `<boolean: optional>` | Pass `Authorization` on also when `basic_auth` has authenticated the request with it.     | `false` |
+
+```ferric
+example.com {
+    fcgi {
+        backend tcp://127.0.0.1:9000
+        pass_authorization
+    }
+}
+```
+
+When [`basic_auth`](/docs/configuration/security/basic-auth) has checked the password in the `Authorization` header, the application doesn't get this header. It gets the username in `REMOTE_USER` and the scheme in `AUTH_TYPE`. Without `basic_auth`, the application gets `Authorization` in `HTTP_AUTHORIZATION`, so that it can check the credentials itself. It never gets `Proxy-Authorization`.
+
+Turn `pass_authorization` on only for applications that need the password as well, for example PHP code that reads `PHP_AUTH_USER` and `PHP_AUTH_PW` behind `basic_auth`. A flaw in the application, or a page that prints its variables such as `phpinfo()`, can then reveal the passwords of your users.
+
+`pass_authorization` also works in an `fcgi_php` block.
+
 ## `fcgi_php`
 
 `fcgi_php` is a shortcut for PHP FastCGI backends. It enables FastCGI and registers the `.php` extension. Use it for PHP-FPM applications.

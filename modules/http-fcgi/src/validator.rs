@@ -54,12 +54,15 @@ impl ferric_core::config::validator::ConfigurationValidator for FcgiConfiguratio
             validate_limit(fcgi)?;
             ferric_http::cgi::validate_request_buffer(fcgi)?;
             sub.insert("request_buffer".to_string());
+            ferric_http::cgi::validate_pass_authorization(fcgi)?;
+            sub.insert("pass_authorization".to_string());
             ferric_core::check_unused_subdirectives!(fcgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
 
         ferric_core::validate_directive!(config, used_directives, fcgi_php, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
             validate_limit(fcgi_php)?;
             ferric_http::cgi::validate_request_buffer(fcgi_php)?;
+            ferric_http::cgi::validate_pass_authorization(fcgi_php)?;
         });
 
         Ok(())

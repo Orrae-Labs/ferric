@@ -89,6 +89,25 @@ SCGI applications need the length of a request body in `CONTENT_LENGTH`. Some cl
 
 Each such request can take this much memory, so choose the value with the number of concurrent uploads in mind. A body with a `Content-Length` has no limit here, and Ferric passes it on as it arrives.
 
+### `pass_authorization`
+
+| Nested directive     | Arguments             | Description                                                                              | Default |
+| -------------------- | --------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `pass_authorization` | `<boolean: optional>` | Pass `Authorization` on also when `basic_auth` has authenticated the request with it.     | `false` |
+
+```ferric
+example.com {
+    scgi {
+        backend tcp://127.0.0.1:4000
+        pass_authorization
+    }
+}
+```
+
+When [`basic_auth`](/docs/configuration/security/basic-auth) has checked the password in the `Authorization` header, the application doesn't get this header. It gets the username in `REMOTE_USER` and the scheme in `AUTH_TYPE`. Without `basic_auth`, the application gets `Authorization` in `HTTP_AUTHORIZATION`, so that it can check the credentials itself. It never gets `Proxy-Authorization`.
+
+Turn `pass_authorization` on only for applications that need the password as well, for example PHP code that reads `PHP_AUTH_USER` and `PHP_AUTH_PW` behind `basic_auth`. A flaw in the application, or a page that prints its variables such as `phpinfo()`, can then reveal the passwords of your users.
+
 ## Environment variables
 
 Ferric sets these SCGI environment variables automatically.

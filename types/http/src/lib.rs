@@ -24,6 +24,7 @@ pub mod client_ip;
 pub mod configuration_id;
 pub mod connection;
 pub mod cookie;
+pub mod credentials;
 pub mod digest;
 pub mod entity_tag;
 pub mod field_list;

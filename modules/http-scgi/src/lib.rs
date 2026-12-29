@@ -70,6 +70,17 @@ impl ferric_core::loader::ModuleLoader for ScgiModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_scgi"),
+            )
+            .register(
+                Directive {
+                    name: "pass_authorization",
+                    usage: "pass_authorization [bool]",
+                    description: "This directive passes the Authorization header to the SCGI application also when Ferric authenticated the request with it.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_scgi"),
             );
     }
 
