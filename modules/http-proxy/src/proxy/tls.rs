@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use ferron_tls::client::ResumingClient;
@@ -6,6 +5,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
+use crate::recent::RecentCache;
 use crate::types::error::with_causes;
 use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, UpstreamProtocol};
 
@@ -15,7 +15,7 @@ use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, Upst
 ///
 /// The files count by their content, so the paths that a request can spell in
 /// many ways do not add clients.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct TlsClientKey {
     protocol: UpstreamProtocol,
     verification: ServerVerification,
@@ -26,7 +26,7 @@ struct TlsClientKey {
 /// What upstream connections share until the next configuration load.
 #[derive(Default)]
 struct TlsClientCache {
-    clients: parking_lot::RwLock<HashMap<TlsClientKey, Arc<ResumingClient>>>,
+    clients: parking_lot::RwLock<RecentCache<TlsClientKey, ResumingClient>>,
     default_roots: OnceLock<Arc<RootCertStore>>,
 }
 
@@ -94,14 +94,19 @@ fn build_tls_config(
 
 impl TlsClientCache {
     fn client(&self, key: TlsClientKey) -> Result<Arc<ResumingClient>, rustls::Error> {
-        if let Some(client) = self.clients.read().get(&key) {
-            return Ok(Arc::clone(client));
+        let known = self.clients.read().get(&key);
+        if let Some(client) = known {
+            return Ok(client);
         }
         let client = Arc::new(ResumingClient::new(build_tls_config(&key, self)?));
+        let mut clients = self.clients.write();
         // Another connection can have been faster.
-        Ok(Arc::clone(
-            self.clients.write().entry(key).or_insert(client),
-        ))
+        if let Some(client) = clients.get(&key) {
+            return Ok(client);
+        }
+        clients.remember(key, Arc::clone(&client));
+        drop(clients);
+        Ok(client)
     }
 }
 
@@ -187,6 +192,7 @@ mod tests {
     use rustls::server::WebPkiClientVerifier;
 
     use super::*;
+    use crate::recent::MAX_RECENT;
 
     struct Identity {
         cert: CertificateDer<'static>,
@@ -332,5 +338,26 @@ mod tests {
 
         let again = connect(&other, Some(bundle(&[&server])));
         assert_eq!(again, Ok((HandshakeKind::Resumed, other.cert.clone())));
+    }
+
+    // Requirement: certificates that depend on the request do not fill the memory.
+    #[test]
+    fn the_number_of_clients_is_limited() {
+        let identity = Identity::new();
+        let cache = TlsClientCache::default();
+        for number in 1..=MAX_RECENT + 10 {
+            let intermediate = CertificateDer::from(number.to_be_bytes().to_vec());
+            let chain = vec![identity.cert.clone(), intermediate];
+            let credentials = MtlsCredentials::new(chain, identity.key()).unwrap();
+            cache
+                .client(TlsClientKey {
+                    protocol: UpstreamProtocol::Http1,
+                    verification: ServerVerification::Verify,
+                    credentials: Some(Arc::new(credentials)),
+                    ca_bundle: Some(bundle(&[&identity])),
+                })
+                .unwrap();
+        }
+        assert_eq!(cache.clients.read().len(), MAX_RECENT);
     }
 }
