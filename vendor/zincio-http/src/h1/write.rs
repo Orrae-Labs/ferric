@@ -147,10 +147,9 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
             }
             let status = parts.status;
             head.extend_from_slice(status.as_str().as_bytes());
-            if let Some(canonical_reason) = status.canonical_reason() {
-                head.extend_from_slice(b" ");
-                head.extend_from_slice(canonical_reason.as_bytes());
-            }
+            // The space stays when there is no reason phrase (RFC 9112 section 4).
+            head.extend_from_slice(b" ");
+            head.extend_from_slice(status.canonical_reason().unwrap_or_default().as_bytes());
             head.extend_from_slice(b"\r\n");
             for (name, value) in &parts.headers {
                 head.extend_from_slice(name.as_str().as_bytes());

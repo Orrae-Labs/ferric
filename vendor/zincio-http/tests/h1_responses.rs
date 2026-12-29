@@ -322,3 +322,17 @@ async fn an_http_1_0_client_gets_no_early_hints() {
         "HTTP/1.0 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody"
     );
 }
+
+// Requirement: RFC 9112 section 4. The space after the status code is there even when there is no
+// reason phrase.
+#[tokio::test]
+async fn a_status_without_a_reason_phrase_keeps_its_space() {
+    for (status, line) in [(200, "200 OK"), (299, "299 "), (599, "599 ")] {
+        let (text, served) = exchange(REQUEST, move || response(status, &[], full(""))).await;
+        served.unwrap();
+        assert!(
+            text.starts_with(&format!("HTTP/1.1 {line}\r\n")),
+            "{text:?}"
+        );
+    }
+}
