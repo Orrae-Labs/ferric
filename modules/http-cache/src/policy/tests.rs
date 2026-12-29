@@ -823,8 +823,11 @@ fn strip_no_cache_fields_removes_named_headers() {
     assert!(headers.contains_key(header::ETAG));
 }
 
+// Requirement: RFC 9111 sections 3.3 and 4.3.4 for `206` and `304`, and
+// RFC 6585 sections 3 to 6: "Responses with the 429 status code MUST NOT be
+// stored by a cache", and the same for `428`, `431` and `511`.
 #[test]
-fn responses_to_conditional_and_range_requests_are_never_storable() {
+fn responses_that_answer_only_their_request_are_never_storable() {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CACHE_CONTROL,
@@ -840,6 +843,10 @@ fn responses_to_conditional_and_range_requests_are_never_storable() {
         StatusCode::NOT_MODIFIED,
         StatusCode::PRECONDITION_FAILED,
         StatusCode::RANGE_NOT_SATISFIABLE,
+        StatusCode::PRECONDITION_REQUIRED,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
     ] {
         for (ls_control, is_override) in [(None, false), (Some(&ls_control), true)] {
             assert_eq!(
@@ -849,6 +856,10 @@ fn responses_to_conditional_and_range_requests_are_never_storable() {
             );
         }
     }
+    // Control: `public` lets another error status be stored.
+    let decision =
+        evaluate_response_policy(StatusCode::FORBIDDEN, &headers, false, false, None, false);
+    assert_matches!(decision, ResponseCacheDecision::Store(_));
 }
 
 #[test]

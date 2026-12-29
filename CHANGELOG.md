@@ -161,6 +161,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Persisted zones have their own directories**: a zone called `..` wrote its files outside the `persist` directory, and zones such as `a b` and `a_b`, or a named zone and a host with the same name, shared one directory and lost each other's entries. The global zone is now stored in `@global`, and a named zone in `zone@` and its name. These zones start empty once, and their old directories can be deleted. Names that are too long for a file system are shortened and end with a hash. Most hosts keep their directory.
 - **`max_entries` is a real limit**: the cache splits its entries over several parts and gave each part at least one, so a small `max_entries` was exceeded. With `max_entries 1`, a zone could hold a response per part, for example 16 on a machine with 4 CPUs. The limit now holds, also after a reload that lowers it.
 - **IPv4-mapped ranges work in `purge_allowed_ips`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron refused their `PURGE` requests. It now counts as the IPv4 range.
+- **Rate-limit answers are never stored**: a `429 Too Many Requests` with `Cache-Control: public` or `s-maxage` was stored, so one client's rate limit was served to every other client until it expired. `428`, `429`, `431` and `511` responses now always pass through uncached, as RFC 6585 requires. With `persist`, the stored responses of earlier versions are dropped once at startup.
 
 #### HTTP server core
 

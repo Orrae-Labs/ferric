@@ -827,12 +827,18 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
     )
 }
 
-/// Whether the response is about the request's own precondition or range, so
-/// it answers no other request: `206`, `304`, `412` and `416`. No directive
-/// makes them storable here. The cache does not combine partial responses, and
-/// a `304` only updates a stored response (RFC 9111 sections 3.3 and 4.3.4).
+/// Whether the response is about the client or the request that got it, so it
+/// answers no other request. No directive makes such a response storable here.
+///
+/// `206`, `304`, `412` and `416` answer the request's own precondition or
+/// range. The cache does not combine partial responses, and a `304` only
+/// updates a stored response (RFC 9111 sections 3.3 and 4.3.4). `428`, `429`,
+/// `431` and `511` must not be stored by a cache (RFC 6585 sections 3 to 6).
 const fn answers_only_its_request(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 206 | 304 | 412 | 416)
+    matches!(
+        status.as_u16(),
+        206 | 304 | 412 | 416 | 428 | 429 | 431 | 511
+    )
 }
 
 #[inline]

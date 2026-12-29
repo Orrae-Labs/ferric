@@ -5,7 +5,7 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x09 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x0A = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
@@ -13,7 +13,9 @@
 //! and for the format of the entry key. The older kinds decode as
 //! [`DecodedRecord::LegacyPut`] and restore drops them:
 //!
-//! - `0x08`: written when the key did not hold the client certificate, so the
+//! - `0x09`: written under a policy that stored `428`, `429`, `431` and `511`
+//!   responses.
+//! - `0x08`: also written when the key did not hold the client certificate, so the
 //!   response for one client could answer another.
 //! - `0x07`: also written when the key held neither the listener, the matched
 //!   configuration nor an absolute target, so an entry could answer a request
@@ -59,7 +61,10 @@ use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
 /// `Put` with the current entry key format and cache policy.
-const RECORD_PUT: u8 = 0x09;
+const RECORD_PUT: u8 = 0x0A;
+/// `Put` admitted under the policy before the RFC 6585 fix. Decoded, never
+/// written.
+const RECORD_PUT_WITH_LIMIT_STATUSES: u8 = 0x09;
 /// `Put` without the client certificate in the entry key. Decoded, never
 /// written.
 const RECORD_PUT_WITHOUT_CERTIFICATE: u8 = 0x08;
@@ -256,7 +261,8 @@ pub(in crate::store) fn decode_next(
                 entry: Box::new(entry),
             }
         }
-        RECORD_PUT_WITHOUT_CERTIFICATE
+        RECORD_PUT_WITH_LIMIT_STATUSES
+        | RECORD_PUT_WITHOUT_CERTIFICATE
         | RECORD_PUT_WITHOUT_LISTENER
         | RECORD_PUT_JOINED_HOST
         | RECORD_PUT_LAST_COOKIE
@@ -270,7 +276,8 @@ pub(in crate::store) fn decode_next(
             decode_entry(&mut dec)?;
             if matches!(
                 kind,
-                RECORD_PUT_WITHOUT_CERTIFICATE
+                RECORD_PUT_WITH_LIMIT_STATUSES
+                    | RECORD_PUT_WITHOUT_CERTIFICATE
                     | RECORD_PUT_WITHOUT_LISTENER
                     | RECORD_PUT_JOINED_HOST
                     | RECORD_PUT_LAST_COOKIE
@@ -685,8 +692,9 @@ mod tests {
     use super::{
         DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_JOINED_HOST,
         RECORD_PUT_LAST_COOKIE, RECORD_PUT_LEGACY, RECORD_PUT_MERGED_KEYS,
-        RECORD_PUT_WITHOUT_AUTHORIZED, RECORD_PUT_WITHOUT_CERTIFICATE, RECORD_PUT_WITHOUT_LISTENER,
-        decode_next, encode_delete, encode_entry_payload, encode_put, frame,
+        RECORD_PUT_WITH_LIMIT_STATUSES, RECORD_PUT_WITHOUT_AUTHORIZED,
+        RECORD_PUT_WITHOUT_CERTIFICATE, RECORD_PUT_WITHOUT_LISTENER, decode_next, encode_delete,
+        encode_entry_payload, encode_put, frame,
     };
 
     fn test_entry() -> StoredEntry {
@@ -1047,7 +1055,9 @@ mod tests {
         let joined_host = frame(RECORD_PUT_JOINED_HOST, &payload).unwrap();
         let without_listener = frame(RECORD_PUT_WITHOUT_LISTENER, &payload).unwrap();
         let without_certificate = frame(RECORD_PUT_WITHOUT_CERTIFICATE, &payload).unwrap();
+        let with_limit_statuses = frame(RECORD_PUT_WITH_LIMIT_STATUSES, &payload).unwrap();
         for blob in [
+            with_limit_statuses,
             without_authorized,
             merged_keys,
             last_cookie,
@@ -1071,6 +1081,7 @@ mod tests {
             RECORD_PUT_JOINED_HOST,
             RECORD_PUT_WITHOUT_LISTENER,
             RECORD_PUT_WITHOUT_CERTIFICATE,
+            RECORD_PUT_WITH_LIMIT_STATUSES,
         ] {
             let damaged = frame(kind, &payload).unwrap();
             assert_eq!(decode_next(&damaged, 0), Err(DecodeError::Payload));

@@ -152,7 +152,7 @@ Ferric only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferric can't tell what they vary on.
 - Responses with `no-store` in `Cache-Control` are never stored.
 - Responses with `no-cache` in `Cache-Control` are not stored. A qualified `no-cache="X-Request-Id"` lets Ferric store the response without the listed fields, unless the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`. The stored body can't be served correctly without those, so Ferric then treats the directive as plain `no-cache`.
-- Responses with status `206`, `304`, `412` or `416` are never stored, whatever their `Cache-Control` says. They answer the range or precondition of one request.
+- Responses with status `206`, `304`, `412`, `416`, `428`, `429`, `431` or `511` are never stored, whatever their `Cache-Control` says. They are about one request or one client, such as its range, its precondition or its rate limit.
 - Requests with a `Range` header bypass the cache.
 - Built-in error responses generated after the main pipeline are not stored.
 - Responses that a [`handle_error`](/docs/configuration/routing/url-processing) block produces are not stored, and the block never gets a stored response, because it can have other access rules than the page it replaces.
