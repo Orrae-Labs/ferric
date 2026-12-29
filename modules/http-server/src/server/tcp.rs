@@ -10,7 +10,6 @@ use ferric_core::runtime::Runtime;
 use ferric_core::{log_error, log_info, log_warn};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
-use ferric_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
@@ -614,7 +613,8 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
     };
 
     let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
-    record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
+    let _active =
+        record_handshake_success(&tls_observability, host, handshake_duration, &negotiated);
     serve_tls_stream(
         tls_stream,
         accepted,
@@ -623,7 +623,6 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
         &tls_observability,
     )
     .await;
-    emit_connections_active(&tls_observability, &host, -1);
 }
 
 /// Serves an established TLS connection as HTTP/2 or HTTP/1.x, as ALPN

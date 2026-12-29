@@ -232,27 +232,46 @@ pub(super) fn report_handshake_failure(
     );
 }
 
-/// Records a completed handshake and counts the connection as active. The
-/// caller counts it down when the connection ends.
-///
-/// FIXME: a panic, or dropping the connection task, skips the caller's
-/// decrement and leaves the gauge one too high.
+/// Counts a TLS connection as active until it is dropped.
+#[must_use = "the connection counts as active only until this is dropped"]
+pub(super) struct ActiveTlsConnection {
+    observability: CompositeEventSink,
+    host: String,
+}
+
+impl ActiveTlsConnection {
+    fn new(observability: CompositeEventSink, host: String) -> Self {
+        ferric_tls::observability::emit_connections_active(&observability, &host, 1);
+        Self {
+            observability,
+            host,
+        }
+    }
+}
+
+impl Drop for ActiveTlsConnection {
+    fn drop(&mut self) {
+        ferric_tls::observability::emit_connections_active(&self.observability, &self.host, -1);
+    }
+}
+
+/// Records a completed handshake and counts the connection as active.
 pub(super) fn record_handshake_success(
     observability: &CompositeEventSink,
-    host: &str,
+    host: String,
     duration: std::time::Duration,
     negotiated: &NegotiatedTls,
-) {
+) -> ActiveTlsConnection {
     ferric_tls::observability::emit_handshake_duration(
         observability,
-        host,
+        &host,
         duration,
         &negotiated.params.protocol_version,
         &negotiated.params.cipher_suite,
         HandshakeResult::Success,
     );
-    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
-    ferric_tls::observability::emit_connections_active(observability, host, 1);
+    ferric_tls::observability::emit_handshake_total(observability, &host, HandshakeResult::Success);
+    ActiveTlsConnection::new(observability.clone(), host)
 }
 
 impl NegotiatedTls {
@@ -773,6 +792,8 @@ where
 mod tests {
     use std::task::{Context, Poll, Waker};
 
+    use ferric_observability::{Event, EventSink, Measurement, SignedOrFloat};
+
     use super::*;
 
     fn driver() -> ConnectionDriver {
@@ -786,6 +807,39 @@ mod tests {
             request_received: CancellationToken::new(),
             last_response: None,
         }
+    }
+
+    /// The sum of the changes of `tls.server.connections_active`.
+    #[derive(Default)]
+    struct ActiveConnections(std::sync::atomic::AtomicI64);
+
+    impl EventSink for ActiveConnections {
+        fn emit(&self, event: Event) {
+            if let Event::Metric(metric) = event
+                && let Measurement::UpDownCounter(SignedOrFloat::I64(change)) = metric.measurement
+            {
+                self.0
+                    .fetch_add(change, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Requirement: a connection whose task panics or is dropped does not count as
+    // active any more.
+    #[test]
+    fn a_connection_that_is_dropped_is_not_active() {
+        let sink = Arc::new(ActiveConnections::default());
+        let active = || sink.0.load(std::sync::atomic::Ordering::Relaxed);
+        let observability = CompositeEventSink::new(vec![sink.clone()]);
+        let mut connection = Box::pin(async move {
+            let _active = ActiveTlsConnection::new(observability, "a.test".to_owned());
+            std::future::pending::<()>().await;
+        });
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(connection.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(active(), 1);
+        drop(connection);
+        assert_eq!(active(), 0);
     }
 
     // Requirement: a connection that starts after the time for a first request,
