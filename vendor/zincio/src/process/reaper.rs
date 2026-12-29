@@ -38,7 +38,6 @@ fn report_if_exited((mut child, sender): ZombieReaperMessage) -> Option<ZombieRe
 }
 
 /// Waits for `child` on a thread of its own, which needs no descriptor.
-#[cfg(any(target_os = "linux", all(unix, feature = "signal")))]
 fn wait_on_thread((mut child, sender): ZombieReaperMessage) {
     let _the_waiting_task_sees_a_dropped_sender =
         std::thread::Builder::new().spawn(move || report(sender, child.wait()));
@@ -73,9 +72,7 @@ pub(super) fn zombie_reap_on_drop(mut child: std::process::Child) {
     {
         let _a_reaper_that_is_gone_reaps_nothing = reaper_send.try_send((child, None));
     } else {
-        std::thread::spawn(move || {
-            let _nobody_wants_the_status = child.wait();
-        });
+        wait_on_thread((child, None));
     }
 }
 
