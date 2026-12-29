@@ -36,7 +36,7 @@ Ferric 3 is a Rust workspace (resolver "2"). Key directories include:
 - `e2e/`: E2E tests via testcontainers (requires Docker and `protoc`)
 - `docs/`: user-facing docs; sidebar in `docs/links.json`
 - `doctest/`: setup for testing Ferric configurations in doc examples
-- `utils/`: CLI utilities (`fmt`, `kdl2ferric`, `passwd`, `precompress`, `serve`)
+- `utils/`: CLI utilities (`fmt`, `passwd`, `precompress`, `serve`)
 
 ## Build and check locally
 

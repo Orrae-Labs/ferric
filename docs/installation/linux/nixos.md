@@ -243,7 +243,7 @@ See [Configuration syntax](/docs/configuration/fundamentals/syntax) for the glob
 
 ## File locations
 
-- `/nix/store/.../bin/`: the `ferric` server, plus `ferric-fmt`, `ferric-kdl2ferric`, `ferric-passwd`, `ferric-precompress`, and `ferric-serve`.
+- `/nix/store/.../bin/`: the `ferric` server, plus `ferric-fmt`, `ferric-passwd`, `ferric-precompress`, and `ferric-serve`.
 - `/nix/store/.../share/ferric/ferric.conf.example`: example config from the upstream package.
 - `/nix/store/.../share/ferric/wwwroot/`: demo web root, used by the default `*:80` host.
 - `/var/log/ferric/access.log` and `/var/log/ferric/error.log`: server logs.

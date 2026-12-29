@@ -96,7 +96,7 @@ RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     ./cross-build/build.sh $TARGET_TRIPLE $FIPS_ADD_ARG; \
     fi && \
     # Copy executables out of the cache
-    mkdir .dist && cp $TARGET_PATH/ferric $TARGET_PATH/ferric-fmt $TARGET_PATH/ferric-passwd $TARGET_PATH/ferric-precompress $TARGET_PATH/ferric-kdl2ferric $TARGET_PATH/ferric-serve .dist
+    mkdir .dist && cp $TARGET_PATH/ferric $TARGET_PATH/ferric-fmt $TARGET_PATH/ferric-passwd $TARGET_PATH/ferric-precompress $TARGET_PATH/ferric-serve .dist
 
 # Use a Distroless base image for the final image
 FROM gcr.io/distroless/static-debian13:nonroot

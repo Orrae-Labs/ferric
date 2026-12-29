@@ -82,8 +82,6 @@ rustPlatform.buildRustPackage {
     "-p"
     "ferric-fmt"
     "-p"
-    "ferric-kdl2ferric"
-    "-p"
     "ferric-passwd"
     "-p"
     "ferric-precompress"

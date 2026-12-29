@@ -57,7 +57,6 @@ The directory then contains the Ferric binaries and configuration files.
 
 - `ferric` or `ferric.exe`: main Ferric web server executable.
 - `ferric-fmt` or `ferric-fmt.exe`: configuration formatter.
-- `ferric-kdl2ferric` or `ferric-kdl2ferric.exe`: converts Ferron 2 KDL configurations to Ferric 3 configurations.
 - `ferric-passwd` or `ferric-passwd.exe`: generates hashed passwords for the server configuration.
 - `ferric-precompress` or `ferric-precompress.exe`: precompresses static files.
 - `ferric-serve` or `ferric-serve.exe`: serves static files with no configuration.

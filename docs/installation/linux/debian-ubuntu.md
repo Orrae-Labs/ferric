@@ -60,7 +60,6 @@ The Debian/Ubuntu package installs these files:
 
 - `/usr/sbin/ferric`: Ferric web server
 - `/usr/sbin/ferric-fmt`: configuration formatter
-- `/usr/sbin/ferric-kdl2ferric`: configuration conversion tool
 - `/usr/sbin/ferric-passwd`: user password generation tool
 - `/usr/sbin/ferric-precompress`: static file precompression tool
 - `/usr/sbin/ferric-serve`: zero-configuration static file serving

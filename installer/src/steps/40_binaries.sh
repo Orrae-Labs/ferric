@@ -16,7 +16,7 @@ step_install_binaries() {
         return 1
     fi
 
-    _expected_binaries="ferric ferric-fmt ferric-kdl2ferric ferric-passwd ferric-precompress ferric-serve"
+    _expected_binaries="ferric ferric-fmt ferric-passwd ferric-precompress ferric-serve"
     for _bin in $_expected_binaries; do
         if [ ! -f "$FERRIC_EXTRACT_DIR/$_bin" ]; then
             log_write "warning: binary $_bin not found in archive, skipping"

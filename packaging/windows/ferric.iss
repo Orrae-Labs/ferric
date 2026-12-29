@@ -57,7 +57,6 @@ Name: "service"; Description: "Install Ferric as a Windows service"; GroupDescri
 [Files]
 Source: "staging\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\ferric-fmt.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\ferric-kdl2ferric.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\ferric-passwd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\ferric-precompress.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\ferric-serve.exe"; DestDir: "{app}"; Flags: ignoreversion

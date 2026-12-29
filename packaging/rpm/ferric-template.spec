@@ -36,7 +36,6 @@ mkdir -p %{buildroot}/etc/ferric
 
 install -m 0755 data/usr/sbin/ferric %{buildroot}/usr/sbin/ferric
 install -m 0755 data/usr/sbin/ferric-fmt %{buildroot}/usr/sbin/ferric-fmt
-install -m 0755 data/usr/sbin/ferric-kdl2ferric %{buildroot}/usr/sbin/ferric-kdl2ferric
 install -m 0755 data/usr/sbin/ferric-passwd %{buildroot}/usr/sbin/ferric-passwd
 install -m 0755 data/usr/sbin/ferric-precompress %{buildroot}/usr/sbin/ferric-precompress
 install -m 0755 data/usr/sbin/ferric-serve %{buildroot}/usr/sbin/ferric-serve
@@ -140,7 +139,6 @@ fi
 %defattr(-,root,root,-)
 /usr/sbin/ferric
 /usr/sbin/ferric-fmt
-/usr/sbin/ferric-kdl2ferric
 /usr/sbin/ferric-passwd
 /usr/sbin/ferric-precompress
 /usr/sbin/ferric-serve

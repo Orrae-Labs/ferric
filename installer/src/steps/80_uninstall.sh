@@ -75,7 +75,7 @@ step_uninstall() {
 
     if [ "$FERRIC_WAS_INSTALLED_BY_INSTALLER" = 1 ]; then
         log_write "removing binaries from /usr/sbin/"
-        for _bin in ferric ferric-fmt ferric-kdl2ferric ferric-passwd ferric-precompress ferric-serve; do
+        for _bin in ferric ferric-fmt ferric-passwd ferric-precompress ferric-serve; do
             rm -f "/usr/sbin/$_bin" 2>/dev/null || true
             log_write "removed /usr/sbin/$_bin"
         done

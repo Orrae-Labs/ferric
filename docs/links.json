@@ -80,16 +80,6 @@
     "category": true
   },
   {
-    "href": "/docs/migration/from-ferron-3",
-    "target": "_self",
-    "label": "From Ferron 3"
-  },
-  {
-    "href": "/docs/migration/from-v2",
-    "target": "_self",
-    "label": "From Ferron 2"
-  },
-  {
     "href": "/docs/migration/from-htaccess",
     "target": "_self",
     "label": "From Apache .htaccess (PHP)"

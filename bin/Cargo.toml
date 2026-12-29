@@ -17,7 +17,6 @@ ferric-http = { path = "../types/http" }
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 base64 = "0.23"
 bytes = "1"
-ferric-kdl2ferric = { path = "../utils/kdl2ferric" }
 ferric-tls = { path = "../types/tls" }
 h2 = "0.4"
 h3 = "0.0.8"

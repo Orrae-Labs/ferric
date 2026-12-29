@@ -5,7 +5,7 @@
 
 # **Ferric** - szybki, nowoczesny serwer WWW z myślą o łatwiejszym debugowaniu
 
-Ferric jest forkiem projektu [Ferron](https://github.com/ferronweb/ferron) 3 i nie jest z nim powiązany. Jeśli używasz Ferrona 3, zobacz [przewodnik migracji (po angielsku)](docs/migration/from-ferron-3.md).
+Ferric jest forkiem projektu [Ferron](https://github.com/ferronweb/ferron) 3 i nie jest z nim powiązany.
 
 [English](./README.md) | Polski
 

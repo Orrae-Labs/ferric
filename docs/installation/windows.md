@@ -74,7 +74,6 @@ The Windows installer installs these files:
 
 - `C:\Program Files\Ferric\ferric.exe`: main Ferric web server executable.
 - `C:\Program Files\Ferric\ferric-fmt.exe`: configuration formatter.
-- `C:\Program Files\Ferric\ferric-kdl2ferric.exe`: converts Ferron 2 KDL configurations to Ferric 3 configurations.
 - `C:\Program Files\Ferric\ferric-passwd.exe`: generates hashed passwords for the server configuration.
 - `C:\Program Files\Ferric\ferric-precompress.exe`: precompresses static files.
 - `C:\Program Files\Ferric\ferric-serve.exe`: serves static files with no configuration.

@@ -1071,7 +1071,6 @@ dependencies = [
  "ferric-core",
  "ferric-entrypoint",
  "ferric-http",
- "ferric-kdl2ferric",
  "ferric-tls",
  "h2",
  "h3",
@@ -1839,23 +1838,6 @@ dependencies = [
  "regex",
  "rustc-hash",
  "tokio",
-]
-
-[[package]]
-name = "ferric-kdl2ferric"
-version = "3.0.0-rc.11"
-dependencies = [
- "anyhow",
- "clap",
- "ferric-http",
- "ferricconf",
- "glob",
- "kdlite",
- "rand 0.10.4",
- "regex",
- "regex-syntax",
- "urlencoding",
- "winresource",
 ]
 
 [[package]]
@@ -3173,12 +3155,6 @@ dependencies = [
  "futures-core",
  "lock_api",
 ]
-
-[[package]]
-name = "kdlite"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92fec2005a8cff787f987380d001fe74db389b4387366fa41536e54810de861e"
 
 [[package]]
 name = "konst"

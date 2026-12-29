@@ -69,7 +69,6 @@ step_configure_selinux() {
         log_write "restoring SELinux contexts"
         if ! restorecon -r /usr/sbin/ferric \
             /usr/sbin/ferric-fmt \
-            /usr/sbin/ferric-kdl2ferric \
             /usr/sbin/ferric-passwd \
             /usr/sbin/ferric-precompress \
             /usr/sbin/ferric-serve \

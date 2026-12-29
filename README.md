@@ -5,7 +5,7 @@
 
 # **Ferric** - a fast, modern web server built for production debugging.
 
-Ferric is a fork of [Ferron](https://github.com/ferronweb/ferron) 3 and is not affiliated with the Ferron project. If you come from Ferron 3, see the [migration guide](docs/migration/from-ferron-3.md).
+Ferric is a fork of [Ferron](https://github.com/ferronweb/ferron) 3 and is not affiliated with the Ferron project.
 
 English | [Polski](./README.pl.md)
 

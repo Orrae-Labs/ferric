@@ -56,7 +56,6 @@ The Docker image contains these paths:
 
 - `/usr/local/bin/ferric`: Ferric web server
 - `/usr/local/bin/ferric-fmt`: configuration formatter
-- `/usr/local/bin/ferric-kdl2ferric`: configuration conversion tool
 - `/usr/local/bin/ferric-passwd`: user password generation tool
 - `/usr/local/bin/ferric-precompress`: static file precompression tool
 - `/usr/local/bin/ferric-serve`: static file serving with no configuration

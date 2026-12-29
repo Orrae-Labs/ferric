@@ -16,7 +16,7 @@ The fork was called Ferron until 2026-12-29. The names in this section are the n
 | Batch 1: small crates, entrypoint, config-ferricconf, http-ratelimit, http-abuseban, http-replace, http-response, tls-http | 14 | 167 | 5afd63ba |
 | Batch 2: ferric-core, tls-acme, observability-prometheus, observability-otlp, http-fproxy, http-fauth, admin-api, ocsp-stapler, observability-statsd, http-static (part 1) | 14 | 140 | 09052aec, then notes |
 | Batch 3: http-static (part 2), http-cache, http-basicauth, http-server, http-compression, http-canary | 14 | 110 | pushed together with the security fixes below |
-| Batch 4: http-proxy, observability, ferric-http, ferric-tls, compression-dictionary, kdl2ferric, precompress, http-server (`client_auth` code and config helpers) | 15 | 125 | pushed together with the security fixes its review led to |
+| Batch 4: http-proxy, observability, ferric-http, ferric-tls, compression-dictionary, precompress, http-server (`client_auth` code and config helpers) | 15 | 125 | pushed together with the security fixes its review led to |
 | Batch 5: the e2e test crate | 11 | 107, with the corrections of its review | pushed together with the third round of fixes |
 | Batch 6: `cegla*`, `ferricconf`, and the files that were in no unit | 5 | 54 | a6a72909 |
 | Batch 7: tests that were in no unit | 3 | 14, with the corrections of its review | pushed together with HTTP/3 on reload |

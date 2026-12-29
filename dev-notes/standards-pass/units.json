@@ -824,21 +824,6 @@
   ]
  },
  {
-  "label": "ferron-kdl2ferron#44",
-  "crates": [
-   {
-    "name": "ferron-kdl2ferron",
-    "dir": "utils/kdl2ferron"
-   }
-  ],
-  "files": [
-   "utils/kdl2ferron/build.rs",
-   "utils/kdl2ferron/src/main.rs",
-   "utils/kdl2ferron/src/read_kdl.rs",
-   "utils/kdl2ferron/src/translate.rs"
-  ]
- },
- {
   "label": "ferron-precompress",
   "crates": [
    {
