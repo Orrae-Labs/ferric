@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket as StdUdpSocket};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -81,8 +80,9 @@ async fn connect_one(
 /// socket.send(b"hello").await?;
 /// ```
 pub struct UdpSocket {
+    /// Declared first: the registration ends before the descriptor is closed.
+    pub(crate) handle: InnerRawHandle,
     pub(crate) inner: StdUdpSocket,
-    pub(crate) handle: ManuallyDrop<InnerRawHandle>,
 }
 
 impl UdpSocket {
@@ -120,20 +120,20 @@ impl UdpSocket {
         mode: RegistrationMode,
     ) -> Result<Self, io::Error> {
         #[cfg(unix)]
-        let handle = ManuallyDrop::new(InnerRawHandle::new_with_mode(
+        let handle = InnerRawHandle::new_with_mode(
             inner.as_raw_fd(),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
         #[cfg(windows)]
-        let handle = ManuallyDrop::new(InnerRawHandle::new_with_mode(
+        let handle = InnerRawHandle::new_with_mode(
             crate::fd_inner::RawOsHandle::Socket(inner.as_raw_socket()),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
 
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Converts this socket into a poll-only variant.
@@ -162,14 +162,7 @@ impl UdpSocket {
     #[inline]
     #[must_use]
     pub fn into_std(self) -> StdUdpSocket {
-        let mut this = ManuallyDrop::new(self);
-
-        // Safety: `this` will not be dropped, so we must drop the registration
-        // handle manually and move out the inner socket.
-        unsafe {
-            ManuallyDrop::drop(&mut this.handle);
-            std::ptr::read(&raw const this.inner)
-        }
+        self.inner
     }
 
     /// Returns the local address of this socket.

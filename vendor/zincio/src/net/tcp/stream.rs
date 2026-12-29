@@ -14,7 +14,6 @@
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::net::{Shutdown, SocketAddr, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -83,8 +82,9 @@ fn new_socket(
 /// let read = read?;
 /// ```
 pub struct TcpStream {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: crate::fd_inner::InnerRawHandle,
     inner: std::net::TcpStream,
-    handle: ManuallyDrop<crate::fd_inner::InnerRawHandle>,
 }
 
 /// A poll-only variant that always uses readiness-based operations.
@@ -227,19 +227,19 @@ impl TcpStream {
         mode: RegistrationMode,
     ) -> Result<Self, io::Error> {
         #[cfg(unix)]
-        let handle = ManuallyDrop::new(crate::fd_inner::InnerRawHandle::new_with_mode(
+        let handle = crate::fd_inner::InnerRawHandle::new_with_mode(
             inner.as_raw_fd(),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
         #[cfg(windows)]
-        let handle = ManuallyDrop::new(crate::fd_inner::InnerRawHandle::new_with_mode(
+        let handle = crate::fd_inner::InnerRawHandle::new_with_mode(
             crate::fd_inner::RawOsHandle::Socket(inner.as_raw_socket()),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Converts this stream into a poll-only variant.

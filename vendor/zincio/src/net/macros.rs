@@ -20,24 +20,7 @@ macro_rules! impl_handle_traits {
         impl std::os::fd::IntoRawFd for $t {
             #[inline]
             fn into_raw_fd(self) -> std::os::fd::RawFd {
-                let mut this = std::mem::ManuallyDrop::new(self);
-
-                // Safety: `this` will not be dropped, so we must drop the registration handle manually.
-                // We then move out the inner std stream and transfer its fd ownership to the caller.
-                unsafe {
-                    std::mem::ManuallyDrop::drop(&mut this.handle);
-                    std::ptr::read(&raw const this.inner).into_raw_fd()
-                }
-            }
-        }
-
-        impl Drop for $t {
-            #[inline]
-            fn drop(&mut self) {
-                // Safety: The struct is dropped after the handle is dropped.
-                unsafe {
-                    std::mem::ManuallyDrop::drop(&mut self.handle);
-                }
+                self.inner.into_raw_fd()
             }
         }
     };
@@ -65,14 +48,7 @@ macro_rules! impl_handle_windows_traits {
         impl std::os::windows::io::IntoRawSocket for $t {
             #[inline]
             fn into_raw_socket(self) -> std::os::windows::io::RawSocket {
-                let mut this = std::mem::ManuallyDrop::new(self);
-
-                // Safety: `this` will not be dropped, so we must drop the registration handle manually.
-                // We then move out the inner std stream and transfer its socket ownership to the caller.
-                unsafe {
-                    std::mem::ManuallyDrop::drop(&mut this.handle);
-                    std::ptr::read(&raw const this.inner).into_raw_socket()
-                }
+                self.inner.into_raw_socket()
             }
         }
     };

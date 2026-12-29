@@ -12,7 +12,6 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::net::{SocketAddr, TcpListener as StdTcpListener, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -164,8 +163,9 @@ fn bind_one(address: SocketAddr) -> Result<StdTcpListener, io::Error> {
 /// }
 /// ```
 pub struct TcpListener {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: InnerRawHandle,
     inner: StdTcpListener,
-    handle: ManuallyDrop<InnerRawHandle>,
 }
 
 impl TcpListener {
@@ -203,14 +203,14 @@ impl TcpListener {
     #[inline]
     pub fn from_std(inner: std::net::TcpListener) -> Result<Self, io::Error> {
         #[cfg(unix)]
-        let handle = ManuallyDrop::new(InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE)?);
+        let handle = InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE)?;
         #[cfg(windows)]
-        let handle = ManuallyDrop::new(InnerRawHandle::new(
+        let handle = InnerRawHandle::new(
             crate::fd_inner::RawOsHandle::Socket(inner.as_raw_socket()),
             Interest::READABLE,
-        )?);
+        )?;
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Creates a new `TcpListener` from a standard library `TcpListener` in poll mode.
@@ -223,13 +223,13 @@ impl TcpListener {
     #[cfg(windows)]
     #[inline]
     pub fn from_std_poll(inner: std::net::TcpListener) -> Result<Self, io::Error> {
-        let handle = ManuallyDrop::new(InnerRawHandle::new_with_mode(
+        let handle = InnerRawHandle::new_with_mode(
             crate::fd_inner::RawOsHandle::Socket(inner.as_raw_socket()),
             Interest::READABLE,
             crate::driver::RegistrationMode::Poll,
-        )?);
+        )?;
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Returns the local address of this listener.

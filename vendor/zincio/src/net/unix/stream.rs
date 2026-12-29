@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::io;
-use std::mem::{ManuallyDrop, MaybeUninit};
+use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -124,8 +124,9 @@ fn new_socket(
 /// let read = read?;
 /// ```
 pub struct UnixStream {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: InnerRawHandle,
     inner: StdUnixStream,
-    handle: ManuallyDrop<InnerRawHandle>,
 }
 
 /// A poll-only variant that always uses readiness-based operations.
@@ -217,13 +218,13 @@ impl UnixStream {
         inner: StdUnixStream,
         mode: RegistrationMode,
     ) -> Result<Self, io::Error> {
-        let handle = ManuallyDrop::new(InnerRawHandle::new_with_mode(
+        let handle = InnerRawHandle::new_with_mode(
             inner.as_raw_fd(),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Converts this stream into a poll-only variant.
@@ -256,13 +257,11 @@ impl UnixStream {
     /// Returns an error if the underlying I/O operation fails.
     #[inline]
     pub fn from_std_poll(inner: StdUnixStream) -> Result<PollUnixStream, io::Error> {
-        let handle = ManuallyDrop::new(InnerRawHandle::new(
-            inner.as_raw_fd(),
-            Interest::READABLE | Interest::WRITABLE,
-        )?);
+        let handle =
+            InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE | Interest::WRITABLE)?;
         inner.set_nonblocking(!handle.uses_completion())?;
         Ok(PollUnixStream {
-            stream: Self { inner, handle },
+            stream: Self { handle, inner },
             read_ready: RefCell::new(false),
             write_ready: RefCell::new(false),
         })

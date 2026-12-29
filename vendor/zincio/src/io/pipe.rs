@@ -22,7 +22,6 @@
 
 use std::future::poll_fn;
 use std::io::{self, IoSlice};
-use std::mem::ManuallyDrop;
 use std::os::fd::OwnedFd;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 use std::pin::Pin;
@@ -59,8 +58,9 @@ pub fn pipe() -> std::io::Result<(Pipe, Pipe)> {
 
 /// A pipe endpoint that can use either completion or readiness-based I/O.
 pub struct Pipe {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: InnerRawHandle,
     inner: OwnedFd,
-    handle: ManuallyDrop<InnerRawHandle>,
 }
 
 /// A poll-only variant that always uses readiness-based operations.
@@ -76,14 +76,14 @@ impl Pipe {
         mode: RegistrationMode,
     ) -> Result<Self, io::Error> {
         #[cfg(unix)]
-        let handle = ManuallyDrop::new(InnerRawHandle::new_with_mode(
+        let handle = InnerRawHandle::new_with_mode(
             inner.as_raw_fd(),
             Interest::READABLE | Interest::WRITABLE,
             mode,
-        )?);
+        )?;
         let _open_descriptors_take_their_flags =
             set_nonblocking(inner.as_fd(), !handle.uses_completion());
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Convert this `Pipe` to a `PollPipe` for readiness-based operations.
@@ -153,14 +153,7 @@ impl AsFd for PollPipe {
 impl IntoRawFd for Pipe {
     #[inline]
     fn into_raw_fd(self) -> RawFd {
-        let mut this = ManuallyDrop::new(self);
-
-        // Safety: `this` will not be dropped, so we must drop the registration handle manually.
-        // We then move out the inner std stream and transfer its fd ownership to the caller.
-        unsafe {
-            ManuallyDrop::drop(&mut this.handle);
-            std::ptr::read(&raw const this.inner).into_raw_fd()
-        }
+        self.inner.into_raw_fd()
     }
 }
 
@@ -303,15 +296,5 @@ impl TokioAsyncWrite for PollPipe {
     #[inline]
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
         Poll::Ready(Ok(()))
-    }
-}
-
-impl Drop for Pipe {
-    #[inline]
-    fn drop(&mut self) {
-        // Safety: The struct is dropped after the handle is dropped.
-        unsafe {
-            ManuallyDrop::drop(&mut self.handle);
-        }
     }
 }

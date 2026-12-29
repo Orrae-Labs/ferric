@@ -33,7 +33,6 @@ use std::sync::Arc;
 use mio::Interest;
 use parking_lot::Mutex;
 
-use std::mem::ManuallyDrop;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 #[cfg(windows)]
@@ -54,7 +53,7 @@ pub use std::process::{ExitStatus, Output, Stdio};
 
 #[cfg(unix)]
 enum ChildIo {
-    Async(ManuallyDrop<InnerRawHandle>),
+    Async(InnerRawHandle),
     Blocking,
 }
 
@@ -97,7 +96,6 @@ fn make_child_io(descriptor: BorrowedFd<'_>, interest: Interest) -> ChildIo {
             RegistrationMode::Completion,
         ) {
             Ok(handle) => {
-                let handle = ManuallyDrop::new(handle);
                 let _open_descriptors_take_their_flags =
                     set_nonblocking(descriptor, !handle.uses_completion());
                 ChildIo::Async(handle)
@@ -121,9 +119,10 @@ fn make_child_io(descriptor: BorrowedFd<'_>, interest: Interest) -> ChildIo {
 /// child.stdin.as_mut().unwrap().write_all(b"hello\n").await?;
 /// ```
 pub struct ChildStdin {
-    inner: Option<std::process::ChildStdin>,
+    /// Declared first: the registration ends before the descriptor is closed.
     #[allow(dead_code)]
     io: ChildIo,
+    inner: Option<std::process::ChildStdin>,
 }
 
 /// Async-aware child process stdout stream.
@@ -139,9 +138,10 @@ pub struct ChildStdin {
 /// let (result, buf) = child.stdout.as_mut().unwrap().read(buf).await;
 /// ```
 pub struct ChildStdout {
-    inner: Option<std::process::ChildStdout>,
+    /// Declared first: the registration ends before the descriptor is closed.
     #[allow(dead_code)]
     io: ChildIo,
+    inner: Option<std::process::ChildStdout>,
 }
 
 /// Async-aware child process stderr stream.
@@ -157,9 +157,10 @@ pub struct ChildStdout {
 /// let (result, buf) = child.stderr.as_mut().unwrap().read(buf).await;
 /// ```
 pub struct ChildStderr {
-    inner: Option<std::process::ChildStderr>,
+    /// Declared first: the registration ends before the descriptor is closed.
     #[allow(dead_code)]
     io: ChildIo,
+    inner: Option<std::process::ChildStderr>,
 }
 
 impl ChildStdin {
@@ -172,8 +173,8 @@ impl ChildStdin {
         let io = ChildIo::Blocking;
 
         Self {
-            inner: Some(inner),
             io,
+            inner: Some(inner),
         }
     }
 
@@ -185,28 +186,7 @@ impl ChildStdin {
     #[inline]
     #[must_use]
     pub fn into_std(self) -> std::process::ChildStdin {
-        #[cfg(not(unix))]
-        let this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        let mut this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut this.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
-        let inner = unsafe { std::ptr::read(&raw const this.inner) };
-        inner.expect("child stdin is already taken")
-    }
-
-    #[inline]
-    fn drop_handle(&mut self) {
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut self.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
+        self.inner.expect("child stdin is already taken")
     }
 }
 
@@ -220,8 +200,8 @@ impl ChildStdout {
         let io = ChildIo::Blocking;
 
         Self {
-            inner: Some(inner),
             io,
+            inner: Some(inner),
         }
     }
 
@@ -233,28 +213,7 @@ impl ChildStdout {
     #[inline]
     #[must_use]
     pub fn into_std(self) -> std::process::ChildStdout {
-        #[cfg(not(unix))]
-        let this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        let mut this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut this.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
-        let inner = unsafe { std::ptr::read(&raw const this.inner) };
-        inner.expect("child stdout is already taken")
-    }
-
-    #[inline]
-    fn drop_handle(&mut self) {
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut self.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
+        self.inner.expect("child stdout is already taken")
     }
 }
 
@@ -268,8 +227,8 @@ impl ChildStderr {
         let io = ChildIo::Blocking;
 
         Self {
-            inner: Some(inner),
             io,
+            inner: Some(inner),
         }
     }
 
@@ -281,49 +240,7 @@ impl ChildStderr {
     #[inline]
     #[must_use]
     pub fn into_std(self) -> std::process::ChildStderr {
-        #[cfg(not(unix))]
-        let this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        let mut this = ManuallyDrop::new(self);
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut this.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
-        let inner = unsafe { std::ptr::read(&raw const this.inner) };
-        inner.expect("child stderr is already taken")
-    }
-
-    #[inline]
-    fn drop_handle(&mut self) {
-        #[cfg(unix)]
-        if let ChildIo::Async(handle) = &mut self.io {
-            unsafe {
-                ManuallyDrop::drop(handle);
-            }
-        }
-    }
-}
-
-impl Drop for ChildStdin {
-    #[inline]
-    fn drop(&mut self) {
-        self.drop_handle();
-    }
-}
-
-impl Drop for ChildStdout {
-    #[inline]
-    fn drop(&mut self) {
-        self.drop_handle();
-    }
-}
-
-impl Drop for ChildStderr {
-    #[inline]
-    fn drop(&mut self) {
-        self.drop_handle();
+        self.inner.expect("child stderr is already taken")
     }
 }
 

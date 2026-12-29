@@ -1,6 +1,5 @@
 use std::future::poll_fn;
 use std::io::{self, ErrorKind};
-use std::mem::ManuallyDrop;
 use std::path::Path;
 
 use mio::Interest;
@@ -26,7 +25,7 @@ use crate::fd_inner::RawOsHandle;
 use crate::fs::open_options::OpenOptions;
 
 enum FileIo {
-    Completion(ManuallyDrop<InnerRawHandle>),
+    Completion(InnerRawHandle),
     Blocking,
 }
 
@@ -52,8 +51,9 @@ enum FileIo {
 /// println!("Read {} bytes", read);
 /// ```
 pub struct File {
-    inner: std::fs::File,
+    /// Declared first: the registration ends before the descriptor is closed.
     io: FileIo,
+    inner: std::fs::File,
     cursor: u64,
 }
 
@@ -158,7 +158,7 @@ impl File {
                     Interest::READABLE | Interest::WRITABLE,
                     RegistrationMode::Completion,
                 ) {
-                    Ok(handle) => FileIo::Completion(ManuallyDrop::new(handle)),
+                    Ok(handle) => FileIo::Completion(handle),
                     Err(_) => FileIo::Blocking,
                 }
             } else {
@@ -168,20 +168,14 @@ impl File {
             FileIo::Blocking
         };
 
-        Self { inner, io, cursor }
+        Self { io, inner, cursor }
     }
 
     /// Converts the `File` back into a standard library `std::fs::File`.
     #[inline]
     #[must_use]
     pub fn into_std(self) -> std::fs::File {
-        let mut this = ManuallyDrop::new(self);
-        unsafe {
-            if let FileIo::Completion(handle) = &mut this.io {
-                ManuallyDrop::drop(handle);
-            }
-            std::ptr::read(&raw const this.inner)
-        }
+        self.inner
     }
 
     /// Returns the completion handle if this file is using `io_uring` completion.
@@ -679,17 +673,6 @@ impl AsyncWrite for File {
             self.cursor = self.cursor.saturating_add(written as u64);
         }
         (written, buf)
-    }
-}
-
-impl Drop for File {
-    #[inline]
-    fn drop(&mut self) {
-        unsafe {
-            if let FileIo::Completion(handle) = &mut self.io {
-                ManuallyDrop::drop(handle);
-            }
-        }
     }
 }
 

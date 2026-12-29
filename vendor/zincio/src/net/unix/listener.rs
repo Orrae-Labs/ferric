@@ -12,7 +12,6 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{
     SocketAddr, UnixListener as StdUnixListener, UnixStream as StdUnixStream,
@@ -48,8 +47,9 @@ use crate::op::AcceptUnixOp;
 /// }
 /// ```
 pub struct UnixListener {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: InnerRawHandle,
     inner: StdUnixListener,
-    handle: ManuallyDrop<InnerRawHandle>,
 }
 
 impl UnixListener {
@@ -78,9 +78,9 @@ impl UnixListener {
     /// This function will return an error if registration with the async driver fails.
     #[inline]
     pub fn from_std(inner: StdUnixListener) -> Result<Self, io::Error> {
-        let handle = ManuallyDrop::new(InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE)?);
+        let handle = InnerRawHandle::new(inner.as_raw_fd(), Interest::READABLE)?;
         inner.set_nonblocking(!handle.uses_completion())?;
-        Ok(Self { inner, handle })
+        Ok(Self { handle, inner })
     }
 
     /// Returns the local address of this listener.

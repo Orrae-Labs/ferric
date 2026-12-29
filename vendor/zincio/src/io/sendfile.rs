@@ -1,8 +1,6 @@
 //! Sendfile operations for Linux and FreeBSD.
 
 #[cfg(target_os = "linux")]
-use std::mem::ManuallyDrop;
-#[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -129,15 +127,15 @@ pub async fn sendfile_exact<'a, 'b>(
 
 #[cfg(target_os = "linux")]
 struct WriteOwnedFd {
+    /// Declared first: the registration ends before the descriptor is closed.
+    handle: InnerRawHandle,
     _writer: OwnedFd,
-    handle: ManuallyDrop<InnerRawHandle>,
 }
 
 #[cfg(target_os = "linux")]
 impl WriteOwnedFd {
     fn new(writer: OwnedFd) -> std::io::Result<Self> {
-        let handle =
-            ManuallyDrop::new(InnerRawHandle::new(writer.as_raw_fd(), Interest::WRITABLE)?);
+        let handle = InnerRawHandle::new(writer.as_raw_fd(), Interest::WRITABLE)?;
         if !handle.uses_completion() {
             let _open_descriptors_take_their_flags = set_nonblocking(writer.as_fd(), true);
         }
@@ -153,16 +151,5 @@ impl<'a> AsInnerRawHandle<'a> for WriteOwnedFd {
     #[inline]
     fn as_inner_raw_handle(&'a self) -> &'a InnerRawHandle {
         &self.handle
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for WriteOwnedFd {
-    #[inline]
-    fn drop(&mut self) {
-        // Safety: The struct is dropped after the handle is dropped.
-        unsafe {
-            ManuallyDrop::drop(&mut self.handle);
-        }
     }
 }
