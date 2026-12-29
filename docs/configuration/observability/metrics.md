@@ -66,7 +66,7 @@ The module supports Linux and Windows. On other platforms it does nothing.
 | Metric                              | Type          | Attributes                          | Description                                                       |
 | ----------------------------------- | ------------- | ----------------------------------- | ----------------------------------------------------------------- |
 | `process.cpu.time`                  | Counter       | `cpu.mode` (`"user"` or `"system"`) | Total CPU seconds by mode                                         |
-| `process.cpu.utilization`           | Gauge         | `cpu.mode` (`"user"` or `"system"`) | CPU use since the last measurement                                |
+| `process.cpu.utilization`           | Gauge         | `cpu.mode` (`"user"` or `"system"`) | CPU use since the last measurement, from the second one on        |
 | `process.memory.usage`              | UpDownCounter | None                                | Change in physical memory (RSS) since the last measurement        |
 | `process.memory.virtual`            | UpDownCounter | None                                | Change in committed virtual memory (VMS) since the last measurement |
 | `process.unix.file_descriptor.count` | UpDownCounter | None                               | Change in open Unix file descriptors since the last measurement (Linux only) |

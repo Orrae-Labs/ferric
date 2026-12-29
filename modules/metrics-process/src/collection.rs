@@ -30,28 +30,6 @@ fn signed_delta(current: u64, previous: u64) -> i64 {
     }
 }
 
-struct ProcessState {
-    instant: Instant,
-    previous_cpu_user_time: f64,
-    previous_cpu_system_time: f64,
-    previous_rss: u64,
-    previous_vms: u64,
-    previous_fds_open: usize,
-}
-
-impl Default for ProcessState {
-    fn default() -> Self {
-        Self {
-            instant: Instant::now(),
-            previous_cpu_user_time: 0.0,
-            previous_cpu_system_time: 0.0,
-            previous_rss: 0,
-            previous_vms: 0,
-            previous_fds_open: 0,
-        }
-    }
-}
-
 struct ProcessStateSnapshot {
     cpu_user_time: f64,
     cpu_system_time: f64,
@@ -71,7 +49,7 @@ pub(super) async fn collect_process_metrics(
 ) {
     let parallelism = num_cpus::get();
 
-    let mut state = ProcessState::default();
+    let mut previous = None;
 
     loop {
         tokio::select! {
@@ -82,48 +60,29 @@ pub(super) async fn collect_process_metrics(
         let Some(snapshot) = read_process_state() else {
             continue;
         };
-
-        let cpu_user_time_increase = snapshot.cpu_user_time - state.previous_cpu_user_time;
-        let cpu_system_time_increase = snapshot.cpu_system_time - state.previous_cpu_system_time;
-        let fd_increase = snapshot.fds_open.map(|fds_open| {
-            let increase = signed_delta(
-                u64::try_from(fds_open).unwrap_or(u64::MAX),
-                u64::try_from(state.previous_fds_open).unwrap_or(u64::MAX),
-            );
-            state.previous_fds_open = fds_open;
-            increase
-        });
-        state.previous_cpu_user_time = snapshot.cpu_user_time;
-        state.previous_cpu_system_time = snapshot.cpu_system_time;
-
-        let rss_diff = signed_delta(snapshot.rss, state.previous_rss);
-        let vms_diff = signed_delta(snapshot.vms, state.previous_vms);
-        state.previous_rss = snapshot.rss;
-        state.previous_vms = snapshot.vms;
-
-        let elapsed = state.instant.elapsed().as_secs_f64();
-        state.instant = Instant::now();
-
-        if elapsed <= 0.0 {
-            continue;
-        }
-
-        let cpu_user_utilization = cpu_user_time_increase / (elapsed * usize_to_f64(parallelism));
-        let cpu_system_utilization =
-            cpu_system_time_increase / (elapsed * usize_to_f64(parallelism));
-
+        let current = Reading {
+            instant: Instant::now(),
+            snapshot,
+        };
         emit_metrics(
             &event_sink,
-            &MetricDeltas {
-                cpu_user_time_increase,
-                cpu_system_time_increase,
-                cpu_user_utilization,
-                cpu_system_utilization,
-                rss_diff,
-                vms_diff,
-                fd_increase,
-            },
+            &MetricDeltas::between(previous.as_ref(), &current, parallelism),
         );
+        previous = Some(current.or_known_from(previous));
+    }
+}
+
+struct Reading {
+    instant: Instant,
+    snapshot: ProcessStateSnapshot,
+}
+
+impl Reading {
+    /// Keeps the last known count of file descriptors, which the counter still has.
+    fn or_known_from(mut self, previous: Option<Self>) -> Self {
+        let known = previous.and_then(|previous| previous.snapshot.fds_open);
+        self.snapshot.fds_open = self.snapshot.fds_open.or(known);
+        self
     }
 }
 
@@ -131,19 +90,60 @@ pub(super) async fn collect_process_metrics(
 struct MetricDeltas {
     cpu_user_time_increase: f64,
     cpu_system_time_increase: f64,
-    cpu_user_utilization: f64,
-    cpu_system_utilization: f64,
+    /// `None` for the first reading, which has no interval.
+    cpu_utilization: Option<CpuUtilization>,
     rss_diff: i64,
     vms_diff: i64,
     fd_increase: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+struct CpuUtilization {
+    user: f64,
+    system: f64,
+}
+
+impl MetricDeltas {
+    /// The counters start at 0, so the first reading counts in full for them.
+    fn between(previous: Option<&Reading>, current: &Reading, parallelism: usize) -> Self {
+        let before = previous.map(|previous| &previous.snapshot);
+        let now = &current.snapshot;
+        let cpu_user_time_increase =
+            now.cpu_user_time - before.map_or(0.0, |before| before.cpu_user_time);
+        let cpu_system_time_increase =
+            now.cpu_system_time - before.map_or(0.0, |before| before.cpu_system_time);
+        let cpu_utilization = previous
+            .map(|previous| current.instant.duration_since(previous.instant))
+            .filter(|elapsed| !elapsed.is_zero())
+            .map(|elapsed| {
+                let available_time = elapsed.as_secs_f64() * usize_to_f64(parallelism);
+                CpuUtilization {
+                    user: cpu_user_time_increase / available_time,
+                    system: cpu_system_time_increase / available_time,
+                }
+            });
+        let fds_before = before.and_then(|before| before.fds_open).unwrap_or(0);
+        Self {
+            cpu_user_time_increase,
+            cpu_system_time_increase,
+            cpu_utilization,
+            rss_diff: signed_delta(now.rss, before.map_or(0, |before| before.rss)),
+            vms_diff: signed_delta(now.vms, before.map_or(0, |before| before.vms)),
+            fd_increase: now.fds_open.map(|fds_open| {
+                signed_delta(
+                    u64::try_from(fds_open).unwrap_or(u64::MAX),
+                    u64::try_from(fds_before).unwrap_or(u64::MAX),
+                )
+            }),
+        }
+    }
 }
 
 fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
     let &MetricDeltas {
         cpu_user_time_increase,
         cpu_system_time_increase,
-        cpu_user_utilization,
-        cpu_system_utilization,
+        ref cpu_utilization,
         rss_diff,
         vms_diff,
         fd_increase,
@@ -169,32 +169,21 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
         trace_context: None,
     }));
 
-    event_sink.emit(Event::Metric(MetricEvent {
-        name: "process.cpu.utilization",
-        attributes: vec![("cpu.mode", MetricAttributeValue::String("user".to_string()))],
-        measurement: Measurement::Gauge(MetricValue::F64(cpu_user_utilization)),
-        unit: Some("1"),
-        description: Some(
-            "Difference in process.cpu.time since the last measurement, \
-             divided by the elapsed time and number of CPUs available to the process.",
-        ),
-        trace_context: None,
-    }));
-
-    event_sink.emit(Event::Metric(MetricEvent {
-        name: "process.cpu.utilization",
-        attributes: vec![(
-            "cpu.mode",
-            MetricAttributeValue::String("system".to_string()),
-        )],
-        measurement: Measurement::Gauge(MetricValue::F64(cpu_system_utilization)),
-        unit: Some("1"),
-        description: Some(
-            "Difference in process.cpu.time since the last measurement, \
-             divided by the elapsed time and number of CPUs available to the process.",
-        ),
-        trace_context: None,
-    }));
+    if let Some(CpuUtilization { user, system }) = cpu_utilization {
+        for (mode, utilization) in [("user", *user), ("system", *system)] {
+            event_sink.emit(Event::Metric(MetricEvent {
+                name: "process.cpu.utilization",
+                attributes: vec![("cpu.mode", MetricAttributeValue::String(mode.to_string()))],
+                measurement: Measurement::Gauge(MetricValue::F64(utilization)),
+                unit: Some("1"),
+                description: Some(
+                    "Difference in process.cpu.time since the last measurement, \
+                     divided by the elapsed time and number of CPUs available to the process.",
+                ),
+                trace_context: None,
+            }));
+        }
+    }
 
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.memory.usage",
@@ -228,7 +217,63 @@ fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
 
 #[cfg(test)]
 mod tests {
-    use super::signed_delta;
+    use super::*;
+
+    const fn reading(
+        instant: Instant,
+        cpu_user_time: f64,
+        cpu_system_time: f64,
+        fds_open: Option<usize>,
+    ) -> Reading {
+        Reading {
+            instant,
+            snapshot: ProcessStateSnapshot {
+                cpu_user_time,
+                cpu_system_time,
+                rss: 100,
+                vms: 200,
+                fds_open,
+            },
+        }
+    }
+
+    // Requirement: `process.cpu.utilization` is the difference in `process.cpu.time` since the
+    // last measurement, divided by the elapsed time and the number of CPUs (OpenTelemetry
+    // semantic conventions, process metrics). The first reading has no last measurement.
+    #[test]
+    fn utilization_starts_with_the_second_reading() {
+        let start = Instant::now();
+        let first = reading(start, 40.0, 20.0, None);
+        let deltas = MetricDeltas::between(None, &first, 4);
+        assert_eq!(deltas.cpu_utilization, None);
+        assert!((deltas.cpu_user_time_increase - 40.0).abs() < f64::EPSILON);
+        assert!((deltas.cpu_system_time_increase - 20.0).abs() < f64::EPSILON);
+        assert_eq!((deltas.rss_diff, deltas.vms_diff), (100, 200));
+
+        let second = reading(start + Duration::from_secs(2), 44.0, 21.0, None);
+        let deltas = MetricDeltas::between(Some(&first), &second, 4);
+        let expected = CpuUtilization {
+            user: 0.5,
+            system: 0.125,
+        };
+        assert_eq!(deltas.cpu_utilization, Some(expected));
+        assert!((deltas.cpu_user_time_increase - 4.0).abs() < f64::EPSILON);
+        assert_eq!((deltas.rss_diff, deltas.vms_diff), (0, 0));
+    }
+
+    // Requirement: the counter of file descriptors is right again after an unknown count.
+    #[test]
+    fn an_unknown_descriptor_count_is_skipped() {
+        let now = Instant::now();
+        let mut previous = None;
+        let mut increases = Vec::new();
+        for fds_open in [Some(10), None, Some(12)] {
+            let current = reading(now, 0.0, 0.0, fds_open);
+            increases.push(MetricDeltas::between(previous.as_ref(), &current, 1).fd_increase);
+            previous = Some(current.or_known_from(previous));
+        }
+        assert_eq!(increases, [Some(10), None, Some(2)]);
+    }
 
     #[test]
     fn signed_delta_is_the_difference_inside_i64() {
