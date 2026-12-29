@@ -11,7 +11,7 @@ pub use cegla::client::{CgiBuilder, InvalidResponse};
 use bytes::{Buf, Bytes};
 use cegla::{
     CgiEnvironment, CgiIncoming,
-    client::{CgiRequest, CgiResponseInner, convert_to_http_response},
+    client::{CgiRequest, CgiResponseInner, convert_to_http_response, variable_bytes},
 };
 use futures_util::Stream;
 use http_body::Body;
@@ -183,26 +183,25 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for a variable with a NUL, which would end it early and shift the others.
+/// Returns an error for a variable with a NUL, which would end it early and shift the others, and
+/// for one that [`variable_bytes`] refuses.
 fn construct_environment_netstring(environment: &CgiEnvironment) -> Result<Vec<u8>, Error> {
-    if environment
-        .iter()
-        .any(|(name, value)| name.contains('\0') || value.contains('\0'))
-    {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "a variable contains a NUL character",
-        ));
-    }
     let (first, others): (Vec<_>, Vec<_>) = environment
         .iter()
         .partition(|(name, _)| *name == "CONTENT_LENGTH");
-    let variables: Vec<u8> = first
-        .into_iter()
-        .chain(others)
-        .flat_map(<[&String; 2]>::from)
-        .flat_map(|text| text.bytes().chain([0]))
-        .collect();
+    let mut variables = Vec::new();
+    for (name, value) in first.into_iter().chain(others) {
+        for part in [name.as_bytes(), variable_bytes(value)?] {
+            if part.contains(&0) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "a variable contains a NUL character",
+                ));
+            }
+            variables.extend_from_slice(part);
+            variables.push(0);
+        }
+    }
 
     let mut netstring = format!("{}:", variables.len()).into_bytes();
     netstring.extend_from_slice(&variables);

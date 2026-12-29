@@ -15,7 +15,7 @@ use std::{
 pub use cegla::client::{CgiBuilder, InvalidResponse, read_error_output};
 use cegla::{
     CgiEnvironment, CgiIncoming,
-    client::{CgiRequest, CgiResponseInner, convert_to_http_response},
+    client::{CgiRequest, CgiResponseInner, convert_to_http_response, variable_bytes},
 };
 use futures_util::{FutureExt, StreamExt};
 use http_body::Body;
@@ -282,7 +282,7 @@ where
 fn encode_params(environment: &CgiEnvironment) -> Result<BytesMut, Error> {
     let mut params = BytesMut::new();
     for (name, value) in environment {
-        append_variable(&mut params, name, value)?;
+        append_variable(&mut params, name.as_bytes(), variable_bytes(value)?)?;
     }
     Ok(params)
 }

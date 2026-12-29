@@ -1468,6 +1468,37 @@ mod tests {
         }
     }
 
+    // Requirement: a script can open the files that its variables name, also when a link leads to a
+    // path that is not UTF-8. Other systems do not have such paths everywhere.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf_8_reaches_the_program() {
+        use std::os::unix::ffi::OsStrExt;
+
+        use http_body_util::BodyExt;
+
+        let program = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\n\
+                       for path in \"$SCRIPT_FILENAME\" \"$DOCUMENT_ROOT$SCRIPT_NAME\"; do\n\
+                       [ -f \"$path\" ] && printf 'found '\ndone\n";
+        let (root, mut ctx) = program_request(program, http::Method::GET, &[]);
+        let directory = root.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::rename(root.path().join("cgi-bin"), directory.join("cgi-bin")).unwrap();
+        std::os::unix::fs::symlink(&directory, root.path().join("link")).unwrap();
+        // The dots make the server look up the real path.
+        ctx.file_root = root.path().join("link/../link");
+        ctx.file_path = ctx.file_root.join("cgi-bin/env.cgi");
+        let output = zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let body = start(&mut ctx).await.into_body();
+                body.collect().await.unwrap().to_bytes()
+            });
+        assert_eq!(output, "found found ");
+    }
+
     // Requirement: a script gets no variable of the server's own environment, which can hold
     // secrets, except for the ones that programs need to run at all.
     #[cfg(unix)]

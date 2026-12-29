@@ -212,12 +212,16 @@ impl Decoder for RecordDecoder {
 /// # Errors
 ///
 /// Returns an error when the name or the value has 2 GiB or more.
-pub(super) fn append_variable(buffer: &mut BytesMut, name: &str, value: &str) -> Result<(), Error> {
+pub(super) fn append_variable(
+    buffer: &mut BytesMut,
+    name: &[u8],
+    value: &[u8],
+) -> Result<(), Error> {
     const LONG: u32 = 1 << 31;
-    for text in [name, value] {
-        match u8::try_from(text.len()) {
+    for part in [name, value] {
+        match u8::try_from(part.len()) {
             Ok(length) if length < 128 => buffer.put_u8(length),
-            Ok(_) | Err(_) => match u32::try_from(text.len()) {
+            Ok(_) | Err(_) => match u32::try_from(part.len()) {
                 Ok(length) if length < LONG => buffer.put_u32(length | LONG),
                 Ok(_) | Err(_) => {
                     return Err(Error::new(
@@ -228,8 +232,8 @@ pub(super) fn append_variable(buffer: &mut BytesMut, name: &str, value: &str) ->
             },
         }
     }
-    buffer.put_slice(name.as_bytes());
-    buffer.put_slice(value.as_bytes());
+    buffer.put_slice(name);
+    buffer.put_slice(value);
     Ok(())
 }
 
@@ -300,17 +304,17 @@ mod tests {
 
     #[test]
     fn variables_have_short_and_long_lengths() {
-        let long = "v".repeat(128);
+        let long = [b'v'; 128];
         for (name, value, lengths) in [
-            ("HOST", "localhost", &[4, 9][..]),
-            ("", "", &[0, 0]),
-            (&long[1..], "a", &[127, 1]),
-            ("a", &long, &[1, 0x80, 0, 0, 128]),
-            (&long, "a", &[0x80, 0, 0, 128, 1]),
+            (&b"HOST"[..], &b"localhost"[..], &[4, 9][..]),
+            (b"", b"", &[0, 0]),
+            (&long[1..], b"\xff", &[127, 1]),
+            (b"a", &long, &[1, 0x80, 0, 0, 128]),
+            (&long, b"a", &[0x80, 0, 0, 128, 1]),
         ] {
             let mut buffer = BytesMut::new();
             append_variable(&mut buffer, name, value).unwrap();
-            let expected = [lengths, name.as_bytes(), value.as_bytes()].concat();
+            let expected = [lengths, name, value].concat();
             assert_eq!(buffer, expected);
         }
     }

@@ -1,4 +1,11 @@
-use std::{fmt, io::Error, net::SocketAddr, path::Path, pin::Pin};
+use std::{
+    ffi::{OsStr, OsString},
+    fmt,
+    io::Error,
+    net::SocketAddr,
+    path::Path,
+    pin::Pin,
+};
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -7,7 +14,7 @@ use http_body::Body;
 use crate::CgiEnvironment;
 
 pub struct CgiBuilder {
-    inner: hashlink::LinkedHashMap<String, String>,
+    inner: hashlink::LinkedHashMap<String, OsString>,
 }
 
 impl CgiBuilder {
@@ -18,9 +25,13 @@ impl CgiBuilder {
         }
     }
 
+    fn set(&mut self, key: &str, value: impl Into<OsString>) {
+        self.inner.insert(key.to_string(), value.into());
+    }
+
     #[must_use]
     pub fn var(mut self, key: &str, value: String) -> Self {
-        self.inner.insert(key.to_uppercase(), value);
+        self.inner.insert(key.to_uppercase(), value.into());
         self
     }
 
@@ -29,7 +40,7 @@ impl CgiBuilder {
         if let hashlink::linked_hash_map::Entry::Vacant(entry) =
             self.inner.entry(key.to_uppercase())
         {
-            entry.insert(value);
+            entry.insert(value.into());
         }
         self
     }
@@ -37,33 +48,31 @@ impl CgiBuilder {
     #[must_use]
     pub fn auth(mut self, auth_type: Option<String>, username: String) -> Self {
         if let Some(auth_type) = auth_type {
-            self.inner.insert("AUTH_TYPE".to_string(), auth_type);
+            self.set("AUTH_TYPE", auth_type);
         }
-        self.inner.insert("REMOTE_USER".to_string(), username);
+        self.set("REMOTE_USER", username);
         self
     }
 
     #[must_use]
     pub fn server(mut self, server_software: String) -> Self {
-        self.inner
-            .insert("SERVER_SOFTWARE".to_string(), server_software);
+        self.set("SERVER_SOFTWARE", server_software);
         self
     }
 
     #[must_use]
     pub fn server_admin(mut self, server_admin: String) -> Self {
-        self.inner.insert("SERVER_ADMIN".to_string(), server_admin);
+        self.set("SERVER_ADMIN", server_admin);
         self
     }
 
     #[must_use]
     pub fn server_address(mut self, server_address: SocketAddr) -> Self {
-        self.inner.insert(
-            "SERVER_ADDR".to_string(),
+        self.set(
+            "SERVER_ADDR",
             server_address.ip().to_canonical().to_string(),
         );
-        self.inner
-            .insert("SERVER_PORT".to_string(), server_address.port().to_string());
+        self.set("SERVER_PORT", server_address.port().to_string());
         self
     }
 
@@ -71,17 +80,15 @@ impl CgiBuilder {
     #[must_use]
     pub fn client_address(mut self, client_address: SocketAddr) -> Self {
         let address = client_address.ip().to_canonical().to_string();
-        self.inner
-            .insert("REMOTE_HOST".to_string(), address.clone());
-        self.inner.insert("REMOTE_ADDR".to_string(), address);
-        self.inner
-            .insert("REMOTE_PORT".to_string(), client_address.port().to_string());
+        self.set("REMOTE_HOST", address.clone());
+        self.set("REMOTE_ADDR", address);
+        self.set("REMOTE_PORT", client_address.port().to_string());
         self
     }
 
     #[must_use]
     pub fn hostname(mut self, server_name: String) -> Self {
-        self.inner.insert("SERVER_NAME".to_string(), server_name);
+        self.set("SERVER_NAME", server_name);
         self
     }
 
@@ -92,34 +99,21 @@ impl CgiBuilder {
         wwwroot: &Path,
         path_info: Option<&str>,
     ) -> Self {
-        self.inner.insert(
-            "SCRIPT_FILENAME".to_string(),
-            script_path.to_string_lossy().to_string(),
-        );
+        self.set("SCRIPT_FILENAME", script_path);
         if let Ok(script_path) = script_path.strip_prefix(wwwroot) {
-            let script_path = script_path.to_string_lossy();
-            let script_name = if cfg!(windows) {
-                format!("/{}", script_path.replace('\\', "/"))
-            } else {
-                format!("/{script_path}")
-            };
-            self.inner.insert("SCRIPT_NAME".to_string(), script_name);
+            let segments: Vec<_> = script_path.iter().collect();
+            let mut script_name = OsString::from("/");
+            script_name.push(segments.join(OsStr::new("/")));
+            self.set("SCRIPT_NAME", script_name);
         }
-        self.inner.insert(
-            "DOCUMENT_ROOT".to_string(),
-            wwwroot.to_string_lossy().to_string(),
-        );
+        self.set("DOCUMENT_ROOT", wwwroot);
         let (path_info, path_translated) = path_info.map_or_default(|path_info| {
             // An absolute path would replace the document root.
             let path_translated = wwwroot.join(path_info.trim_start_matches('/'));
-            (
-                format!("/{path_info}"),
-                path_translated.to_string_lossy().to_string(),
-            )
+            (format!("/{path_info}"), path_translated.into_os_string())
         });
-        self.inner.insert("PATH_INFO".to_string(), path_info);
-        self.inner
-            .insert("PATH_TRANSLATED".to_string(), path_translated);
+        self.set("PATH_INFO", path_info);
+        self.set("PATH_TRANSLATED", path_translated);
         self
     }
 
@@ -129,21 +123,20 @@ impl CgiBuilder {
     /// set (RFC 3875 section 4.1.13). `path_info` is the whole path, decoded.
     #[must_use]
     pub fn whole_path_info(mut self, path_info: String) -> Self {
-        self.inner.insert("SCRIPT_NAME".to_string(), String::new());
-        self.inner.insert("PATH_INFO".to_string(), path_info);
+        self.set("SCRIPT_NAME", "");
+        self.set("PATH_INFO", path_info);
         self
     }
 
     #[must_use]
     pub fn https(mut self) -> Self {
-        self.inner.insert("HTTPS".to_string(), "on".to_string());
+        self.set("HTTPS", "on");
         self
     }
 
     #[must_use]
     pub fn request_uri(mut self, uri: &http::Uri) -> Self {
-        self.inner
-            .insert("REQUEST_URI".to_string(), request_uri(uri));
+        self.set("REQUEST_URI", request_uri(uri));
         self
     }
 
@@ -155,24 +148,23 @@ impl CgiBuilder {
         B::Error: Into<std::io::Error>,
     {
         let (parts, body) = request.into_parts();
-        self.inner.insert(
-            "QUERY_STRING".to_string(),
+        self.set(
+            "QUERY_STRING",
             parts.uri.query().unwrap_or_default().to_string(),
         );
-        self.inner
-            .insert("REQUEST_METHOD".to_string(), parts.method.to_string());
+        self.set("REQUEST_METHOD", parts.method.to_string());
         self.inner
             .entry("REQUEST_URI".to_string())
-            .or_insert_with(|| request_uri(&parts.uri));
-        self.inner.insert(
-            "SERVER_PROTOCOL".to_string(),
+            .or_insert_with(|| request_uri(&parts.uri).into());
+        self.set(
+            "SERVER_PROTOCOL",
             match parts.version {
-                http::Version::HTTP_09 => "HTTP/0.9".to_string(),
-                http::Version::HTTP_10 => "HTTP/1.0".to_string(),
-                http::Version::HTTP_11 => "HTTP/1.1".to_string(),
-                http::Version::HTTP_2 => "HTTP/2.0".to_string(),
-                http::Version::HTTP_3 => "HTTP/3.0".to_string(),
-                _ => "HTTP/Unknown".to_string(),
+                http::Version::HTTP_09 => "HTTP/0.9",
+                http::Version::HTTP_10 => "HTTP/1.0",
+                http::Version::HTTP_11 => "HTTP/1.1",
+                http::Version::HTTP_2 => "HTTP/2.0",
+                http::Version::HTTP_3 => "HTTP/3.0",
+                _ => "HTTP/Unknown",
             },
         );
         for (header_name, header_value) in &parts.headers {
@@ -185,17 +177,16 @@ impl CgiBuilder {
                     if let Some(values) = self.inner.get_mut(&variable) {
                         // See https://stackoverflow.com/a/1801191
                         let is_cookie = *header_name == http::header::COOKIE;
-                        values.push_str(if is_cookie { "; " } else { ", " });
-                        values.push_str(&value);
+                        values.push(if is_cookie { "; " } else { ", " });
+                        values.push(value.as_ref());
                         continue;
                     }
                     variable
                 }
             };
-            self.inner.insert(variable, value.into_owned());
+            self.inner.insert(variable, value.into_owned().into());
         }
-        self.inner
-            .insert("GATEWAY_INTERFACE".to_string(), "CGI/1.1".to_string());
+        self.set("GATEWAY_INTERFACE", "CGI/1.1");
         (
             CgiEnvironment { inner: self.inner },
             CgiRequest {
@@ -221,6 +212,24 @@ fn header_variable(name: &http::HeaderName) -> String {
         }
     });
     "HTTP_".chars().chain(name).collect()
+}
+
+/// The bytes of a value for an application behind a socket. On Unix, these are the exact ones.
+///
+/// # Errors
+///
+/// Returns an error on other systems for a value that is not Unicode, because it has no bytes
+/// that an application could read.
+pub fn variable_bytes(value: &OsStr) -> Result<&[u8], Error> {
+    cfg_select! {
+        unix => Ok(std::os::unix::ffi::OsStrExt::as_bytes(value)),
+        _ => value.to_str().map(str::as_bytes).ok_or_else(|| {
+            Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a variable is not valid Unicode",
+            )
+        }),
+    }
 }
 
 impl Default for CgiBuilder {
@@ -292,7 +301,7 @@ mod tests {
 
     use super::*;
 
-    fn variable(environment: &CgiEnvironment, name: &str) -> Option<String> {
+    fn variable(environment: &CgiEnvironment, name: &str) -> Option<OsString> {
         let mut variables = environment.iter();
         variables.find_map(|(key, value)| (key == name).then(|| value.clone()))
     }
@@ -322,7 +331,11 @@ mod tests {
             ("REQUEST_URI", Some("/a?b=c")),
             ("GATEWAY_INTERFACE", Some("CGI/1.1")),
         ] {
-            assert_eq!(variable(&environment, name).as_deref(), value, "{name}");
+            assert_eq!(
+                variable(&environment, name),
+                value.map(OsString::from),
+                "{name}"
+            );
         }
     }
 
@@ -372,5 +385,31 @@ mod tests {
         let without_path_info = builder(None);
         assert_eq!(without_path_info["PATH_INFO"], "");
         assert_eq!(without_path_info["PATH_TRANSLATED"], "");
+    }
+
+    // Requirement: a program can open the file that a variable names, also when its path is not
+    // UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = |bytes| Path::new(OsStr::from_bytes(bytes));
+        let environment = CgiBuilder::new()
+            .script_path(
+                path(b"/srv/caf\xe9/\xff/a.php"),
+                path(b"/srv/caf\xe9"),
+                Some("b/c"),
+            )
+            .inner;
+        for (name, value) in [
+            ("SCRIPT_FILENAME", &b"/srv/caf\xe9/\xff/a.php"[..]),
+            ("SCRIPT_NAME", b"/\xff/a.php"),
+            ("DOCUMENT_ROOT", b"/srv/caf\xe9"),
+            ("PATH_INFO", b"/b/c"),
+            ("PATH_TRANSLATED", b"/srv/caf\xe9/b/c"),
+        ] {
+            assert_eq!(variable_bytes(&environment[name]).unwrap(), value, "{name}");
+        }
     }
 }

@@ -3,6 +3,7 @@
 //! A low-level parsing library for CGI (and CGI-like protocols)
 
 use std::{
+    ffi::OsString,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -50,19 +51,19 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CgiEnvironment {
-    pub(crate) inner: hashlink::LinkedHashMap<String, String>,
+    pub(crate) inner: hashlink::LinkedHashMap<String, OsString>,
 }
 
 impl CgiEnvironment {
     #[must_use]
-    pub fn iter(&self) -> hashlink::linked_hash_map::Iter<'_, String, String> {
+    pub fn iter(&self) -> hashlink::linked_hash_map::Iter<'_, String, OsString> {
         self.inner.iter()
     }
 }
 
 impl IntoIterator for CgiEnvironment {
-    type Item = (String, String);
-    type IntoIter = hashlink::linked_hash_map::IntoIter<String, String>;
+    type Item = (String, OsString);
+    type IntoIter = hashlink::linked_hash_map::IntoIter<String, OsString>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.inner.into_iter()
@@ -70,8 +71,8 @@ impl IntoIterator for CgiEnvironment {
 }
 
 impl<'a> IntoIterator for &'a CgiEnvironment {
-    type Item = (&'a String, &'a String);
-    type IntoIter = hashlink::linked_hash_map::Iter<'a, String, String>;
+    type Item = (&'a String, &'a OsString);
+    type IntoIter = hashlink::linked_hash_map::Iter<'a, String, OsString>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
