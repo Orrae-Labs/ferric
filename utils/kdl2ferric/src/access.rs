@@ -674,10 +674,31 @@ pub(crate) fn first_value<'node>(
     values.next().map(|entry| &entry.value)
 }
 
+/// The code of a `status`. The tool also takes `status code=403`, which Ferron 2
+/// refused.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn status_code(node: &Node<'static>) -> Option<i128> {
+    match first_value(node).or_else(|| property(node, "code"))? {
+        kdlite::dom::Value::Integer(code) => Some(*code),
+        kdlite::dom::Value::Float(_)
+        | kdlite::dom::Value::String(_)
+        | kdlite::dom::Value::Bool(_)
+        | kdlite::dom::Value::Null => None,
+    }
+}
+
 fn login(node: &Node<'static>) -> Option<Login> {
-    let kind = match (node.name(), first_value(node)) {
-        ("status", Some(kdlite::dom::Value::Integer(401))) => LoginKind::Status,
-        ("forward_proxy_auth", None | Some(kdlite::dom::Value::Bool(true))) => {
+    let kind = match node.name() {
+        "status" if status_code(node) == Some(401) => LoginKind::Status,
+        "forward_proxy_auth"
+            if matches!(
+                first_value(node),
+                None | Some(kdlite::dom::Value::Bool(true))
+            ) =>
+        {
             LoginKind::ForwardProxy
         }
         _ => return None,
@@ -1036,21 +1057,19 @@ enum AnswerKind {
 
 /// The code of a `status` that is written as one, and what it does.
 fn answer(node: &Node<'static>) -> Option<(i128, AnswerKind)> {
-    let Some(kdlite::dom::Value::Integer(code)) = first_value(node) else {
-        return None;
-    };
-    if node.name() != "status" || *code == 401 || has_address_list(node) {
+    if node.name() != "status" || has_address_list(node) {
         return None;
     }
+    let code = status_code(node).filter(|code| *code != 401)?;
     // The conversion leaves out a body that is not a string.
-    let kind = if (200..300).contains(code) || text_property(node, "body").is_some() {
+    let kind = if (200..300).contains(&code) || text_property(node, "body").is_some() {
         AnswerKind::Content
-    } else if *code < 400 {
+    } else if code < 400 {
         AnswerKind::Redirect
     } else {
         AnswerKind::Denial
     };
-    Some((*code, kind))
+    Some((code, kind))
 }
 
 /// Whether a request can be for both of two `status` directives with these filters.
@@ -1117,7 +1136,7 @@ fn address_list(node: &Node<'static>, name: &str) -> Option<Vec<String>> {
 }
 
 fn is_403(node: &Node<'static>) -> bool {
-    node.name() == "status" && matches!(first_value(node), Some(kdlite::dom::Value::Integer(403)))
+    node.name() == "status" && status_code(node) == Some(403)
 }
 
 /// Whether an `allow` has the same effect as this `status`. All `allow`
@@ -1140,6 +1159,7 @@ fn becomes_allow(node: &Node<'static>, nodes: &[Node<'static>]) -> bool {
 )]
 pub(crate) fn translate_address_status(
     node: &Node<'static>,
+    code: i128,
     nodes: &[Node<'static>],
     outer: &Access,
     statements: &mut Vec<Statement>,
@@ -1148,13 +1168,7 @@ pub(crate) fn translate_address_status(
     if !has_address_list(node) {
         return false;
     }
-    let code = match first_value(node) {
-        Some(kdlite::dom::Value::Integer(code)) => code.to_string(),
-        // FIXME: `translate_status` also takes a code from a property, as in
-        // `status code=403`. The report below then names an empty code.
-        _ => String::new(),
-    };
-    if code == "401" {
+    if code == 401 {
         diagnostics.report(
             "`allowed` and `not_allowed` of `status 401` were left out: Ferric 3 asks clients from \
              all addresses for a login.",

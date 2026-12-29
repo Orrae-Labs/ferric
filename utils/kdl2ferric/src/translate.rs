@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::access::{
-    Access, ServerAccess, first_value, is_below, is_location_without_base, text,
+    Access, ServerAccess, first_value, is_below, is_location_without_base, status_code, text,
     translate_address_status,
 };
 use crate::addresses::{Addresses, RangeNote, UnsupportedEntry, canonical_address};
@@ -1567,19 +1567,16 @@ fn translate_status(
         diagnostics,
         ..
     } = ctx;
-    let code = node
-        .entries
-        .first()
-        .and_then(|e| kdl_i64(&e.value))
-        .ok_or_else(|| anyhow::anyhow!("status code must be an integer"))?;
-    let is_written = translate_address_status(node, nodes, outer, statements, diagnostics);
+    let code =
+        status_code(node).ok_or_else(|| anyhow::anyhow!("status code must be an integer"))?;
+    let is_written = translate_address_status(node, code, nodes, outer, statements, diagnostics);
     // `Access::enter` writes the logins.
     if code != 401 && !is_written {
         let status_block = status_options_block(node, diagnostics);
         statements.push(ferricconf::Statement::Directive(ferricconf::Directive {
             name: "status".to_string(),
             args: vec![ferricconf::Value::Integer(
-                code,
+                i128_to_i64_saturating(code),
                 ferricconf::Span { line: 0, column: 0 },
             )],
             // A status with no options is written as `status 403`, not `status 403 { }`.
@@ -1599,7 +1596,7 @@ fn status_options_block(
         span: ferricconf::Span { line: 0, column: 0 },
     };
 
-    for entry in node.entries.iter().skip(1) {
+    for entry in &node.entries {
         if let Some(key) = entry.key() {
             match key {
                 "url" => {
@@ -4779,6 +4776,56 @@ mod tests {
         let output = translate_source("example.com {\n  status 403\n}\n");
         assert!(output.contains("status 403\n"), "{output}");
         assert!(!output.contains("status 403 {"), "{output}");
+    }
+
+    // Requirement: the code of a `status` is its value, wherever it stands, as in Ferron 2.
+    // The tool takes it from the property `code`, too, and names it in its reports.
+    #[test]
+    fn a_status_keeps_its_code() {
+        for (directive, config, warning) in [
+            ("status 404 url=\"/a\"", "status 404 {", ""),
+            ("status url=\"/a\" 404", "url \"/a\"", ""),
+            ("status code=404", "status 404\n", ""),
+            (
+                "status code=401\nuser \"alice\" \"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA\"",
+                "basic_auth",
+                "",
+            ),
+            (
+                "status code=403 allowed=\"192.0.2.1\"",
+                "allow \"192.0.2.1\"",
+                "",
+            ),
+            (
+                "status code=404 allowed=\"192.0.2.1\"",
+                "status 404\n",
+                "`allowed` and `not_allowed` of `status 404` were left out",
+            ),
+        ] {
+            let source = format!("example.com {{\n{directive}\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            let output = translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
+                .unwrap()
+                .to_string();
+            assert!(output.contains(config), "{directive}: {output}");
+            let warnings = diagnostics.warnings.join("\n");
+            assert!(warnings.contains(warning), "{directive}: {warnings}");
+            assert_eq!(warnings.is_empty(), warning.is_empty(), "{warnings}");
+        }
+    }
+
+    #[test]
+    fn a_status_without_a_code_is_an_error() {
+        for directive in ["status", "status \"403\"", "status url=\"/a\""] {
+            let source = format!("example.com {{\n{directive}\n}}\n");
+            let document = kdlite::dom::Document::parse(&source).unwrap().into_owned();
+            let mut diagnostics = MigrationDiagnostics::new();
+            let error = translate(&document, Path::new("ferron.kdl"), &mut diagnostics)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("status code must be an integer"), "{error}");
+        }
     }
 
     #[test]

@@ -770,6 +770,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `limit` with an infinite number is an error**: `ferric-kdl2ferric` wrote `rate inf.0` for `limit rate=#inf`, which Ferric cannot read. It now says which setting has to change.
 - **The error for a host name says what is wrong**: for a host that Ferric refuses, such as `münchen.example` or `a.*.example`, `ferric-kdl2ferric` now gives the reason and the form to write instead.
 - **Logins for a `url` with escapes apply**: `ferric-kdl2ferric` wrote the `url` of a `status 401` or `status 403` into a condition that never held if it had `//`, or an escape such as `%2F` or `%FF`, so the login or address list did not apply to the path. The condition now has the path as Ferric compares it. In a converted file, look for `match` blocks named `ferric2__status_` with `%` or `//` in the path, and convert the Ferron 2 file again if there are any. A warning now also names two logins whose `url` is the same path written in two ways, because their users add up.
+- **The code of a `status` can come after its options**: `ferric-kdl2ferric` refused `status url="/old" 404`, which Ferron 2 accepted. For `status code=404`, it named no code in its warnings, and it did not take `status code=401` for a login.
 
 #### Configuration formatter
 
