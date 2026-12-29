@@ -1,5 +1,6 @@
 use crate::MAX_BLOCK_DEPTH;
 use crate::ParseErrorKind;
+use crate::TokenKind;
 use crate::ast::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -170,6 +171,13 @@ impl Operand {
         } else {
             None
         }
+    }
+}
+
+fn error_kind(text: &str) -> ParseErrorKind {
+    match Config::from_str(text) {
+        Ok(config) => panic!("no error for {text}: {config:?}"),
+        Err(error) => error.kind,
     }
 }
 
@@ -615,10 +623,9 @@ fn test_mixed_string_edge_case() {
 fn test_unclosed_interpolation_in_quoted_string() {
     // Quoted string contains an opening interpolation but no closing '}}'
     let input = r#"directive "prefix {{ missing""#;
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for unclosed interpolation in quoted string"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnterminatedVariable("{{ missing".to_string())
     );
 }
 
@@ -626,10 +633,12 @@ fn test_unclosed_interpolation_in_quoted_string() {
 fn test_unclosed_interpolation_bare() {
     // Bare interpolation start without a closing '}}'
     let input = r"directive {{ missing";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for unclosed interpolation in bare interpolation"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::InterpEnd,
+            found: TokenKind::Eof
+        }
     );
 }
 
@@ -670,78 +679,78 @@ fn test_error_only_whitespace() {
 #[test]
 fn test_error_unclosed_block() {
     let input = "example.com { nested {";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected parse error for unclosed block");
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::RBrace,
+            found: TokenKind::Eof
+        }
+    );
 }
 
 #[test]
 fn test_error_unclosed_host_block() {
     let input = "* {";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected parse error for unclosed host block");
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::RBrace,
+            found: TokenKind::Eof
+        }
+    );
 }
 
 #[test]
 fn test_error_invalid_ipv6() {
     let input = "[gggg::1] {}";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for invalid IPv6 address"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidIpv6Address);
 }
 
 #[test]
 fn test_error_ipv4_octet_out_of_range() {
     let input = "256.0.0.1 {}";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for invalid IPv4 address"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidIpv4Address);
 }
 
 #[test]
 fn test_error_ipv4_last_octet_out_of_range() {
     let input = "1.2.3.256 {}";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for invalid IPv4 address"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidIpv4Address);
 }
 
 #[test]
 fn test_error_invalid_port_too_large() {
     let input = "example.com:99999 {}";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected parse error for port > 65535");
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidPort);
 }
 
 #[test]
 fn test_error_invalid_port_non_numeric() {
     let input = "example.com:abc {}";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected parse error for non-numeric port");
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidPort);
 }
 
 #[test]
 fn test_error_missing_matcher_name() {
     let input = "match {}";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for missing matcher name"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::Identifier,
+            found: TokenKind::LBrace
+        }
     );
 }
 
 #[test]
 fn test_error_missing_snippet_name() {
     let input = "snippet {}";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for missing snippet name"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::Identifier,
+            found: TokenKind::LBrace
+        }
     );
 }
 
@@ -752,8 +761,12 @@ match foo {
     a $$ b
 }
 ";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected parse error for invalid operator");
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::ExpectedOperator {
+            found: TokenKind::StringBare
+        }
+    );
 }
 
 #[test]
@@ -763,10 +776,11 @@ match foo {
     a ==
 }
 ";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for missing right operand"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::ExpectedOperand {
+            found: TokenKind::RBrace
+        }
     );
 }
 
@@ -1043,13 +1057,16 @@ fn test_edge_nested_blocks_via_display() {
     let input = "outer { inner { deep { } } }";
     let config = Config::from_str(input).expect("parse");
     let formatted = config.to_string();
-    let reparsed = Config::from_str(&formatted);
-    if let Ok(reparsed) = reparsed
-        && let Statement::Directive(d) = &reparsed.statements[0].statement
-    {
-        assert_eq!(d.name, "outer");
-        assert!(d.has_block());
-    }
+    assert_outer_inner_deep(&Config::from_str(&formatted).unwrap());
+}
+
+fn assert_outer_inner_deep(config: &Config) {
+    assert_eq!(config.statements.len(), 1);
+    let host_block = config.find_host_blocks()[0];
+    assert_eq!(host_block.get_host_patterns(), ["outer"]);
+    let inner = host_block.block.find_directive("inner").unwrap();
+    let deep = inner.block.as_ref().unwrap().find_directive("deep");
+    assert!(deep.unwrap().has_block());
 }
 
 #[test]
@@ -1370,14 +1387,7 @@ fn test_display_nested_blocks() {
     assert!(formatted.contains("inner"));
     assert!(formatted.contains("deep"));
     // Parse the formatted output and verify structure
-    let reparsed = Config::from_str(&formatted);
-    // Note: nested blocks may be parsed differently depending on context
-    if let Ok(reparsed) = reparsed
-        && let Statement::Directive(d) = &reparsed.statements[0].statement
-    {
-        assert_eq!(d.name, "outer");
-        assert!(d.has_block());
-    }
+    assert_outer_inner_deep(&Config::from_str(&formatted).unwrap());
 }
 
 #[test]
@@ -1448,14 +1458,13 @@ snippet foo {
     assert!(formatted.contains("foo"));
     assert!(formatted.contains("bar"));
     // Verify round-trip works when snippet is on its own line
-    let reparsed = Config::from_str(&formatted);
-    if let Ok(reparsed) = reparsed
-        && let Statement::SnippetBlock(sb) = &reparsed.statements[0].statement
-    {
-        assert_eq!(sb.name, "foo");
-        let bar = sb.block.find_directive("bar");
-        assert!(bar.is_some());
-    }
+    let reparsed = Config::from_str(&formatted).unwrap();
+    let Statement::SnippetBlock(sb) = &reparsed.statements[0].statement else {
+        panic!("Expected SnippetBlock");
+    };
+    assert_eq!(sb.name, "foo");
+    let bar = sb.block.find_directive("bar").unwrap();
+    assert_eq!(bar.get_boolean_arg(0), Some(true));
 }
 
 #[test]
@@ -1486,10 +1495,7 @@ fn test_display_host_block_with_protocol() {
 fn test_number_trailing_dot_is_error() {
     // A numeric literal with a trailing dot (e.g., `3.`) should be invalid
     let input = r"directive 3.";
-    assert!(
-        Config::from_str(input).is_err(),
-        "Expected parse error for number with trailing dot"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::InvalidNumber);
 }
 
 #[test]
@@ -1688,46 +1694,37 @@ match foo {
 #[test]
 fn test_invalid_bare_string_jammed_tokens_fails() {
     let input = "directive 34[::1]34";
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected parse error for jammed tokens like 34[::1]34"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::BracketAfterNumber);
 }
 
 // Requirement: a port needs its colon, also after an IPv6 address.
 #[test]
 fn an_address_with_a_number_and_no_colon_is_refused() {
-    for text in ["directive 34 [::1]34", "directive [::1]34", "[::1]34 {\n}"] {
-        assert!(Config::from_str(text).is_err(), "{text}");
+    for (text, kind) in [
+        ("directive 34 [::1]34", ParseErrorKind::ValuesNotSeparated),
+        ("directive [::1]34", ParseErrorKind::ValuesNotSeparated),
+        ("[::1]34 {\n}", ParseErrorKind::InvalidPort),
+    ] {
+        assert_eq!(error_kind(text), kind, "{text}");
     }
 }
 
 #[test]
 fn test_jammed_string_quoted_adjacent() {
     let input = r#"directive "a""a""#;
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected error for jammed quoted strings");
+    assert_eq!(error_kind(input), ParseErrorKind::ValuesNotSeparated);
 }
 
 #[test]
 fn test_jammed_quoted_string_with_number() {
     let input = r#"directive "a"3.5"#;
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected error for quoted string jammed with number"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::ValuesNotSeparated);
 }
 
 #[test]
 fn test_jammed_quoted_string_with_boolean() {
     let input = r#"directive "g"true"#;
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected error for quoted string jammed with boolean"
-    );
+    assert_eq!(error_kind(input), ParseErrorKind::ValuesNotSeparated);
 }
 
 #[test]
@@ -1735,8 +1732,7 @@ fn test_jammed_number_with_number_via_sign() {
     // `80-443` produces two Number tokens jammed without whitespace:
     // Number("80") and Number("-443").
     let input = "directive 80-443";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected error for jammed number tokens");
+    assert_eq!(error_kind(input), ParseErrorKind::ValuesNotSeparated);
 }
 
 #[test]
@@ -1744,8 +1740,7 @@ fn test_jammed_number_with_number_plus() {
     // `3+3` produces two Number tokens jammed without whitespace:
     // Number("3") and Number("3").
     let input = "directive 3+3";
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected error for jammed number tokens");
+    assert_eq!(error_kind(input), ParseErrorKind::ValuesNotSeparated);
 }
 
 #[test]
@@ -1775,20 +1770,18 @@ fn test_jammed_values_with_whitespace_ok() {
 #[test]
 fn test_invalid_escape_sequence_errors() {
     let input = r#"directive "\z""#;
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected error for invalid escape sequence \\z"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::InvalidEscapeSequence(Some('z'))
     );
 }
 
 #[test]
 fn test_invalid_escape_sequence_hex_errors() {
     let input = r#"directive "\x41""#;
-    let res = Config::from_str(input);
-    assert!(
-        res.is_err(),
-        "Expected error for invalid escape sequence \\x"
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::InvalidEscapeSequence(Some('x'))
     );
 }
 
@@ -1862,8 +1855,10 @@ fn test_raw_string_not_interpolated() {
 fn test_escaped_dollar_in_quoted_string() {
     // `\z` is now invalid, but `\\` is valid. Check `\$` errors.
     let input = r#"directive "\$""#;
-    let res = Config::from_str(input);
-    assert!(res.is_err(), "Expected error for invalid escape \\$");
+    assert_eq!(
+        error_kind(input),
+        ParseErrorKind::InvalidEscapeSequence(Some('$'))
+    );
 }
 
 #[test]
@@ -1915,7 +1910,10 @@ fn test_backslash_in_bare_string_no_continuation() {
 #[test]
 fn test_stray_closing_curly_brace() {
     let input = r"directive foo }";
-    Config::from_str(input).expect_err("stray closing curly brace should error out");
+    let kind = ParseErrorKind::ExpectedStatement {
+        found: TokenKind::RBrace,
+    };
+    assert_eq!(error_kind(input), kind);
 }
 
 #[test]
@@ -2170,10 +2168,19 @@ fn values_that_are_not_clear_are_refused() {
         "x [::1 # comment\n]",
         "x [a;b]",
         "x [a[b]]",
-        "x {{a.b}}c",
-        "x {{a.b}}/c",
     ] {
-        assert!(Config::from_str(text).is_err(), "{text}");
+        assert_eq!(
+            error_kind(text),
+            ParseErrorKind::UnterminatedBracket,
+            "{text}"
+        );
+    }
+    for text in ["x {{a.b}}c", "x {{a.b}}/c"] {
+        assert_eq!(
+            error_kind(text),
+            ParseErrorKind::ValuesNotSeparated,
+            "{text}"
+        );
     }
 }
 
@@ -2329,16 +2336,16 @@ fn blank_lines_are_counted() {
 #[test]
 fn many_statements_are_read_in_time() {
     for part in [
-        "a\n", "a;", "a [b]\n", "a 1\n", "# a\n", "a # b\n", "a.test, ", "a \\\n",
+        "a\n", "a;", "a [b]\n", "a 1\n", "# a\n", "a # b\n", "a \\\n",
     ] {
         let text = part.repeat(200_000);
-        // The list of hosts has no block.
-        assert_eq!(
-            Config::from_str(&text).is_ok(),
-            part != "a.test, ",
-            "{part:?}"
-        );
+        assert!(Config::from_str(&text).is_ok(), "{part:?}");
     }
+    // The list of hosts has no block.
+    let kind = ParseErrorKind::TextAfterDirectiveName {
+        name: "a".to_string(),
+    };
+    assert_eq!(error_kind(&"a.test, ".repeat(200_000)), kind);
 }
 
 #[test]
@@ -2361,7 +2368,8 @@ fn numbers_are_read_exactly() {
         assert_eq!(number, Some(expected), "{text}");
     }
     for text in ["1.", "9223372036854775808", "-9223372036854775809"] {
-        assert!(Config::from_str(&format!("a {text}")).is_err(), "{text}");
+        let kind = error_kind(&format!("a {text}"));
+        assert_eq!(kind, ParseErrorKind::InvalidNumber, "{text}");
     }
 }
 
@@ -2374,15 +2382,15 @@ fn no_part_of_a_host_is_lost() {
     assert_eq!(hosts("http a b.example { }"), ["http a", "b.example"]);
     assert_eq!(hosts("http a:80 b { }"), ["http a:80", "b"]);
     assert_eq!(hosts("http true { }"), ["http true"]);
-    for text in [
-        "a:80.b { }",
-        "http . { }",
-        "http .example { }",
-        "[] { }",
-        "[example] { }",
-        "[127.0.0.1] { }",
+    for (text, kind) in [
+        ("a:80.b { }", ParseErrorKind::InvalidPort),
+        ("http . { }", ParseErrorKind::InvalidHost),
+        ("http .example { }", ParseErrorKind::InvalidHost),
+        ("[] { }", ParseErrorKind::InvalidIpv6Address),
+        ("[example] { }", ParseErrorKind::InvalidIpv6Address),
+        ("[127.0.0.1] { }", ParseErrorKind::InvalidIpv6Address),
     ] {
-        assert!(Config::from_str(text).is_err(), "{text}");
+        assert_eq!(error_kind(text), kind, "{text}");
     }
 }
 
@@ -2529,14 +2537,14 @@ fn hosts_can_start_with_digits() {
             [host.to_string(), format!("http {host}")]
         );
     }
-    for text in [
-        "tcp[::1] { }",
-        "a:80[::1] { }",
-        "a.b[::1] { }",
-        "www*.example { }",
-        "a/b { }",
+    for (text, kind) in [
+        ("tcp[::1] { }", ParseErrorKind::HostsNotSeparated),
+        ("a:80[::1] { }", ParseErrorKind::HostsNotSeparated),
+        ("a.b[::1] { }", ParseErrorKind::HostsNotSeparated),
+        ("www*.example { }", ParseErrorKind::InvalidHost),
+        ("a/b { }", ParseErrorKind::InvalidHost),
     ] {
-        assert!(Config::from_str(text).is_err(), "{text}");
+        assert_eq!(error_kind(text), kind, "{text}");
     }
 }
 
@@ -2562,7 +2570,10 @@ fn a_directive_is_not_a_host_of_the_block_on_the_next_line() {
             );
         }
     }
-    assert!(Config::from_str("a.example\nb.example { }").is_err());
+    let kind = ParseErrorKind::TextAfterDirectiveName {
+        name: "a".to_string(),
+    };
+    assert_eq!(error_kind("a.example\nb.example { }"), kind);
     let hosts = Config::from_str("a.example,\nb.example,c.example\n{ }").unwrap();
     assert_eq!(
         hosts.find_host_blocks()[0].get_host_patterns(),
@@ -2673,9 +2684,17 @@ fn the_name_of_a_variable_has_no_whitespace() {
         let read_back = Config::from_str(&config.to_string()).unwrap();
         assert_equal_except_layout(&config, &read_back, text);
     }
-    for text in ["a {{ b c }}", "a {{ }}", "a {{b, c}}"] {
-        assert!(Config::from_str(text).is_err(), "{text}");
+    for text in ["a {{ b c }}", "a {{b, c}}"] {
+        let kind = ParseErrorKind::UnexpectedToken {
+            expected: TokenKind::InterpEnd,
+            found: TokenKind::StringBare,
+        };
+        assert_eq!(error_kind(text), kind, "{text}");
     }
+    let kind = ParseErrorKind::ExpectedVariableName {
+        found: TokenKind::InterpEnd,
+    };
+    assert_eq!(error_kind("a {{ }}"), kind);
 }
 
 #[test]
@@ -2689,7 +2708,10 @@ fn text_without_quotes_is_on_the_line_of_its_operator() {
         let expression = &config.find_match_blocks()[0].expr[0];
         assert_eq!(expression.right.as_str(), Some("b"), "{text}");
     }
-    assert!(Config::from_str("match a { x ==\n b }").is_err());
+    assert_eq!(
+        error_kind("match a { x ==\n b }"),
+        ParseErrorKind::OperandOnNextLine
+    );
 }
 
 // The inputs that made the target `fuzz_ferricconf` fail.
@@ -2699,16 +2721,24 @@ fn seeds_of_the_fuzz_target_read_back_equal() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../fuzz/seed/fuzz_ferricconf"
     );
-    let mut count = 0;
+    let mut seed_count = 0;
+    let mut refused = Vec::new();
     for entry in std::fs::read_dir(seeds).unwrap() {
         let path = entry.unwrap().path();
-        count += 1;
-        let Ok(config) = Config::from_str(&std::fs::read_to_string(&path).unwrap()) else {
-            continue;
+        seed_count += 1;
+        let config = match Config::from_str(&std::fs::read_to_string(&path).unwrap()) {
+            Ok(config) => config,
+            Err(error) => {
+                refused.push((path.file_name().unwrap().to_owned(), error.kind));
+                continue;
+            }
         };
         let written = config.to_string();
         let read_back = Config::from_str(&written).unwrap();
         assert_eq!(read_back.to_string(), written, "{}", path.display());
+        assert_equal_except_layout(&read_back, &config, &written);
     }
-    assert!(count >= 5, "{count}");
+    assert_eq!(seed_count, 5);
+    let operand = "operand_on_next_line.conf".into();
+    assert_eq!(refused, [(operand, ParseErrorKind::OperandOnNextLine)]);
 }
