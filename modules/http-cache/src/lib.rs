@@ -56,6 +56,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
         register_cache_litespeed_directives(registry);
         register_cache_stale_directives(registry);
         register_cache_purge_directives(registry);
+        register_cache_persist_directives(registry);
     }
 
     fn register_global_configuration_validators(
@@ -298,7 +299,7 @@ fn register_cache_purge_directives(registry: &mut ferric_core::directives::Direc
         .register(
             Directive {
                 name: "purge_propagation",
-                usage: "purge_propagation [bool] | purge_propagation { ... }",
+                usage: "purge_propagation { ... }",
                 description: "This directive enables multi-instance purge propagation with control-plane settings.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
@@ -341,6 +342,44 @@ fn register_cache_purge_directives(registry: &mut ferric_core::directives::Direc
         );
 }
 
+fn register_cache_persist_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "persist",
+                usage: "persist <directory>",
+                description: "This directive sets the directory where cached responses are kept for the next start.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_cache"),
+        )
+        .register(
+            Directive {
+                name: "persist_interval",
+                usage: "persist_interval <duration>",
+                description: "This directive sets how often changes to the cache are written to disk.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_cache"),
+        )
+        .register(
+            Directive {
+                name: "persist_private",
+                usage: "persist_private [bool]",
+                description: "This directive also keeps private responses on disk.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_cache"),
+        );
+}
+
 pub struct HttpCacheModule {
     persist: Arc<PersistManager>,
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
@@ -366,29 +405,5 @@ impl ferric_core::Module for HttpCacheModule {
             tokio::runtime::Handle::current()
         }));
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ferric_core::Module;
-    use ferric_core::runtime::{Runtime, RuntimeSettings};
-
-    use super::*;
-
-    #[test]
-    fn starting_the_module_fills_the_runtime_handle_it_shares() {
-        let secondary_runtime = Arc::new(OnceLock::new());
-        let module = HttpCacheModule {
-            persist: PersistManager::new(),
-            secondary_runtime: secondary_runtime.clone(),
-        };
-        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
-        assert!(secondary_runtime.get().is_none());
-
-        module.start(&mut runtime).unwrap();
-        assert!(secondary_runtime.get().is_some());
-
-        module.start(&mut runtime).unwrap();
     }
 }

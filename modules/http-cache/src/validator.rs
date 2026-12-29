@@ -227,9 +227,13 @@ fn validate_size_and_policy_directives(
         }
     }
 
-    if let Some(entries) = block.directives.get("emit_litespeed_headers") {
-        for entry in entries {
-            validate_flag(entry, "emit_litespeed_headers")?;
+    for name in [
+        "emit_litespeed_headers",
+        "enable_stale_while_revalidate",
+        "enable_stale_if_error",
+    ] {
+        for entry in block.directives.get(name).into_iter().flatten() {
+            validate_flag(entry, name)?;
         }
     }
 
@@ -382,6 +386,13 @@ fn validate_propagation_zone_and_persist_directives(
         }
     }
 
+    validate_persist_directives(block, ctx)
+}
+
+fn validate_persist_directives(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("persist") {
         for entry in entries {
             validate_persist_dir(entry)?;
@@ -683,25 +694,7 @@ fn validate_global_zone_block(
         }
     }
 
-    if let Some(entries) = children.directives.get("persist") {
-        for entry in entries {
-            validate_persist_dir(entry)?;
-        }
-    }
-
-    if let Some(entries) = children.directives.get("persist_interval") {
-        for entry in entries {
-            validate_persist_interval(entry)?;
-        }
-    }
-
-    if let Some(entries) = children.directives.get("persist_private") {
-        for entry in entries {
-            validate_flag(entry, "persist_private")?;
-        }
-    }
-
-    Ok(())
+    validate_persist_directives(children, ctx)
 }
 
 #[cfg(test)]
@@ -753,6 +746,73 @@ mod tests {
             .validate_block(host, &mut ctx)
             .map_err(|error| error.to_string())?;
         Ok(ctx.diagnostics.len())
+    }
+
+    // Requirement: a switch takes a boolean or nothing. A string would turn it on,
+    // whatever it says.
+    #[test]
+    fn a_switch_that_is_not_a_boolean_is_refused() {
+        for name in [
+            "litespeed_override_cache_control",
+            "ignore_request_cache_control",
+            "emit_litespeed_headers",
+            "enable_stale_while_revalidate",
+            "enable_stale_if_error",
+            "purge_method",
+            "persist_private",
+        ] {
+            let error = validate(block(name, vec![string("false")], None)).unwrap_err();
+            assert!(error.contains(name), "{error}");
+            for args in [vec![], vec![ServerConfigurationValue::Boolean(false, None)]] {
+                validate(block(name, args, None)).unwrap();
+            }
+        }
+    }
+
+    // Requirement: the documentation says that `ferric doctor` warns about
+    // `persist_private`. This counts wherever it is set.
+    #[test]
+    fn persisted_private_responses_give_a_warning() {
+        for (is_private, warnings) in [(true, 1), (false, 0)] {
+            let flag = ServerConfigurationValue::Boolean(is_private, None);
+            let persist_private = block("persist_private", vec![flag], None);
+            assert_eq!(validate(persist_private.clone()), Ok(warnings));
+
+            let mut children = block("zone", vec![string("shared")], Some(persist_private));
+            let count = ServerConfigurationValue::Number(16, None);
+            let max_entries = block("max_entries", vec![count], None);
+            Arc::make_mut(&mut children.directives).extend((*max_entries.directives).clone());
+            let global = block("cache", vec![], Some(children));
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: true,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            HttpCacheConfigurationValidator
+                .validate_block(&global, &mut ctx)
+                .unwrap();
+            assert_eq!(ctx.diagnostics.len(), warnings);
+        }
+    }
+
+    // Requirement: `ferric directives` lists every directive that a `cache` block
+    // takes.
+    #[test]
+    fn every_directive_of_the_block_is_registered() {
+        use ferric_core::directives::{DirectiveRegistry, DirectiveSubblock};
+        use ferric_core::loader::ModuleLoader;
+
+        let mut registry = DirectiveRegistry::new();
+        crate::HttpCacheModuleLoader::default().register_directives(&mut registry);
+        let registered = &registry.directives[&DirectiveSubblock::custom("http_cache")];
+        for name in CACHE_DIRECTIVES.iter().chain(GLOBAL_ZONE_DIRECTIVES) {
+            assert!(
+                registered.iter().any(|directive| directive.name == *name),
+                "{name}"
+            );
+        }
     }
 
     // Requirement: the `shared_secret` of one block is not lost because of another one.

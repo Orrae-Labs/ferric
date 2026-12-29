@@ -249,6 +249,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Cache snapshots work on Windows**: Ferric tried to sync the directory, which Windows can't do, so each snapshot was reported as failed.
 - **A host joins a named zone only with `zone`**: when the global `cache` block defined zones, every host without its own `zone` used the last one, against the documented order. It now gets a zone of its own, with the global `max_entries`. A `max_entries` in the `cache` block of a wildcard host no longer turns that into a global zone for all hosts, or changes the size of the global zone.
 - **A waiting request notices a response that is ready at once**: when the leader of a coalesced fetch completed just before another request started to wait for it, that request waited for the whole `coalesce_timeout`.
+- **`enable_stale_while_revalidate "false"` is a configuration error**: a value in quotes is not a boolean, and turned `enable_stale_while_revalidate` and `enable_stale_if_error` on whatever it said.
+- **`ferric doctor` warns about `persist_private` in a `zone` block too**: it did so only for the `cache` block.
+- **`ferric directives` lists `persist`, `persist_interval` and `persist_private`**: it also no longer says that `purge_propagation` takes a boolean.
 
 #### HTTP server core
 
