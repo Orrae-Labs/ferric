@@ -118,6 +118,8 @@ match api_request {
 > [!note]
 > A raw string does not support interpolation (`{{...}}`). Use a normal string when you need variable substitution.
 
+The parts of the name of a variable are separated by one dot, so `request..host` and `request.` cause a parse error.
+
 The name of a directive starts with a letter and has only letters, digits, `_` and `-`. A name such as `_admin` or `john.doe`, and a string without a closing quote, cause a parse error.
 
 ## Line continuations
@@ -186,7 +188,7 @@ The protocol defaults to `http`, which also covers HTTPS. Ferric refuses a host 
 
 A wildcard hostname matches every name below it, so `*.example.org` matches `www.example.org` and `a.b.example.org`, but not `example.org`. The `*` must be the whole first label. Ferric refuses to load other patterns, such as `www.*.org` or `*.*.example.org`.
 
-Hostnames are case-insensitive. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
+Hostnames are case-insensitive. A dot at the end of a hostname, as in `example.org.`, is ignored, and two dots in a row are an error. A hostname without an explicit port starts two listeners. One listens on port `80` for HTTP. The other listens on port `443` for HTTPS with automatic ACME TLS.
 
 ## Includes and snippets
 

@@ -64,8 +64,16 @@ pub enum ParseErrorKind {
     UnterminatedBracket,
     /// The text from the `{{` on.
     UnterminatedVariable(String),
+    /// Two dots in a row, or one at the start or end of the name of a variable.
+    EmptyVariablePart {
+        name: String,
+    },
     InvalidNumber,
     InvalidHost,
+    /// Two dots in a row.
+    EmptyHostLabel {
+        host: String,
+    },
     InvalidIpv4Address,
     InvalidIpv6Address,
     InvalidPort,
@@ -153,8 +161,16 @@ impl fmt::Display for ParseErrorKind {
             }
             Self::UnterminatedBracket => f.write_str("Expected ']' after the text in brackets"),
             Self::UnterminatedVariable(text) => write!(f, "Expected '}}}}' after {text:?}"),
+            Self::EmptyVariablePart { name } => write!(
+                f,
+                "The name of the variable `{name}` has an empty part. Write one dot between two parts, and none at the start or the end"
+            ),
             Self::InvalidNumber => f.write_str("Invalid number"),
             Self::InvalidHost => f.write_str("Invalid host name"),
+            Self::EmptyHostLabel { host } => write!(
+                f,
+                "The host name `{host}` has two dots in a row. Write one dot between two labels"
+            ),
             Self::InvalidIpv4Address => f.write_str("Invalid IPv4 address"),
             Self::InvalidIpv6Address => f.write_str("Invalid IPv6 address"),
             Self::InvalidPort => f.write_str("Invalid port number"),

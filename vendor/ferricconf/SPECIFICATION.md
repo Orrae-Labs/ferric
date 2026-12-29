@@ -85,7 +85,7 @@ Host blocks apply configuration rules to specific hosts:
 host-block      ::= host-pattern ( ',' host-pattern )* block
 host-pattern    ::= protocol? host ( ':' port )?
 protocol        ::= identifier | bare-string
-host            ::= '*' | hostname | ipv4 | '[' ipv6 ']'
+host            ::= ( '*' | hostname | ipv4 ) '.'? | '[' ipv6 ']'
 hostname        ::= host-label ( '.' host-label )*
 host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
@@ -120,6 +120,7 @@ http api.example.com {
 **Notes:**
 - Host blocks are only allowed at the top level.
 - The `*` wildcard matches any hostname or host label.
+- Each label has at least one character, so two dots in a row are an error. One dot at the end of a host name, as in `example.com.`, is ignored.
 - IPv6 addresses must be enclosed in square brackets. Nothing else can be in them.
 - Commas between host patterns are not tokens. The token after one is marked, because a comma ends a host pattern: `a, b` are two hosts, and `a b` is the host `b` with the protocol `a`. In `a b c`, `c` is another host.
 - Without a comma, the end of a line ends the statement. A directive without a block, such as `include /etc/ferric/a.conf`, can stand on the line before a host block.
@@ -435,7 +436,7 @@ The reference parser reports errors with:
 - Interpolation syntax uses double braces `{{ }}`. Raw strings (`r"..."`) do **not** support interpolation — `{{...}}` inside a raw string is literal text.
 - Match expressions are evaluated sequentially within a match block. Text without quotes must be on the line of its operator. Comments between them become comments before the block.
 - A single label becomes the protocol if whitespace and another host follow it. Text without whitespace is one host, so `1and1.example` is a host name. A label has letters, digits, `-` and `_`, or it is `*`.
-- Dotted paths in identifiers and interpolation split on `.` to produce path segments.
+- Dotted paths in identifiers and interpolation split on `.` to produce path segments. An empty segment, as in `request..path` or `request.`, is an error.
 - Number literals that include a `.` are split into a `Number` token and a `StringBare` continuation (e.g., `3.14` → `Number("3")` + `StringBare(".14")`).
 - A `Number` token immediately followed by `[` without whitespace is rejected as an error (e.g., `34[::1]34`), preventing silent token jamming.
 - Brackets in a value hold text without whitespace, and the text beside them is part of the value: `http://[::1]:8080/path` is one value. Whitespace always starts a new value. A bracket without an end is an error.

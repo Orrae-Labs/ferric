@@ -303,11 +303,11 @@ impl Parser {
         let span = token.span;
         match token.kind {
             TokenKind::Identifier => {
-                let mut path = vec![token.lexeme];
+                let mut name = token.lexeme;
                 while let Some(rest) = self.take_if(is_dotted_rest) {
-                    path.extend(split_path(&rest.lexeme));
+                    name.push_str(&rest.lexeme);
                 }
-                Ok(Operand::Identifier(path, span))
+                Ok(Operand::Identifier(variable_path(&name, span)?, span))
             }
             TokenKind::StringBare | TokenKind::StringQuoted | TokenKind::StringRaw => {
                 Ok(Operand::String(token.lexeme, span))
@@ -438,7 +438,7 @@ impl Parser {
             name.push_str(&rest.lexeme);
         }
         self.expect(TokenKind::InterpEnd)?;
-        Ok(split_path(&name).collect())
+        variable_path(&name, first.span)
     }
 
     /// Reads a number, or text that starts with one, such as `192.0.2.1:80`.
@@ -542,30 +542,31 @@ impl Parser {
         let span = self.peek().span;
         let mut protocol = None;
         if !self.check(TokenKind::LBracket) {
-            let (mut labels, port) = self.parse_host_name()?;
+            let (name, port) = self.parse_host_name()?;
             let next = self.peek();
-            let is_protocol = labels.len() == 1
+            // With its dot, `http.` is a protocol that nothing serves, and not another host.
+            let is_protocol = !name.trim_end_matches('.').contains('.')
                 && port.is_none()
                 && !next.gap.is_none()
                 && !next.had_comma
                 && can_start_host(next.kind);
             if !is_protocol {
                 return Ok(HostPattern {
-                    labels: host_labels(labels, span)?,
+                    labels: host_labels(&name, span)?,
                     port,
                     protocol,
                     span,
                 });
             }
-            protocol = labels.pop();
+            protocol = Some(name);
         }
 
         let host_span = self.peek().span;
         let (labels, port) = if self.check(TokenKind::LBracket) {
             self.parse_ipv6_host()?
         } else {
-            let (labels, port) = self.parse_host_name()?;
-            (host_labels(labels, host_span)?, port)
+            let (name, port) = self.parse_host_name()?;
+            (host_labels(&name, host_span)?, port)
         };
         Ok(HostPattern {
             labels,
@@ -575,8 +576,8 @@ impl Parser {
         })
     }
 
-    /// Reads the labels and the port of a host without brackets.
-    fn parse_host_name(&mut self) -> Result<(Vec<String>, Option<u16>), ParseError> {
+    /// Reads the name and the port of a host without brackets.
+    fn parse_host_name(&mut self) -> Result<(String, Option<u16>), ParseError> {
         let first = self.take();
         if !can_start_host(first.kind) || first.lexeme.starts_with(['.', ':']) {
             return Err(ParseErrorKind::InvalidHost.at(first.span));
@@ -586,11 +587,10 @@ impl Parser {
         while let Some(rest) = self.take_if(is_adjacent_text) {
             text.push_str(&rest.lexeme);
         }
-        let (host, port) = match text.split_once(':') {
-            Some((host, port)) => (host, Some(parse_port(port, first.span)?)),
-            None => (text.as_str(), None),
-        };
-        Ok((split_path(host).collect(), port))
+        match text.split_once(':') {
+            Some((host, port)) => Ok((host.to_string(), Some(parse_port(port, first.span)?))),
+            None => Ok((text, None)),
+        }
     }
 
     fn parse_ipv6_host(&mut self) -> Result<(HostLabels, Option<u16>), ParseError> {
@@ -806,10 +806,13 @@ const fn can_start_host(kind: TokenKind) -> bool {
     }
 }
 
-fn split_path(text: &str) -> impl Iterator<Item = String> {
-    text.split('.')
-        .filter(|part| !part.is_empty())
-        .map(ToString::to_string)
+/// Splits the name of a variable at its dots.
+fn variable_path(name: &str, span: Span) -> Result<Vec<String>, ParseError> {
+    if name.split('.').any(str::is_empty) {
+        let name = name.to_string();
+        return Err(ParseErrorKind::EmptyVariablePart { name }.at(span));
+    }
+    Ok(name.split('.').map(ToString::to_string).collect())
 }
 
 fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
@@ -817,12 +820,18 @@ fn parse_port(text: &str, span: Span) -> Result<u16, ParseError> {
         .map_err(|_| ParseErrorKind::InvalidPort.at(span))
 }
 
-fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError> {
+fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {
+    // The dot at the end of a full DNS name does not change which host it is.
+    let labels: Vec<_> = host.strip_suffix('.').unwrap_or(host).split('.').collect();
+    if labels.contains(&"") {
+        let host = host.to_string();
+        return Err(ParseErrorKind::EmptyHostLabel { host }.at(span));
+    }
     if labels == ["*"] {
         return Ok(HostLabels::Wildcard);
     }
-    let is_label = |label: &String| {
-        label == "*"
+    let is_label = |label: &&str| {
+        *label == "*"
             || label
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
@@ -838,6 +847,7 @@ fn host_labels(labels: Vec<String>, span: Span) -> Result<HostLabels, ParseError
             return Err(ParseErrorKind::InvalidIpv4Address.at(span));
         }
     }
+    let labels = labels.into_iter().map(ToString::to_string).collect();
     Ok(HostLabels::Hostname(labels))
 }
 

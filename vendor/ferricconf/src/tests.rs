@@ -2419,6 +2419,55 @@ fn no_part_of_a_host_is_lost() {
     }
 }
 
+// Requirement: each label of a host and each part of the name of a variable has at least one
+// character (sections 4.2 and 6). A dot at the end of a host name is allowed.
+#[test]
+fn two_dots_in_a_row_are_refused() {
+    for host in [
+        "a..example.com",
+        "a.example.com..",
+        "127.0..0.1",
+        "*..example.com",
+    ] {
+        for text in [
+            format!("{host} {{ }}"),
+            format!("a.test, http {host}:80 {{ }}"),
+        ] {
+            let host = host.to_string();
+            assert_eq!(
+                error_kind(&text),
+                ParseErrorKind::EmptyHostLabel { host },
+                "{text}"
+            );
+        }
+    }
+    for (host, expected) in [
+        ("example.com.", "example.com"),
+        ("example.com.:80", "example.com:80"),
+        ("http localhost.", "http localhost"),
+        ("127.0.0.1.", "127.0.0.1"),
+    ] {
+        let config = Config::from_str(&format!("{host} {{ }}")).unwrap();
+        assert_eq!(config.find_host_blocks()[0].get_host_patterns(), [expected]);
+    }
+    let config = Config::from_str("http. a.test { }").unwrap();
+    let hosts = config.find_host_blocks()[0].get_host_patterns();
+    assert_eq!(hosts, ["http. a.test"]);
+    for name in ["request..path", "request.path.", "request."] {
+        for text in [
+            format!("match a {{ {name} == b }}"),
+            format!("a {{{{{name}}}}}"),
+        ] {
+            let name = name.to_string();
+            assert_eq!(
+                error_kind(&text),
+                ParseErrorKind::EmptyVariablePart { name },
+                "{text}"
+            );
+        }
+    }
+}
+
 // Requirement: an `include` or `use` ends at the end of its line. A global block after it is not a
 // part of it, and the path is no host.
 #[test]

@@ -51,9 +51,7 @@ host-pattern    ::= protocol? host ( ':' port )?
 
 protocol        ::= identifier | bare-string
 
-host            ::= '*'
-                  | hostname
-                  | ipv4
+host            ::= ( '*' | hostname | ipv4 ) '.'?
                   | '[' ipv6 ']'
 
 hostname        ::= host-label ( '.' host-label )*
