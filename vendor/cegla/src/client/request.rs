@@ -76,12 +76,14 @@ impl CgiBuilder {
     }
 
     /// Inserts client address information
+    ///
+    /// `REMOTE_HOST` is the address as well, since no name is looked up (RFC 3875 section 4.1.9).
     #[must_use]
     pub fn client_address(mut self, client_address: SocketAddr) -> Self {
-        self.inner.insert(
-            "REMOTE_ADDR".to_string(),
-            client_address.ip().to_canonical().to_string(),
-        );
+        let address = client_address.ip().to_canonical().to_string();
+        self.inner
+            .insert("REMOTE_HOST".to_string(), address.clone());
+        self.inner.insert("REMOTE_ADDR".to_string(), address);
         self.inner
             .insert("REMOTE_PORT".to_string(), client_address.port().to_string());
         self
@@ -304,6 +306,24 @@ mod tests {
             ("GATEWAY_INTERFACE", Some("CGI/1.1")),
         ] {
             assert_eq!(variable(&environment, name).as_deref(), value, "{name}");
+        }
+    }
+
+    // Requirement: RFC 3875 section 4.1.9, `REMOTE_HOST` is set, to the address if the name is not
+    // known.
+    #[test]
+    fn the_client_address_stands_for_its_name() {
+        for (client, address) in [
+            ("192.0.2.1:5000", "192.0.2.1"),
+            ("[::ffff:192.0.2.1]:5000", "192.0.2.1"),
+            ("[2001:db8::1]:5000", "2001:db8::1"),
+        ] {
+            let environment = CgiBuilder::new()
+                .client_address(client.parse().unwrap())
+                .inner;
+            assert_eq!(environment["REMOTE_ADDR"], address);
+            assert_eq!(environment["REMOTE_HOST"], address);
+            assert_eq!(environment["REMOTE_PORT"], "5000");
         }
     }
 

@@ -118,6 +118,9 @@ Ferric sets these SCGI environment variables automatically.
 | `SERVER_NAME`     | Host that the client requested, without the port. The local server address when there is no valid `Host` header. |
 | `SERVER_ADDR`     | Local server address.                                              |
 | `SERVER_PORT`     | Server port.                                                       |
+| `REMOTE_ADDR`     | IP address of the client. |
+| `REMOTE_HOST`     | The same IP address, because Ferric doesn't look up names. |
+| `REMOTE_PORT`     | Port of the client. |
 | `REQUEST_METHOD`  | HTTP method.                                                       |
 | `REQUEST_URI`     | Original request URI.                                              |
 | `QUERY_STRING`    | Query string, empty when there is none.                            |
