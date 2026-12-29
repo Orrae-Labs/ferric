@@ -2,6 +2,7 @@ use crate::MAX_BLOCK_DEPTH;
 use crate::ParseErrorKind;
 use crate::TokenKind;
 use crate::ast::*;
+use std::assert_matches;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
@@ -560,10 +561,10 @@ fn test_host_patterns() {
             }
         })
         .expect("IPv4 not found");
-    assert!(matches!(
+    assert_matches!(
         ipv4.hosts[0].labels,
         crate::ast::HostLabels::IpAddr(std::net::IpAddr::V4(_))
-    ));
+    );
 }
 
 #[test]
@@ -1037,9 +1038,7 @@ fn test_edge_nested_blocks() {
     let config = Config::from_str(input).expect("nested blocks should parse");
     // The first statement is a HostBlock with hostname "outer"
     if let Statement::HostBlock(hb) = &config.statements[0].statement {
-        assert!(
-            matches!(hb.hosts[0].labels, HostLabels::Hostname(ref labels) if labels[0] == "outer")
-        );
+        assert_matches!(hb.hosts[0].labels, HostLabels::Hostname(ref labels) if labels[0] == "outer");
         let inner = hb.block.find_directive("inner");
         assert!(inner.is_some());
         let inner_block = inner.unwrap().block.as_ref().unwrap();
@@ -1180,7 +1179,7 @@ fn test_edge_wildcard_host() {
     let input = "* {}";
     let config = Config::from_str(input).expect("wildcard host should parse");
     let hb = config.find_host_blocks()[0];
-    assert!(matches!(hb.hosts[0].labels, HostLabels::Wildcard));
+    assert_eq!(hb.hosts[0].labels, HostLabels::Wildcard);
 }
 
 #[test]
@@ -2431,9 +2430,10 @@ fn an_include_ends_at_the_end_of_its_line() {
         "a { use b { } }",
     ] {
         let error = Config::from_str(text).unwrap_err();
-        assert!(
-            matches!(error.kind, ParseErrorKind::BlockAfterInclude { .. }),
-            "{text}: {error}"
+        assert_matches!(
+            error.kind,
+            ParseErrorKind::BlockAfterInclude { .. },
+            "{text}"
         );
     }
     // These are hosts.
@@ -2601,9 +2601,10 @@ fn a_name_alone_before_a_host_block_is_refused() {
     }
     for text in ["localhost, a.example\nexample.com { }", "root, /srv"] {
         let error = Config::from_str(text).unwrap_err();
-        assert!(
-            matches!(error.kind, ParseErrorKind::CommaAfterDirectiveName { .. }),
-            "{error}"
+        assert_matches!(
+            error.kind,
+            ParseErrorKind::CommaAfterDirectiveName { .. },
+            "{text}"
         );
     }
     for (text, hosts) in [
