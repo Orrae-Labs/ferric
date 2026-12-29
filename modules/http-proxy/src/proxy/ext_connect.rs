@@ -115,6 +115,8 @@ pub(super) enum Handshake {
     },
     /// The backend gets an HTTP/1.1 upgrade for an extended CONNECT.
     CheckBackend {
+        /// The protocols that the backend was offered.
+        offered: Option<HeaderValue>,
         websocket_accept: Option<HeaderValue>,
     },
 }
@@ -145,8 +147,9 @@ impl Handshake {
     /// Completes an upgrade for an HTTP/1.1 backend. The client of an extended
     /// CONNECT sends no key.
     pub(super) fn to_http1_upgrade(headers: &mut HeaderMap) -> Result<Self, ProxyError> {
-        let is_websocket = headers
-            .get(http::header::UPGRADE)
+        let offered = headers.get(http::header::UPGRADE).cloned();
+        let is_websocket = offered
+            .as_ref()
             .is_some_and(|protocol| is_websocket(protocol.as_bytes()));
         let websocket_accept = if is_websocket {
             let nonce: [u8; WEBSOCKET_NONCE_LENGTH] = rand::random();
@@ -158,7 +161,10 @@ impl Handshake {
         } else {
             None
         };
-        Ok(Self::CheckBackend { websocket_accept })
+        Ok(Self::CheckBackend {
+            offered,
+            websocket_accept,
+        })
     }
 
     /// Whether the backend accepted the upgrade. The response then gets the
@@ -203,7 +209,10 @@ impl Handshake {
                     response.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
                 }
             }
-            Self::CheckBackend { websocket_accept } => {
+            Self::CheckBackend {
+                offered,
+                websocket_accept,
+            } => {
                 if status != StatusCode::SWITCHING_PROTOCOLS {
                     return if status.is_success() {
                         refused
@@ -211,7 +220,14 @@ impl Handshake {
                         Ok(false)
                     };
                 }
-                // The client has not seen the key, so only the proxy can check.
+                // The client sees neither the fields nor the key of this
+                // handshake, so only the proxy can check it (RFC 6455 section
+                // 4.1).
+                if !is_offered_switch(offered.as_ref(), &response.headers)
+                    || !has_connection_option(&response.headers, "upgrade")
+                {
+                    return refused;
+                }
                 if websocket_accept.is_some()
                     && response.headers.get(SEC_WEBSOCKET_ACCEPT) != websocket_accept.as_ref()
                 {
@@ -382,14 +398,29 @@ mod tests {
         };
 
         let (handshake, accept) = websocket();
-        let mut answer = response(101, &[("upgrade", "websocket")]);
+        let mut answer = response(
+            101,
+            &[
+                ("upgrade", "WebSocket"),
+                ("connection", "keep-alive, Upgrade"),
+            ],
+        );
         answer.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
         assert!(handshake.finish(&mut answer).unwrap());
-        assert_eq!((answer.status.as_u16(), answer.headers.len()), (101, 0));
+        assert_eq!(answer.status, 101);
+        assert!(!answer.headers.contains_key("upgrade"));
+        assert!(!answer.headers.contains_key(SEC_WEBSOCKET_ACCEPT));
 
         for (status, fields) in [
             (101, &[][..]),
-            (101, &[("sec-websocket-accept", ACCEPT)]),
+            (
+                101,
+                &[
+                    ("connection", "upgrade"),
+                    ("upgrade", "websocket"),
+                    ("sec-websocket-accept", ACCEPT),
+                ],
+            ),
             (200, &[]),
             (204, &[]),
         ] {
@@ -449,6 +480,33 @@ mod tests {
                 !handshake
                     .finish(&mut response(200, &[("upgrade", "h2c")]))
                     .unwrap()
+            );
+        }
+    }
+
+    // Requirement: a WebSocket client fails the connection if the answer lacks `Upgrade: websocket`
+    // or `Connection: upgrade`, whatever the case (RFC 6455 section 4.1). Here the proxy is that
+    // client.
+    #[test]
+    fn a_websocket_needs_both_fields_of_the_answer() {
+        let upgrade = ("upgrade", "websocket");
+        let connection = ("connection", "Upgrade");
+        for (fields, is_accepted) in [
+            (&[upgrade, connection][..], true),
+            (&[upgrade], false),
+            (&[connection], false),
+            (&[("upgrade", "other"), connection], false),
+            (&[upgrade, ("connection", "keep-alive")], false),
+        ] {
+            let mut request = headers(&[("upgrade", "websocket")]);
+            let handshake = Handshake::to_http1_upgrade(&mut request).unwrap();
+            let accept = websocket_accept(websocket_key(&request).unwrap()).unwrap();
+            let mut answer = response(101, fields);
+            answer.headers.insert(SEC_WEBSOCKET_ACCEPT, accept);
+            assert_eq!(
+                handshake.finish(&mut answer).is_ok(),
+                is_accepted,
+                "{fields:?}"
             );
         }
     }
