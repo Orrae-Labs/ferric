@@ -902,8 +902,9 @@ async fn full_body_reply(
         }
     };
 
-    let Ok(mut response) = builder.body(body) else {
-        return Ok(Reply::build_failure());
+    let mut response = match builder.body(body) {
+        Ok(response) => response,
+        Err(error) => return Ok(Reply::build_failure(error)),
     };
     // zincio-http's zerocopy bypasses the body entirely, using sendfile.
     install_zerocopy(&mut response, send_fd);

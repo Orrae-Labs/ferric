@@ -8,7 +8,8 @@ use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
 use ferric_http::{HttpFileContext, HttpRequest, HttpResponse};
 use ferric_observability::{
-    Event, Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
+    TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::{self, HeaderValue};
 use http::response::Builder;
@@ -65,6 +66,8 @@ pub(super) struct Reply {
     response: HttpResponse,
     status: u16,
     outcome: Outcome,
+    /// Why this is a [`Self::build_failure`].
+    build_error: Option<http::Error>,
 }
 
 impl Reply {
@@ -73,19 +76,26 @@ impl Reply {
             response: HttpResponse::BuiltinError(status, headers),
             status,
             outcome,
+            build_error: None,
         }
     }
 
     /// The answer for a response whose builder rejected a header.
-    pub(super) const fn build_failure() -> Self {
-        Self::builtin(500, None, Outcome::InternalError)
+    pub(super) const fn build_failure(error: http::Error) -> Self {
+        Self {
+            response: HttpResponse::BuiltinError(500, None),
+            status: 500,
+            outcome: Outcome::InternalError,
+            build_error: Some(error),
+        }
     }
 
     pub(super) fn custom(builder: Builder, body: ResponseBody, outcome: Outcome) -> Self {
-        builder.body(body).map_or_else(
-            |_| Self::build_failure(),
-            |response| Self::from_response(response, outcome),
-        )
+        builder
+            .body(body)
+            .map_or_else(Self::build_failure, |response| {
+                Self::from_response(response, outcome)
+            })
     }
 
     pub(super) fn from_response(response: Response<ResponseBody>, outcome: Outcome) -> Self {
@@ -93,6 +103,7 @@ impl Reply {
             status: response.status().as_u16(),
             response: HttpResponse::Custom(response),
             outcome,
+            build_error: None,
         }
     }
 }
@@ -175,17 +186,41 @@ pub(super) fn method_reply(method: &Method) -> Option<Reply> {
     None
 }
 
-/// Stores the reply and the request in the context, emits the metric, and
-/// sets the status span attribute.
+/// Stores the reply and the request in the context, emits the metric, sets
+/// the status span attribute, and logs why a response could not be built.
 #[inline]
 pub(super) fn respond(ctx: &mut HttpFileContext, request: HttpRequest, reply: Reply) {
     ctx.http.req = Some(request);
     ctx.http.res = Some(reply.response);
+    if let Some(error) = &reply.build_error {
+        log_build_error(ctx, error);
+    }
     emit_static_response_metric(ctx, reply.status, reply.outcome);
     ctx.get_span_attributes().insert(
         "http.response.status_code",
         TraceAttributeValue::I64(i64::from(reply.status)),
     );
+}
+
+fn log_build_error(ctx: &HttpFileContext, error: &http::Error) {
+    let path = ctx.file_path.display();
+    ctx.http.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Error,
+        message: format!("Failed to build the response for {path}: {error}"),
+        summary: "Failed to build a static response".into(),
+        target: "ferric-http-static",
+        attributes: vec![
+            (
+                "error.message",
+                LogAttributeValue::String(error.to_string()),
+            ),
+            (
+                "ferric.static.file_path",
+                LogAttributeValue::String(path.to_string()),
+            ),
+        ],
+        trace_context: current_event_trace_context(&ctx.http),
+    }));
 }
 
 pub(super) fn empty_body() -> ResponseBody {
@@ -220,8 +255,11 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, Reply, empty_body, head_body, method_reply};
-    use ferric_http::HttpResponse;
+    use std::sync::{Arc, mpsc};
+
+    use super::{Outcome, Reply, empty_body, head_body, method_reply, respond};
+    use ferric_http::{HttpFileContext, HttpResponse};
+    use ferric_observability::{CompositeEventSink, Event, EventSink, LogEvent, LogLevel};
     use http::{Method, Response, StatusCode, header};
     use http_body::Body;
 
@@ -314,6 +352,49 @@ mod tests {
             (Outcome::ListingDisabled, "listing_disabled"),
         ] {
             assert_eq!(outcome.as_str(), value);
+        }
+    }
+
+    struct Log(mpsc::Sender<LogEvent>);
+
+    impl EventSink for Log {
+        fn emit(&self, event: Event) {
+            if let Event::Log(log) = event {
+                self.0.send(log).unwrap();
+            }
+        }
+    }
+
+    // Requirement: the log has the reason of a 500, at error level, and
+    // nothing for a response that could be built.
+    #[test]
+    fn a_response_that_cannot_be_built_is_logged() {
+        for (value, status, reason) in [
+            ("text/plain", 200, None),
+            ("bad\nvalue", 500, Some("failed to parse header value")),
+        ] {
+            let (sender, log) = mpsc::channel();
+            let mut ctx = HttpFileContext::default();
+            ctx.http.events = CompositeEventSink::new(vec![Arc::new(Log(sender))]);
+            ctx.file_path = "/srv/page.html".into();
+            let builder = Response::builder().header(header::CONTENT_TYPE, value);
+            let reply = Reply::custom(builder, empty_body(), Outcome::Full);
+            assert_eq!(reply.status, status);
+
+            respond(&mut ctx, http::Request::new(empty_body()), reply);
+
+            let entries: Vec<_> = log
+                .try_iter()
+                .map(|entry| {
+                    assert!(matches!(entry.level, LogLevel::Error));
+                    entry.message
+                })
+                .collect();
+            let expected: Vec<_> = reason
+                .map(|reason| format!("Failed to build the response for /srv/page.html: {reason}"))
+                .into_iter()
+                .collect();
+            assert_eq!(entries, expected);
         }
     }
 

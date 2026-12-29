@@ -161,6 +161,10 @@ Ferric reuses file handles and I/O errors for static responses for at most 200 m
 | ------------------------ | ------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `ferric.static.responses` | Counter | `http.response.status.code`, `ferric.static.outcome`                                                      | Static responses across normal, conditional, range, and error paths.          |
 
+### Logs
+
+If Ferric cannot build a response, for example because of an invalid header value, the client gets `500 Internal Server Error`. The application log then has an error with the path of the file and the reason.
+
 ### Access log fields
 
 | Field                                     | Type   | Description                                                                    |
