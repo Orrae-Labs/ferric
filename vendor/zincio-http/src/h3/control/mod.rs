@@ -26,7 +26,8 @@
 //! a second SETTINGS or any `DATA/HEADERS/PUSH_PROMISE` on the control
 //! stream is `H3_FRAME_UNEXPECTED`; a `CANCEL_PUSH` for a push this endpoint
 //! never promised is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is `H3_ID_ERROR`;
-//! the peer closing any critical stream is `H3_CLOSED_CRITICAL_STREAM`.
+//! the peer closing any critical stream, also with a reset, or refusing one of
+//! ours is `H3_CLOSED_CRITICAL_STREAM`.
 //!
 //! The peer's QPACK decoder stream tells the encoder which entries of its table
 //! the peer has, and which it no longer refers to.
@@ -64,8 +65,8 @@ const QPACK_DECODER_STREAM_START: &[u8] = &[0x03];
 pub(super) enum ControlError {
     /// The transport failed.
     Transport(TransportError),
-    /// A critical stream (control, QPACK encoder or decoder) was closed or
-    /// reset by the peer (`H3_CLOSED_CRITICAL_STREAM`).
+    /// The peer closed, reset or refused a critical stream (control, QPACK
+    /// encoder or decoder; `H3_CLOSED_CRITICAL_STREAM`).
     ClosedCriticalStream,
     /// The control stream's first frame was not SETTINGS
     /// (`H3_MISSING_SETTINGS`).
@@ -125,9 +126,20 @@ impl ControlError {
 }
 
 impl From<TransportError> for ControlError {
+    /// A failure of a stream. All of the control plane are critical once their
+    /// type is known, and an abrupt end closes them like any other (RFC 9114
+    /// Section 6.2.1, RFC 9204 Section 4.2).
     #[inline]
     fn from(err: TransportError) -> Self {
-        Self::Transport(err)
+        match err {
+            TransportError::Reset { .. } | TransportError::Stopped { .. } => {
+                Self::ClosedCriticalStream
+            }
+            TransportError::Closed { .. }
+            | TransportError::Transport
+            | TransportError::Timeout
+            | TransportError::Other => Self::Transport(err),
+        }
     }
 }
 
@@ -355,14 +367,33 @@ impl ControlStreams {
     }
 
     /// Writes everything queued on the outbound control and QPACK streams.
-    /// Call until `Ready`.
+    /// Call until `Ready`. Also fails when the peer refuses one of them.
     #[inline]
     pub(super) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ControlError>> {
+        self.check_stopped(cx)?;
         let flushed = self.poll_write_queued(cx);
         if self.encoder_pending.len().max(self.decoder_pending.len()) > MAX_QUEUED_INSTRUCTIONS {
             return Poll::Ready(Err(ControlError::ExcessiveLoad));
         }
         flushed
+    }
+
+    /// Whether the peer refuses an outbound stream, also while there is nothing
+    /// to write. The end of the connection is left to the reads.
+    fn check_stopped(&mut self, cx: &mut Context<'_>) -> Result<(), ControlError> {
+        let streams = [
+            &mut self.out_control,
+            &mut self.out_encoder,
+            &mut self.out_decoder,
+        ];
+        for stream in streams.into_iter().flatten() {
+            if let Poll::Ready(Err(error @ TransportError::Stopped { .. })) =
+                stream.poll_stopped(cx)
+            {
+                return Err(error.into());
+            }
+        }
+        Ok(())
     }
 
     #[inline]

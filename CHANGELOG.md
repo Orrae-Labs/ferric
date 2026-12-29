@@ -582,6 +582,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The reserved HTTP/3 setting `0x00` is refused**: Ferric closes an HTTP/3 connection with `H3_SETTINGS_ERROR` when the client sends a setting that HTTP/3 reserves because of HTTP/2, but it ignored `0x00`, which is also reserved.
 - **HTTP/3 clients must send their settings first**: Ferric closes an HTTP/3 connection with `H3_MISSING_SETTINGS` when the control stream of the client starts with anything but `SETTINGS`, but it let a frame of an unknown type through. It now refuses this as well (RFC 9114 section 6.2.1).
 - **HTTP/3 streams without a request are reset**: when a client ended or reset a stream before its request was complete, Ferric ended its side as if it had sent a whole but empty response. It now resets it with `H3_REQUEST_INCOMPLETE`, so the client can tell that there is no response.
+- **A reset control stream closes an HTTP/3 connection with the right code**: when a client reset its control stream or one of its compression streams, Ferric closed the connection with `H3_GENERAL_PROTOCOL_ERROR`. When a client refused such a stream of Ferric, Ferric often did not notice. Both now close the connection with `H3_CLOSED_CRITICAL_STREAM` (RFC 9114 section 6.2.1).
 
 #### HTTP basic authentication
 

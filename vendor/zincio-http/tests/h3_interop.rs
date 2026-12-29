@@ -24,10 +24,6 @@
     clippy::wildcard_enum_match_arm,
     reason = "each test looks for one case, and fails on or skips every other"
 )]
-#![expect(
-    clippy::large_futures,
-    reason = "each test runs one of them, so the copies do not matter"
-)]
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -198,6 +194,9 @@ struct Fixture {
     decoder_stream: quinn::SendStream,
     /// The server's QPACK encoder stream (type 0x02), fed to `decoder`.
     server_encoder: Option<quinn::RecvStream>,
+    /// The other streams of the server. Their drop would refuse them, which is
+    /// a connection error for the critical ones (RFC 9114 Section 6.2.1).
+    server_unread: Vec<quinn::RecvStream>,
 }
 
 impl Fixture {
@@ -244,6 +243,7 @@ impl Fixture {
             encoder_stream,
             decoder_stream,
             server_encoder: None,
+            server_unread: Vec::new(),
         }
     }
 
@@ -283,7 +283,7 @@ impl Fixture {
     /// Accepts whatever unidirectional streams the server has opened so far
     /// and routes them: the QPACK encoder stream (type 0x02) is retained and
     /// fed to `decoder` by [`Self::feed_server_encoder`]; control, decoder,
-    /// push and unknown streams are drained and dropped.
+    /// push and unknown streams stay open and unread.
     async fn pump_server_unis(&mut self) {
         loop {
             let accept =
@@ -297,19 +297,7 @@ impl Fixture {
             if type_byte == [0x02] {
                 self.server_encoder = Some(recv);
             } else {
-                // Control (0x00), decoder (0x03), push (0x01) or grease:
-                // nothing to decode here. These streams stay open for
-                // the connection's lifetime, so drain only what is
-                // buffered right now (a short timeout), then drop.
-                let mut buf = [0u8; 16 * 1024];
-                loop {
-                    let read =
-                        tokio::time::timeout(Duration::from_millis(100), recv.read(&mut buf)).await;
-                    match read {
-                        Ok(Ok(Some(n))) if n > 0 => {}
-                        _ => break,
-                    }
-                }
+                self.server_unread.push(recv);
             }
         }
     }

@@ -94,6 +94,9 @@ struct Pair {
     _running: kanal::AsyncSender<()>,
     /// Closing an endpoint would close the connection.
     _endpoints: (Endpoint, Endpoint),
+    /// Streams of the server that a test does not read. Their drop would refuse
+    /// them, which closes the connection.
+    unread: parking_lot::Mutex<Vec<quinn::RecvStream>>,
 }
 
 impl Pair {
@@ -146,6 +149,7 @@ impl Pair {
             result: result_rx,
             _running: running,
             _endpoints: (server, client),
+            unread: parking_lot::Mutex::default(),
         }
     }
 
@@ -181,6 +185,7 @@ impl Pair {
             if ty == [expected] {
                 return stream;
             }
+            self.unread.lock().push(stream);
         }
     }
 
@@ -1017,6 +1022,37 @@ async fn a_blocked_request_goes_on_with_the_encoder_stream() {
             assert_eq!((status.as_str(), &body[..]), ("200", answer.as_bytes()));
         }
         pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: the end of a control or QPACK stream closes the connection with
+// H3_CLOSED_CRITICAL_STREAM, also when the client resets its own or refuses that
+// of the server (RFC 9114 Section 6.2.1, RFC 9204 Section 4.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_or_refused_critical_stream_closes_the_connection() {
+    within(async {
+        for ty in [0x00, 0x02, 0x03] {
+            for reset in [true, false] {
+                let pair =
+                    Pair::new(Http3Options::new(), |_| Box::pin(async { respond("ok") })).await;
+                let mut control = pair.settings().await;
+                assert_eq!(pair.get().await.1, b"ok");
+                if !reset {
+                    let mut stream = pair.server_uni(ty).await;
+                    stream.stop(0x0100_u32.into()).unwrap();
+                } else if ty == 0x00 {
+                    control.reset(0x0100_u32.into()).unwrap();
+                } else {
+                    let mut stream = pair.client.open_uni().await.unwrap();
+                    stream.write_all(&[ty]).await.unwrap();
+                    // The server reads the type before this later request.
+                    assert_eq!(pair.get().await.1, b"ok");
+                    stream.reset(0x0100_u32.into()).unwrap();
+                }
+                assert_eq!(pair.close_code().await, 0x0104, "{ty}, reset: {reset}");
+            }
+        }
     })
     .await;
 }
