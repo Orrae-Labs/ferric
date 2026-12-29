@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::{Error, ErrorKind};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -27,6 +28,60 @@ const CONNECTION_HEADERS: [&str; 7] = [
     "upgrade",
 ];
 
+/// Why the output of a program is not a response. It is the inner error of an [`Error`] with
+/// [`ErrorKind::InvalidData`].
+#[derive(Debug)]
+pub enum InvalidResponse {
+    EndedInHead,
+    HeadTooLong,
+    HeadIncomplete,
+    HeadSyntax(httparse::Error),
+    ContentLengthNotANumber,
+    ContentLengthsDiffer,
+    /// The client would wait for a final response.
+    StatusNotFinal,
+    /// The status or a header is not one that a response can have.
+    NotRepresentable(http::Error),
+}
+
+impl fmt::Display for InvalidResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid response of the application: ")?;
+        match self {
+            Self::EndedInHead => f.write_str("it ended before the end of its head"),
+            Self::HeadTooLong => f.write_str("its head is longer than 16 KiB"),
+            Self::HeadIncomplete => f.write_str("the head is incomplete"),
+            Self::HeadSyntax(error) => error.fmt(f),
+            Self::ContentLengthNotANumber => f.write_str("its Content-Length is not a number"),
+            Self::ContentLengthsDiffer => f.write_str("it has Content-Length headers that differ"),
+            Self::StatusNotFinal => f.write_str("its status is not a final one"),
+            Self::NotRepresentable(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for InvalidResponse {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // The message has these errors already.
+            Self::HeadSyntax(error) => error.source(),
+            Self::NotRepresentable(error) => error.source(),
+            Self::EndedInHead
+            | Self::HeadTooLong
+            | Self::HeadIncomplete
+            | Self::ContentLengthNotANumber
+            | Self::ContentLengthsDiffer
+            | Self::StatusNotFinal => None,
+        }
+    }
+}
+
+impl From<InvalidResponse> for Error {
+    fn from(reason: InvalidResponse) -> Self {
+        Self::new(ErrorKind::InvalidData, reason)
+    }
+}
+
 /// Converts the output of a program into an HTTP response
 ///
 /// # Errors
@@ -44,10 +99,10 @@ where
     let head = received.split_to(head_length);
 
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-    let httparse::Status::Complete((_, headers)) = httparse::parse_headers(&head, &mut headers)
-        .map_err(|error| invalid_response(&error.to_string()))?
+    let httparse::Status::Complete((_, headers)) =
+        httparse::parse_headers(&head, &mut headers).map_err(InvalidResponse::HeadSyntax)?
     else {
-        return Err(invalid_response("the head is incomplete"));
+        return Err(InvalidResponse::HeadIncomplete.into());
     };
 
     let mut response_builder = http::Response::builder();
@@ -67,14 +122,12 @@ where
         }
         if header.name.eq_ignore_ascii_case("content-length") {
             let length = parse_content_length(header.value)
-                .ok_or_else(|| invalid_response("its Content-Length is not a number"))?;
+                .ok_or(InvalidResponse::ContentLengthNotANumber)?;
             match content_length.replace(length) {
                 None => {}
                 Some(previous) if previous == length => continue,
                 Some(_different) => {
-                    return Err(invalid_response(
-                        "it has Content-Length headers that differ",
-                    ));
+                    return Err(InvalidResponse::ContentLengthsDiffer.into());
                 }
             }
         }
@@ -88,20 +141,12 @@ where
     let default_status_code = if is_redirect { 302 } else { 200 };
     let status_code = status_code.unwrap_or(default_status_code);
     if status_code < 200 {
-        // The client would wait for a final response.
-        return Err(invalid_response("its status is not a final one"));
+        return Err(InvalidResponse::StatusNotFinal.into());
     }
     response_builder
         .status(status_code)
         .body(CgiIncoming::new(CgiResponseInner { received, stream }))
-        .map_err(|error| invalid_response(&error.to_string()))
-}
-
-fn invalid_response(reason: &str) -> Error {
-    Error::new(
-        ErrorKind::InvalidData,
-        format!("invalid response of the application: {reason}"),
-    )
+        .map_err(|error| InvalidResponse::NotRepresentable(error).into())
 }
 
 /// The value of a `Content-Length` header, which is only digits (RFC 9110 section 8.6).
@@ -140,13 +185,13 @@ where
         let searched = received.len().saturating_sub(2);
         received.reserve(READ_LENGTH);
         if stream.read_buf(received).await? == 0 {
-            return Err(invalid_response("it ended before the end of its head"));
+            return Err(InvalidResponse::EndedInHead.into());
         }
         let unsearched = received.get(searched..).unwrap_or_default();
         match find_head_end(unsearched).map(|end| searched.saturating_add(end)) {
             Some(length) if length <= MAX_HEAD_LENGTH => return Ok(length),
             None if received.len() < MAX_HEAD_LENGTH => {}
-            Some(_) | None => return Err(invalid_response("its head is longer than 16 KiB")),
+            Some(_) | None => return Err(InvalidResponse::HeadTooLong.into()),
         }
     }
 }
@@ -190,6 +235,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use http_body_util::BodyExt;
 
     use super::*;
@@ -213,6 +260,13 @@ mod tests {
         let body = body.collect().await?.to_bytes().to_vec();
         program.await.unwrap();
         Ok((parts, body))
+    }
+
+    /// Converts output that has to be refused, and returns the reason.
+    async fn refusal(output: &str) -> InvalidResponse {
+        let error = convert(&[output.as_bytes()]).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{output:?}");
+        error.downcast().unwrap()
     }
 
     // Requirement: the head ends at the first empty line, however lines end and wherever the
@@ -255,15 +309,59 @@ mod tests {
         assert!(longest.headers.contains_key("set-cookie"));
         assert_eq!(body, b"body");
 
-        for output in [
-            head(MAX_HEAD_LENGTH + 1),
-            "a".repeat(MAX_HEAD_LENGTH * 2),
-            "Set-Cookie: secret\r\n".to_string(),
-            "no header\n\nbody".to_string(),
-            String::new(),
+        for output in [head(MAX_HEAD_LENGTH + 1), "a".repeat(MAX_HEAD_LENGTH * 2)] {
+            assert_matches!(refusal(&output).await, InvalidResponse::HeadTooLong);
+        }
+        for output in ["Set-Cookie: secret\r\n", ""] {
+            assert_matches!(refusal(output).await, InvalidResponse::EndedInHead);
+        }
+        assert_matches!(
+            refusal("no header\n\nbody").await,
+            InvalidResponse::HeadSyntax(httparse::Error::HeaderName)
+        );
+    }
+
+    // Requirement: the log says what is wrong with the output, and says it once.
+    #[test]
+    fn a_refusal_names_its_reason() {
+        let status_error = http::StatusCode::from_u16(1000).unwrap_err();
+        for (reason, text) in [
+            (
+                InvalidResponse::EndedInHead,
+                "it ended before the end of its head",
+            ),
+            (
+                InvalidResponse::HeadTooLong,
+                "its head is longer than 16 KiB",
+            ),
+            (InvalidResponse::HeadIncomplete, "the head is incomplete"),
+            (
+                InvalidResponse::HeadSyntax(httparse::Error::HeaderName),
+                "invalid header name",
+            ),
+            (
+                InvalidResponse::ContentLengthNotANumber,
+                "its Content-Length is not a number",
+            ),
+            (
+                InvalidResponse::ContentLengthsDiffer,
+                "it has Content-Length headers that differ",
+            ),
+            (
+                InvalidResponse::StatusNotFinal,
+                "its status is not a final one",
+            ),
+            (
+                InvalidResponse::NotRepresentable(status_error.into()),
+                "invalid status code",
+            ),
         ] {
-            let error = convert(&[output.as_bytes()]).await.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+            let error = Error::from(reason);
+            assert_eq!(
+                error.to_string(),
+                format!("invalid response of the application: {text}")
+            );
+            assert!(std::error::Error::source(&error).is_none(), "{text}");
         }
     }
 
@@ -293,16 +391,16 @@ mod tests {
         assert_eq!(names, ["x-foo"]);
         assert_eq!(body, b"body");
 
-        for (status, is_final) in [
-            ("100", false),
-            ("101", false),
-            ("199", false),
-            ("200", true),
-        ] {
+        for status in ["100", "101", "199"] {
             let output = format!("Status: {status}\n\n");
-            let result = convert(&[output.as_bytes()]).await;
-            assert_eq!(result.is_ok(), is_final, "{status}");
+            assert_matches!(
+                refusal(&output).await,
+                InvalidResponse::StatusNotFinal,
+                "{status}"
+            );
         }
+        let (final_head, _) = convert(&[b"Status: 200\n\n"]).await.unwrap();
+        assert_eq!(final_head.status, 200);
     }
 
     // Requirement: RFC 9110 section 8.6. `Content-Length` is only digits. A repeated header with
@@ -310,34 +408,33 @@ mod tests {
     #[tokio::test]
     async fn a_content_length_is_one_number() {
         for (head, expected) in [
-            ("Content-Length: 4", Some("4")),
-            ("Content-Length: 4\ncontent-length: 4", Some("4")),
-            ("Content-Length: 0", Some("0")),
-            ("Content-Length: 4\nContent-Length: 5", None),
-            ("Content-Length: +4", None),
-            ("Content-Length: -4", None),
-            ("Content-Length: 4, 4", None),
-            ("Content-Length: 4 4", None),
-            ("Content-Length: 0x4", None),
-            ("Content-Length:", None),
-            ("Content-Length: 18446744073709551616", None),
+            ("Content-Length: 4", "4"),
+            ("Content-Length: 4\ncontent-length: 4", "4"),
+            ("Content-Length: 0", "0"),
         ] {
-            let result = convert(&[head.as_bytes(), b"\n\nbody"]).await;
-            let lengths = result.map(|(parts, _)| {
-                let lengths = parts.headers.get_all("content-length").iter();
-                lengths
-                    .map(|length| length.to_str().unwrap().to_owned())
-                    .collect::<Vec<_>>()
-            });
-            match expected {
-                Some(length) => assert_eq!(lengths.unwrap(), [length], "{head}"),
-                None => assert_eq!(
-                    lengths.unwrap_err().kind(),
-                    ErrorKind::InvalidData,
-                    "{head}"
-                ),
-            }
+            let (parts, _) = convert(&[head.as_bytes(), b"\n\nbody"]).await.unwrap();
+            let lengths: Vec<_> = parts.headers.get_all("content-length").iter().collect();
+            assert_eq!(lengths, [expected], "{head}");
         }
+        for head in [
+            "Content-Length: +4",
+            "Content-Length: -4",
+            "Content-Length: 4, 4",
+            "Content-Length: 4 4",
+            "Content-Length: 0x4",
+            "Content-Length:",
+            "Content-Length: 18446744073709551616",
+        ] {
+            assert_matches!(
+                refusal(&format!("{head}\n\nbody")).await,
+                InvalidResponse::ContentLengthNotANumber,
+                "{head}"
+            );
+        }
+        assert_matches!(
+            refusal("Content-Length: 4\nContent-Length: 5\n\nbody").await,
+            InvalidResponse::ContentLengthsDiffer
+        );
     }
 
     #[tokio::test]
@@ -353,5 +450,9 @@ mod tests {
             assert_eq!(head.status, code, "{status}");
             assert!(!head.headers.contains_key("status"));
         }
+        assert_matches!(
+            refusal("Status: 1000\n\n").await,
+            InvalidResponse::NotRepresentable(error) if error.is::<http::status::InvalidStatusCode>()
+        );
     }
 }
