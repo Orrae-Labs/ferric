@@ -2027,6 +2027,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
+ "base64 0.23.1",
  "chrono",
  "ferric-core",
  "ferric-observability",
@@ -2047,6 +2048,7 @@ dependencies = [
  "rustls-pki-types",
  "tokio",
  "tokio-util",
+ "urlencoding",
 ]
 
 [[package]]

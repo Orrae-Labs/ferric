@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use base64::Engine;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Bytes;
@@ -141,6 +142,39 @@ impl FetchError {
     }
 }
 
+impl FetchError {
+    /// Whether the same request can succeed with POST: the responder may not
+    /// support GET, or an HTTP cache may have an outdated response.
+    const fn may_be_get_refusal(&self) -> bool {
+        match self {
+            Self::HttpStatus { .. }
+            | Self::DecodeResponse(_)
+            | Self::ResponderStatus(OcspResponseStatus::MalformedRequest)
+            | Self::Status(StatusError::NotCurrent) => true,
+            Self::ParseLeaf(_)
+            | Self::ParseIssuer(_)
+            | Self::EncodeRequest(_)
+            | Self::BuildRequest { .. }
+            | Self::Transport(_)
+            | Self::ReadBody(_)
+            | Self::ResponderStatus(
+                OcspResponseStatus::Successful
+                | OcspResponseStatus::InternalError
+                | OcspResponseStatus::TryLater
+                | OcspResponseStatus::SigRequired
+                | OcspResponseStatus::Unauthorized,
+            )
+            | Self::NoResponseBytes
+            | Self::UnsupportedResponseType
+            | Self::DecodeBasicResponse(_)
+            | Self::Verify(_)
+            | Self::Status(
+                StatusError::EncodeIssuer(_) | StatusError::NoEntry | StatusError::NoNextUpdate,
+            ) => false,
+        }
+    }
+}
+
 impl std::fmt::Display for FetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -253,15 +287,31 @@ impl OcspQuery<'_> {
     async fn ask(&self, hash: CertIdHash) -> Result<StapledResponse, FetchError> {
         let request_der = create_ocsp_request(&self.leaf_cert, &self.issuer_cert, hash)
             .map_err(FetchError::EncodeRequest)?;
-        let request = Request::builder()
-            .method("POST")
-            .uri(&self.url)
+
+        if let Some(url) = get_url(&self.url, &request_der) {
+            let request = Request::get(url).body(Full::default());
+            match self.exchange(request, hash).await {
+                Err(error) if error.may_be_get_refusal() => {}
+                result => return result,
+            }
+        }
+
+        let request = Request::post(&self.url)
             .header("Content-Type", "application/ocsp-request")
-            .body(Full::new(Bytes::from(request_der)))
-            .map_err(|source| FetchError::BuildRequest {
-                url: self.url.clone(),
-                source,
-            })?;
+            .body(Full::new(Bytes::from(request_der)));
+        self.exchange(request, hash).await
+    }
+
+    /// Sends `request` and verifies the response to it.
+    async fn exchange(
+        &self,
+        request: Result<Request<Full<Bytes>>, hyper::http::Error>,
+        hash: CertIdHash,
+    ) -> Result<StapledResponse, FetchError> {
+        let request = request.map_err(|source| FetchError::BuildRequest {
+            url: self.url.clone(),
+            source,
+        })?;
         let response = self
             .client
             .request(request)
@@ -288,6 +338,26 @@ impl OcspQuery<'_> {
             SystemTime::now(),
         )
     }
+}
+
+/// The longest URL of a GET request (RFC 9919 section 6).
+const MAX_GET_URL_LEN: usize = 255;
+
+/// The URL for a GET request: the responder URL, a slash and the URL-encoded
+/// base64 form of the request (RFC 6960 appendix A.1). Returns `None` when it
+/// is too long, or when the responder URL has a query or a fragment, to which
+/// no path can be appended.
+fn get_url(responder_url: &str, request_der: &[u8]) -> Option<String> {
+    if responder_url.contains(['?', '#']) {
+        return None;
+    }
+    let request = base64::engine::general_purpose::STANDARD.encode(request_der);
+    let url = format!(
+        "{}/{}",
+        responder_url.strip_suffix('/').unwrap_or(responder_url),
+        urlencoding::encode(&request)
+    );
+    (url.len() <= MAX_GET_URL_LEN).then_some(url)
 }
 
 /// Decodes and verifies the response to a request with a `hash` `CertID`.

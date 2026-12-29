@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use base64::Engine;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
@@ -11,7 +12,8 @@ use rustls_pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    FetchError, FetchOutcome, OcspHttpClient, StapledResponse, accept_response, fetch_ocsp_response,
+    FetchError, FetchOutcome, OcspHttpClient, StapledResponse, accept_response,
+    fetch_ocsp_response, get_url,
 };
 use crate::crypto::CertIdHash;
 use crate::test_pki::{Entry, TestPki};
@@ -120,9 +122,23 @@ struct ReceivedRequest {
 }
 
 impl ReceivedRequest {
+    /// The DER of the OCSP request, from the path of a GET request or from the
+    /// body.
+    fn request_der(&self) -> Vec<u8> {
+        if self.method == "POST" {
+            return self.body.clone();
+        }
+        let encoded = self.path.strip_prefix("/ocsp/").unwrap();
+        // One path segment, so that the base64 text arrives unchanged.
+        assert!(!encoded.contains(['/', '+', '=']), "{encoded}");
+        base64::engine::general_purpose::STANDARD
+            .decode(&*urlencoding::decode(encoded).unwrap())
+            .unwrap()
+    }
+
     /// The hash that the `CertID` of the request uses.
     fn hash(&self) -> CertIdHash {
-        let request: rasn_ocsp::OcspRequest = rasn::der::decode(&self.body).unwrap();
+        let request: rasn_ocsp::OcspRequest = rasn::der::decode(&self.request_der()).unwrap();
         let [entry] = request.tbs_request.request_list.as_slice() else {
             panic!("RFC 9919 section 3.1.1 allows only one Request");
         };
@@ -134,7 +150,6 @@ impl ReceivedRequest {
     }
 }
 
-#[cfg(not(feature = "fips"))]
 type Refusal = fn(&TestPki) -> (u16, Vec<u8>);
 
 /// What the test responder does with a request.
@@ -233,6 +248,13 @@ fn unsuccessful(status: OcspResponseStatus) -> Vec<u8> {
     .unwrap()
 }
 
+fn methods(requests: &[ReceivedRequest]) -> Vec<&str> {
+    requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect()
+}
+
 fn hashes(requests: &[ReceivedRequest]) -> Vec<CertIdHash> {
     requests.iter().map(ReceivedRequest::hash).collect()
 }
@@ -247,6 +269,65 @@ async fn the_cert_id_uses_sha256() {
     .await;
     assert_eq!(outcome.unwrap().cert_status, CertStatus::Good);
     assert_eq!(hashes(&requests), [CertIdHash::Sha256]);
+    // Requirement (RFC 9919 section 6): a short request uses GET.
+    assert_eq!(methods(&requests), ["GET"]);
+}
+
+// Requirement: a responder that refuses GET, or an outdated response from an
+// HTTP cache, is followed by the same request with POST.
+#[tokio::test]
+async fn post_is_the_fallback_for_get() {
+    let refusals: [Refusal; 5] = [
+        |_| (404, Vec::new()),
+        |_| (405, Vec::new()),
+        |_| (200, b"<html>".to_vec()),
+        |_| (200, unsuccessful(OcspResponseStatus::MalformedRequest)),
+        |pki| {
+            let outdated = Entry {
+                age: Duration::from_hours(2),
+                ..Entry::good(&pki.leaf)
+            };
+            (200, pki.response(&[outdated], SystemTime::now()))
+        },
+    ];
+    for refusal in refusals {
+        let (outcome, requests) = fetch(Box::new(move |pki, request| {
+            if request.method == "POST" {
+                (200, good_response(pki, request.hash()))
+            } else {
+                refusal(pki)
+            }
+        }))
+        .await;
+        assert_eq!(outcome.unwrap().cert_status, CertStatus::Good);
+        assert_eq!(methods(&requests), ["GET", "POST"]);
+        assert_eq!(hashes(&requests), [CertIdHash::Sha256; 2]);
+    }
+}
+
+// Requirement (RFC 9919 section 6): the whole URL counts, and only requests of
+// more than 255 bytes use POST. The example is the one of that section.
+#[test]
+fn get_urls_have_at_most_255_bytes() {
+    let request = base64::engine::general_purpose::STANDARD
+        .decode(
+            "MEowSDBGMEQwQjAKBggqhkiG9w0CBQQQ7sp6GTKpL2dAdeGaW267owQQqInESWQD0mGeBArSgv/\
+             BWQIQLJx/g9xF8oySYzol80Mbpg==",
+        )
+        .unwrap();
+    let example = "http://ocsp.example.com/MEowSDBGMEQwQjAKBggqhkiG9w0CBQQQ7sp6GTKpL2dA\
+                   deGaW267owQQqInESWQD0mGeBArSgv%2FBWQIQLJx%2Fg9xF8oySYzol80Mbpg%3D%3D";
+    for responder in ["http://ocsp.example.com", "http://ocsp.example.com/"] {
+        assert_eq!(get_url(responder, &request).as_deref(), Some(example));
+    }
+
+    let padding = "x".repeat(255 - example.len() - 1);
+    let longest = format!("http://ocsp.example.com/{padding}");
+    assert_eq!(get_url(&longest, &request).unwrap().len(), 255);
+    assert_eq!(get_url(&format!("{longest}x"), &request), None);
+
+    // No path can be appended to a query.
+    assert_eq!(get_url("http://ocsp.example.com/?ca=1", &request), None);
 }
 
 // Requirement: a responder that does not know the SHA-256 CertID is asked
@@ -279,7 +360,10 @@ async fn sha1_is_the_fallback_for_an_unknown_sha256_cert_id() {
         }))
         .await;
         assert_eq!(outcome.unwrap().cert_status, CertStatus::Good);
-        assert_eq!(hashes(&requests), [CertIdHash::Sha256, CertIdHash::Sha1]);
+        // Some refusals are repeated with POST before the change to SHA-1.
+        let mut tried = hashes(&requests);
+        tried.dedup();
+        assert_eq!(tried, [CertIdHash::Sha256, CertIdHash::Sha1]);
     }
 }
 
