@@ -343,7 +343,10 @@ impl UringDriver {
             self.submit_and_wait(timeout)?;
         } else {
             let mut ring = self.ring.borrow_mut();
-            if !ring.submission().is_empty() {
+            let submission = ring.submission();
+            let must_enter = !submission.is_empty() || submission.taskrun();
+            drop(submission);
+            if must_enter {
                 match ring.submit() {
                     Ok(_) => {}
                     Err(error)
@@ -450,11 +453,6 @@ impl Driver for UringDriver {
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => panic!("io_uring submit failed while processing I/O completions: {err}"),
         }
-    }
-
-    #[inline]
-    fn should_flush(&self) -> bool {
-        !self.ring.borrow_mut().submission().is_empty()
     }
 
     #[inline]

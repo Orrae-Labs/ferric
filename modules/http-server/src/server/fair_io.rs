@@ -28,9 +28,7 @@ pub(super) enum Direction {
 pub(super) trait Socket {
     /// Has the runtime report when the socket is ready for `direction`.
     ///
-    /// `io_uring` looks for finished I/O only after a new operation or when no
-    /// task is ready. A task that just wakes itself is always ready, so that
-    /// alone would leave the other connections waiting.
+    /// The caller wakes its task itself, so the task does not depend on this.
     fn watch(&self, cx: &mut Context<'_>, direction: Direction);
 
     /// Makes the socket send a reset when it is closed.

@@ -22,6 +22,9 @@ pub enum DriverKind {
     #[cfg(target_os = "linux")]
     IoUringEntries(u32),
     /// Uses a custom `io_uring` driver (Linux only).
+    ///
+    /// A builder with `setup_coop_taskrun` or `setup_defer_taskrun` needs `setup_taskrun_flag` too.
+    /// Without it, the runtime does not see finished I/O while a task is always ready.
     #[cfg(target_os = "linux")]
     IoUringCustom(io_uring::Builder),
     /// Uses a custom `io_uring` driver with custom entry count (Linux only).

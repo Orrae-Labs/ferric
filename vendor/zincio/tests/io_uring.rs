@@ -303,3 +303,28 @@ fn a_closed_stream_with_two_waits_is_closed_for_the_peer() {
         );
     });
 }
+
+// Requirement: a task that is always ready must not keep the other connections waiting.
+#[test]
+fn a_busy_task_leaves_the_others_their_input() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let (mut server, mut client) = connection();
+        let read = zincio::spawn(async move {
+            let (result, _) = server.read(vec![0; 16]).await;
+            result.unwrap();
+            Instant::now()
+        });
+        sleep(SOON).await;
+        client.write_all(b"text").unwrap();
+        let begun = Instant::now();
+        let _busy = zincio::spawn(poll_fn(move |cx| {
+            if begun.elapsed() > Duration::from_secs(2) {
+                return Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }));
+        assert!(read.await - begun < Duration::from_secs(1));
+    });
+}

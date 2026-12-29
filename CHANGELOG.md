@@ -294,6 +294,7 @@
 #### HTTP server
 
 - **Connections that clients reset at once no longer use up the open files**: when a client reset its connection before Ferron accepted it, Ferron kept the file descriptor of that connection until it was restarted. Clients could use up all file descriptors this way, without a login, and Ferron then accepted no more connections. It now closes these connections.
+- **Busy connections held up others with io_uring**: with the io_uring driver, a task that always had something to do could keep all other connections of its thread waiting. Their input is now noticed in between.
 - **Closed connections stayed open with io_uring**: with the io_uring driver, a connection that Ferron closed while it waited to both read and write could stay open for the client. It is closed at once now.
 - **Connections and memory with io_uring**: with the io_uring driver, giving up an operation, for example after a timeout, could send data to another client's connection, corrupt or leak memory, leak a file descriptor, or leave a new client without an answer. The driver now keeps what the kernel still uses, and the next accept serves a client that arrived for one that was given up.
 - **Stopping a worker cannot write to a foreign connection**: with `io_uring`, another thread that woke a worker while the worker stopped, for example during a reload, could write 8 bytes to a file or connection that had been opened just then. The descriptor for the wakeup now stays open until nobody can use it any more.
