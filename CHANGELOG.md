@@ -409,6 +409,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Unix sockets report `static` as `ferric.proxy.dns_status`**: with `logical_dns` set, they reported `logical_dns`, although Ferric looks up no name for them.
 - **An upstream URL is used as it is written, or refused**: Ferric had no backend for `backend:8080` and `HTTPS://backend`, without a log entry, and looked up names such as `user@backend`. The scheme no longer depends on the case. `ferric validate` refuses a URL without `http://` or `https://`, and one with a user name, a query, a fragment or an invalid port. Requests get an error if a request variable makes the URL invalid.
 - **Metrics name a backend by its configured URL**: the URL of a backend with a hostname had the default port added, for example `http://backend:80` for `http://backend`.
+- **A DNS server that doesn't answer delays requests less**: without records from an earlier lookup, a request waited about 15 seconds for each name that Ferric tried. The whole lookup now ends after 5 seconds.
+- **The log says why Ferric can't look up names**: it now gives the cause, for example an `/etc/resolv.conf` that is missing or names no DNS server. Before, Ferric went on without any DNS server in that case.
+- **An SRV record with the target `.` is no backend**: it means that the service is not available, but Ferric sent requests to a URL without a host.
 
 #### Forward proxy
 

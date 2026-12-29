@@ -86,18 +86,12 @@ async fn look_up_addresses(
     hostname: String,
     dns_servers: Vec<IpAddr>,
 ) -> LookupOutcome<IpAddr> {
-    let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
-        event_sink.emit(ferric_observability::Event::Log(
-            ferric_observability::LogEvent {
-                level: ferric_observability::LogLevel::Warn,
-                message: "Failed to create DNS resolver for strict DNS".to_string(),
-                summary: "Failed to create DNS resolver".into(),
-                target: crate::LOG_TARGET,
-                attributes: Vec::new(),
-                trace_context: None,
-            },
-        ));
-        return LookupOutcome::Failed;
+    let resolver = match crate::runtime_handle::get_or_create_resolver(&dns_servers) {
+        Ok(resolver) => resolver,
+        Err(error) => {
+            super::dns_resolver::log_unusable_resolver(&event_sink, &error);
+            return LookupOutcome::Failed;
+        }
     };
 
     let answer = resolver.look_up(&hostname, ADDRESSES).await;

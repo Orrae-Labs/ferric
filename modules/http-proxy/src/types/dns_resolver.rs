@@ -111,6 +111,11 @@ pub(super) const TARGETS: &[RecordQuery<SrvTarget>] = &[RecordQuery {
         let RData::SRV(srv) = data else {
             return None;
         };
+        // RFC 2782: "A Target of "." means that the service is decidedly not
+        // available at this domain."
+        if srv.target.is_root() {
+            return None;
+        }
         Some(SrvTarget {
             host: srv.target.to_string().trim_end_matches('.').to_owned(),
             port: srv.port,
@@ -120,6 +125,14 @@ pub(super) const TARGETS: &[RecordQuery<SrvTarget>] = &[RecordQuery {
     },
     matches: |_| true,
 }];
+
+/// The most time for a lookup, with every name of the search list and all
+/// tries. The first requests for a backend wait for it.
+const LOOKUP_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The most time for one try, so that [`LOOKUP_DEADLINE`] has room for three.
+/// Hickory asks two servers at once, and prefers others after a failure.
+const TRY_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 /// A resolver for one list of DNS servers.
 #[expect(
@@ -138,7 +151,8 @@ impl DnsResolver {
     /// Uses `dns_servers`, or the system configuration if the list is empty.
     pub(crate) fn new(dns_servers: &[IpAddr]) -> Result<Self, NetError> {
         let (config, options) = if dns_servers.is_empty() {
-            hickory_resolver::system_conf::read_system_conf().unwrap_or_default()
+            hickory_resolver::system_conf::read_system_conf()
+                .map_err(|error| NetError::from(format!("DNS settings of the system: {error}")))?
         } else {
             let mut config = ResolverConfig::default();
             for server in dns_servers {
@@ -149,7 +163,8 @@ impl DnsResolver {
         Self::with_config(config, options)
     }
 
-    fn with_config(config: ResolverConfig, options: ResolverOpts) -> Result<Self, NetError> {
+    fn with_config(config: ResolverConfig, mut options: ResolverOpts) -> Result<Self, NetError> {
+        options.timeout = options.timeout.min(TRY_TIMEOUT);
         let search = config
             .domain()
             .into_iter()
@@ -197,7 +212,15 @@ impl DnsResolver {
     /// The first name with records counts. There are no records only if the DNS
     /// server says so for every name and record type, as with `getaddrinfo` in
     /// glibc.
+    ///
+    /// The lookup fails if it takes longer than [`LOOKUP_DEADLINE`].
     pub(super) async fn look_up<T>(&self, host: &str, queries: &[RecordQuery<T>]) -> Answer<T> {
+        tokio::time::timeout(LOOKUP_DEADLINE, self.look_up_names(host, queries))
+            .await
+            .unwrap_or(Answer::Failed(NetError::Timeout))
+    }
+
+    async fn look_up_names<T>(&self, host: &str, queries: &[RecordQuery<T>]) -> Answer<T> {
         let names = match self.names(host) {
             Ok(names) => names,
             Err(error) => return Answer::Failed(error),
@@ -219,6 +242,26 @@ impl DnsResolver {
         }
         failure.map_or(Answer::NoRecords(no_records), Answer::Failed)
     }
+}
+
+/// Logs why there is no resolver to look a name up with.
+pub(super) fn log_unusable_resolver(
+    event_sink: &ferric_observability::CompositeEventSink,
+    error: &NetError,
+) {
+    event_sink.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Warn,
+            message: format!("Failed to create DNS resolver: {error}"),
+            summary: "Failed to create DNS resolver".into(),
+            target: crate::LOG_TARGET,
+            attributes: vec![(
+                "error.message",
+                ferric_observability::LogAttributeValue::String(error.to_string()),
+            )],
+            trace_context: None,
+        },
+    ));
 }
 
 /// Combines the answers to `queries` for one name.
@@ -395,6 +438,49 @@ mod tests {
         let gone = resolver(vec![]).await;
         let answer = gone.look_up("_http._tcp.backend.test", TARGETS).await;
         std::assert_matches!(answer, Answer::NoRecords(_));
+    }
+
+    // Requirement: RFC 2782, a target of "." means that the service is not
+    // available, so it is no backend.
+    #[tokio::test]
+    async fn the_root_is_no_srv_target() {
+        let srv = |target: &str| {
+            let target = Name::from_ascii(target).unwrap();
+            RData::SRV(hickory_proto::rr::rdata::SRV::new(0, 0, 80, target))
+        };
+        let name = "_http._tcp.backend.test.";
+        let unavailable = resolver(vec![(name, SRV, Reply::Records(vec![srv(".")]))]).await;
+        let answer = unavailable
+            .look_up("_http._tcp.backend.test", TARGETS)
+            .await;
+        std::assert_matches!(answer, Answer::NoRecords(_));
+        let replies = Reply::Records(vec![srv("."), srv("a.test.")]);
+        let mixed = resolver(vec![(name, SRV, replies)]).await;
+        let answer = mixed.look_up("_http._tcp.backend.test", TARGETS).await;
+        let Answer::Found { records, .. } = answer else {
+            panic!("no records");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].host, "a.test");
+    }
+
+    // Requirement: a request does not wait for a dead DNS server for longer than
+    // the deadline, however many names there are to try.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_dns_server_ends_the_lookup() {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let mut server = NameServerConfig::udp(address.ip());
+        server.connections[0].port = address.port();
+        let mut config = ResolverConfig::from_name_servers(vec![server]);
+        for domain in ["a.test.", "b.test.", "c.test."] {
+            config.add_search(Name::from_ascii(domain).unwrap());
+        }
+        let resolver = DnsResolver::with_config(config, ResolverOpts::default()).unwrap();
+        let start = tokio::time::Instant::now();
+        let answer = resolver.look_up("backend", ADDRESSES).await;
+        std::assert_matches!(answer, Answer::Failed(_));
+        assert!(start.elapsed() <= LOOKUP_DEADLINE + Duration::from_millis(100));
     }
 
     #[tokio::test]

@@ -452,7 +452,9 @@ Ferric keeps the answers for `upstream` hostnames and `srv` names for the TTL th
 
 For one hostname, Ferric asks for A and AAAA records, and also tries the search domains of `/etc/resolv.conf` if the name does not end with a dot. The name counts as gone only if the DNS server says so to all of these questions. If only the A or only the AAAA lookup fails, Ferric uses the new records of the other one together with the last known records of the failed one.
 
-A slow DNS server delays requests by at most 1.8 seconds if Ferric still has the last known records. The lookup goes on in the background.
+A slow DNS server delays requests by at most 1.8 seconds if Ferric still has the last known records. The lookup goes on in the background. Without them, requests wait for the answer. A lookup with all its tries ends after 5 seconds.
+
+An `srv` record with the target `.` says that the service is not available (RFC 2782), so it adds no backend.
 
 An old address can belong to another service by the time Ferric uses it. If that matters to you, use `https://` upstreams: Ferric then checks the certificate of the backend on every new connection.
 

@@ -85,13 +85,18 @@ pub(crate) fn get_secondary_runtime_handle(
 /// Returns a cached Hickory resolver for the given DNS servers, creating one
 /// if it doesn't exist yet.
 ///
-/// Returns `None` if hickory cannot build a resolver for these servers.
+/// # Errors
+///
+/// Returns an error if the DNS settings of the system cannot be used, or if
+/// hickory cannot build a resolver.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn get_or_create_resolver(dns_servers: &[std::net::IpAddr]) -> Option<Arc<DnsResolver>> {
+pub(crate) fn get_or_create_resolver(
+    dns_servers: &[std::net::IpAddr],
+) -> Result<Arc<DnsResolver>, hickory_resolver::net::NetError> {
     let mut key = dns_servers.to_vec();
     key.sort();
 
@@ -99,15 +104,15 @@ pub(crate) fn get_or_create_resolver(dns_servers: &[std::net::IpAddr]) -> Option
     if let Some(cache) = RESOLVER_CACHE.get()
         && let Some(resolver) = cache.read().get(&key)
     {
-        return Some(Arc::clone(resolver));
+        return Ok(Arc::clone(resolver));
     }
 
     // Slow path: build resolver and insert into cache
-    let resolver = Arc::new(DnsResolver::new(dns_servers).ok()?);
+    let resolver = Arc::new(DnsResolver::new(dns_servers)?);
 
     // Another thread may have cached a resolver for this key meanwhile.
     let cache = RESOLVER_CACHE.get_or_init(Default::default);
-    Some(Arc::clone(cache.write().entry(key).or_insert(resolver)))
+    Ok(Arc::clone(cache.write().entry(key).or_insert(resolver)))
 }
 
 #[cfg(test)]

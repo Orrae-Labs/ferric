@@ -848,44 +848,6 @@ fn log_health_check_init(
     ));
 }
 
-async fn resolve_probe_upstreams(
-    upstream: &Upstream,
-    dns_caches: &DnsCaches,
-    event_sink: &ferric_observability::CompositeEventSink,
-) -> Vec<Arc<ResolvedUpstream>> {
-    let (upstream_type, upstream_address) = match upstream {
-        Upstream::Static(cfg) => ("static", cfg.url.to_string()),
-        Upstream::Srv(cfg) => ("srv", cfg.srv_name.clone()),
-    };
-    match tokio::time::timeout(Duration::from_secs(5), upstream.clone().resolve(dns_caches)).await {
-        Ok(backends) => backends,
-        Err(_elapsed) => {
-            event_sink.emit(ferric_observability::Event::Log(
-                ferric_observability::LogEvent {
-                    level: ferric_observability::LogLevel::Warn,
-                    message: format!(
-                        "Timeout (5s) while resolving {upstream_type} upstream {upstream_address}"
-                    ),
-                    summary: "Timeout while resolving upstream".into(),
-                    target: super::LOG_TARGET,
-                    attributes: vec![
-                        (
-                            "ferric.proxy.health_upstream_address",
-                            ferric_observability::LogAttributeValue::String(upstream_address),
-                        ),
-                        (
-                            "ferric.proxy.health_upstream_type",
-                            ferric_observability::LogAttributeValue::StaticStr(upstream_type),
-                        ),
-                    ],
-                    trace_context: None,
-                },
-            ));
-            Vec::new()
-        }
-    }
-}
-
 /// The configuration that a health check task belongs to.
 ///
 /// A reload aborts the tasks of the old configuration, but a request that
@@ -945,7 +907,7 @@ impl ProbeRun {
         let resolved = join_all(
             upstreams
                 .iter()
-                .map(|upstream| resolve_probe_upstreams(upstream, dns_caches, &self.event_sink)),
+                .map(|upstream| upstream.clone().resolve(dns_caches)),
         )
         .await;
         let current: ProbedBackends = upstreams.into_iter().zip(resolved).collect();
