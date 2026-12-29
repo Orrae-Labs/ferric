@@ -426,7 +426,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-basicauth/src/stage.rs:120` (high confidence): The realm is placed in an RFC 7235 quoted-string without escaping. HeaderValue::from_str accepts `"` and `\`, so a realm containing a quote produces a malformed challenge that passes validation.
 - `modules/http-basicauth/src/stage.rs:238` (high confidence): An Authorization header with non-visible-ASCII bytes becomes None and is recorded as `skip` (no credentials sent), while other malformed credentials are recorded as `failure`.
 
-
 ### ferron-http-canary
 
 - `modules/http-canary/src/lib.rs:459` (high confidence): `hash` affinity is broken for built-in variables. `resolve_variable("request.cookie.user_id" / "request.header.x" / "request.uri.query.bucket")` returns the real value, but these names are never keys of `ctx.variables`, so `is_unresolved` returns true and the key falls back to the client IP. The doc comment's premise is also false: the `resolve_variable` fallback is `ctx.variables.get(n).cloned()` (types/http/src/variables.rs) and does not echo the name. The documented example `affinity hash request.cookie.user_id` hashes the IP.
@@ -435,7 +434,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-canary/src/config.rs:126` (high confidence): The validator accepts an `InterpolatedString` for the canary name (validator.rs:93) and the affinity name (validator.rs:287), but the parser uses `as_str()`, which returns None for it. `canary "{{env.NAME}}"` passes validation and the canary is silently disabled. `affinity header "{{env.H}}"` passes and silently hashes the IP.
 - `modules/http-canary/src/validator.rs:238` (high confidence): `set_cookie`, `secure` and `httponly` check only the argument count. `get_flag` treats any non-boolean as true, so `set_cookie "false"`, `secure 0` or `httponly "no"` are accepted and turn the flag on.
 - `modules/http-canary/src/lib.rs:144` (high confidence): The `cookie` directive takes no argument. The parser ignores any argument and the docs show `cookie { ... }`.
-
 
 ### ferron-http-server
 
@@ -465,7 +463,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
 - `modules/http-server/src/server/client_auth_suppliers.rs:246`: Requiring a value from check_merged_client_auth would make build_listeners run that check, which could refuse a configuration it accepts. Left in place with a FIXME at the `.last()` call. The NormalizedPorts half is done.
 - `modules/http-server/src/client_auth.rs:341`: Reading HostMap and HostnameRadixTree shows the default is unreachable: an inserted block is always found under its own filters. Returning None would not fail closed either, because check_policy accepts a missing policy on cleartext connections and on TLS without client auth. A real refusal needs an added refusal state. No FIXME added, since there is no reachable problem.
-
 
 ### ferron-http
 
@@ -513,8 +510,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
-
-
 
 ## Found while fixing the bugs above
 
