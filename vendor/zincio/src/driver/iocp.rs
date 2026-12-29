@@ -31,7 +31,7 @@ use windows_sys::Win32::System::IO::{
     IO_STATUS_BLOCK, OVERLAPPED, OVERLAPPED_ENTRY,
 };
 
-use crate::driver::{Interruptor, LateResult};
+use crate::driver::{CompletionCode, Interruptor, LateResult};
 use crate::sys::{os_error_code, size_u32, socket_result, to_socket};
 use crate::{
     driver::{Driver, RegistrationMode},
@@ -119,7 +119,7 @@ impl Interruptor for IocpInterruptor {
 
 struct Completion {
     waiter: Option<Waker>,
-    completed: Option<i32>,
+    completed: Option<CompletionCode>,
     overlapped: Option<Box<OverlappedCtx>>,
     /// What an operation that was dropped has left for the system to use.
     abandoned: Option<Box<dyn Any>>,
@@ -265,11 +265,9 @@ impl IocpDriver {
     }
 
     #[inline]
-    fn completion_result_from_entry(entry: &OVERLAPPED_ENTRY) -> i32 {
+    fn completion_result_from_entry(entry: &OVERLAPPED_ENTRY) -> CompletionCode {
         if entry.Internal == 0 {
-            // FIXME: a transfer of 2 GiB or more looks like an error.
-            #[expect(clippy::cast_possible_wrap, reason = "see the FIXME above")]
-            return entry.dwNumberOfBytesTransferred as i32;
+            return CompletionCode::from(entry.dwNumberOfBytesTransferred);
         }
 
         #[expect(
@@ -278,7 +276,7 @@ impl IocpDriver {
             reason = "the low 32 bits of `Internal` are the status"
         )]
         let status = entry.Internal as NTSTATUS;
-        -Self::ntstatus_to_os_error(status)
+        -CompletionCode::from(Self::ntstatus_to_os_error(status))
     }
 
     #[inline]
@@ -879,7 +877,7 @@ impl Driver for IocpDriver {
         clippy::unreachable,
         reason = "another result would let the caller use memory that the system still writes to"
     )]
-    fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
+    fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<CompletionCode> {
         let mut state = self.state.borrow_mut();
         match state.completions.get_mut(token) {
             Some(Completion {
@@ -921,5 +919,34 @@ impl Driver for IocpDriver {
             }
         };
         drop(data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::completion_result;
+
+    const STATUS_CANCELLED: NTSTATUS = 0xC000_0120_u32.cast_signed();
+
+    // Requirement: the count of a transfer has 32 bits, and all of them are bytes.
+    #[test]
+    fn a_large_transfer_is_not_an_error() {
+        for transferred in [0, 1, 1 << 31, u32::MAX] {
+            let entry = OVERLAPPED_ENTRY {
+                dwNumberOfBytesTransferred: transferred,
+                ..OVERLAPPED_ENTRY::default()
+            };
+            let result = completion_result(IocpDriver::completion_result_from_entry(&entry));
+            assert_eq!(result.unwrap(), transferred as usize);
+        }
+
+        let entry = OVERLAPPED_ENTRY {
+            Internal: STATUS_CANCELLED.cast_unsigned() as usize,
+            ..OVERLAPPED_ENTRY::default()
+        };
+        let result = completion_result(IocpDriver::completion_result_from_entry(&entry));
+        let aborted = os_error_code(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED);
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(aborted));
     }
 }

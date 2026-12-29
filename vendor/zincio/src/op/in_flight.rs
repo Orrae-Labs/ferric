@@ -3,7 +3,7 @@ use std::io;
 use std::rc::Rc;
 use std::task::{ready, Context, Poll};
 
-use crate::driver::{AnyDriver, LateResult};
+use crate::driver::{AnyDriver, CompletionCode, LateResult};
 use crate::op::Op;
 
 /// An operation that the operating system works on, from the submission until its result is taken.
@@ -46,7 +46,7 @@ pub(super) fn poll_submitted<O: SubmitOp>(
     op: &mut O,
     cx: &Context<'_>,
     driver: &Rc<AnyDriver>,
-) -> Poll<io::Result<i32>> {
+) -> Poll<io::Result<CompletionCode>> {
     let Some(in_flight) = op.in_flight() else {
         let token = driver.submit_completion(op, cx.waker().clone())?;
         *op.in_flight() = Some(InFlight {

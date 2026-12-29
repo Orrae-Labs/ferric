@@ -2,6 +2,8 @@
 
 use std::io;
 
+use crate::driver::CompletionCode;
+
 /// The number of bytes that a system call returns, which is negative if it failed.
 #[cfg(unix)]
 #[inline]
@@ -21,8 +23,14 @@ pub(crate) fn syscall_result(returned: impl TryInto<usize>) -> io::Result<usize>
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn completion_result(result: i32) -> io::Result<usize> {
-    usize::try_from(result).map_err(|_negative| io::Error::from_raw_os_error(-result))
+pub(crate) fn completion_result(result: CompletionCode) -> io::Result<usize> {
+    usize::try_from(result).map_err(|_negative| {
+        #[cfg(windows)]
+        let code = i32::try_from(-result).unwrap_or(i32::MAX);
+        #[cfg(not(windows))]
+        let code = -result;
+        io::Error::from_raw_os_error(code)
+    })
 }
 
 /// Like [`completion_result`], for a read.
@@ -33,9 +41,9 @@ pub(crate) fn completion_result(result: i32) -> io::Result<usize> {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn read_completion_result(result: i32) -> io::Result<usize> {
+pub(crate) fn read_completion_result(result: CompletionCode) -> io::Result<usize> {
     #[cfg(windows)]
-    if -result == super::windows::os_error_code(windows_sys::Win32::Foundation::ERROR_HANDLE_EOF) {
+    if -result == CompletionCode::from(windows_sys::Win32::Foundation::ERROR_HANDLE_EOF) {
         return Ok(0);
     }
     completion_result(result)

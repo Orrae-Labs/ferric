@@ -40,7 +40,7 @@ use crate::sys::AddressStorage;
 use crate::sys::{
     address_len, extension_function, last_socket_error, size_u32, socket_result, to_socket,
 };
-use crate::sys::{empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
+use crate::sys::{completion_result, empty_address, socket_addr_from_raw, ADDRESS_STORAGE_LEN};
 
 #[cfg(windows)]
 fn listener_socket_family(listener_socket: SOCKET) -> Result<i32, io::Error> {
@@ -294,12 +294,12 @@ impl Op for AcceptOp<'_> {
             return Poll::Ready(with_peer_address(socket));
         }
         let result = ready!(poll_submitted(self, cx, driver))?;
-        if result < 0 {
+        if let Err(error) = completion_result(result) {
             #[cfg(windows)]
             {
                 self.accept_socket = None;
             }
-            return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
+            return Poll::Ready(Err(error));
         }
 
         #[cfg(unix)]
@@ -309,7 +309,7 @@ impl Op for AcceptOp<'_> {
 
         #[cfg(windows)]
         {
-            poll_completion_windows(self, result)
+            poll_completion_windows(self)
         }
     }
 
@@ -456,7 +456,6 @@ fn with_peer_address(socket: OwnedFd) -> io::Result<(AcceptedSocket, SocketAddr)
 )]
 fn poll_completion_windows(
     op: &mut AcceptOp<'_>,
-    _result: i32,
 ) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     let RawOsHandle::Socket(listener_socket) = op.handle.handle else {
         return Poll::Ready(Err(io::Error::new(

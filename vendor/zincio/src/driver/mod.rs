@@ -32,6 +32,23 @@ pub(crate) enum RegistrationMode {
     Completion,
 }
 
+/// The number of bytes of a completed operation, or the negated code of its error.
+#[cfg(not(windows))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type CompletionCode = i32;
+/// The number of bytes of a completed operation, or the negated code of its error.
+///
+/// Windows transfers up to `u32::MAX` bytes at once.
+#[cfg(windows)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type CompletionCode = i64;
+
 /// What to do with the result of an operation that was dropped before its result was taken.
 #[expect(
     clippy::redundant_pub_crate,
@@ -206,7 +223,7 @@ pub(crate) trait Driver {
         clippy::unreachable,
         reason = "only `submit_completion` makes tokens, and the default one makes none"
     )]
-    fn poll_completion(&self, _token: usize, _waker: &Waker) -> Poll<i32> {
+    fn poll_completion(&self, _token: usize, _waker: &Waker) -> Poll<CompletionCode> {
         unreachable!("a driver that accepts no operation has none in flight")
     }
 
@@ -429,7 +446,7 @@ impl AnyDriver {
     }
 
     #[inline]
-    pub(crate) fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
+    pub(crate) fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<CompletionCode> {
         match self {
             #[cfg(windows)]
             Self::Iocp(driver) => driver.poll_completion(token, waker),
