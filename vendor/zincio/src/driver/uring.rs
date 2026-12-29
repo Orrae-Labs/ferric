@@ -1,9 +1,10 @@
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
-use std::task::Waker;
-use std::time::Duration;
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
 use io_uring::types::{SubmitArgs, Timespec};
 use io_uring::{opcode, squeue, types, IoUring};
@@ -11,7 +12,7 @@ use mio::{Interest, Token};
 use slab::Slab;
 use smallvec::SmallVec;
 
-use crate::driver::{CompletionIoResult, Interruptor};
+use crate::driver::{replace_waker, Interruptor, LateResult};
 use crate::{
     driver::{Driver, RegistrationMode},
     fd_inner::InnerRawHandle,
@@ -21,9 +22,18 @@ const KEY_KIND_BITS: u64 = 2;
 const KEY_KIND_MASK: u64 = (1u64 << KEY_KIND_BITS) - 1;
 // A handle can have a read poll and a write poll in flight at once, so the
 // key says which one completed.
-const POLL_READ_KEY_KIND: u8 = 0;
-const COMPLETION_KEY_KIND: u8 = 1;
-const POLL_WRITE_KEY_KIND: u8 = 2;
+const POLL_READ_KEY_KIND: u64 = 0;
+const COMPLETION_KEY_KIND: u64 = 1;
+const POLL_WRITE_KEY_KIND: u64 = 2;
+
+// No token is this large.
+const INTERRUPT_KEY: u64 = u64::MAX;
+const TIMEOUT_KEY: u64 = u64::MAX - 1;
+const CANCEL_KEY: u64 = u64::MAX - 2;
+
+/// How long a driver that goes waits for the operations that it has canceled. They end at once,
+/// except for access to a file that has begun already.
+const TEARDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// Holds the event descriptor open, because another thread can use it while the runtime goes.
 pub struct UringInterruptor {
@@ -58,10 +68,17 @@ enum HandleRegistration {
     Poll(PollRegistration),
 }
 
-struct Completion {
-    waiter: Option<Waker>,
-    completed: Option<i32>,
-    ignored_data: Option<Box<dyn std::any::Any>>,
+/// An operation that the kernel has accepted.
+///
+/// The kernel uses the memory of the operation until its completion arrives. If the operation is
+/// dropped before, the driver owns this memory (`state`).
+enum Completion {
+    Waiting(Waker),
+    Done(i32),
+    Abandoned {
+        late: LateResult,
+        state: Box<dyn Any>,
+    },
 }
 
 struct DriverState {
@@ -69,15 +86,67 @@ struct DriverState {
     completions: Slab<Completion>,
 }
 
+/// What a batch of completions leaves to do once the driver is free for other calls: a waker or an
+/// abandoned state can run any code when it is woken or dropped.
+#[derive(Default)]
+struct Finished {
+    // Up to 16 completions stay on the stack. A larger burst, for example of a thousand
+    // connections, allocates once.
+    wakers: SmallVec<[Waker; 16]>,
+    abandoned: Vec<(LateResult, i32, Box<dyn Any>)>,
+    is_interrupted: bool,
+}
+
+impl Finished {
+    fn settle(self) {
+        for waker in self.wakers {
+            waker.wake();
+        }
+        for (late, result, state) in self.abandoned {
+            late.settle(result);
+            drop(state);
+        }
+    }
+}
+
 pub struct UringDriver {
     ring: RefCell<IoUring>,
     state: RefCell<DriverState>,
     interrupt_eventfd: Arc<OwnedFd>,
     interrupt_buffer: RefCell<Box<[u8; 8]>>,
-    pending_submissions: RefCell<bool>,
+    /// Whether the kernel can write to `interrupt_buffer`.
+    is_interrupt_armed: Cell<bool>,
+    /// Whether the driver is being dropped.
+    is_closing: Cell<bool>,
     ext_arg: bool,
+    #[cfg(io_uring_no_iowait)]
     no_iowait: bool,
     timespec: RefCell<Box<Timespec>>,
+}
+
+impl Drop for UringDriver {
+    /// Waits until the kernel uses none of the memory that the driver owns.
+    ///
+    /// Each operation holds the driver, so only abandoned ones are left.
+    fn drop(&mut self) {
+        self.is_closing.set(true);
+        let deadline = Instant::now() + TEARDOWN_LIMIT;
+        let mut is_working = self.cancel(INTERRUPT_KEY).is_ok();
+        while is_working && !self.is_unused() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            is_working = !left.is_zero()
+                && match self.collect_completions(true, Some(left)) {
+                    Ok(()) => true,
+                    Err(error) => error.kind() == ErrorKind::Interrupted,
+                };
+        }
+        if !self.is_unused() {
+            let completions = std::mem::take(&mut self.state.get_mut().completions);
+            let interrupt_buffer = std::mem::take(self.interrupt_buffer.get_mut());
+            // The kernel can still write to this memory, so it must not be used for anything else.
+            std::mem::forget((completions, interrupt_buffer));
+        }
+    }
 }
 
 impl UringDriver {
@@ -97,8 +166,6 @@ impl UringDriver {
         // Linux 6.15+; under SQPOLL the kernel thread submits, and waits are not entered.
         #[cfg(io_uring_no_iowait)]
         let no_iowait = ring.params().is_feature_no_iowait() && !ring.params().is_setup_sqpoll();
-        #[cfg(not(io_uring_no_iowait))]
-        let no_iowait = false;
         let driver = Self {
             ring: RefCell::new(ring),
             state: RefCell::new(DriverState {
@@ -107,8 +174,10 @@ impl UringDriver {
             }),
             interrupt_eventfd: Arc::new(eventfd),
             interrupt_buffer: RefCell::new(Box::new([0; 8])),
-            pending_submissions: RefCell::new(false),
+            is_interrupt_armed: Cell::new(false),
+            is_closing: Cell::new(false),
             ext_arg,
+            #[cfg(io_uring_no_iowait)]
             no_iowait,
             timespec: RefCell::new(Box::new(Timespec::new())),
         };
@@ -118,39 +187,29 @@ impl UringDriver {
         Ok(driver)
     }
 
-    #[inline]
-    fn update_waiter(waiter_slot: &mut Option<Waker>, waker: Waker) {
-        if !waiter_slot
-            .as_ref()
-            .is_some_and(|waiter| waiter.will_wake(&waker))
-        {
-            *waiter_slot = Some(waker);
-        }
+    /// Whether the kernel uses no memory of the driver.
+    fn is_unused(&self) -> bool {
+        self.state.borrow().completions.is_empty() && !self.is_interrupt_armed.get()
     }
 
     #[inline]
     fn encode_completion_key(token: usize) -> u64 {
-        ((token as u64) << KEY_KIND_BITS) | u64::from(COMPLETION_KEY_KIND)
+        ((token as u64) << KEY_KIND_BITS) | COMPLETION_KEY_KIND
     }
 
     #[inline]
-    fn encode_poll_key(token: Token, write: bool) -> u64 {
-        let kind = if write {
+    fn encode_poll_key(token: Token, is_write: bool) -> u64 {
+        let kind = if is_write {
             POLL_WRITE_KEY_KIND
         } else {
             POLL_READ_KEY_KIND
         };
-        ((token.0 as u64) << KEY_KIND_BITS) | u64::from(kind)
+        ((token.0 as u64) << KEY_KIND_BITS) | kind
     }
 
     #[inline]
-    fn decode_token(key: u64) -> Token {
-        Token((key >> KEY_KIND_BITS) as usize)
-    }
-
-    #[inline]
-    fn decode_key_kind(key: u64) -> u8 {
-        (key & KEY_KIND_MASK) as u8
+    fn decode_token(key: u64) -> usize {
+        usize::try_from(key >> KEY_KIND_BITS).expect("a token fits in usize")
     }
 
     #[inline]
@@ -165,47 +224,93 @@ impl UringDriver {
         mask
     }
 
-    #[inline]
-    fn submitter_call_result(result: Result<usize, io::Error>) -> Result<(), io::Error> {
-        match result {
-            Ok(_) => Ok(()),
-            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => Ok(()),
-            Err(err) if err.raw_os_error() == Some(libc::ETIME) => Ok(()), // io_uring Timeout
-            Err(err) => Err(err),
+    /// Hands everything in the submission queue to the kernel.
+    ///
+    /// After this, the kernel holds the files of the submitted operations itself, so their
+    /// descriptors can be closed.
+    fn submit_queued(&self) -> Result<(), io::Error> {
+        loop {
+            let mut ring = self.ring.borrow_mut();
+            if let Err(error) = ring.submit() {
+                if error.kind() != ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            if ring.submission().is_empty() {
+                return Ok(());
+            }
+            // The polling thread of the kernel submits by itself.
+            std::thread::yield_now();
         }
     }
 
     #[inline]
     fn push_entry(&self, entry: &squeue::Entry) -> Result<(), io::Error> {
+        if self.ring.borrow_mut().submission().is_full() {
+            self.submit_queued()?;
+        }
         let mut ring = self.ring.borrow_mut();
-
-        if ring.submission().is_full() {
-            Self::submitter_call_result(ring.submit())?;
-        }
-
-        let mut sq = ring.submission();
-        unsafe {
-            sq.push(entry)
-                .map_err(|_| io::Error::other("io_uring submission queue is full"))?;
-        }
-
-        *self.pending_submissions.borrow_mut() = true;
-
-        Ok(())
+        let mut submission = ring.submission();
+        // SAFETY: what the entry points to stays valid until its completion arrives: the
+        // operation keeps it, or gives it to the driver with `abandon_completion`.
+        unsafe { submission.push(entry) }
+            .map_err(|_| io::Error::other("io_uring submission queue is full"))
     }
 
-    #[inline]
-    fn push_poll_add(
-        &self,
-        token: Token,
-        fd: RawFd,
-        poll_mask: u32,
-        write: bool,
-    ) -> Result<(), io::Error> {
-        let entry = opcode::PollAdd::new(types::Fd(fd), poll_mask)
-            .build()
-            .user_data(Self::encode_poll_key(token, write));
-        self.push_entry(&entry)
+    /// Cancels the operation with `key`, before anything that it uses goes away.
+    fn cancel(&self, key: u64) -> Result<(), io::Error> {
+        let entry = opcode::AsyncCancel::new(key).build().user_data(CANCEL_KEY);
+        self.push_entry(&entry)?;
+        self.submit_queued()
+    }
+
+    /// Submits what is queued, and waits for a completion for at most `timeout`.
+    fn submit_and_wait(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        let mut ring = self.ring.borrow_mut();
+        let result = match timeout {
+            #[cfg(io_uring_no_iowait)]
+            _ if self.no_iowait => {
+                let timeout = timeout.map(Timespec::from);
+                let mut args = SubmitArgs::new();
+                if let Some(timeout) = &timeout {
+                    args = args.timespec(timeout);
+                }
+                ring.submitter().submit_with_args_and_flags(
+                    1,
+                    &args,
+                    io_uring::EnterFlags::NO_IOWAIT,
+                )
+            }
+            None => ring.submit_and_wait(1),
+            // Linux 5.11+
+            Some(timeout) if self.ext_arg => ring
+                .submitter()
+                .submit_with_args(1, &SubmitArgs::new().timespec(&timeout.into())),
+            Some(timeout) => {
+                drop(ring);
+                let mut timespec = self.timespec.borrow_mut();
+                **timespec = timeout.into();
+                let entry = opcode::Timeout::new(&raw const **timespec)
+                    .build()
+                    .user_data(TIMEOUT_KEY);
+                self.push_entry(&entry)?;
+                ring = self.ring.borrow_mut();
+                ring.submit_and_wait(1)
+            }
+        };
+        match result {
+            Ok(_) => Ok(()),
+            // The kernel lacks room for completions or memory, or the time is over.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EBUSY | libc::EAGAIN | libc::ETIME)
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     #[inline]
@@ -214,194 +319,40 @@ impl UringDriver {
         wait_for_one: bool,
         timeout: Option<Duration>,
     ) -> Result<(), io::Error> {
-        {
+        if wait_for_one {
+            self.submit_and_wait(timeout)?;
+        } else {
             let mut ring = self.ring.borrow_mut();
-            let should_submit = if wait_for_one {
-                true
-            } else {
-                !ring.submission().is_empty()
-            };
-
-            if should_submit {
-                let submit_result = if wait_for_one {
-                    if let Some(timeout) = timeout {
-                        if self.no_iowait {
-                            // Linux 6.15+ (it's always newer than Linux 5.11)
-                            #[cfg(io_uring_no_iowait)]
-                            let result = ring.submitter().submit_with_args_and_flags(
-                                1,
-                                &SubmitArgs::new().timespec(&timeout.into()),
-                                io_uring::EnterFlags::NO_IOWAIT,
-                            );
-                            #[allow(clippy::diverging_sub_expression)]
-                            #[allow(unused)]
-                            #[cfg(not(io_uring_no_iowait))]
-                            let result =
-                                unreachable!("no_iowait is false without IORING_ENTER_NO_IOWAIT");
-
-                            #[allow(unused)]
-                            result
-                        } else if self.ext_arg {
-                            // Linux 5.11+
-                            ring.submitter()
-                                .submit_with_args(1, &SubmitArgs::new().timespec(&timeout.into()))
-                        } else {
-                            // Linux 5.4+
-
-                            // We need to keep the timespec alive until the timeout is triggered, to mitigate use-after-free
-                            let timespec = timeout.into();
-                            let mut ts_box = self.timespec.borrow_mut();
-                            **ts_box = timespec;
-                            let timespec_ptr = &raw const **ts_box;
-
-                            let entry = opcode::Timeout::new(timespec_ptr)
-                                .build()
-                                .user_data(u64::MAX - 1);
-
-                            // Manually push to submission queue, since `self.push_entry` cannot be used while holding `ring` borrow.
-                            if ring.submission().is_full() {
-                                // We are holding borrow, so we can't call methods that borrow.
-                                // But `ring.submit()` is on `IoUring`.
-                                Self::submitter_call_result(ring.submit())?;
-                            }
-
-                            {
-                                let mut sq = ring.submission();
-                                unsafe {
-                                    sq.push(&entry).map_err(|_| {
-                                        io::Error::other("io_uring submission queue is full")
-                                    })?;
-                                }
-                            }
-
-                            ring.submit_and_wait(1)
-                        }
-                    } else if self.no_iowait {
-                        // Linux 6.15+
-                        // equivalent to submit_and_wait with NO_IOWAIT enter flag
-                        #[cfg(io_uring_no_iowait)]
-                        let result = ring.submitter().submit_with_args_and_flags(
-                            1,
-                            &SubmitArgs::new(),
-                            io_uring::EnterFlags::NO_IOWAIT,
-                        );
-                        #[allow(clippy::diverging_sub_expression)]
-                        #[allow(unused)]
-                        #[cfg(not(io_uring_no_iowait))]
-                        let result =
-                            unreachable!("no_iowait is false without IORING_ENTER_NO_IOWAIT");
-
-                        #[allow(unused)]
-                        result
-                    } else {
-                        ring.submit_and_wait(1)
-                    }
-                } else {
-                    ring.submit()
-                };
-                Self::submitter_call_result(submit_result)?;
-                *self.pending_submissions.borrow_mut() = !ring.submission().is_empty();
-            } else {
-                *self.pending_submissions.borrow_mut() = false;
+            if !ring.submission().is_empty() {
+                match ring.submit() {
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(error.raw_os_error(), Some(libc::EBUSY | libc::EAGAIN)) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
 
-        let mut wakers: SmallVec<[Waker; 16]> = SmallVec::new();
-        let need_interrupt = {
-            let mut ring = self.ring.borrow_mut();
+        let mut finished = Finished::default();
+        {
             let mut state = self.state.borrow_mut();
-            Self::drain_cq(&mut ring, &mut state, &mut wakers)
-        };
-        for w in wakers.drain(..) {
-            w.wake();
+            for cqe in self.ring.borrow_mut().completion() {
+                state.finish(cqe.user_data(), cqe.result(), &mut finished);
+            }
         }
-        if need_interrupt {
+        if finished.is_interrupted {
+            self.is_interrupt_armed.set(false);
+        }
+        let must_rearm = finished.is_interrupted;
+        finished.settle();
+        if must_rearm && !self.is_closing.get() {
             self.submit_interrupt();
         }
-
         Ok(())
-    }
-
-    /// Drain the completion queue and collect waiters to wake.
-    ///
-    /// Wakers are collected into `wakers` and **not** woken here; the caller
-    /// must wake them after releasing `ring`/`state` borrows to avoid
-    /// re-entrant borrows and allocator jitter while the `RefCell`s are held.
-    #[inline]
-    fn drain_cq(
-        ring: &mut IoUring,
-        state: &mut DriverState,
-        wakers: &mut SmallVec<[Waker; 16]>,
-    ) -> bool {
-        let mut interrupt = false;
-
-        // `wakers` is SmallVec<[Waker; 16]> — up to 16 completions stay on
-        // the stack; larger bursts (e.g. 1k accept flood) spill once to the
-        // heap instead of allocating a fresh Vec per burst. The caller reuses
-        // the allocation across calls when possible.
-        let cq = ring.completion();
-
-        for cqe in cq {
-            let key = cqe.user_data();
-            let result = cqe.result();
-
-            if key == u64::MAX {
-                // Task interrupted
-                interrupt = true;
-                continue;
-            } else if key == u64::MAX - 1 {
-                // Timeout (Linux <5.10)
-                continue;
-            }
-
-            let token = Self::decode_token(key);
-            let key_kind = Self::decode_key_kind(key);
-
-            if key_kind == POLL_READ_KEY_KIND || key_kind == POLL_WRITE_KEY_KIND {
-                // Wake the side whose poll this was: the registration's other
-                // poll, if armed, is still in flight.
-                let write = key_kind == POLL_WRITE_KEY_KIND;
-                let waiter = match state.registrations.get_mut(token.0) {
-                    Some(HandleRegistration::Poll(registration)) => {
-                        if write {
-                            registration.poll_write_armed = false;
-                            registration.waiter_write.take()
-                        } else {
-                            registration.poll_read_armed = false;
-                            registration.waiter_read.take()
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(waiter) = waiter {
-                    wakers.push(waiter);
-                }
-                continue;
-            }
-
-            let mut remove_completion = false;
-            let waiter = match state.completions.get_mut(token.0) {
-                Some(completion) => {
-                    completion.completed = Some(result);
-                    remove_completion = completion.ignored_data.is_some();
-                    completion.waiter.take()
-                }
-                None => None,
-            };
-            if remove_completion {
-                state.completions.remove(token.0);
-            }
-            if let Some(waiter) = waiter {
-                wakers.push(waiter);
-            }
-        }
-
-        interrupt
     }
 
     #[inline]
     fn submit_interrupt(&self) {
-        use io_uring::{opcode, types};
         // Submit a read operation to the eventfd to wake up the driver
         let mut buffer = self.interrupt_buffer.borrow_mut();
         let entry = opcode::Read::new(
@@ -410,12 +361,59 @@ impl UringDriver {
             u32::try_from(buffer.len()).expect("buffer length fits in u32"),
         )
         .build()
-        .user_data(u64::MAX);
+        .user_data(INTERRUPT_KEY);
 
         // We use push_entry here. It handles submission if full.
         // We panic if it fails because we cannot recover (we won't be able to wake up).
         if let Err(err) = self.push_entry(&entry) {
             panic!("io_uring: failed to submit interrupt task: {err}");
+        }
+        self.is_interrupt_armed.set(true);
+    }
+}
+
+impl DriverState {
+    /// Records the completion with `key`.
+    #[inline]
+    fn finish(&mut self, key: u64, result: i32, finished: &mut Finished) {
+        match key {
+            INTERRUPT_KEY => {
+                finished.is_interrupted = true;
+                return;
+            }
+            TIMEOUT_KEY | CANCEL_KEY => return,
+            _ => {}
+        }
+
+        let token = UringDriver::decode_token(key);
+        let kind = key & KEY_KIND_MASK;
+        if kind != COMPLETION_KEY_KIND {
+            // Wake the side whose poll this was: the registration's other
+            // poll, if armed, is still in flight.
+            if let Some(HandleRegistration::Poll(registration)) = self.registrations.get_mut(token)
+            {
+                let waiter = if kind == POLL_WRITE_KEY_KIND {
+                    registration.poll_write_armed = false;
+                    registration.waiter_write.take()
+                } else {
+                    registration.poll_read_armed = false;
+                    registration.waiter_read.take()
+                };
+                finished.wakers.extend(waiter);
+            }
+            return;
+        }
+
+        let Some(completion) = self.completions.get_mut(token) else {
+            return;
+        };
+        match std::mem::replace(completion, Completion::Done(result)) {
+            Completion::Waiting(waker) => finished.wakers.push(waker),
+            Completion::Done(_) => {}
+            Completion::Abandoned { late, state } => {
+                self.completions.remove(token);
+                finished.abandoned.push((late, result, state));
+            }
         }
     }
 }
@@ -434,7 +432,7 @@ impl Driver for UringDriver {
 
     #[inline]
     fn should_flush(&self) -> bool {
-        *self.pending_submissions.borrow()
+        !self.ring.borrow_mut().submission().is_empty()
     }
 
     #[inline]
@@ -493,13 +491,7 @@ impl Driver for UringDriver {
         match state.registrations.get_mut(handle.token.0) {
             // A poll says what it waits for with each submission (`submit_poll`).
             Some(HandleRegistration::Completion | HandleRegistration::Poll(_)) => Ok(()),
-            None => Err(io::Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "I/O token {} is not registered with this driver",
-                    handle.token.0
-                ),
-            )),
+            None => Err(unregistered(handle.token)),
         }
     }
 
@@ -516,13 +508,7 @@ impl Driver for UringDriver {
 
         let mut state = self.state.borrow_mut();
         if state.registrations.try_remove(handle.token.0).is_none() {
-            return Err(io::Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "I/O token {} is not registered with this driver",
-                    handle.token.0
-                ),
-            ));
+            return Err(unregistered(handle.token));
         }
 
         Ok(())
@@ -556,17 +542,14 @@ impl Driver for UringDriver {
                     ));
                 }
                 None => {
-                    return Err(io::Error::new(
-                        ErrorKind::NotFound,
-                        format!("I/O token {} is not registered with this driver", token.0),
-                    ));
+                    return Err(unregistered(token));
                 }
             };
 
             if write {
-                Self::update_waiter(&mut registration.waiter_write, waker);
+                registration.waiter_write = Some(waker);
             } else {
-                Self::update_waiter(&mut registration.waiter_read, waker);
+                registration.waiter_read = Some(waker);
             }
             let desired_mask = Self::interest_to_poll_mask(interest);
 
@@ -584,7 +567,10 @@ impl Driver for UringDriver {
         };
 
         if let Some((fd, poll_mask)) = poll_spec {
-            if let Err(submit_err) = self.push_poll_add(token, fd, poll_mask, write) {
+            let entry = opcode::PollAdd::new(types::Fd(fd), poll_mask)
+                .build()
+                .user_data(Self::encode_poll_key(token, write));
+            if let Err(submit_err) = self.push_entry(&entry) {
                 let mut state = self.state.borrow_mut();
                 if let Some(HandleRegistration::Poll(registration)) =
                     state.registrations.get_mut(token.0)
@@ -605,57 +591,67 @@ impl Driver for UringDriver {
     }
 
     #[inline]
-    fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> super::CompletionIoResult
+    fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> Result<usize, io::Error>
     where
         O: crate::op::Op,
     {
-        let mut state = self.state.borrow_mut();
-        let vacant_completion = state.completions.vacant_entry();
-        let token = vacant_completion.key();
-
-        let entry = match op.build_completion_entry(Self::encode_completion_key(token)) {
-            Ok(entry) => entry,
-            Err(err) => return CompletionIoResult::SubmitErr(err),
-        };
-
-        if let Err(err) = self.push_entry(&entry) {
-            return CompletionIoResult::SubmitErr(err);
+        let token = self
+            .state
+            .borrow_mut()
+            .completions
+            .insert(Completion::Waiting(waker));
+        let pushed = op
+            .build_completion_entry(Self::encode_completion_key(token))
+            .and_then(|entry| self.push_entry(&entry));
+        if let Err(error) = pushed {
+            let _unused = self.state.borrow_mut().completions.remove(token);
+            return Err(error);
         }
-
-        vacant_completion.insert(Completion {
-            waiter: Some(waker),
-            completed: None,
-            ignored_data: None,
-        });
-
-        CompletionIoResult::Retry(token)
+        Ok(token)
     }
 
     #[inline]
-    fn get_completion_result(&self, token: usize) -> Option<i32> {
+    fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
+        let _replaced;
         let mut state = self.state.borrow_mut();
-        let completed = state.completions.get(token).and_then(|c| c.completed);
-        if completed.is_some() {
-            state.completions.remove(token);
-        }
-        completed
-    }
-
-    #[inline]
-    fn set_completion_waker(&self, token: usize, waker: Waker) {
-        let mut state = self.state.borrow_mut();
-        if let Some(c) = state.completions.get_mut(token) {
-            Self::update_waiter(&mut c.waiter, waker);
+        match &mut state.completions[token] {
+            Completion::Done(result) => {
+                let result = *result;
+                state.completions.remove(token);
+                Poll::Ready(result)
+            }
+            Completion::Waiting(waiting) => {
+                _replaced = replace_waker(waiting, waker);
+                Poll::Pending
+            }
+            Completion::Abandoned { .. } => unreachable!("nobody waits for a dropped operation"),
         }
     }
 
     #[inline]
-    fn ignore_completion(&self, token: usize, data: Box<dyn std::any::Any>) {
-        let mut state = self.state.borrow_mut();
-        if let Some(c) = state.completions.get_mut(token) {
-            c.ignored_data = Some(data);
+    fn abandon_completion(&self, token: usize, late: LateResult, state: Box<dyn Any>) {
+        let mut driver_state = self.state.borrow_mut();
+        let completion = &mut driver_state.completions[token];
+        if let Completion::Done(result) = *completion {
+            driver_state.completions.remove(token);
+            drop(driver_state);
+            late.settle(result);
+            drop(state);
+            return;
+        }
+        let _waiting = std::mem::replace(completion, Completion::Abandoned { late, state });
+        drop(driver_state);
+        if let Err(error) = self.cancel(Self::encode_completion_key(token)) {
+            panic!("io_uring: failed to cancel an operation: {error}");
         }
     }
+}
+
+fn unregistered(token: Token) -> io::Error {
+    io::Error::new(
+        ErrorKind::NotFound,
+        format!("I/O token {} is not registered with this driver", token.0),
+    )
 }
 
 #[cfg(test)]

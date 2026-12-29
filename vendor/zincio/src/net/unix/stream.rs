@@ -161,9 +161,8 @@ impl UnixStream {
         let (inner, raw_addr, raw_addr_len) = new_socket(path.as_ref())?;
         let stream = Self::from_std(inner)?;
 
-        let raw_addr_ptr = (&raw const raw_addr).cast::<libc::sockaddr>();
         let handle = &stream.handle;
-        let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+        let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
         poll_fn(move |cx| handle.poll_op(cx, &mut op)).await?;
 
         Ok(stream)
@@ -302,9 +301,8 @@ impl PollUnixStream {
         let (inner, raw_addr, raw_addr_len) = new_socket(path.as_ref())?;
         let stream = Self::from_std(inner)?;
 
-        let raw_addr_ptr = (&raw const raw_addr).cast::<libc::sockaddr>();
         let handle = &stream.stream.handle;
-        let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+        let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
         poll_fn(move |cx| handle.poll_op(cx, &mut op)).await?;
 
         Ok(stream)

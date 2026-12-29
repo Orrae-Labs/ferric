@@ -55,7 +55,7 @@ pub async fn hard_link(
 
             let driver = driver.expect("invalid driver state");
             let mut op = HardLinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 
@@ -118,7 +118,7 @@ pub async fn symlink_dir(
             })?;
             let driver = driver.expect("invalid driver state");
             let mut op = SymlinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 
@@ -191,7 +191,7 @@ pub async fn symlink_file(
             })?;
             let driver = driver.expect("invalid driver state");
             let mut op = SymlinkOp::new(src_cstr, dst_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 

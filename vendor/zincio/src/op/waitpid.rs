@@ -1,5 +1,6 @@
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use mio::Interest;
@@ -111,7 +112,7 @@ impl Op for WaitPidOp {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         self.poll_exit(cx, driver)
     }

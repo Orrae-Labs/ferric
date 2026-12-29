@@ -13,18 +13,12 @@ pub struct SendfileOp<'a> {
     fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
-    completion_token: Option<usize>,
 }
 
 impl<'a> SendfileOp<'a> {
     #[inline]
     pub fn new(fd_in: BorrowedFd<'a>, fd_out: &'a InnerRawHandle, len: usize) -> Self {
-        Self {
-            fd_in,
-            fd_out,
-            len,
-            completion_token: None,
-        }
+        Self { fd_in, fd_out, len }
     }
 }
 
@@ -78,16 +72,5 @@ impl Op for SendfileOp<'_> {
         };
 
         poll_result_or_wait(result, self.fd_out, cx, driver, Interest::WRITABLE)
-    }
-}
-
-impl Drop for SendfileOp<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                driver.ignore_completion(completion_token, Box::new(()));
-            }
-        }
     }
 }

@@ -6,7 +6,10 @@ mod connect;
 mod fsync;
 #[cfg(all(target_os = "linux", feature = "fs"))]
 mod hard_link;
+mod in_flight;
 mod io_util;
+#[cfg(target_os = "linux")]
+mod late_accept;
 #[cfg(all(target_os = "linux", feature = "fs"))]
 mod mkdir;
 #[cfg(all(target_os = "linux", feature = "fs"))]
@@ -46,8 +49,12 @@ mod writeat;
 mod writev;
 
 use std::io;
+use std::rc::Rc;
 use std::task::Context;
 use std::task::Poll;
+
+#[cfg(target_os = "linux")]
+pub(crate) use late_accept::LateAccepts;
 
 pub use accept::AcceptOp;
 #[cfg(unix)]
@@ -117,7 +124,7 @@ pub trait Op {
     fn poll_completion(
         &mut self,
         _cx: &mut Context<'_>,
-        _driver: &AnyDriver,
+        _driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         Poll::Ready(Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -128,7 +135,11 @@ pub trait Op {
     /// Polls the operation for readiness (automatically determined I/O).
     #[allow(unused)]
     #[inline]
-    fn poll(&mut self, cx: &mut Context<'_>, driver: &AnyDriver) -> Poll<io::Result<Self::Output>> {
+    fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+        driver: &Rc<AnyDriver>,
+    ) -> Poll<io::Result<Self::Output>> {
         if driver.supports_completion() {
             self.poll_completion(cx, driver)
         } else {
@@ -177,7 +188,7 @@ mod vectored_uring_tests {
     #[test]
     fn io_uring_vectored_read_write_pipe() {
         // Create a runtime with an io_uring driver and run the test inside it so
-        // try_current_driver() is available for InnerRawHandle::new.
+        // current_driver() is available for InnerRawHandle::new.
         let driver = AnyDriver::new_uring().expect("failed to create uring driver");
         let runtime = crate::executor::Runtime::new(driver);
 

@@ -1,12 +1,13 @@
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd};
-use std::task::{Context, Poll};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
 
@@ -14,7 +15,10 @@ pub struct SpliceOp<'a> {
     fd_in: BorrowedFd<'a>,
     fd_out: &'a InnerRawHandle,
     len: usize,
-    completion_token: Option<usize>,
+    /// Copies of both descriptors. The system looks them up in a thread of its own, and by then the
+    /// original ones can be closed and their numbers in use for something else.
+    submitted: Option<(OwnedFd, OwnedFd)>,
+    in_flight: Option<InFlight>,
 }
 
 impl<'a> SpliceOp<'a> {
@@ -24,7 +28,8 @@ impl<'a> SpliceOp<'a> {
             fd_in,
             fd_out,
             len,
-            completion_token: None,
+            submitted: None,
+            in_flight: None,
         }
     }
 }
@@ -63,26 +68,9 @@ impl Op for SpliceOp<'_> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
 
         if result < 0 {
             Poll::Ready(Err(io::Error::from_raw_os_error(-result)))
@@ -100,10 +88,17 @@ impl Op for SpliceOp<'_> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
+        // SAFETY: the descriptor of a handle stays open while the handle is borrowed.
+        let fd_out = unsafe { BorrowedFd::borrow_raw(self.fd_out.handle) };
+        let (fd_in, fd_out) = self.submitted.insert((
+            self.fd_in.try_clone_to_owned()?,
+            fd_out.try_clone_to_owned()?,
+        ));
+
         let entry = opcode::Splice::new(
-            types::Fd(self.fd_in.as_raw_fd()),
+            types::Fd(fd_in.as_raw_fd()),
             -1,
-            types::Fd(self.fd_out.handle),
+            types::Fd(fd_out.as_raw_fd()),
             -1,
             u32::try_from(self.len).map_err(|_| {
                 std::io::Error::new(
@@ -119,13 +114,18 @@ impl Op for SpliceOp<'_> {
     }
 }
 
+impl SubmitOp for SpliceOp<'_> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl Drop for SpliceOp<'_> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                driver.ignore_completion(completion_token, Box::new(()));
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, self.submitted.take());
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::io;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -8,12 +9,12 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
@@ -21,7 +22,7 @@ pub struct ReadAtOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     offset: u64,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
 }
 
 impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
@@ -31,7 +32,7 @@ impl<'a, B: IoBufMut> ReadAtOp<'a, B> {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
             offset,
-            completion_token: None,
+            in_flight: None,
         }
     }
 
@@ -52,27 +53,10 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
         #[allow(unused_mut)] // Has to be for Windows
-        let mut result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let mut result = ready!(poll_submitted(self, cx, driver))?;
         #[cfg(windows)]
         if -result == ERROR_HANDLE_EOF as i32 {
             result = 0; // Treat it as nothing read
@@ -176,17 +160,18 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     }
 }
 
+impl<B: IoBufMut> SubmitOp for ReadAtOp<'_, B> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl<B: IoBufMut> Drop for ReadAtOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                if let Some(buf) = self.buf.take() {
-                    driver.ignore_completion(completion_token, Box::new(buf.into_stable_box()));
-                } else {
-                    driver.ignore_completion(completion_token, Box::new(()));
-                }
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, self.buf.take());
         }
     }
 }

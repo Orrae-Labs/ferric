@@ -1,9 +1,13 @@
+#[cfg(target_os = "linux")]
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::task::Poll;
 use std::{io, task::Context};
 
 use mio::{Interest, Token};
 
+#[cfg(target_os = "linux")]
+use crate::op::LateAccepts;
 use crate::{
     driver::{AnyDriver, RegistrationMode},
     executor::current_driver,
@@ -25,6 +29,8 @@ pub struct InnerRawHandle {
     interest: Interest,
     mode: RegistrationMode,
     driver: Rc<AnyDriver>,
+    #[cfg(target_os = "linux")]
+    late_accepts: OnceCell<Rc<LateAccepts>>,
 }
 
 impl InnerRawHandle {
@@ -76,6 +82,8 @@ impl InnerRawHandle {
             interest,
             mode,
             driver: driver.clone(),
+            #[cfg(target_os = "linux")]
+            late_accepts: OnceCell::new(),
         };
 
         inner.token = driver.register_handle_with_mode(&inner, interest, mode)?;
@@ -92,6 +100,13 @@ impl InnerRawHandle {
     #[inline]
     pub(crate) fn reregister(&self, interest: Interest) -> Result<(), io::Error> {
         self.driver.reregister_handle(self, interest)
+    }
+
+    /// The late connections of a listener.
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn late_accepts(&self) -> &Rc<LateAccepts> {
+        self.late_accepts.get_or_init(Rc::default)
     }
 
     #[inline]

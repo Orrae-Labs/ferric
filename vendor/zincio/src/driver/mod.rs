@@ -6,7 +6,8 @@ mod mock;
 #[cfg(target_os = "linux")]
 mod uring;
 
-use std::task::Waker;
+use std::any::Any;
+use std::task::{Poll, Waker};
 use std::{io, time::Duration};
 
 use ::mio::{Interest, Token};
@@ -27,12 +28,49 @@ pub enum RegistrationMode {
     Completion,
 }
 
-#[derive(Debug)]
-pub enum CompletionIoResult {
-    #[allow(dead_code)]
-    Ok(i32),
-    Retry(usize), // usize -> token
-    SubmitErr(std::io::Error),
+/// What to do with the result of an operation that was dropped before its result was taken.
+pub enum LateResult {
+    /// The result says only how the operation ended.
+    Nothing,
+    /// The result is a descriptor that nobody knows yet. It is closed.
+    #[cfg(all(target_os = "linux", feature = "fs"))]
+    Descriptor,
+    /// The result is a connection for a listener. It is closed if the listener is gone.
+    #[cfg(target_os = "linux")]
+    Accepted(std::rc::Weak<crate::op::LateAccepts>),
+}
+
+#[cfg(target_os = "linux")]
+impl LateResult {
+    /// Takes care of `result`, the late result of the operation that this was given for.
+    fn settle(self, result: i32) {
+        use std::os::fd::{FromRawFd, OwnedFd};
+
+        let listener = match self {
+            Self::Nothing => return,
+            #[cfg(feature = "fs")]
+            Self::Descriptor => None,
+            Self::Accepted(listener) => listener.upgrade(),
+        };
+        if result < 0 {
+            return;
+        }
+        // SAFETY: the operating system has opened this descriptor for the operation, which is
+        // gone. The driver settles each result once, so nobody else has it.
+        let descriptor = unsafe { OwnedFd::from_raw_fd(result) };
+        if let Some(listener) = listener {
+            listener.push(descriptor);
+        }
+    }
+}
+
+/// Makes `current` wake the same task as `waker`, and returns the waker that this replaces.
+///
+/// To drop a waker can run any code, so the caller drops it once nothing is borrowed.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) fn replace_waker(current: &mut Waker, waker: &Waker) -> Option<Waker> {
+    (!current.will_wake(waker)).then(|| std::mem::replace(current, waker.clone()))
 }
 
 #[inline]
@@ -120,13 +158,13 @@ pub trait Driver {
         false
     }
 
-    /// Submits a completion-based I/O operation.
+    /// Submits a completion-based I/O operation, and returns its token.
     #[inline]
-    fn submit_completion<O>(&self, _op: &mut O, _waker: Waker) -> CompletionIoResult
+    fn submit_completion<O>(&self, _op: &mut O, _waker: Waker) -> Result<usize, io::Error>
     where
         O: Op,
     {
-        CompletionIoResult::SubmitErr(unsupported_completion_error())
+        Err(unsupported_completion_error())
     }
 
     /// Re-registers interest and submits a waker for poll-based I/O.
@@ -140,19 +178,17 @@ pub trait Driver {
         Err(unsupported_poll_error())
     }
 
-    /// Obtains the result for a completion-based I/O operation.
+    /// Takes the result of a completion-based I/O operation, or remembers the waker for it.
+    /// The token is invalid after the result.
     #[inline]
-    fn get_completion_result(&self, _token: usize) -> Option<i32> {
-        None
+    fn poll_completion(&self, _token: usize, _waker: &Waker) -> Poll<i32> {
+        unreachable!("a driver that accepts no operation has none in flight")
     }
 
-    /// Sets the waker for a completion-based I/O operation.
+    /// Cancels a completion-based I/O operation and keeps `state`, which has everything that the
+    /// operating system may still use, until it is done. The token is invalid after this.
     #[inline]
-    fn set_completion_waker(&self, _token: usize, _waker: Waker) {}
-
-    /// Cancels a completion-based I/O operation.
-    #[inline]
-    fn ignore_completion(&self, _token: usize, _data: Box<dyn std::any::Any>) {}
+    fn abandon_completion(&self, _token: usize, _late: LateResult, _state: Box<dyn Any>) {}
 
     /// Interrupts a waiting I/O operation.
     fn get_interruptor(&self) -> Self::Interruptor;
@@ -341,7 +377,7 @@ impl AnyDriver {
     }
 
     #[inline]
-    pub(crate) fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> CompletionIoResult
+    pub(crate) fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> Result<usize, io::Error>
     where
         O: Op,
     {
@@ -375,41 +411,28 @@ impl AnyDriver {
     }
 
     #[inline]
-    pub(crate) fn get_completion_result(&self, token: usize) -> Option<i32> {
+    pub(crate) fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.get_completion_result(token),
+            AnyDriver::Iocp(driver) => driver.poll_completion(token, waker),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.get_completion_result(token),
-            AnyDriver::Mock(driver) => driver.get_completion_result(token),
+            AnyDriver::Mio(driver) => driver.poll_completion(token, waker),
+            AnyDriver::Mock(driver) => driver.poll_completion(token, waker),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.get_completion_result(token),
+            AnyDriver::IoUring(driver) => driver.poll_completion(token, waker),
         }
     }
 
     #[inline]
-    pub(crate) fn set_completion_waker(&self, token: usize, waker: Waker) {
+    pub(crate) fn abandon_completion(&self, token: usize, late: LateResult, state: Box<dyn Any>) {
         match self {
             #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.set_completion_waker(token, waker),
+            AnyDriver::Iocp(driver) => driver.abandon_completion(token, late, state),
             #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.set_completion_waker(token, waker),
-            AnyDriver::Mock(driver) => driver.set_completion_waker(token, waker),
+            AnyDriver::Mio(driver) => driver.abandon_completion(token, late, state),
+            AnyDriver::Mock(driver) => driver.abandon_completion(token, late, state),
             #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.set_completion_waker(token, waker),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn ignore_completion(&self, token: usize, data: Box<dyn std::any::Any>) {
-        match self {
-            #[cfg(windows)]
-            AnyDriver::Iocp(driver) => driver.ignore_completion(token, data),
-            #[cfg(unix)]
-            AnyDriver::Mio(driver) => driver.ignore_completion(token, data),
-            AnyDriver::Mock(driver) => driver.ignore_completion(token, data),
-            #[cfg(target_os = "linux")]
-            AnyDriver::IoUring(driver) => driver.ignore_completion(token, data),
+            AnyDriver::IoUring(driver) => driver.abandon_completion(token, late, state),
         }
     }
 

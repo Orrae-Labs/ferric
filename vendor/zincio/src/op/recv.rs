@@ -1,5 +1,6 @@
 use std::io;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
@@ -8,12 +9,12 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::{poll_result_or_wait, CompletionBuffer};
 use crate::op::Op;
 
@@ -61,7 +62,7 @@ fn socket_recv(socket: SOCKET, buf: &mut [u8], peek: bool) -> io::Result<usize> 
 pub struct RecvOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
     #[cfg(windows)]
     socket_buf: Option<Box<WSABUF>>,
     peek: bool,
@@ -73,7 +74,7 @@ impl<'a, B: IoBufMut> RecvOp<'a, B> {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
-            completion_token: None,
+            in_flight: None,
             #[cfg(windows)]
             socket_buf: None,
             peek: false,
@@ -84,7 +85,7 @@ impl<'a, B: IoBufMut> RecvOp<'a, B> {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
-            completion_token: None,
+            in_flight: None,
             #[cfg(windows)]
             socket_buf: None,
             peek: true,
@@ -161,28 +162,9 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                // The completion is not ready yet
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            // Submit the op
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -283,24 +265,22 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
     }
 }
 
+impl<B: IoBufMut> SubmitOp for RecvOp<'_, B> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl<B: IoBufMut> Drop for RecvOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                #[cfg(windows)]
-                let completion_state = self.socket_buf.take();
-                #[cfg(not(windows))]
-                let completion_state = ();
-
-                driver.ignore_completion(
-                    completion_token,
-                    Box::new((
-                        completion_state,
-                        self.buf.take().map(CompletionBuffer::into_stable_box),
-                    )),
-                );
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            #[cfg(windows)]
+            let state = self.socket_buf.take();
+            #[cfg(not(windows))]
+            let state = ();
+            in_flight.abandon(LateResult::Nothing, (state, self.buf.take()));
         }
     }
 }

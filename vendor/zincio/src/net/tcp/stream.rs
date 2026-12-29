@@ -24,9 +24,7 @@ use std::os::windows::io::{AsRawSocket, FromRawSocket};
 use mio::Interest;
 
 #[cfg(windows)]
-use windows_sys::Win32::Networking::WinSock::{
-    self, SOCKADDR, SOCKADDR_STORAGE, SOCK_STREAM, WSADATA,
-};
+use windows_sys::Win32::Networking::WinSock::{self, SOCKADDR_STORAGE, SOCK_STREAM, WSADATA};
 
 use crate::driver::RegistrationMode;
 use crate::io::{IoBufMut, IoBufTemporaryPoll};
@@ -137,12 +135,8 @@ impl TcpStream {
         let (inner, raw_addr, raw_addr_len) = new_socket(address)?;
         let stream = Self::from_std(inner)?;
 
-        #[cfg(unix)]
-        let raw_addr_ptr = (&raw const raw_addr).cast::<libc::sockaddr>();
-        #[cfg(windows)]
-        let raw_addr_ptr = (&raw const raw_addr).cast::<SOCKADDR>();
         let handle = &stream.handle;
-        let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+        let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
         poll_fn(move |cx| handle.poll_op(cx, &mut op)).await?;
 
         Ok(stream)
@@ -317,13 +311,8 @@ impl PollTcpStream {
         let (inner, raw_addr, raw_addr_len) = new_socket(address)?;
         let stream = Self::from_std(inner)?;
 
-        #[cfg(unix)]
-        let raw_addr_ptr = (&raw const raw_addr).cast::<libc::sockaddr>();
-        #[cfg(windows)]
-        let raw_addr_ptr = (&raw const raw_addr).cast::<SOCKADDR>();
-
         let handle = &stream.stream.handle;
-        let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+        let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
         poll_fn(move |cx| handle.poll_op(cx, &mut op)).await?;
 
         Ok(stream)

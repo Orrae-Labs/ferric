@@ -1,11 +1,11 @@
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::io;
-#[cfg(unix)]
 use std::mem;
 #[cfg(unix)]
 use std::mem::MaybeUninit;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
@@ -17,12 +17,21 @@ use windows_sys::Win32::Networking::WinSock::{
 #[cfg(windows)]
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
+
+#[cfg(unix)]
+type Sockaddr = libc::sockaddr;
+#[cfg(unix)]
+type SockaddrLen = libc::socklen_t;
+#[cfg(windows)]
+type Sockaddr = SOCKADDR;
+#[cfg(windows)]
+type SockaddrLen = i32;
 
 #[cfg(unix)]
 fn start_nonblocking_connect(
@@ -164,33 +173,34 @@ fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
     Ok(())
 }
 
-pub struct ConnectOp<'a> {
+/// `A` is the type of the address.
+pub struct ConnectOp<'a, A: 'static> {
     handle: &'a InnerRawHandle,
-    #[cfg(unix)]
-    addr: (*const libc::sockaddr, libc::socklen_t),
-    #[cfg(windows)]
-    addr: (*const SOCKADDR, i32),
+    /// The first `addr_len` bytes are a socket address. `None` once the operation is dropped.
+    addr: Option<Box<A>>,
+    addr_len: SockaddrLen,
     #[cfg(windows)]
     connect_ex: Option<WinSock::LPFN_CONNECTEX>,
     #[cfg(windows)]
     completion_bound: bool,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
     #[cfg(any(unix, windows))]
     poll_connect_started: bool,
 }
 
-impl<'a> ConnectOp<'a> {
-    #[cfg(unix)]
+impl<'a, A: 'static> ConnectOp<'a, A> {
+    /// Connects to the socket address in the first `addr_len` bytes of `addr`.
+    ///
+    /// # Panics
+    /// Panics if `addr` is shorter.
     #[inline]
-    pub fn new(
-        handle: &'a InnerRawHandle,
-        addr: *const libc::sockaddr,
-        addrlen: libc::socklen_t,
-    ) -> Self {
+    pub fn new(handle: &'a InnerRawHandle, addr: A, addr_len: SockaddrLen) -> Self {
+        assert!(usize::try_from(addr_len).is_ok_and(|length| length <= mem::size_of::<A>()));
         Self {
             handle,
-            addr: (addr, addrlen),
-            completion_token: None,
+            addr: Some(Box::new(addr)),
+            addr_len,
+            in_flight: None,
             #[cfg(windows)]
             connect_ex: None,
             #[cfg(windows)]
@@ -199,17 +209,10 @@ impl<'a> ConnectOp<'a> {
         }
     }
 
-    #[cfg(windows)]
     #[inline]
-    pub fn new(handle: &'a InnerRawHandle, addr: *const SOCKADDR, addrlen: i32) -> Self {
-        Self {
-            handle,
-            addr: (addr, addrlen),
-            completion_token: None,
-            connect_ex: None,
-            completion_bound: false,
-            poll_connect_started: false,
-        }
+    fn addr(&self) -> *const Sockaddr {
+        let addr = self.addr.as_deref().expect("only `drop` takes the address");
+        std::ptr::from_ref(addr).cast()
     }
 
     #[cfg(unix)]
@@ -422,7 +425,7 @@ impl<'a> ConnectOp<'a> {
     }
 }
 
-impl Op for ConnectOp<'_> {
+impl<A: 'static> Op for ConnectOp<'_, A> {
     type Output = ();
 
     #[cfg(any(unix, windows))]
@@ -444,7 +447,7 @@ impl Op for ConnectOp<'_> {
                 )));
             };
 
-            if let Err(err) = start_nonblocking_connect(handle, self.addr.0, self.addr.1) {
+            if let Err(err) = start_nonblocking_connect(handle, self.addr(), self.addr_len) {
                 return Poll::Ready(Err(err));
             }
 
@@ -467,28 +470,9 @@ impl Op for ConnectOp<'_> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                // The completion is not ready yet
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            // Submit the op
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -523,7 +507,7 @@ impl Op for ConnectOp<'_> {
         let socket = socket as SOCKET;
 
         if !self.completion_bound {
-            ensure_connectex_bound(socket, self.addr.0)?;
+            ensure_connectex_bound(socket, self.addr())?;
             self.completion_bound = true;
         }
 
@@ -545,8 +529,8 @@ impl Op for ConnectOp<'_> {
         let connect_result = unsafe {
             connect_ex_fn(
                 socket,
-                self.addr.0,
-                self.addr.1,
+                self.addr(),
+                self.addr_len,
                 std::ptr::null(),
                 0,
                 std::ptr::null_mut(),
@@ -574,9 +558,7 @@ impl Op for ConnectOp<'_> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let (addr, addrlen) = self.addr;
-
-        let entry = opcode::Connect::new(types::Fd(self.handle.handle), addr, addrlen)
+        let entry = opcode::Connect::new(types::Fd(self.handle.handle), self.addr(), self.addr_len)
             .build()
             .user_data(user_data);
 
@@ -584,13 +566,18 @@ impl Op for ConnectOp<'_> {
     }
 }
 
-impl Drop for ConnectOp<'_> {
+impl<A: 'static> SubmitOp for ConnectOp<'_, A> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
+impl<A: 'static> Drop for ConnectOp<'_, A> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                driver.ignore_completion(completion_token, Box::new(()));
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, self.addr.take());
         }
     }
 }

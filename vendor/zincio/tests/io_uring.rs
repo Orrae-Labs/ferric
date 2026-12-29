@@ -1,0 +1,279 @@
+#![cfg(all(target_os = "linux", feature = "fs"))]
+//! What the kernel still works on must stay valid, and what it finishes must reach its task.
+
+use std::future::{poll_fn, Future};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use zincio::io::{AsyncRead, AsyncWrite, IoBuf, IoBufMut};
+use zincio::net::{TcpListener, TcpStream};
+use zincio::time::{sleep, timeout};
+use zincio::{DriverKind, Runtime, RuntimeBuilder};
+
+const SOON: Duration = Duration::from_millis(20);
+const TOO_LONG: Duration = Duration::from_secs(5);
+
+/// `None` if the system has no `io_uring`.
+fn runtime() -> Option<Runtime> {
+    runtime_with(DriverKind::IoUring)
+}
+
+fn runtime_with(driver: DriverKind) -> Option<Runtime> {
+    RuntimeBuilder::new()
+        .enable_timer(true)
+        .enable_fs_offload(false)
+        .driver(driver)
+        .build()
+        .ok()
+}
+
+/// Polls `operation`, which cannot finish at once, for the first time.
+async fn begin<F: Future>(operation: &mut Pin<Box<F>>) {
+    poll_fn(|cx| {
+        assert!(operation.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+}
+
+/// A connection of the runtime, and the client.
+fn connection() -> (TcpStream, std::net::TcpStream) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    (TcpStream::from_std(server).unwrap(), client)
+}
+
+/// A directory of one test, which is removed at its end.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("zincio-{name}-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _best_effort = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_descriptors_of(path: &Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == path)
+        .count()
+}
+
+/// A buffer that drops `T` when it is freed.
+struct Tracked<T> {
+    bytes: Vec<u8>,
+    _dropped_with_it: T,
+}
+
+impl<T> Tracked<T> {
+    fn new(dropped_with_it: T) -> Self {
+        Self {
+            bytes: vec![0; 64],
+            _dropped_with_it: dropped_with_it,
+        }
+    }
+}
+
+// SAFETY: each method passes on what the vector says, which fulfills the contract itself.
+unsafe impl<T: Send + 'static> IoBuf for Tracked<T> {
+    fn as_buf_ptr(&self) -> *const u8 {
+        self.bytes.as_buf_ptr()
+    }
+
+    fn buf_len(&self) -> usize {
+        self.bytes.buf_len()
+    }
+
+    fn buf_capacity(&self) -> usize {
+        self.bytes.buf_capacity()
+    }
+}
+
+// SAFETY: as for `IoBuf`.
+unsafe impl<T: Send + 'static> IoBufMut for Tracked<T> {
+    fn as_buf_mut_ptr(&mut self) -> *mut u8 {
+        self.bytes.as_buf_mut_ptr()
+    }
+
+    unsafe fn set_buf_init(&mut self, len: usize) {
+        // SAFETY: the caller promises the same for this buffer.
+        unsafe { self.bytes.set_buf_init(len) }
+    }
+}
+
+// Requirement: a write that is given up must not go to the connection that gets the number of the
+// closed descriptor.
+#[test]
+fn a_dropped_write_reaches_no_other_connection() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let _alice = std::net::TcpStream::connect(address).unwrap();
+        let (for_alice, _) = listener.accept().unwrap();
+        let mut bob = std::net::TcpStream::connect(address).unwrap();
+        let mut for_alice = TcpStream::from_std(for_alice).unwrap();
+        let number = for_alice.as_raw_fd();
+
+        let mut write = Box::pin(for_alice.write(b"for alice".to_vec()));
+        begin(&mut write).await;
+        drop(write);
+        drop(for_alice);
+        // Other tests open descriptors too, so take the number by force.
+        let (for_bob, _) = listener.accept().unwrap();
+        // SAFETY: if somebody else has the number by now, `F_DUPFD` picks a higher one.
+        let copy = unsafe { libc::fcntl(for_bob.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number) };
+        assert!(copy >= number);
+
+        sleep(SOON).await;
+        // SAFETY: `copy` was opened above and is not used after this.
+        unsafe { libc::close(copy) };
+        bob.set_nonblocking(true).unwrap();
+        let received = bob.read(&mut [0; 16]);
+        assert_eq!(received.unwrap_err().kind(), ErrorKind::WouldBlock);
+    });
+}
+
+// Requirement: a client that connects while an accept is given up is served by the next one.
+#[test]
+fn a_dropped_accept_hands_on_its_client() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+
+        // The client is there before the accept is dropped,
+        let mut accept = Box::pin(listener.accept());
+        begin(&mut accept).await;
+        let early = std::net::TcpStream::connect(address).unwrap();
+        sleep(SOON).await;
+        drop(accept);
+        let (_, peer) = timeout(TOO_LONG, listener.accept()).await.unwrap().unwrap();
+        assert_eq!(peer, early.local_addr().unwrap());
+
+        // or it comes after that.
+        let mut accept = Box::pin(listener.accept());
+        begin(&mut accept).await;
+        sleep(SOON).await;
+        drop(accept);
+        let late = std::net::TcpStream::connect(address).unwrap();
+        let (_, peer) = timeout(TOO_LONG, listener.accept()).await.unwrap().unwrap();
+        assert_eq!(peer, late.local_addr().unwrap());
+    });
+}
+
+// Requirement: opening a file that nobody waits for any more must not use up a descriptor.
+#[test]
+fn a_dropped_open_closes_its_file() {
+    let Some(runtime) = runtime() else { return };
+    let directory = Directory::new("dropped-open");
+    let path = directory.0.join("file");
+    std::fs::write(&path, "text").unwrap();
+    let opened = path.clone();
+    runtime.block_on(async move {
+        for pause in [SOON, Duration::ZERO] {
+            let mut open = Box::pin(zincio::fs::File::open(&opened));
+            begin(&mut open).await;
+            sleep(pause).await;
+            drop(open);
+        }
+        sleep(SOON).await;
+    });
+    assert_eq!(open_descriptors_of(&path), 0);
+}
+
+// Requirement: the kernel uses the path that the caller gave, also if the caller is gone.
+#[test]
+fn a_dropped_operation_uses_no_other_path() {
+    let Some(runtime) = runtime() else { return };
+    let directory = Directory::new("dropped-path");
+    let wanted = directory.0.join("wanted");
+    let other = directory.0.join("others");
+    let other_text = other.to_str().unwrap().to_owned();
+    runtime.block_on(async move {
+        let mut create = Box::pin(zincio::fs::create_dir(&wanted));
+        begin(&mut create).await;
+        drop(create);
+        // The allocator is likely to hand out the memory of the first path again.
+        let reused: Vec<_> = (0..64)
+            .map(|_| std::ffi::CString::new(other_text.as_str()).unwrap())
+            .collect();
+        sleep(SOON).await;
+        drop(reused);
+    });
+    assert!(!other.exists());
+}
+
+// Requirement: memory use must not grow with reads that finish as they are given up.
+#[test]
+fn a_finished_read_that_is_dropped_frees_its_buffer() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let (mut server, mut client) = connection();
+        let owner = Arc::new(());
+        let buffer = Arc::downgrade(&owner);
+        let mut read = Box::pin(server.read(Tracked::new(owner)));
+        begin(&mut read).await;
+        client.write_all(b"text").unwrap();
+        sleep(SOON).await;
+        drop(read);
+        assert_eq!(buffer.strong_count(), 0);
+    });
+}
+
+// Requirement: a buffer stays allocated while the kernel can write to it, wherever its future is
+// dropped.
+#[test]
+fn a_read_dropped_outside_of_its_runtime_keeps_its_buffer() {
+    let Some(runtime) = runtime() else { return };
+    let owner = Arc::new(());
+    let buffer = Arc::downgrade(&owner);
+    let (read, _client) = runtime.block_on(async {
+        let (mut server, client) = connection();
+        let mut read = Box::pin(async move { server.read(Tracked::new(owner)).await });
+        begin(&mut read).await;
+        sleep(SOON).await;
+        (read, client)
+    });
+    drop(read);
+    assert_eq!(buffer.strong_count(), 1);
+    runtime.block_on(sleep(SOON));
+    assert_eq!(buffer.strong_count(), 0);
+}
+
+// Requirement: a runtime that ends waits for the kernel before it frees a buffer.
+#[test]
+fn a_runtime_that_ends_leaves_nothing_in_flight() {
+    let Some(runtime) = runtime() else { return };
+    let owner = Arc::new(());
+    let buffer = Arc::downgrade(&owner);
+    let (read, _client, last) = runtime.block_on(async {
+        let (mut server, client) = connection();
+        let mut read = Box::pin(async move { server.read(Tracked::new(owner)).await });
+        begin(&mut read).await;
+        (read, client, connection())
+    });
+    drop(runtime);
+    drop(read);
+    assert_eq!(buffer.strong_count(), 1);
+    let begun = Instant::now();
+    // The last stream takes the driver with it.
+    drop(last);
+    assert_eq!(buffer.strong_count(), 0);
+    assert!(begun.elapsed() < Duration::from_millis(500));
+}

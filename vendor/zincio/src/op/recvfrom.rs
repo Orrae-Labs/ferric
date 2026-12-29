@@ -2,7 +2,8 @@ use std::io;
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 use std::net::SocketAddr;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
@@ -14,12 +15,12 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBufMut;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
@@ -150,7 +151,7 @@ struct RecvfromLinuxCompletion {
 pub struct RecvfromOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
     #[cfg(windows)]
     completion_state: Option<Box<RecvfromWindowsCompletion>>,
     #[cfg(target_os = "linux")]
@@ -164,7 +165,7 @@ impl<'a, B: IoBufMut> RecvfromOp<'a, B> {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
-            completion_token: None,
+            in_flight: None,
             #[cfg(windows)]
             completion_state: None,
             #[cfg(target_os = "linux")]
@@ -178,7 +179,7 @@ impl<'a, B: IoBufMut> RecvfromOp<'a, B> {
         Self {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
-            completion_token: None,
+            in_flight: None,
             #[cfg(windows)]
             completion_state: None,
             #[cfg(target_os = "linux")]
@@ -273,26 +274,9 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -456,24 +440,22 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
     }
 }
 
+impl<B: IoBufMut> SubmitOp for RecvfromOp<'_, B> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl<B: IoBufMut> Drop for RecvfromOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                #[cfg(any(windows, target_os = "linux"))]
-                let completion_state = self.completion_state.take();
-                #[cfg(not(any(windows, target_os = "linux")))]
-                let completion_state = ();
-
-                driver.ignore_completion(
-                    completion_token,
-                    Box::new((
-                        completion_state,
-                        self.buf.take().map(CompletionBuffer::into_stable_box),
-                    )),
-                );
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            #[cfg(any(windows, target_os = "linux"))]
+            let state = self.completion_state.take();
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let state = ();
+            in_flight.abandon(LateResult::Nothing, (state, self.buf.take()));
         }
     }
 }

@@ -21,15 +21,12 @@ use std::os::fd::AsRawFd;
 use std::os::windows::io::AsRawSocket;
 use std::time::Duration;
 
-use mio::Interest;
-#[cfg(windows)]
-use windows_sys::Win32::Networking::WinSock::SOCKADDR;
-
 use crate::driver::RegistrationMode;
 use crate::fd_inner::InnerRawHandle;
 use crate::io::{IoBuf, IoBufMut};
 use crate::net::socket_addr_to_raw;
 use crate::op::{ConnectOp, RecvOp, RecvfromOp, SendOp, SendtoOp};
+use mio::Interest;
 
 mod poll;
 pub use poll::PollUdpSocket;
@@ -38,8 +35,7 @@ pub use poll::PollUdpSocket;
 #[inline]
 async fn connect_one(handle: &InnerRawHandle, address: SocketAddr) -> Result<(), io::Error> {
     let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
-    let raw_addr_ptr = (&raw const raw_addr).cast::<libc::sockaddr>();
-    let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+    let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
     poll_fn(move |cx| handle.poll_op(cx, &mut op)).await
 }
 
@@ -56,8 +52,7 @@ async fn connect_one(
     handle.rebind_mode(RegistrationMode::Poll)?;
     socket.set_nonblocking(true)?;
     let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(address);
-    let raw_addr_ptr = (&raw const raw_addr).cast::<SOCKADDR>();
-    let mut op = ConnectOp::new(handle, raw_addr_ptr, raw_addr_len);
+    let mut op = ConnectOp::new(handle, raw_addr, raw_addr_len);
     let result = poll_fn(|cx| handle.poll_op(cx, &mut op)).await;
     drop(op);
     handle.rebind_mode(old_registration_mode)?;

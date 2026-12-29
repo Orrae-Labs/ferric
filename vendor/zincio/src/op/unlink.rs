@@ -1,14 +1,15 @@
 use std::ffi::CString;
 use std::io;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 
 pub struct UnlinkOp {
     path: CString,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
     is_dir: bool,
 }
 
@@ -17,7 +18,7 @@ impl UnlinkOp {
     pub fn new(path: CString, is_dir: bool) -> Self {
         Self {
             path,
-            completion_token: None,
+            in_flight: None,
             is_dir,
         }
     }
@@ -30,26 +31,9 @@ impl Op for UnlinkOp {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
 
         if result < 0 {
             Poll::Ready(Err(io::Error::from_raw_os_error(-result)))
@@ -75,13 +59,18 @@ impl Op for UnlinkOp {
     }
 }
 
+impl SubmitOp for UnlinkOp {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl Drop for UnlinkOp {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                driver.ignore_completion(completion_token, Box::new(()));
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, std::mem::take(&mut self.path));
         }
     }
 }

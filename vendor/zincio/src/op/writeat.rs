@@ -1,5 +1,6 @@
 use std::io;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -8,12 +9,12 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 use crate::io::IoBuf;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::CompletionBuffer;
 use crate::op::Op;
 
@@ -21,7 +22,7 @@ pub struct WriteAtOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Option<CompletionBuffer<B>>,
     offset: u64,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
 }
 
 impl<'a, B: IoBuf> WriteAtOp<'a, B> {
@@ -31,7 +32,7 @@ impl<'a, B: IoBuf> WriteAtOp<'a, B> {
             handle,
             buf: Some(CompletionBuffer::new(buf, handle.uses_completion())),
             offset,
-            completion_token: None,
+            in_flight: None,
         }
     }
 
@@ -52,26 +53,9 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
@@ -157,17 +141,18 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
     }
 }
 
+impl<B: IoBuf> SubmitOp for WriteAtOp<'_, B> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl<B: IoBuf> Drop for WriteAtOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = crate::try_current_driver() {
-                if let Some(buf) = self.buf.take() {
-                    driver.ignore_completion(completion_token, Box::new(buf.into_stable_box()));
-                } else {
-                    driver.ignore_completion(completion_token, Box::new(()));
-                }
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, self.buf.take());
         }
     }
 }

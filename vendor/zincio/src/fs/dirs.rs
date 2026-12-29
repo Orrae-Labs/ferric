@@ -56,7 +56,7 @@ pub async fn rename(
             })?;
             let driver = driver.expect("invalid driver state");
             let mut op = RenameOp::new(from_cstr, to_cstr);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 
@@ -106,7 +106,7 @@ pub async fn remove_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()
             })?;
             let driver = driver.expect("invalid driver state");
             let mut op = UnlinkOp::new(path_cstr, true);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 
@@ -153,7 +153,7 @@ pub async fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<(
             })?;
             let driver = driver.expect("invalid driver state");
             let mut op = UnlinkOp::new(path_cstr, false);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 
@@ -203,7 +203,7 @@ pub async fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()
             let driver = driver.expect("invalid driver state");
             // mode 0o777 is standard for mkdir, umask will be applied
             let mut op = MkDirOp::new(path_cstr, 0o777);
-            return std::future::poll_fn(|cx| op.poll_completion(cx, driver.as_ref())).await;
+            return std::future::poll_fn(|cx| op.poll_completion(cx, &driver)).await;
         }
     }
 

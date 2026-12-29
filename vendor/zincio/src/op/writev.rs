@@ -1,5 +1,6 @@
 use std::io::{self};
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
@@ -10,17 +11,16 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::AnyDriver;
-use crate::driver::CompletionIoResult;
+use crate::driver::{AnyDriver, LateResult};
 use crate::fd_inner::InnerRawHandle;
 #[cfg(windows)]
 use crate::fd_inner::RawOsHandle;
 #[cfg(unix)]
 use crate::io::IoVec;
 use crate::io::IoVectoredBuf;
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
-use crate::try_current_driver;
 
 /// Converts a slice of `IoSlice` to a system iovec buffer.
 #[cfg(unix)]
@@ -84,7 +84,7 @@ fn socket_write_vectored<B: IoVectoredBuf>(socket: SOCKET, bufs: &B) -> io::Resu
 pub struct WritevOp<'a, B: IoVectoredBuf> {
     handle: &'a InnerRawHandle,
     bufs: Option<B>,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
     #[cfg(windows)]
     completion_wsabufs: Option<Box<[WSABUF]>>,
     #[cfg(windows)]
@@ -99,7 +99,7 @@ impl<'a, B: IoVectoredBuf> WritevOp<'a, B> {
         Self {
             handle,
             bufs: Some(bufs),
-            completion_token: None,
+            in_flight: None,
             #[cfg(windows)]
             completion_wsabufs: None,
             #[cfg(windows)]
@@ -171,28 +171,9 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                // The completion is not ready yet
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            // Submit the op
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             #[cfg(windows)]
             {
@@ -357,20 +338,27 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
     }
 }
 
+impl<B: IoVectoredBuf> SubmitOp for WritevOp<'_, B> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl<B: IoVectoredBuf> Drop for WritevOp<'_, B> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = try_current_driver() {
-                #[cfg(target_os = "linux")]
-                let bufs = self.completion_system_iovecs.take();
-                #[cfg(windows)]
-                let bufs = self.completion_wsabufs.take();
-                #[cfg(not(any(target_os = "linux", windows)))]
-                let bufs = ();
-
-                driver.ignore_completion(completion_token, Box::new((bufs, self.bufs.take())));
-            }
+        if let Some(in_flight) = self.in_flight.take() {
+            #[cfg(target_os = "linux")]
+            let state = self.completion_system_iovecs.take();
+            #[cfg(windows)]
+            let state = (
+                self.completion_wsabufs.take(),
+                self.completion_staging.take(),
+            );
+            #[cfg(not(any(target_os = "linux", windows)))]
+            let state = ();
+            in_flight.abandon(LateResult::Nothing, (state, self.bufs.take()));
         }
     }
 }

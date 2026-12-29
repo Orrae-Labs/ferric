@@ -1,10 +1,11 @@
+use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::{self, ErrorKind};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
 use std::sync::Arc;
-use std::task::Waker;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use mio::{Interest, Token};
@@ -30,7 +31,7 @@ use windows_sys::Win32::System::IO::{
     IO_STATUS_BLOCK, OVERLAPPED, OVERLAPPED_ENTRY,
 };
 
-use crate::driver::{CompletionIoResult, Interruptor};
+use crate::driver::{Interruptor, LateResult};
 use crate::{
     driver::{Driver, RegistrationMode},
     fd_inner::{InnerRawHandle, RawOsHandle},
@@ -115,7 +116,8 @@ struct Completion {
     waiter: Option<Waker>,
     completed: Option<i32>,
     overlapped: Option<Box<OverlappedCtx>>,
-    ignored_data: Option<Box<dyn std::any::Any>>,
+    /// What an operation that was dropped has left for the system to use.
+    abandoned: Option<Box<dyn Any>>,
 }
 
 #[repr(C)]
@@ -610,7 +612,7 @@ impl IocpDriver {
                 if let Some(waiter) = completion.waiter.take() {
                     waiter.wake();
                 }
-                if completion.ignored_data.is_some() {
+                if completion.abandoned.is_some() {
                     state.completions.remove(completion_token);
                 }
             }
@@ -794,7 +796,7 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
-    fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> CompletionIoResult
+    fn submit_completion<O>(&self, op: &mut O, waker: Waker) -> Result<usize, io::Error>
     where
         O: Op,
     {
@@ -811,7 +813,7 @@ impl Driver for IocpDriver {
                 waiter: Some(waker),
                 completed: None,
                 overlapped: Some(overlapped),
-                ignored_data: None,
+                abandoned: None,
             });
 
             (completion_token, overlapped_ptr)
@@ -820,10 +822,10 @@ impl Driver for IocpDriver {
         if let Err(err) = op.submit_windows(overlapped_ptr) {
             let mut state = self.state.borrow_mut();
             let _ = state.completions.try_remove(completion_token);
-            return CompletionIoResult::SubmitErr(err);
+            return Err(err);
         }
 
-        CompletionIoResult::Retry(completion_token)
+        Ok(completion_token)
     }
 
     #[inline]
@@ -868,23 +870,21 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
-    fn get_completion_result(&self, token: usize) -> Option<i32> {
+    fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<i32> {
         let mut state = self.state.borrow_mut();
-        let completed = state
+        let completion = state
             .completions
-            .get(token)
-            .and_then(|completion| completion.completed);
-        if completed.is_some() {
-            state.completions.remove(token);
-        }
-        completed
-    }
-
-    #[inline]
-    fn set_completion_waker(&self, token: usize, waker: Waker) {
-        let mut state = self.state.borrow_mut();
-        if let Some(completion) = state.completions.get_mut(token) {
-            Self::update_waiter(&mut completion.waiter, waker);
+            .get_mut(token)
+            .expect("an operation in flight has a completion");
+        match completion.completed {
+            Some(result) => {
+                state.completions.remove(token);
+                Poll::Ready(result)
+            }
+            None => {
+                Self::update_waiter(&mut completion.waiter, waker.clone());
+                Poll::Pending
+            }
         }
     }
 
@@ -896,10 +896,20 @@ impl Driver for IocpDriver {
     }
 
     #[inline]
-    fn ignore_completion(&self, token: usize, data: Box<dyn std::any::Any>) {
-        let mut state = self.state.borrow_mut();
-        if let Some(c) = state.completions.get_mut(token) {
-            c.ignored_data = Some(data);
-        }
+    fn abandon_completion(&self, token: usize, _late: LateResult, data: Box<dyn Any>) {
+        // `data` can hold code of the caller, so it is dropped after `state`.
+        let _finished = {
+            let mut state = self.state.borrow_mut();
+            match state.completions.get_mut(token) {
+                Some(completion) if completion.completed.is_none() => {
+                    completion.waiter = None;
+                    completion.abandoned = Some(data);
+                    return;
+                }
+                Some(_) => state.completions.try_remove(token),
+                None => None,
+            }
+        };
+        drop(data);
     }
 }

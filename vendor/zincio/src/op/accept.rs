@@ -8,7 +8,8 @@ use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
 use std::ptr;
-use std::task::{Context, Poll};
+use std::rc::Rc;
+use std::task::{ready, Context, Poll};
 
 use mio::Interest;
 #[cfg(windows)]
@@ -21,10 +22,14 @@ use windows_sys::Win32::{
     System::IO::OVERLAPPED,
 };
 
-use crate::driver::CompletionIoResult;
+use crate::driver::AnyDriver;
+#[cfg(windows)]
+use crate::driver::LateResult;
 use crate::fd_inner::{InnerRawHandle, RawOsHandle};
+use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
+#[cfg(target_os = "linux")]
+use crate::op::late_accept::LateAcceptWaiter;
 use crate::op::Op;
-use crate::{driver::AnyDriver, try_current_driver};
 
 #[cfg(unix)]
 fn set_cloexec(fd: RawFd) -> Result<(), io::Error> {
@@ -263,7 +268,9 @@ pub struct AcceptOp<'a> {
     bytes_received: u32,
     #[cfg(windows)]
     accept_output_buffer: Option<Box<[u8]>>,
-    completion_token: Option<usize>,
+    in_flight: Option<InFlight>,
+    #[cfg(target_os = "linux")]
+    late: LateAcceptWaiter<'a>,
 }
 
 impl<'a> AcceptOp<'a> {
@@ -281,7 +288,9 @@ impl<'a> AcceptOp<'a> {
             bytes_received: 0,
             #[cfg(windows)]
             accept_output_buffer: None,
-            completion_token: None,
+            in_flight: None,
+            #[cfg(target_os = "linux")]
+            late: LateAcceptWaiter::new(handle),
         }
     }
 }
@@ -406,28 +415,13 @@ impl Op for AcceptOp<'_> {
     fn poll_completion(
         &mut self,
         cx: &mut Context<'_>,
-        driver: &AnyDriver,
+        driver: &Rc<AnyDriver>,
     ) -> Poll<io::Result<Self::Output>> {
-        let result = if let Some(completion_token) = self.completion_token {
-            if let Some(result) = driver.get_completion_result(completion_token) {
-                self.completion_token = None;
-                result
-            } else {
-                // The completion is not ready yet
-                driver.set_completion_waker(completion_token, cx.waker().clone());
-                return Poll::Pending;
-            }
-        } else {
-            // Submit the op
-            match driver.submit_completion(self, cx.waker().clone()) {
-                CompletionIoResult::Ok(result) => result,
-                CompletionIoResult::Retry(token) => {
-                    self.completion_token = Some(token);
-                    return Poll::Pending;
-                }
-                CompletionIoResult::SubmitErr(err) => return Poll::Ready(Err(err)),
-            }
-        };
+        #[cfg(target_os = "linux")]
+        if let Some(socket) = self.late.take(cx) {
+            return Poll::Ready(with_peer_address(socket));
+        }
+        let result = ready!(poll_submitted(self, cx, driver))?;
         if result < 0 {
             #[cfg(windows)]
             if let Some(accept_socket) = self.accept_socket.take() {
@@ -660,16 +654,27 @@ fn poll_completion_windows(
     Poll::Ready(Ok((RawOsHandle::Socket(accept_socket as _), address)))
 }
 
+impl SubmitOp for AcceptOp<'_> {
+    #[inline]
+    fn in_flight(&mut self) -> &mut Option<InFlight> {
+        &mut self.in_flight
+    }
+}
+
 impl Drop for AcceptOp<'_> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(completion_token) = self.completion_token {
-            if let Some(driver) = try_current_driver() {
-                driver.ignore_completion(completion_token, Box::new(()));
-            }
+        #[cfg(target_os = "linux")]
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(self.late.late_result(), ());
+        }
+        #[cfg(windows)]
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.abandon(LateResult::Nothing, self.accept_output_buffer.take());
         }
         #[cfg(windows)]
         if let Some(socket) = self.accept_socket.take() {
+            // SAFETY: the socket is open, and only this operation has it.
             unsafe { WinSock::closesocket(socket) };
         }
     }

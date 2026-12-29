@@ -44,14 +44,6 @@ impl<B: crate::io::IoBuf> CompletionBuffer<B> {
             Self::Boxed(buf) => *buf,
         }
     }
-
-    #[inline]
-    pub(crate) fn into_stable_box(self) -> Box<B> {
-        match self {
-            Self::Inline(buf) => Box::new(buf),
-            Self::Boxed(buf) => buf,
-        }
-    }
 }
 
 #[inline]
