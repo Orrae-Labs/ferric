@@ -27,6 +27,10 @@ enum WaitPidState {
 /// `pidfd_open(2)`. The pidfd is registered with the I/O driver so the
 /// executor is woken only when the child actually terminates, no signals
 /// nor busy-polling.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct WaitPidOp {
     pid: libc::pid_t,
     state: WaitPidState,

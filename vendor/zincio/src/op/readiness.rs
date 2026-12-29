@@ -5,6 +5,10 @@ use crate::driver::AnyDriver;
 use crate::fd_inner::InnerRawHandle;
 use crate::op::Op;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct ReadinessOp<'a> {
     handle: &'a InnerRawHandle,
     is_writable: bool,

@@ -20,6 +20,10 @@ use crate::sys::read_completion_result;
 #[cfg(windows)]
 use crate::sys::{read_submitted, set_offset};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct ReadAtOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

@@ -91,6 +91,10 @@ impl AfdPollInfo {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct IocpInterruptor {
     port: std::sync::Weak<OwnedHandle>,
 }
@@ -158,6 +162,10 @@ struct DriverState {
     poll_ops: Slab<PollOp>,
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct IocpDriver {
     port: Arc<OwnedHandle>,
     afd: RefCell<Option<OwnedHandle>>,

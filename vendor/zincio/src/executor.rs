@@ -262,6 +262,10 @@ impl Drop for CurrentRuntimeGuard {
 /// Get the I/O driver for the current runtime.
 ///
 /// Returns `None` if called outside a runtime context.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn current_driver() -> Option<Rc<AnyDriver>> {
     CURRENT_RUNTIME
         .with_borrow(|runtime| runtime.as_ref().map(|runtime| Rc::clone(&runtime.driver)))
@@ -269,6 +273,10 @@ pub(crate) fn current_driver() -> Option<Rc<AnyDriver>> {
 
 /// Get the I/O driver for the current runtime if it supports completion-based I/O.
 #[cfg(feature = "fs")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn completion_driver() -> Option<Rc<AnyDriver>> {
     current_driver().filter(|driver| driver.supports_completion())
 }
@@ -292,6 +300,10 @@ fn runtime_to_spawn(what: &str) -> Rc<RuntimeInner> {
 ///
 /// Returns `None` if called outside a runtime context or if timers are not enabled.
 #[cfg(feature = "time")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn current_timer() -> Option<Rc<Timer>> {
     CURRENT_RUNTIME.with_borrow(|runtime| runtime.as_ref()?.timer.clone())
 }
@@ -303,6 +315,10 @@ pub(crate) fn current_timer() -> Option<Rc<Timer>> {
 #[expect(
     clippy::future_not_send,
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<ZombieReaperMessage>> {
     let runtime = CURRENT_RUNTIME.with_borrow(Clone::clone)?;
@@ -390,11 +406,19 @@ where
 /// Returns `true` if fs offload is enabled and we're inside a runtime.
 #[cfg(feature = "fs")]
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn offload_fs() -> bool {
     CURRENT_RUNTIME
         .with_borrow(|runtime| runtime.as_ref().is_some_and(|runtime| runtime.fs_offload))
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct RuntimeInner {
     scheduler: Arc<Scheduler>,
     driver: Rc<AnyDriver>,

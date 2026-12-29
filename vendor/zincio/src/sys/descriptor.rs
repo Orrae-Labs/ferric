@@ -33,6 +33,10 @@ unsafe fn update_flags(
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn set_cloexec(descriptor: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: these commands are for the flags of the descriptor.
     unsafe {
@@ -53,6 +57,10 @@ pub(crate) fn set_cloexec(descriptor: BorrowedFd<'_>) -> io::Result<()> {
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn set_nonblocking(descriptor: BorrowedFd<'_>, nonblocking: bool) -> io::Result<()> {
     // SAFETY: these commands are for the flags of the open file.
     unsafe {
@@ -71,6 +79,10 @@ pub(crate) fn set_nonblocking(descriptor: BorrowedFd<'_>, nonblocking: bool) -> 
 #[expect(
     unsafe_code,
     reason = "each call goes to the system, with raw descriptors and pointers"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn duplicate(descriptor: RawFd) -> io::Result<OwnedFd> {
     /// Leaves the numbers of the standard streams alone.

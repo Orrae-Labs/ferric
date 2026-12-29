@@ -81,6 +81,10 @@ struct RecvfromLinuxCompletion {
     msghdr: libc::msghdr,
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct RecvfromOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

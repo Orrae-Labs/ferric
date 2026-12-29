@@ -23,12 +23,20 @@ use crate::op::Op;
 use crate::{driver::mock::MockDriver, fd_inner::InnerRawHandle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum RegistrationMode {
     Poll,
     Completion,
 }
 
 /// What to do with the result of an operation that was dropped before its result was taken.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum LateResult {
     /// The result says only how the operation ended.
     Nothing,
@@ -73,6 +81,10 @@ impl LateResult {
 /// To drop a waker can run any code, so the caller drops it once nothing is borrowed.
 #[cfg(target_os = "linux")]
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn replace_waker(current: &mut Waker, waker: &Waker) -> Option<Waker> {
     (!current.will_wake(waker)).then(|| std::mem::replace(current, waker.clone()))
 }
@@ -93,11 +105,19 @@ fn unsupported_poll_error() -> io::Error {
     )
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) trait Interruptor {
     /// Interrupts a waiting I/O operation.
     fn interrupt(&self);
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum AnyInterruptor {
     Mock(MockInterruptor),
     #[cfg(windows)]
@@ -122,6 +142,10 @@ impl AnyInterruptor {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) trait Driver {
     type Interruptor: Interruptor;
 
@@ -201,6 +225,10 @@ pub(crate) trait Driver {
         clippy::large_enum_variant,
         reason = "a runtime has one driver, and only the mock for tests is small"
     )
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum AnyDriver {
     Mock(MockDriver),

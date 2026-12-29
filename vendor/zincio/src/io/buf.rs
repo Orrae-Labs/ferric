@@ -327,6 +327,10 @@ unsafe impl IoBufMut for Box<[u8]> {
 }
 
 /// A buffer wrapper with a cursor for tracking progress.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct IoBufWithCursor<I: IoBuf> {
     pub(crate) buf: I,
     pub(crate) cursor: usize,
@@ -403,6 +407,10 @@ unsafe impl<I: IoBufMut> IoBufMut for IoBufWithCursor<I> {
 }
 
 /// A temporary buffer for polling operations.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct IoBufTemporaryPoll {
     ptr: *mut u8,
     len: usize,
@@ -560,6 +568,10 @@ unsafe impl<B: IoBufMut> IoVectoredBufMut for Vec<B> {
 }
 
 /// A temporary vectored buffer for polling operations.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct IoVectoredBufTemporaryPoll {
     pub(crate) iovecs: Vec<(*mut u8, usize)>,
 }
@@ -607,6 +619,10 @@ unsafe impl IoVectoredBuf for IoVectoredBufTemporaryPoll {
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 #[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn iobuf_to_slice(buf: &impl IoBuf) -> &[u8] {
     // SAFETY: `IoBuf` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), buf.buf_len()) }
@@ -615,6 +631,10 @@ pub(crate) fn iobuf_to_slice(buf: &impl IoBuf) -> &[u8] {
 #[cfg(any(feature = "fs", feature = "process", feature = "stdio"))]
 #[inline]
 #[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn iobufmut_to_slice(buf: &mut impl IoBufMut) -> &mut [u8] {
     // SAFETY: `IoBufMut` promises it, and the slice borrows the buffer.
     unsafe { std::slice::from_raw_parts_mut(buf.as_buf_mut_ptr(), buf.buf_len()) }

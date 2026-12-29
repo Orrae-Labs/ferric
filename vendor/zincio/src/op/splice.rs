@@ -12,6 +12,10 @@ use crate::op::io_util::poll_result_or_wait;
 use crate::op::Op;
 use crate::sys::{completion_result, duplicate, syscall_result};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct SpliceOp<'a> {
     /// What the caller of the public function has given. It does not promise that this is open, so
     /// only the system looks at it.

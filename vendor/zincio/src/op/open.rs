@@ -11,6 +11,10 @@ use crate::sys::completion_result;
 
 pub(super) type OpenRawHandle = RawFd;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct OpenOp {
     path: CString,
     flags: i32,

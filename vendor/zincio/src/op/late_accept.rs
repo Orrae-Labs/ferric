@@ -15,6 +15,10 @@ use crate::fd_inner::InnerRawHandle;
 /// The connections that a listener has accepted for operations that were dropped, for example
 /// because a timeout was faster. The next accept takes them, so that no client is turned away.
 #[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct LateAccepts {
     sockets: RefCell<VecDeque<OwnedFd>>,
     waiters: RefCell<Slab<Waker>>,

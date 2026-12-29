@@ -21,6 +21,10 @@ use crate::sys::syscall_result;
 #[cfg(windows)]
 use crate::sys::{socket_buffer, socket_send, start_socket_send, to_socket};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct SendOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

@@ -14,6 +14,10 @@ use crate::current_zombie_reaper;
 /// Gets the exit status of a child.
 type StatusSender = oneshot::Sender<io::Result<ExitStatus>>;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type ZombieReaperMessage = (std::process::Child, Option<StatusSender>);
 
 fn report(sender: Option<StatusSender>, result: io::Result<ExitStatus>) {
@@ -76,6 +80,10 @@ pub(super) fn zombie_reap_on_drop(mut child: std::process::Child) {
 }
 
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<ZombieReaperMessage> {
     let (tx, rx) = async_channel::unbounded();
     crate::spawn(zombie_reaper_fn(rx));

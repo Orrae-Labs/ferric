@@ -11,6 +11,10 @@ const NANOS_PER_MILLI: u32 = 1_000_000;
 
 /// Identifies a submitted timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct TimerHandle {
     /// First, so that the timers are ordered by it.
     tick: u64,
@@ -63,6 +67,10 @@ impl TimerQueue {
 ///
 /// A tick is a millisecond since `start`. Every time is converted from there, and never from the
 /// time before it, so that no fraction of a tick is lost, however often the runtime looks.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Timer {
     start: Instant,
     queue: RefCell<TimerQueue>,

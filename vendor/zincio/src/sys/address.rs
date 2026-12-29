@@ -14,19 +14,39 @@ use windows_sys::Win32::Networking::WinSock::{
 
 /// Room for a socket address of every family.
 #[cfg(unix)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type AddressStorage = sockaddr_storage;
 #[cfg(windows)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type AddressStorage = SOCKADDR_STORAGE;
 
 /// The number of bytes of a socket address.
 #[cfg(unix)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type AddressLen = libc::socklen_t;
 #[cfg(windows)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type AddressLen = i32;
 
 #[cfg(windows)]
 type Family = i32;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const ADDRESS_STORAGE_LEN: AddressLen = address_len::<AddressStorage>();
 
 /// The integers of all three types leave no padding, and every bit pattern is valid for them.
@@ -37,6 +57,10 @@ union RawAddress {
 }
 
 /// The size of an argument, in the type that the calls for sockets take it in.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const fn address_len<T>() -> AddressLen {
     const { assert!(size_of::<T>() <= size_of::<AddressStorage>()) };
     size_of::<T>() as AddressLen
@@ -58,6 +82,10 @@ const fn family_field(family: Family) -> libc::sa_family_t {
     unsafe_code,
     reason = "this C type has no safe way to make a zero value"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const fn empty_address() -> AddressStorage {
     // SAFETY: the storage consists of integers, and zero is valid for them.
     unsafe { std::mem::zeroed() }
@@ -67,6 +95,10 @@ pub(crate) const fn empty_address() -> AddressStorage {
 #[expect(
     unsafe_code,
     reason = "the fields of a union can only be read this way"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn socket_addr_to_raw(address: SocketAddr) -> (Family, AddressStorage, AddressLen) {
     let mut raw = RawAddress {
@@ -167,6 +199,10 @@ fn ipv6_to_raw(address: SocketAddrV6) -> Ipv6 {
 #[expect(
     unsafe_code,
     reason = "the fields of a union can only be read this way"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn socket_addr_from_raw(storage: &AddressStorage) -> io::Result<SocketAddr> {
     let family = Family::from(storage.ss_family);

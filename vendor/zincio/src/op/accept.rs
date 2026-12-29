@@ -122,6 +122,10 @@ type AcceptedSocket = OwnedFd;
 #[cfg(windows)]
 type AcceptedSocket = OwnedSocket;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct AcceptOp<'a> {
     handle: &'a InnerRawHandle,
     #[cfg(windows)]

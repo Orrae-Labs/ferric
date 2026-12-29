@@ -166,6 +166,10 @@ fn set_connect_context(socket: SOCKET) -> Result<(), io::Error> {
 }
 
 /// `A` is the type of the address.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct ConnectOp<'a, A: 'static> {
     handle: &'a InnerRawHandle,
     /// The first `addr_len` bytes are a socket address.

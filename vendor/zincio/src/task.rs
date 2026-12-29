@@ -24,6 +24,10 @@ const NEXT_TASK_INLINE_CAP: usize = 8;
 type FutureKey = usize;
 
 /// What the runtime takes from its queues.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum Message {
     /// Poll the task.
     Run(Arc<Task>),
@@ -32,6 +36,10 @@ pub(crate) enum Message {
 }
 
 /// A spawned task, as its wakers see it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Task {
     pub(crate) future: FutureKey,
     queued: AtomicBool,
@@ -88,6 +96,10 @@ impl Drop for Task {
 }
 
 /// The part of a [`Scheduler`] that belongs to the thread of the runtime.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Local {
     /// The first few tasks that were woken, polled before all others.
     next: RefCell<VecDeque<Arc<Task>>>,
@@ -144,6 +156,10 @@ impl Local {
 }
 
 /// The queues of a runtime, shared with every waker of its tasks.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct Scheduler {
     thread_id: std::thread::ThreadId,
     /// Reached only through [`Scheduler::local`].

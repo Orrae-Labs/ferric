@@ -54,55 +54,77 @@ use std::rc::Rc;
 use std::task::Context;
 use std::task::Poll;
 
-#[cfg(target_os = "linux")]
-pub(crate) use late_accept::LateAccepts;
-
-pub(crate) use accept::AcceptOp;
-#[cfg(unix)]
-pub(crate) use accept_unix::AcceptUnixOp;
-pub(crate) use connect::ConnectOp;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::{
+    accept::AcceptOp, connect::ConnectOp, read::ReadOp, readiness::ReadinessOp, readv::ReadvOp,
+    recv::RecvOp, recvfrom::RecvfromOp, send::SendOp, sendto::SendtoOp, write::WriteOp,
+    writev::WritevOp,
+};
 #[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use fsync::FsyncOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use hard_link::HardLinkOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use mkdir::MkDirOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use open::OpenOp;
-pub(crate) use read::ReadOp;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::{
+    fsync::FsyncOp, hard_link::HardLinkOp, mkdir::MkDirOp, open::OpenOp, rename::RenameOp,
+    symlink::SymlinkOp, unlink::UnlinkOp,
+};
 #[cfg(feature = "fs")]
-pub(crate) use readat::ReadAtOp;
-pub(crate) use readiness::ReadinessOp;
-pub(crate) use readv::ReadvOp;
-pub(crate) use recv::RecvOp;
-pub(crate) use recvfrom::RecvfromOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use rename::RenameOp;
-pub(crate) use send::SendOp;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::{readat::ReadAtOp, writeat::WriteAtOp};
+#[cfg(unix)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use accept_unix::AcceptUnixOp;
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use late_accept::LateAccepts;
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "splice"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use sendfile::SendfileOp;
-pub(crate) use sendto::SendtoOp;
 #[cfg(all(target_os = "linux", feature = "splice"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use splice::SpliceOp;
 #[cfg(all(
     target_os = "linux",
     any(target_env = "gnu", musl_v1_2_3),
     feature = "fs"
 ))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use statx::StatxOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use symlink::SymlinkOp;
-#[cfg(all(target_os = "linux", feature = "fs"))]
-pub(crate) use unlink::UnlinkOp;
 #[cfg(all(target_os = "linux", feature = "process"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use waitpid::WaitPidOp;
-pub(crate) use write::WriteOp;
-#[cfg(feature = "fs")]
-pub(crate) use writeat::WriteAtOp;
-pub(crate) use writev::WritevOp;
 
 use crate::driver::AnyDriver;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) trait Op {
     /// I/O operation return type
     type Output;

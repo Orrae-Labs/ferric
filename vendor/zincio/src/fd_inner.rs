@@ -17,9 +17,17 @@ use crate::{
 };
 
 #[cfg(unix)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type RawOsHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum RawOsHandle {
     Socket(std::os::windows::io::RawSocket),
     #[cfg_attr(

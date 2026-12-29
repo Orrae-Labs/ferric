@@ -25,6 +25,10 @@ use crate::sys::{file_submitted, socket_buffer, socket_send, start_socket_send, 
 
 use crate::io::IoBuf;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct WriteOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

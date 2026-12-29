@@ -20,6 +20,10 @@ use crate::sys::completion_result;
 #[cfg(windows)]
 use crate::sys::{file_submitted, set_offset};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct WriteAtOp<'a, B: IoBuf> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

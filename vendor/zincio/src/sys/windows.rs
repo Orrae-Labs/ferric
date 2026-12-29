@@ -17,6 +17,10 @@ use windows_sys::Win32::Networking::WinSock::{
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
 /// An error code in the type that `io::Error` has it in.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const fn os_error_code(code: WIN32_ERROR) -> i32 {
     code.cast_signed()
 }
@@ -30,12 +34,20 @@ pub(crate) const fn os_error_code(code: WIN32_ERROR) -> i32 {
         reason = "a `RawSocket` has as many bits as a pointer on every Windows target"
     )
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const fn to_socket(raw: RawSocket) -> SOCKET {
     raw as SOCKET
 }
 
 /// The size of an argument, in the type that Windows calls take it in.
 #[expect(clippy::cast_possible_truncation, reason = "checked at compile time")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const fn size_u32<T>() -> u32 {
     const { assert!(size_of::<T>() <= u32::MAX as usize) };
     size_of::<T>() as u32
@@ -44,6 +56,10 @@ pub(crate) const fn size_u32<T>() -> u32 {
 /// The error of the Winsock call that has just failed on this thread.
 #[inline]
 #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn last_socket_error() -> io::Error {
     // SAFETY: the call takes nothing and only reads a value of this thread.
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
@@ -51,6 +67,10 @@ pub(crate) fn last_socket_error() -> io::Error {
 
 /// The outcome of a Winsock call that returns `SOCKET_ERROR` if it fails.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn socket_result(result: i32) -> io::Result<()> {
     if result == SOCKET_ERROR {
         return Err(last_socket_error());
@@ -60,6 +80,10 @@ pub(crate) fn socket_result(result: i32) -> io::Result<()> {
 
 /// The outcome of the start of an overlapped Winsock call, which returns 0 if it is done already.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn socket_submitted(result: i32) -> io::Result<()> {
     if result == 0 {
         return Ok(());
@@ -73,6 +97,10 @@ pub(crate) fn socket_submitted(result: i32) -> io::Result<()> {
 
 /// The outcome of the start of an overlapped file call, which returns 0 if it is not done yet.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn file_submitted(result: BOOL) -> io::Result<()> {
     if result != 0 {
         return Ok(());
@@ -88,6 +116,10 @@ pub(crate) fn file_submitted(result: BOOL) -> io::Result<()> {
 ///
 /// A read that starts at the end of the file is an error on Windows, and not elsewhere.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn read_submitted(result: BOOL) -> io::Result<()> {
     file_submitted(result).or_else(|error| {
         if error.raw_os_error() == Some(os_error_code(ERROR_HANDLE_EOF)) {
@@ -102,6 +134,10 @@ pub(crate) fn read_submitted(result: BOOL) -> io::Result<()> {
 #[expect(
     unsafe_code,
     reason = "each call goes to the system, with raw descriptors and pointers"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
     const VERSION_2_2: u16 = 0x0202;
@@ -135,6 +171,10 @@ pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) unsafe fn set_offset(overlapped: *mut OVERLAPPED, offset: u64) {
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
     (*overlapped).Anonymous.Anonymous.Offset = u32::from_le_bytes([b0, b1, b2, b3]);
@@ -143,6 +183,10 @@ pub(crate) unsafe fn set_offset(overlapped: *mut OVERLAPPED, offset: u64) {
 
 /// Describes a buffer to Winsock. `error` is the message if it is too large.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn socket_buffer(
     pointer: *const u8,
     length: usize,
@@ -172,6 +216,10 @@ fn buffer_count(buffers: &[WSABUF]) -> io::Result<u32> {
 #[expect(
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) unsafe fn socket_recv(
     socket: SOCKET,
@@ -203,6 +251,10 @@ pub(crate) unsafe fn socket_recv(
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) unsafe fn start_socket_recv(
     socket: SOCKET,
     buffers: &[WSABUF],
@@ -231,6 +283,10 @@ pub(crate) unsafe fn start_socket_recv(
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) unsafe fn socket_send(socket: SOCKET, buffers: &[WSABUF]) -> io::Result<usize> {
     let mut sent: u32 = 0;
     socket_result(WSASend(
@@ -256,6 +312,10 @@ pub(crate) unsafe fn socket_send(socket: SOCKET, buffers: &[WSABUF]) -> io::Resu
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) unsafe fn start_socket_send(
     socket: SOCKET,
     buffers: &[WSABUF],
@@ -280,6 +340,10 @@ pub(crate) unsafe fn start_socket_send(
 #[expect(
     unsafe_code,
     reason = "the caller must keep a promise about the pointers"
+)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) unsafe fn extension_function<F>(
     socket: SOCKET,

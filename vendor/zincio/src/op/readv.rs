@@ -44,6 +44,10 @@ fn fill_buffers<B: IoVectoredBufMut>(bufs: &mut B, bytes: &[u8]) {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct ReadvOp<'a, B: IoVectoredBufMut> {
     handle: &'a InnerRawHandle,
     bufs: Held<B>,

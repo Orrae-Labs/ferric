@@ -3,6 +3,10 @@ use std::time::Duration;
 use crate::driver::{Driver, Interruptor};
 use mio::{Interest, Token};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct MockInterruptor {
     thread: std::thread::Thread,
 }
@@ -14,6 +18,10 @@ impl Interruptor for MockInterruptor {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct MockDriver;
 
 impl MockDriver {

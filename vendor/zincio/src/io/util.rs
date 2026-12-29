@@ -260,6 +260,10 @@ impl<S> Drop for Lent<S> {
     clippy::future_not_send,
     reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
 )]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn run_blocking_with_state<S, R>(
     state: S,
     f: impl FnOnce(&mut S) -> R + Send + 'static,

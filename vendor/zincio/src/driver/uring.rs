@@ -39,6 +39,10 @@ const INTERRUPT_LEN: u32 = u64::BITS / 8;
 const TEARDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// Holds the event descriptor open, because another thread can use it while the runtime goes.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct UringInterruptor {
     eventfd: Arc<OwnedFd>,
 }
@@ -135,6 +139,10 @@ impl Finished {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct UringDriver {
     ring: RefCell<IoUring>,
     state: RefCell<DriverState>,

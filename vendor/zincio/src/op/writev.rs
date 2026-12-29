@@ -28,6 +28,10 @@ use crate::sys::syscall_result;
 #[cfg(windows)]
 use crate::sys::{file_submitted, socket_send, start_socket_send, to_socket};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct WritevOp<'a, B: IoVectoredBuf> {
     handle: &'a InnerRawHandle,
     bufs: Held<B>,

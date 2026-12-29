@@ -13,6 +13,10 @@ use crate::op::late_accept::LateAcceptWaiter;
 use crate::op::Op;
 use crate::sys::set_cloexec;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct AcceptUnixOp<'a> {
     handle: &'a InnerRawHandle,
     in_flight: Option<InFlight>,

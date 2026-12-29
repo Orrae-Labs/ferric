@@ -25,6 +25,10 @@ use crate::sys::{read_submitted, socket_buffer, socket_recv, start_socket_recv, 
 
 use crate::io::IoBufMut;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct ReadOp<'a, B: IoBufMut> {
     handle: &'a InnerRawHandle,
     buf: Held<CompletionBuffer<B>>,

@@ -11,6 +11,10 @@ use crate::io::IoVec;
 #[cfg(windows)]
 use crate::sys::socket_buffer;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) enum CompletionBuffer<B> {
     Inline(B),
     Boxed(Box<B>),

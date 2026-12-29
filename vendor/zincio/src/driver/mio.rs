@@ -11,6 +11,10 @@ use slab::Slab;
 use crate::driver::Interruptor;
 use crate::{driver::Driver, fd_inner::InnerRawHandle};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct MioInterruptor {
     waker: std::sync::Weak<MioWaker>,
 }
@@ -37,6 +41,10 @@ struct DriverState {
     registrations: Slab<Registration>,
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "a variant of a `pub(crate)` enum holds it, so it cannot be less visible; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct MioDriver {
     poll: RefCell<Poll>,
     registry: Registry,

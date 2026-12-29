@@ -9,6 +9,10 @@ use crate::op::in_flight::{poll_submitted, InFlight, SubmitOp};
 use crate::op::Op;
 use crate::sys::completion_result;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct StatxOp {
     dirfd: libc::c_int,
     pathname: CString,

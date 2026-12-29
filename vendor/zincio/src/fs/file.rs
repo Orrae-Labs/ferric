@@ -607,6 +607,10 @@ fn metadata_blocking(file: &std::fs::File) -> io::Result<Metadata> {
 }
 
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn blocking_pool_io_error() -> io::Error {
     io::Error::other("can't spawn blocking task for file I/O")
 }
