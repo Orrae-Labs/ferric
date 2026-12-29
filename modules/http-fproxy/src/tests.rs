@@ -386,3 +386,74 @@ fn the_target_learns_that_the_client_broke_off() {
         assert!(reset.is_some(), "the connection to the target is reset");
     });
 }
+
+/// Sends `request` through a proxy to a target that answers with `response`. `{target}` stands for
+/// its address, and the request has to end the connection. Returns what the target got, if it did,
+/// and what the client got.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread, and `block_on` stays on it"
+)]
+async fn forward(request: &str, response: &'static str) -> (Option<String>, String) {
+    let (seen, requests) = std::sync::mpsc::channel();
+    let address = target(move |mut stream| {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut octet = [0];
+            stream.read_exact(&mut octet).unwrap();
+            head.extend(octet);
+        }
+        seen.send(String::from_utf8(head).unwrap()).unwrap();
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let request = request.replace("{target}", &address.to_string());
+    let mut client = connection(configuration(&[address.port()]));
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut received = String::new();
+    within("the response", client.read_to_string(&mut received))
+        .await
+        .unwrap();
+    (requests.try_recv().ok(), received)
+}
+
+// Requirement: a proxy does not pass on the fields that belong to the connection of the target (RFC
+// 9110 section 7.6.1), and a 101 without an offer of the client is no answer (section 7.8).
+#[test]
+fn the_fields_of_the_connection_of_the_target_stay_there() {
+    run(async {
+        let request = "GET http://{target}/ HTTP/1.1\r\nhost: {target}\r\nconnection: close, \
+                       upgrade\r\nupgrade: websocket\r\n\r\n";
+        let (_, response) = forward(
+            request,
+            "HTTP/1.1 200 OK\r\nconnection: x-hop\r\nx-hop: 1\r\nkeep-alive: timeout=5\r\n\
+             proxy-connection: keep-alive\r\nupgrade: h2c\r\nx-end: 1\r\n\
+             transfer-encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(response.contains("\r\nx-end: 1\r\n"), "{response}");
+        assert!(response.contains("hi"), "{response}");
+        for name in ["x-hop", "keep-alive", "proxy-connection", "upgrade"] {
+            assert!(!response.contains(name), "{name} in {response}");
+        }
+        assert_eq!(response.matches("transfer-encoding").count(), 1);
+
+        for (response, status) in [
+            (
+                "HTTP/1.1 426 Upgrade Required\r\nconnection: upgrade\r\nupgrade: h2c\r\n\
+                 content-length: 0\r\n\r\n",
+                "426",
+            ),
+            (
+                "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+                 \r\n",
+                "502",
+            ),
+        ] {
+            let (_, response) = forward(request, response).await;
+            assert_eq!(response.split(' ').nth(1), Some(status), "{response}");
+            let has_upgrade = response.contains("\r\nupgrade: h2c\r\n");
+            assert_eq!(has_upgrade, status == "426", "{response}");
+        }
+    });
+}

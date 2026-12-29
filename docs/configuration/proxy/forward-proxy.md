@@ -111,7 +111,7 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 3. Rewrites the request URI to path-only form, and sets the `Host` header to the host and port of that URI. The client's own `Host` header is not used, because the ACLs check the URI.
 4. Removes hop-by-hop headers, including every header that a `Connection` header names. Removes the credentials for the proxy (see [Authentication](#authentication)).
 5. Forwards the request over HTTP/1.1.
-6. Returns the upstream response to the client.
+6. Returns the upstream response to the client, without its hop-by-hop headers. `Upgrade` stays in a `426` response. Because Ferric does not forward an `Upgrade` of the client, a target that answers `101` gives `502`.
 
 If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
 

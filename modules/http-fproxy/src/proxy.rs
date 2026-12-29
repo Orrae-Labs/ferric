@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use ferric_http::HttpContext;
 use ferric_http::backend::BoundedReads;
+use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::credentials::AcceptedCredentials;
 use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use ferric_observability::{
@@ -700,10 +701,25 @@ async fn http_proxy_forward(
     });
 
     match sender.send_request(proxy_request).await {
-        Ok(response) => response.map(|b| {
-            b.map_err(|e| std::io::Error::other(e.to_string()))
-                .boxed_unsync()
-        }),
+        // Requests go out without `Upgrade`, so that a switch was not asked for (RFC 9110 section
+        // 7.8).
+        Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+            let err = ForwardProxyError::ForwardError {
+                address: String::new(),
+                kind: ForwardErrorKind::SendRequest {
+                    error: "it switched protocols, which it was not asked to".to_string(),
+                },
+            };
+            emit_error_log(ctx, &err);
+            empty_response(StatusCode::BAD_GATEWAY)
+        }
+        Ok(response) => {
+            let (mut parts, body) = response.into_parts();
+            remove_transfer_coding(&mut parts.headers);
+            remove_response_connection_fields(parts.status, &mut parts.headers);
+            let body = body.map_err(|e| std::io::Error::other(e.to_string()));
+            Response::from_parts(parts, body.boxed_unsync())
+        }
         Err(err) => {
             let err = ForwardProxyError::ForwardError {
                 address: String::new(),
