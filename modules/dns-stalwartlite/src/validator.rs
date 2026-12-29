@@ -391,7 +391,8 @@ mod tests {
     #[test]
     fn weak_tsig_algorithms_are_refused_or_reported() {
         let error = validate_key_algorithm("HMAC-MD5").unwrap_err().to_string();
-        assert!(error.contains("HMAC-SHA256"), "{error}");
+        assert!(error.contains(HMAC_MD5_REFUSED), "{error}");
+        assert!(HMAC_MD5_REFUSED.contains("HMAC-SHA256"));
         assert_eq!(
             validate_key_algorithm("HMAC-SHA1").unwrap(),
             [HMAC_SHA1_DISCOURAGED]
