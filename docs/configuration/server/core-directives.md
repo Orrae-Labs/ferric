@@ -222,6 +222,8 @@ The `admin` block configures the built-in administration endpoints. Use only one
 | `reload_get`  | `[bool]`             | `true`             | Enables `GET /reload`.                                                  |
 | `runtime`     | `[bool]`             | `true`             | Enables `GET /runtime`.                                                 |
 
+`listen` takes an IP address with a port, for example `127.0.0.1:8081` or `[::1]:8081`. Anything else, such as a host name or a port without an address, is a configuration error.
+
 `auth_token` accepts `{{env.NAME}}`, for example `auth_token "{{env.ADMIN_TOKEN}}"`. A token that is missing, blank, or names an unset variable is a configuration error. Set the variable for `ferric validate` and `ferric doctor` too.
 
 If Ferric cannot listen on the address, it logs an error and runs without the admin API, both at startup and after a reload.
@@ -261,7 +263,7 @@ The admin API is a privileged control plane with full access to the server confi
 
 ### Risks of binding to `0.0.0.0`
 
-`listen "0.0.0.0:<port>"` opens the admin API to any client that can reach the host. Omitting the bind address defaults to all interfaces and has the same effect. This can happen by accident in a containerized environment, for example Docker with bridge networking, or on a misconfigured network.
+`listen "0.0.0.0:<port>"` opens the admin API to any client that can reach the host. This can happen by accident in a containerized environment, for example Docker with bridge networking, or on a misconfigured network.
 
 Consequences of an open admin API:
 

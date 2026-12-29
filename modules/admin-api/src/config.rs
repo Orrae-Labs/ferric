@@ -1,9 +1,53 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use ferric_core::config::{
     SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
 };
+
+/// Why the `admin` block cannot be used.
+#[derive(Debug)]
+pub enum AdminConfigError {
+    /// `listen` is not a socket address.
+    Listen(InvalidListen),
+    /// `auth_token` holds no usable token.
+    AuthToken(SecretError),
+}
+
+impl fmt::Display for AdminConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Listen(error) => write!(f, "Invalid `listen` in the `admin` block: {error}"),
+            Self::AuthToken(error) => {
+                write!(f, "Invalid `auth_token` in the `admin` block: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AdminConfigError {}
+
+/// A `listen` that is not a socket address.
+#[derive(Debug)]
+pub struct InvalidListen {
+    /// What the configuration has, or `None` for a value that is no text.
+    value: Option<String>,
+}
+
+impl fmt::Display for InvalidListen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "expected an IP address with a port, such as `127.0.0.1:8081` or `[::1]:8081`"
+        )?;
+        self.value
+            .as_ref()
+            .map_or(Ok(()), |value| write!(f, ", got `{value}`"))
+    }
+}
+
+impl std::error::Error for InvalidListen {}
 
 #[derive(Debug, Clone)]
 #[expect(
@@ -29,10 +73,11 @@ impl AdminConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error when `auth_token` holds no usable token.
+    /// Returns an error when `listen` is not a socket address or `auth_token`
+    /// holds no usable token.
     pub fn from_global(
         global_config: &ServerConfigurationBlock,
-    ) -> Result<Option<Self>, SecretError> {
+    ) -> Result<Option<Self>, AdminConfigError> {
         let Some(admin_entry) = global_config
             .directives
             .get("admin")
@@ -44,14 +89,19 @@ impl AdminConfig {
         let empty_block = ServerConfigurationBlock::default();
         let admin_block = admin_entry.children.as_ref().unwrap_or(&empty_block);
 
-        let listen =
-            parse_listen(admin_block).unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8081)));
+        let listen = admin_block
+            .directives
+            .get("listen")
+            .and_then(|entries| entries.last())
+            .map_or(Ok(DEFAULT_LISTEN), parse_listen)
+            .map_err(AdminConfigError::Listen)?;
         let auth_token = admin_block
             .directives
             .get("auth_token")
             .and_then(|entries| entries.last())
             .map(ServerConfigurationDirectiveEntry::get_secret)
-            .transpose()?;
+            .transpose()
+            .map_err(AdminConfigError::AuthToken)?;
         let health = parse_bool_flag(admin_block, "health").unwrap_or(true);
         let status = parse_bool_flag(admin_block, "status").unwrap_or(true);
         let config = parse_bool_flag(admin_block, "config").unwrap_or(true);
@@ -72,12 +122,27 @@ impl AdminConfig {
     }
 }
 
-fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
-    let entries = block.directives.get("listen")?;
-    let entry = entries.last()?;
-    let value = entry.args.first()?;
-    let addr_str = value.as_string_with_interpolations(&HashMap::new())?;
-    addr_str.parse().ok()
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081);
+
+/// # Errors
+///
+/// Returns an error when the entry has no socket address, also when it names an
+/// environment variable that is not set.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_listen(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<SocketAddr, InvalidListen> {
+    let value = entry
+        .args
+        .first()
+        .and_then(|value| value.as_string_with_interpolations(&HashMap::new()));
+    value
+        .as_deref()
+        .and_then(|address| address.parse().ok())
+        .ok_or(InvalidListen { value })
 }
 
 /// Accepts `true`, `false`, or bare presence (counts as `true`).
@@ -193,6 +258,46 @@ mod tests {
             let config = admin(disabled, &[("auth_token", value)]);
             assert_eq!(validate(&config), Ok(()));
             assert!(!is_enabled(&config));
+        }
+    }
+
+    // Requirement: the admin API listens on the configured address or not at all.
+    #[test]
+    fn an_unusable_listen_is_refused() {
+        let text = |value: &str| ServerConfigurationValue::String(value.to_string(), None);
+        let unset = ServerConfigurationValue::InterpolatedString(
+            vec![ServerConfigurationInterpolatedStringPart::Variable(
+                "env.FERRIC_TEST_UNSET_LISTEN".to_string(),
+            )],
+            None,
+        );
+        for value in [
+            text("localhost:8081"),
+            text("0.0.0.0"),
+            text(":8081"),
+            unset,
+        ] {
+            let config = admin(vec![], &[("listen", value.clone())]);
+            let error = validate(&config).unwrap_err();
+            assert!(error.contains("Invalid `listen`"), "{error}");
+            std::assert_matches!(
+                AdminConfig::from_global(&config),
+                Err(AdminConfigError::Listen(_))
+            );
+
+            // A disabled admin API needs no address.
+            let disabled = vec![ServerConfigurationValue::Boolean(false, None)];
+            assert_eq!(validate(&admin(disabled, &[("listen", value)])), Ok(()));
+        }
+        for (value, listen) in [(Some("[::1]:9000"), "[::1]:9000"), (None, "127.0.0.1:8081")] {
+            let children: Vec<_> = value
+                .map(|value| ("listen", text(value)))
+                .into_iter()
+                .collect();
+            let config = admin(vec![], &children);
+            assert_eq!(validate(&config), Ok(()));
+            let config = AdminConfig::from_global(&config).unwrap().unwrap();
+            assert_eq!(config.listen.to_string(), listen);
         }
     }
 

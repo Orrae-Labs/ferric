@@ -1,10 +1,10 @@
-use std::net::SocketAddr;
-
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, validate_single_entry,
 };
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+
+use crate::config::parse_listen;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -44,7 +44,7 @@ impl ConfigurationValidator for AdminConfigurationValidator {
                 add_admin_best_practice_diagnostics(admin, ctx);
                 ferric_core::check_unused_subdirectives!(admin, sub, &mut ctx.diagnostics, ctx.scope.clone());
             });
-            validate_auth_token(config)?;
+            validate_values(config)?;
         }
 
         Ok(())
@@ -65,9 +65,8 @@ fn validate_single_listen(
         })
 }
 
-fn validate_auth_token(
-    config: &ServerConfigurationBlock,
-) -> Result<(), ConfigurationValidationError> {
+/// Checks the values of the `admin` block that Ferric uses.
+fn validate_values(config: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
     let enabled_blocks = config
         .directives
         .get("admin")
@@ -75,16 +74,23 @@ fn validate_auth_token(
         .flatten()
         .filter(|entry| entry.get_flag())
         .filter_map(|entry| entry.children.as_ref());
-    for entry in enabled_blocks
-        .filter_map(|admin| admin.directives.get("auth_token"))
-        .flatten()
-    {
-        entry.get_secret().map_err(|error| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `auth_token` in the `admin` block - {error}"
-            ))
-            .with_span(entry_span(entry))
-        })?;
+    for block in enabled_blocks {
+        for entry in block.directives.get("listen").into_iter().flatten() {
+            parse_listen(entry).map_err(|error| {
+                ConfigurationValidationError::from(format!(
+                    "Invalid `listen` in the `admin` block - {error}"
+                ))
+                .with_span(entry_span(entry))
+            })?;
+        }
+        for entry in block.directives.get("auth_token").into_iter().flatten() {
+            entry.get_secret().map_err(|error| {
+                ConfigurationValidationError::from(format!(
+                    "Invalid `auth_token` in the `admin` block - {error}"
+                ))
+                .with_span(entry_span(entry))
+            })?;
+        }
     }
     Ok(())
 }
@@ -93,32 +99,18 @@ fn add_admin_best_practice_diagnostics(
     admin: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    let Some(listen_entry) = admin
+    let listen_entry = admin
         .directives
         .get("listen")
-        .and_then(|entries| entries.last())
-    else {
-        return;
-    };
+        .and_then(|entries| entries.last());
+    let is_exposed = listen_entry
+        .and_then(|entry| parse_listen(entry).ok())
+        .is_some_and(|address| !address.ip().is_loopback());
 
-    let Some(listen) = listen_entry
-        .args
-        .first()
-        .and_then(|value| value.as_string_with_interpolations(&std::collections::HashMap::new()))
-    else {
-        return;
-    };
-
-    let Ok(addr) = listen.parse::<SocketAddr>() else {
-        return;
-    };
-
-    let has_auth_token = admin.directives.contains_key("auth_token");
-
-    if !addr.ip().is_loopback() && !has_auth_token {
+    if is_exposed && !admin.directives.contains_key("auth_token") {
         ctx.add_best_practice_violation(
             "`admin.listen` is not bound to a loopback address and no `auth_token` is configured; the admin API is unauthenticated and should only be reachable through a trusted local or protected management path",
-            entry_span(listen_entry),
+            listen_entry.and_then(entry_span),
         );
     }
 }

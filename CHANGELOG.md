@@ -828,6 +828,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`/config` hides more secrets**: the response showed ACME `eab` keys, `on_demand_ask_auth`, OTLP `authorization` values, `service_account_json`, the values of `request_header` and `environment`, and passwords in URLs such as the Redis `url`. They are now redacted.
 - **Unknown paths share one metric label**: `ferron.admin.request.duration` and `ferron.admin.request.count` used the path from the request as `url.path`, also without a valid token, so a client could create any number of metric series. Paths that are not endpoints are now reported as `_other`.
 - **A second `admin` block is a configuration error**: Ferron read only the first `admin` block, so an `auth_token` in another one was ignored and the admin API had no authentication. Put all settings into one block.
+- **An unusable `listen` is a configuration error**: with a value such as `listen "localhost:8081"`, `listen "0.0.0.0"` or an unset environment variable, the admin API listened on `127.0.0.1:8081` without a message. `listen` takes an IP address with a port, and anything else now fails configuration validation.
 
 #### Password utility
 
