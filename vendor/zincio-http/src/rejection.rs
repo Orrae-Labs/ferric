@@ -21,6 +21,7 @@ pub enum RequestRejection {
 impl RequestRejection {
     /// The status code of the response.
     #[inline]
+    #[must_use]
     pub const fn status(self) -> StatusCode {
         match self {
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
@@ -88,6 +89,7 @@ pub enum FramingError {
 impl FramingError {
     /// The status code of the response.
     #[inline]
+    #[must_use]
     pub const fn status(self) -> StatusCode {
         match self {
             Self::SeveralContentLengths

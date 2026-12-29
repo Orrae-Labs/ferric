@@ -33,6 +33,7 @@ pub struct ZerocopyResponse {
 impl ZerocopyResponse {
     /// The descriptor to send the body from.
     #[inline]
+    #[must_use]
     pub fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }

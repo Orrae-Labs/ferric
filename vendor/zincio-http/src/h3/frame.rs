@@ -140,6 +140,7 @@ impl Eq for Settings {}
 impl Settings {
     /// An empty SETTINGS payload.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -153,6 +154,7 @@ impl Settings {
 
     /// The value of the first parameter with `id`, if any.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: u64) -> Option<u64> {
         self.lookup.get(&id).copied()
     }
@@ -166,12 +168,14 @@ impl Settings {
     /// Number of parameters held (wire order, including any duplicates
     /// added via [`Settings::insert`]).
     #[inline]
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Whether the payload holds no parameters.
     #[inline]
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -310,6 +314,7 @@ pub enum FrameError {
 
 impl FrameError {
     /// The RFC 9114 connection error code for this error.
+    #[must_use]
     pub const fn h3_code(self) -> u64 {
         use crate::h3::H3Error;
         match self {
@@ -350,6 +355,7 @@ pub struct FrameDecoder {
 impl FrameDecoder {
     /// A decoder with an empty buffer.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -357,6 +363,7 @@ impl FrameDecoder {
     /// A decoder that refuses HEADERS and `PUSH_PROMISE` frames longer than
     /// `max` before buffering them.
     #[inline]
+    #[must_use]
     pub fn with_max_field_section(max: Option<u64>) -> Self {
         Self {
             max_field_section: max,
@@ -376,6 +383,7 @@ impl FrameDecoder {
 
     /// Bytes buffered but not yet consumed by a frame.
     #[inline]
+    #[must_use]
     pub const fn buffered(&self) -> usize {
         self.len
     }
@@ -390,6 +398,7 @@ impl FrameDecoder {
     /// Whether the input so far ends inside a frame. At the end of the
     /// stream that is `H3_FRAME_ERROR` (RFC 9114 Section 7.1).
     #[inline]
+    #[must_use]
     pub const fn is_mid_frame(&self) -> bool {
         self.len != 0 || self.data_left != 0 || self.skip_left != 0
     }

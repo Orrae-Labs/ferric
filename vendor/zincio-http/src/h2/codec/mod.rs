@@ -170,6 +170,7 @@ impl FrameDecoder {
     /// Creates a decoder enforcing the given maximum frame payload
     /// size.
     #[inline]
+    #[must_use]
     pub fn new(max_frame_size: usize) -> Self {
         Self {
             buf: BytesMut::new(),
@@ -186,6 +187,7 @@ impl FrameDecoder {
 
     /// The maximum frame payload size the peer may send.
     #[inline]
+    #[must_use]
     pub const fn max_frame_size(&self) -> usize {
         self.max_frame_size
     }
@@ -200,6 +202,7 @@ impl FrameDecoder {
 
     /// The stream with an open field block, if any.
     #[inline]
+    #[must_use]
     pub const fn block_stream(&self) -> Option<u32> {
         self.block_stream
     }
@@ -580,6 +583,7 @@ pub struct FrameWriter {
 }
 
 impl FrameWriter {
+    #[must_use]
     pub const fn new(max_frame_size: usize) -> Self {
         Self { max_frame_size }
     }

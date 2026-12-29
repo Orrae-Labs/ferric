@@ -22,12 +22,14 @@ pub enum Reason {
 
 impl Reason {
     /// The numeric wire value of this error code.
+    #[must_use]
     pub const fn code(self) -> u32 {
         self as u32
     }
 
     /// Looks up a wire value; unknown codes are `None` (they are
     /// forwarded as opaque numbers by `GOAWAY/RST_STREAM`).
+    #[must_use]
     pub const fn from_code(code: u32) -> Option<Self> {
         match code {
             0x00 => Some(Self::NoError),
@@ -60,16 +62,19 @@ pub struct H2Error {
 impl H2Error {
     /// Creates a protocol error with the given connection/stream error
     /// code.
+    #[must_use]
     pub const fn new(reason: Reason, message: &'static str) -> Self {
         Self { reason, message }
     }
 
     /// A generic protocol violation.
+    #[must_use]
     pub const fn protocol(message: &'static str) -> Self {
         Self::new(Reason::ProtocolError, message)
     }
 
     /// A framing violation (oversized or malformed frame).
+    #[must_use]
     pub const fn frame_size(message: &'static str) -> Self {
         Self::new(Reason::FrameSizeError, message)
     }

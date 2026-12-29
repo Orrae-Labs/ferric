@@ -245,6 +245,7 @@ impl Decoder {
     /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` and `max_blocked_streams` in
     /// `SETTINGS_QPACK_BLOCKED_STREAMS`.
     #[inline]
+    #[must_use]
     pub fn new(max_capacity: u64, max_blocked_streams: usize) -> Self {
         Self {
             dynamic: DynamicTable::without_maps(0),
@@ -279,6 +280,7 @@ impl Decoder {
     /// encoder stream so far; the decoder's Insert Count (RFC 9204
     /// Section 2.1.1).
     #[inline]
+    #[must_use]
     pub const fn inserted(&self) -> u64 {
         self.dynamic.inserted()
     }
@@ -286,12 +288,14 @@ impl Decoder {
     /// The Known Received Count: insertions and duplications the decoder has
     /// acknowledged or incremented (RFC 9204 Section 2.1.4).
     #[inline]
+    #[must_use]
     pub const fn known_received(&self) -> u64 {
         self.known_received
     }
 
     /// The number of field sections currently buffered as blocked.
     #[inline]
+    #[must_use]
     pub fn pending_blocked(&self) -> usize {
         self.blocked.len()
     }

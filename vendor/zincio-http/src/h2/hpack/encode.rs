@@ -50,6 +50,7 @@ impl Encoder {
     /// (RFC 7541 Section 4.2: 4096 by default). This must match the
     /// peer's initial `SETTINGS_HEADER_TABLE_SIZE`.
     #[inline]
+    #[must_use]
     pub fn new(max_table_size: usize) -> Self {
         Self {
             table: Table::with_max_size(max_table_size),

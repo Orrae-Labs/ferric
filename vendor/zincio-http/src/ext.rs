@@ -6,12 +6,14 @@ pub struct Protocol(Box<str>);
 impl Protocol {
     /// A protocol from a static name.
     #[inline]
+    #[must_use]
     pub fn from_static(name: &'static str) -> Self {
         Self(name.into())
     }
 
     /// The protocol's name, as the client sent it.
     #[inline]
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -150,6 +150,7 @@ pub enum H3Error {
 
 impl H3Error {
     /// The RFC 9114 Section 8.1 error code for this error.
+    #[must_use]
     pub const fn code(self) -> u64 {
         use H3Error::*;
         match self {
@@ -178,6 +179,7 @@ impl H3Error {
     /// Returns `None` for unknown codes. Per RFC 9114 Section 8.1, unknown
     /// codes — including the reserved `0x1f * N + 0x21` family — are
     /// treated as equivalent to [`H3Error::NoError`] by the wire protocol.
+    #[must_use]
     pub const fn from_code(code: u64) -> Option<Self> {
         use H3Error::*;
         Some(match code {

@@ -73,6 +73,7 @@ impl Connection {
     /// example `Connecting::await` on the client side, or awaiting an
     /// `Incoming` on the server side).
     #[inline]
+    #[must_use]
     pub fn new(conn: quinn::Connection) -> Self {
         let accept_bi = Box::pin(stream::unfold(conn.clone(), |conn| async move {
             Some((conn.accept_bi().await, conn))
@@ -94,6 +95,7 @@ impl Connection {
     /// a closed connection via [`Accept::poll_accept`], so this is used to
     /// observe the application close code directly (diagnostics, tests).
     #[inline]
+    #[must_use]
     pub fn close_reason(&self) -> Option<quinn::ConnectionError> {
         self.conn.close_reason()
     }

@@ -144,6 +144,7 @@ impl Encoder {
     /// Creates an encoder bound to a decoder that advertised the given
     /// `max_capacity` in `SETTINGS_QPACK_MAX_TABLE_CAPACITY`.
     #[inline]
+    #[must_use]
     pub fn new(max_capacity: u64, huffman: bool) -> Self {
         Self {
             dynamic: DynamicTable::new(0),
@@ -163,6 +164,7 @@ impl Encoder {
     /// `max_capacity` in `SETTINGS_QPACK_MAX_TABLE_CAPACITY` and `max_blocked`
     /// in `SETTINGS_QPACK_BLOCKED_STREAMS`.
     #[inline]
+    #[must_use]
     pub fn with_max_blocked(max_capacity: u64, max_blocked: u64, huffman: bool) -> Self {
         Self {
             dynamic: DynamicTable::new(0),
@@ -180,6 +182,7 @@ impl Encoder {
 
     /// The maximum dynamic table capacity permitted by the decoder.
     #[inline]
+    #[must_use]
     pub const fn max_capacity(&self) -> u64 {
         self.max_capacity
     }

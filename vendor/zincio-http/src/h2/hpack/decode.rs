@@ -48,6 +48,7 @@ impl Decoder {
     /// Creates a decoder with the given protocol maximum table size
     /// (RFC 7541 Section 4.2: 4096 by default).
     #[inline]
+    #[must_use]
     pub fn new(max_table_size: usize) -> Self {
         Self {
             table: Table::with_max_size_no_maps(max_table_size),
