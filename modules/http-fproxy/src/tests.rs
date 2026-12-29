@@ -11,6 +11,7 @@ use ferric_core::config::{
 };
 use ferric_core::pipeline::Stage as _;
 use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{CompositeEventSink, Event, EventSink, MetricAttributeValue};
 use http::{Request, Response};
 use http_body_util::BodyExt as _;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -595,6 +596,55 @@ fn a_request_goes_through_no_more_proxies_than_it_allows() {
                 field.lines().next().unwrap()
             });
             assert_eq!(left, forwarded, "{method} {limit}");
+        }
+    });
+}
+
+struct Recorder(std::sync::mpsc::Sender<Event>);
+
+impl EventSink for Recorder {
+    fn emit(&self, event: Event) {
+        self.0.send(event).unwrap();
+    }
+}
+
+// Requirement: `ferric.forward_proxy.requests` counts every request, also one that Ferric answers
+// itself because of `Max-Forwards`.
+#[test]
+fn a_request_that_may_not_go_on_is_counted() {
+    run(async {
+        for (method, status) in [("OPTIONS", 200), ("TRACE", 501)] {
+            let body = http_body_util::Empty::new().map_err(|never| match never {});
+            let request = Request::builder()
+                .method(method)
+                .uri("http://127.0.0.1/")
+                .header("max-forwards", "0");
+            let mut ctx = context(&configuration(&[80]), request.body(body).unwrap());
+            let (events, recorded) = std::sync::mpsc::channel();
+            ctx.events = CompositeEventSink::new(vec![Arc::new(Recorder(events))]);
+            ForwardProxyStage.run(&mut ctx).await.unwrap();
+            let counted: Vec<_> = recorded
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Metric(metric) => Some((metric.name, metric.attributes)),
+                    Event::Access(_) | Event::Log(_) | Event::Trace(_) => None,
+                })
+                .collect();
+            let attributes = vec![
+                (
+                    "ferric.forward_proxy.mode",
+                    MetricAttributeValue::StaticStr("request"),
+                ),
+                (
+                    "ferric.forward_proxy.result",
+                    MetricAttributeValue::StaticStr("max_forwards"),
+                ),
+                (
+                    "http.response.status_code",
+                    MetricAttributeValue::I64(status),
+                ),
+            ];
+            assert_eq!(counted, [("ferric.forward_proxy.requests", attributes)]);
         }
     });
 }

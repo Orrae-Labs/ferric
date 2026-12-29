@@ -172,6 +172,8 @@ proxy.example.com {
 | ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `ferric.forward_proxy.requests` | Counter | `ferric.forward_proxy.mode` (`"connect"` or `"request"`), `ferric.forward_proxy.result` (outcome), `http.response.status_code`, `error.type` (optional) | Forward proxy requests by mode and outcome |
 
+The result of an `OPTIONS` or `TRACE` request that Ferric answers itself, because its `Max-Forwards` is `0`, is `max_forwards`.
+
 ### Logs
 
 - `ERROR`: Ferric logs a CONNECT upgrade that produces no upgrade future. It also logs a failed backend TCP connection, a failed HTTP/1 handshake, or a failed request to the backend. The message includes the target address and error details.

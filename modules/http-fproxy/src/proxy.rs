@@ -644,7 +644,15 @@ async fn handle_http_forward(
     let addr = format!("{host}:{port}");
 
     if count_down_max_forwards(&parts.method, &mut parts.headers) == NextHop::Refused {
-        ctx.res = Some(last_recipient_response(&parts.method));
+        let (status, response) = last_recipient_response(&parts.method);
+        emit_forward_proxy_metric(
+            ctx,
+            ForwardProxyMode::Forward,
+            "max_forwards",
+            status.as_u16(),
+            None,
+        );
+        ctx.res = Some(response);
         return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
@@ -706,15 +714,18 @@ async fn handle_http_forward(
 }
 
 /// The answer to an `OPTIONS` or `TRACE` request that may not be sent on (RFC 9110 section 7.6.2).
-fn last_recipient_response(method: &http::Method) -> ferric_http::HttpResponse {
+fn last_recipient_response(method: &http::Method) -> (StatusCode, ferric_http::HttpResponse) {
     if *method != http::Method::OPTIONS {
-        return ferric_http::HttpResponse::BuiltinError(StatusCode::NOT_IMPLEMENTED.as_u16(), None);
+        let status = StatusCode::NOT_IMPLEMENTED;
+        let response = ferric_http::HttpResponse::BuiltinError(status.as_u16(), None);
+        return (status, response);
     }
-    let mut response = empty_response(StatusCode::OK);
+    let status = StatusCode::OK;
+    let mut response = empty_response(status);
     response
         .headers_mut()
         .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-    ferric_http::HttpResponse::Custom(response)
+    (status, ferric_http::HttpResponse::Custom(response))
 }
 
 /// Forward an HTTP request to a backend over an established TCP stream.
