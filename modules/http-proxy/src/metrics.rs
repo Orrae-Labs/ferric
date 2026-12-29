@@ -8,6 +8,8 @@ use ferric_observability::{
     TraceAttributeValue, UnsignedOrFloat,
 };
 
+use tokio_util::sync::CancellationToken;
+
 use crate::connections::{PoolDepth, StatsKey};
 use crate::types;
 use crate::types::ConnectionsTrackState;
@@ -379,41 +381,39 @@ pub(crate) fn inject_selected_backend_span_attributes(
     );
 }
 
-/// Background task that periodically emits reverse proxy pool depth and DNS
-/// cache metrics on the secondary runtime.
+/// Emits the pool depth and DNS cache metrics now and then, and removes DNS
+/// answers that no request can use any more.
 ///
-/// Spawned once from `ReverseProxyModule::start()`.
+/// Each configuration has its own sink, and so its own task, which ends with
+/// it. Two tasks would share the counts of the DNS cache out between them.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn emit_pool_and_dns_metrics(
+pub(crate) async fn maintain_pools_and_dns(
     pool_sink: Arc<CompositeEventSink>,
     dns_caches: Arc<DnsCaches>,
+    configuration: Arc<CancellationToken>,
 ) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
-    loop {
-        interval.tick().await;
-        let depths = crate::connections::POOL_STATS.report();
-        emit_pool_limit_gauges(&pool_sink, &depths);
-        emit_pool_depth_gauges(&pool_sink, &depths);
-        emit_dns_cache_metrics(&pool_sink, &dns_caches);
-    }
-}
-
-/// Background task that periodically purges expired DNS cache entries.
-///
-/// Spawned once from `ReverseProxyModule::start()`.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) async fn cleanup_dns_cache_task(dns_caches: Arc<DnsCaches>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-    loop {
-        interval.tick().await;
-        dns_caches.remove_unusable();
-    }
+    let emit_metrics = async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let depths = crate::connections::POOL_STATS.report();
+            emit_pool_limit_gauges(&pool_sink, &depths);
+            emit_pool_depth_gauges(&pool_sink, &depths);
+            emit_dns_cache_metrics(&pool_sink, &dns_caches);
+        }
+    };
+    let clean_up = async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));
+        loop {
+            interval.tick().await;
+            dns_caches.remove_unusable();
+        }
+    };
+    let both = futures_util::future::join::<_, _>(emit_metrics, clean_up);
+    let _ended = configuration.run_until_cancelled(both).await;
 }
 
 /// Attributes describing a backend: the upstream URL and, when present, the
@@ -643,5 +643,21 @@ mod tests {
             attrs.get("ferric.proxy.upstream.idle_timeout_secs"),
             Some(&TraceAttributeValue::F64(60.0))
         );
+    }
+
+    // Requirement: the metrics of a replaced configuration end with it, so that
+    // reloads do not add up.
+    #[tokio::test(start_paused = true)]
+    async fn the_pool_metrics_end_with_their_configuration() {
+        let configuration = Arc::new(CancellationToken::new());
+        let task = tokio::spawn(maintain_pools_and_dns(
+            Arc::new(CompositeEventSink::new(vec![])),
+            Arc::default(),
+            Arc::clone(&configuration),
+        ));
+        tokio::time::sleep(std::time::Duration::from_mins(5)).await;
+        assert!(!task.is_finished());
+        configuration.cancel();
+        task.await.unwrap();
     }
 }

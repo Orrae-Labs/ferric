@@ -246,7 +246,7 @@ const fn histogram(buckets: &'static [f64], sample: f64) -> Measurement {
 fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
-            target: "ferric-proxy",
+            target: crate::LOG_TARGET,
             level: ferric_observability::LogLevel::Error,
             message: format!("Proxy config error: {e}"),
             summary: "Reverse proxy config error".into(),
@@ -262,7 +262,7 @@ fn log_config_error(ctx: &HttpContext, e: &impl std::fmt::Display) {
 fn report_proxy_error(ctx: &mut HttpContext, e: &ProxyError) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
-            target: "ferric-proxy",
+            target: crate::LOG_TARGET,
             level: ferric_observability::LogLevel::Error,
             message: format!("Proxy error: {e}"),
             summary: e.summary().into(),
@@ -561,7 +561,7 @@ fn emit_retry_metrics(
     upstream_attrs: &MetricAttributes,
 ) {
     if metrics.retry_count > 0 {
-        let mut retry_attrs = retry_attributes(metrics, upstream_attrs);
+        let retry_attrs = retry_attributes(metrics, upstream_attrs);
         emit_metric(
             ctx,
             MetricSpec {
@@ -572,14 +572,15 @@ fn emit_retry_metrics(
             },
             retry_attrs.clone(),
         );
-        retry_attrs.push(("ferric.proxy.retry.final", MetricAttributeValue::Bool(true)));
         emit_metric(
             ctx,
             MetricSpec {
                 name: "ferric.proxy.retry.final",
-                measurement: Measurement::Gauge(MetricValue::U64(1)),
+                measurement: Measurement::Gauge(MetricValue::U64(u64::from(
+                    metrics.status_code.is_some(),
+                ))),
                 unit: "{request}",
-                description: "Indicates the request succeeded after a retry (1) or required no retries (0).",
+                description: "Whether a backend answered the request after its retries (1) or none did (0).",
             },
             retry_attrs,
         );
@@ -894,6 +895,53 @@ impl ReverseProxyStage {
                 },
                 upstream_attrs.clone(),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_observability::{CompositeEventSink, Event, EventSink};
+
+    #[derive(Default)]
+    struct Recorder(parking_lot::Mutex<Vec<Event>>);
+
+    impl EventSink for Recorder {
+        fn emit(&self, event: Event) {
+            self.0.lock().push(event);
+        }
+    }
+
+    // Requirement: `ferric.proxy.retry.final` tells whether the last attempt of
+    // a request with retries succeeded, and is absent without a retry.
+    #[test]
+    fn the_last_attempt_of_a_retried_request_is_reported() {
+        for (retry_count, status_code, expected) in [
+            (0, Some(200), None),
+            (1, Some(200), Some(1)),
+            (1, Some(500), Some(1)),
+            (2, None, Some(0)),
+        ] {
+            let recorder = Arc::new(Recorder::default());
+            let sink: Arc<dyn EventSink> = recorder.clone();
+            let mut ctx = HttpContext::default();
+            ctx.events = CompositeEventSink::new(vec![sink]);
+            let mut metrics = ProxyMetrics::new();
+            metrics.retry_count = retry_count;
+            metrics.status_code = status_code;
+            emit_retry_metrics(&ctx, &metrics, &Vec::new());
+            let reported = recorder.0.lock().iter().find_map(|event| {
+                if let Event::Metric(metric) = event
+                    && metric.name == "ferric.proxy.retry.final"
+                    && let Measurement::Gauge(MetricValue::U64(value)) = metric.measurement
+                {
+                    Some(value)
+                } else {
+                    None
+                }
+            });
+            assert_eq!(reported, expected, "{status_code:?}");
         }
     }
 }

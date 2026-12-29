@@ -413,6 +413,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The log says why Ferric can't look up names**: it now gives the cause, for example an `/etc/resolv.conf` that is missing or names no DNS server. Before, Ferric went on without any DNS server in that case.
 - **An SRV record with the target `.` is no backend**: it means that the service is not available, but Ferric sent requests to a URL without a host.
 - **Session affinity is the same on every machine**: Ferric instances on other CPU models or of other versions could send a client to different backends, because the hash of `affinity` was not the same everywhere. The update to this version moves some clients to another backend once.
+- **`ferric.proxy.retry.final` reports failures**: it was always `1`, also if no backend answered after the retries. The gauge no longer has an attribute with its own name.
+- **Responses that break off are reported**: `ferric.proxy.upstream.response_truncated` and its warning were missing if an HTTP/1 backend closed the connection before the end of the response.
+- **Reloads don't multiply the pool metrics**: each reload started one more task that sent the pool and DNS cache metrics, also to the observability settings of earlier configurations.
+- **Reverse proxy errors have the log target of the other messages**: configuration and proxy errors had the target `ferric-proxy` instead of `ferric-http-proxy`.
 
 #### Forward proxy
 

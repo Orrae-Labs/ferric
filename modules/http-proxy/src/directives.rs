@@ -480,7 +480,7 @@ pub(crate) fn register_algorithm_directives(
         "alpha",
         "alpha <ewma_alpha>",
         "This directive sets the EWMA smoothing factor parameter for EWMA load balancing. \
-      Higher values weight the most recent observation more heavily. It must be greater than 0,
+      Higher values weight the most recent observation more heavily. It must be greater than 0, \
       but less or equal to 1. Used only with `p2c_ewma` load balancing algorithm. Default: 0.3",
         subblock("http_proxy_algorithm"),
     );

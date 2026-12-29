@@ -310,6 +310,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
         }
 
         modules.push(Arc::new(ReverseProxyModule {
+            configuration: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
             sink: build_composite_sink(&registry, &config.global_config, None),
             dns_caches: Arc::clone(&self.dns_caches),
         }));
@@ -318,6 +319,8 @@ impl ModuleLoader for ReverseProxyModuleLoader {
 }
 
 struct ReverseProxyModule {
+    /// The token of the configuration that the module was made for.
+    configuration: Arc<tokio_util::sync::CancellationToken>,
     sink: Arc<ferric_observability::CompositeEventSink>,
     dns_caches: Arc<DnsCaches>,
 }
@@ -333,13 +336,11 @@ impl Module for ReverseProxyModule {
         let (secondary_handle, pool_sink) =
             runtime_handle::get_secondary_runtime_handle(runtime, self.sink.clone())?;
 
-        secondary_handle.spawn(metrics::emit_pool_and_dns_metrics(
+        secondary_handle.spawn(metrics::maintain_pools_and_dns(
             pool_sink,
             Arc::clone(&self.dns_caches),
+            Arc::clone(&self.configuration),
         ));
-        secondary_handle.spawn(metrics::cleanup_dns_cache_task(Arc::clone(
-            &self.dns_caches,
-        )));
 
         Ok(())
     }

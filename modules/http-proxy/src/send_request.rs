@@ -843,6 +843,20 @@ impl BodyTrackingState {
             expected_length,
         })
     }
+
+    /// Flags a body that is over but shorter than its declared length.
+    fn check_length(&self) {
+        let received = self
+            .bytes_received
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if self
+            .expected_length
+            .is_some_and(|expected| received < expected)
+        {
+            self.truncated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// A body wrapper that tracks bytes received and detects premature stream termination.
@@ -889,21 +903,10 @@ where
                         .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            std::task::Poll::Ready(None) => {
-                // Stream ended, check for truncation
-                if let Some(expected) = self.state.expected_length {
-                    let received = self
-                        .state
-                        .bytes_received
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    if received < expected {
-                        self.state
-                            .truncated
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            }
-            std::task::Poll::Ready(Some(Err(_))) | std::task::Poll::Pending => {}
+            // HTTP/1 reports a body that ends before its `Content-Length` as an
+            // error.
+            std::task::Poll::Ready(None | Some(Err(_))) => self.state.check_length(),
+            std::task::Poll::Pending => {}
         }
 
         result
@@ -1131,6 +1134,26 @@ mod tests {
             11
         );
         assert!(state.truncated.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    // Requirement: a body that breaks off is reported, also if the connection
+    // ends in an error, as hyper reports it for HTTP/1.
+    #[test]
+    fn an_error_before_the_end_is_a_truncated_body() {
+        for (length, is_truncated) in [(Some(100), true), (Some(5), false), (None, false)] {
+            let state = BodyTrackingState::new(length);
+            let frames = futures_util::stream::iter([
+                Ok(hyper::body::Frame::data(Bytes::from("hello"))),
+                Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            ]);
+            let body = http_body_util::StreamBody::new(frames);
+            let mut tracking = ContentLengthTrackingBody::new(body, state.clone());
+            drive_to_completion(&mut tracking);
+            assert_eq!(
+                state.truncated.load(std::sync::atomic::Ordering::Relaxed),
+                is_truncated
+            );
+        }
     }
 
     #[test]

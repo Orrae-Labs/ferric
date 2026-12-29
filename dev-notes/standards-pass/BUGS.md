@@ -456,11 +456,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-proxy
 
-- `modules/http-proxy/src/stage.rs:219` (high confidence): The config error and proxy error logs (lines 219 and 236) use the target 'ferron-proxy'. The rest of the crate uses LOG_TARGET = 'ferron-http-proxy', so filtering on the module target misses the main error logs.
-- `modules/http-proxy/src/stage.rs:571` (high confidence): The ferron.proxy.retry.final gauge is emitted only when retry_count > 0 and only on the success path, always with value 1. The metric description says 1 or 0, and docs/configuration/proxy/reverse-proxy.md says 'succeeded (1) or failed (0)'. The Grafana doc queries == 0, which can never match.
-- `modules/http-proxy/src/directives.rs:483` (high confidence): Line 483 is missing the trailing backslash that the other multi-line descriptions use, so the alpha directive description contains a literal newline and indentation in its user-visible text.
-- `modules/http-proxy/src/metrics.rs:415` (high confidence): The doc says "Spawned once from `ReverseProxyModule::start()`", but register_modules pushes a new ReverseProxyModule on each configuration load and entrypoint start_modules calls start() after each one. This endless task and cleanup_dns_cache_task are spawned again on every reload and never aborted (lib.rs:345-346). After N reloads there are N+1 loops, pool gauges are emitted N+1 times per 5 s (to old sinks too), and the loops split the DNS hit/miss swaps between old and new providers.
-- `modules/http-proxy/src/send_request.rs:638` (high confidence): Truncation is flagged only on Ready(None). hyper 1.12 reports an HTTP/1 Content-Length body cut short as an error frame (hyper-1.12.0/src/proto/h1/decode.rs:159-164, conn.rs:405-407, dispatch.rs:288-289). Scenario: the backend sends Content-Length: 100, then closes after 11 bytes. No `ferron.proxy.upstream.response_truncated` metric and no warning are emitted. test_tracking_body_truncated passes only because TestBody ends with Ready(None).
 - `modules/http-proxy/src/proxy/pool.rs:845` (high confidence): The two upgrade messages are swapped. `Err(e)` here comes from `hyper::upgrade::on(resp_for_upgrade)`, the backend side, but is logged as frontend. The `None` arm of `upgraded_future.await` (line 824) is the client upgrade prepared from the client's request extensions, but is logged as `backend HTTP upgrade failed`. An operator debugging a failed WebSocket upgrade looks at the wrong side.
 - `modules/http-proxy/src/proxy/ext_connect.rs:164` (high confidence): This is the `None` arm of the upgrade future made by `zincio_http::prepare_upgrade` on the client's request, so the client-side upgrade failed, not the backend's.
 - `modules/http-proxy/src/proxy/ext_connect.rs:135` (medium confidence): When the backend closes its side, `copy` flushes but never shuts down `client_tx`. The `tokio::io::split` read half is still held by the request body stream, so dropping the write half does not close the upgraded stream. A client that keeps its send side open does not see end of stream. The HTTP/1 path uses copy_bidirectional, which does shut down.
@@ -480,12 +475,10 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 
 - `limit` of a proxy upstream applies per worker thread, not per server. docs/ says so; whether it should be a global limit is open.
 - tls-http starts one more receive loop with each reload.
-- An upstream URL with an uppercase scheme (`HTTPS://`) answers 502.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
-- http-proxy starts another task for pool metrics and another for the DNS cleanup with each reload and never ends the old ones.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
 - The circuit gauges (`open_total`, `partial_state`) drift when a circuit changes state after a reload, or through another host that shares the backend: the change is subtracted in a sink that never counted the old state. (from reading)
