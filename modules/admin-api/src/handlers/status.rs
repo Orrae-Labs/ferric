@@ -25,12 +25,13 @@ impl StatusResponse {
         let loaded_configuration = ADMIN_METRICS.loaded_configuration();
         let mtime_epoch = loaded_configuration.as_ref().map_or(0, |loaded| {
             loaded
+                .metadata
                 .config_mtime
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
         });
-        let config_hash =
-            loaded_configuration.map_or_else(String::new, |loaded| loaded.config_hash.clone());
+        let config_hash = loaded_configuration
+            .map_or_else(String::new, |loaded| loaded.metadata.config_hash.clone());
 
         Self {
             uptime_sec: ADMIN_METRICS.start_time.elapsed().as_secs(),
@@ -45,7 +46,7 @@ impl StatusResponse {
                 .load(Ordering::Relaxed),
             config_file_hash: config_hash,
             config_file_mtime: mtime_epoch,
-            config_drift: ADMIN_METRICS.config_drift.load(Ordering::Relaxed),
+            config_drift: ADMIN_METRICS.has_config_drift(),
             config_drift_hints_enabled: ADMIN_METRICS
                 .config_drift_hints_enabled
                 .load(Ordering::Relaxed),

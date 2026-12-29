@@ -9,8 +9,7 @@
 //! All fields use lock-free atomics or [`parking_lot::RwLock`] for safe
 //! concurrent access from multiple threads.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Instant, SystemTime};
 
@@ -138,9 +137,7 @@ pub struct AdminMetrics {
     pub runtime_metrics: parking_lot::RwLock<RuntimeMetrics>,
     /// The last successfully loaded configuration, written once per load.
     /// `None` until the first load.
-    loaded_configuration: parking_lot::RwLock<Option<Arc<ConfigurationMetadata>>>,
-    /// Whether configuration drift is currently detected.
-    pub config_drift: AtomicBool,
+    loaded_configuration: parking_lot::RwLock<Option<Arc<LoadedConfiguration>>>,
     /// Whether configuration drift hints are enabled.
     pub config_drift_hints_enabled: AtomicBool,
 }
@@ -160,7 +157,6 @@ impl AdminMetrics {
             reload_metrics: parking_lot::RwLock::new(ReloadMetrics::default()),
             runtime_metrics: parking_lot::RwLock::new(RuntimeMetrics::default()),
             loaded_configuration: parking_lot::RwLock::new(None),
-            config_drift: AtomicBool::new(false),
             config_drift_hints_enabled: AtomicBool::new(false),
         }
     }
@@ -169,14 +165,28 @@ impl AdminMetrics {
     /// first load.
     #[inline]
     #[must_use]
-    pub fn loaded_configuration(&self) -> Option<Arc<ConfigurationMetadata>> {
+    pub fn loaded_configuration(&self) -> Option<Arc<LoadedConfiguration>> {
         self.loaded_configuration.read().clone()
     }
 
-    /// Replace the loaded configuration's hash, mtime and files in one write.
+    /// Replace the loaded configuration's hash, mtime and files in one write. The new one has
+    /// not drifted.
     #[inline]
     pub fn set_loaded_configuration(&self, metadata: ConfigurationMetadata) {
-        *self.loaded_configuration.write() = Some(Arc::new(metadata));
+        *self.loaded_configuration.write() = Some(Arc::new(LoadedConfiguration {
+            metadata,
+            has_drifted: AtomicBool::new(false),
+        }));
+    }
+
+    /// Whether the last check found that the files of the loaded configuration have changed.
+    #[inline]
+    #[must_use]
+    pub fn has_config_drift(&self) -> bool {
+        self.loaded_configuration
+            .read()
+            .as_ref()
+            .is_some_and(|loaded| loaded.has_drifted.load(Ordering::Relaxed))
     }
 }
 
@@ -190,12 +200,27 @@ impl Default for AdminMetrics {
 /// Global singleton for admin metrics.
 pub static ADMIN_METRICS: LazyLock<AdminMetrics> = LazyLock::new(AdminMetrics::new);
 
-/// Check whether configuration files have drifted from their last loaded state.
+/// A configuration that was loaded, and whether its files have changed since.
 ///
-/// Re-stats all files in the metadata and compares their modification times
-/// against the recorded mtime. Returns `true` if any file has changed.
-#[must_use]
-pub fn check_config_drift(metadata: &ConfigurationMetadata) -> bool {
+/// The state belongs to this load, so a check that is still running when a reload replaces the
+/// configuration does not change the state of the new one.
+pub struct LoadedConfiguration {
+    pub metadata: ConfigurationMetadata,
+    has_drifted: AtomicBool,
+}
+
+impl LoadedConfiguration {
+    /// Compares the modification times of the files with the recorded one, and returns whether a
+    /// file has changed. [`AdminMetrics::has_config_drift`] tells the result as well.
+    #[must_use]
+    pub fn check_drift(&self) -> bool {
+        let has_drifted = has_config_drift(&self.metadata);
+        self.has_drifted.store(has_drifted, Ordering::Relaxed);
+        has_drifted
+    }
+}
+
+fn has_config_drift(metadata: &ConfigurationMetadata) -> bool {
     let mut latest_mtime = std::time::UNIX_EPOCH;
     for file_path in &metadata.config_files {
         if let Ok(m) = std::fs::metadata(file_path)

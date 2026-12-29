@@ -1049,9 +1049,6 @@ fn record_successful_load(
     }
 
     metrics.set_loaded_configuration(metadata);
-    metrics
-        .config_drift
-        .store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn load_modules(

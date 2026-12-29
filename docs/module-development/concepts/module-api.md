@@ -93,7 +93,7 @@ Traits: `ferric_core::config::adapter::{ConfigurationAdapter, ConfigurationWatch
 - `file_extensions() -> &'static [&'static str]` selects the adapter by file suffix.
 - The watcher implements `watch(&mut self) -> Future`.
 
-Drift detection uses `ConfigurationMetadata` (`config_hash`, `config_mtime`, `config_files`) and the `ADMIN_METRICS.config_drift` gauge.
+Drift detection uses `ConfigurationMetadata` (`config_hash`, `config_mtime`, `config_files`) and `ADMIN_METRICS.has_config_drift()`.
 
 ## Configuration helpers
 

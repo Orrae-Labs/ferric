@@ -675,6 +675,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **File descriptors that cannot be counted are not 0**: if Ferric could not read the number of its open file descriptors, `process.unix.file_descriptor.count` fell to 0 until the next reading. Ferric now leaves the metric as it is.
 - **No CPU peak at the start**: the first `process.cpu.utilization` divided the CPU time since the start of the process by one second, so it could be far above 1. The metric now starts with the second reading.
 - **CPU utilization shows when a quota is used up**: `process.cpu.utilization` rounded a cgroup quota up to whole CPUs, so with a quota of 1.5 CPUs it was at most 0.75. The quota is now rounded down, but not below one CPU, and the value can reach 1.5.
+- **The end of configuration drift is logged**: Ferric logged `Configuration drift detected`, but after the reload that resolved it, the message `Configuration drift resolved` never came. A check that ran during a reload could also report drift for the new configuration.
 
 #### CGI, FastCGI and SCGI
 
