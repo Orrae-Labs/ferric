@@ -166,6 +166,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A failed write is reported as failed**: when a page was stored with `stale-if-error` and a `POST`, `PUT`, `DELETE` or WebSocket request for the same URL got a 5xx error from the backend, the client got `200` with the stored page, as if the write had worked. `stale-if-error` now answers only `GET` and `HEAD` requests.
 - **`stale-if-error` covers `500`, `502`, `503` and `504` only**: any 5xx status, such as `501 Not Implemented` or `505`, was replaced by the stored page. Statuses that RFC 5861 does not list as an error now reach the client.
 - **A `304` no longer changes the `Content-Length` of a stored page**: when a backend sent `Content-Length: 0` or another size with `304 Not Modified`, clients got the stored page with that wrong length, so it was cut off or the connection failed. The stored length is now kept.
+- **A `304` for another version no longer refreshes an old page**: when a backend answered a revalidation with `304 Not Modified` and the `ETag` or `Last-Modified` of a different version, Ferric gave the old page the new `ETag` and kept serving it as current. The stored page is now removed instead, and the next request fetches the current one.
 
 #### HTTP server core
 

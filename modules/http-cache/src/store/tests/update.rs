@@ -44,26 +44,24 @@ fn update_entry_headers_by_key_updates_validators() {
         "body",
         VaryRule::default(),
     );
-    entry.etag = Some(HeaderValue::from_static("\"old\""));
+    entry.etag = Some(HeaderValue::from_static("W/\"v1\""));
 
     store.insert_with_request(entry, None, &headers, &cookies, &FxHashMap::default());
 
     let mut new_headers = HeaderMap::new();
-    new_headers.insert(http::header::ETAG, HeaderValue::from_static("\"new\""));
+    new_headers.insert(http::header::ETAG, HeaderValue::from_static("\"v1\""));
 
-    let result = store.update_entry_headers_by_key(
+    let result = refresh(
+        &store,
         "https://example.com/page\nscope=public",
         new_headers,
-        Some(&VaryRule::default()),
-        None,
-        false,
     );
 
     assert!(result.is_some());
     let updated = result.unwrap();
     assert_eq!(
         updated.get(http::header::ETAG),
-        Some(&HeaderValue::from_static("\"new\""))
+        Some(&HeaderValue::from_static("\"v1\""))
     );
 }
 
@@ -112,12 +110,10 @@ fn update_entry_headers_recalculates_ttl_from_304() {
         HeaderValue::from_static("public, max-age=120"),
     );
 
-    let _ = store.update_entry_headers_by_key(
+    let _ = refresh(
+        &store,
         "https://example.com/page\nscope=public",
         new_headers,
-        Some(&VaryRule::default()),
-        None,
-        false,
     );
 
     let LookupOutcome { entry: lookup, .. } = store.lookup(
@@ -151,12 +147,10 @@ fn update_entry_headers_recalculates_swr_and_must_revalidate() {
         HeaderValue::from_static("public, max-age=60, stale-while-revalidate=30, must-revalidate"),
     );
 
-    let _ = store.update_entry_headers_by_key(
+    let _ = refresh(
+        &store,
         "https://example.com/page\nscope=public",
         new_headers,
-        Some(&VaryRule::default()),
-        None,
-        false,
     );
 
     let LookupOutcome {
@@ -199,12 +193,10 @@ fn update_entry_headers_replaces_not_appends_field_values() {
     );
     new_headers.insert(http::header::SET_COOKIE, HeaderValue::from_static("b=2"));
 
-    let result = store.update_entry_headers_by_key(
+    let result = refresh(
+        &store,
         "https://example.com/page\nscope=public",
         new_headers,
-        Some(&VaryRule::default()),
-        None,
-        false,
     );
 
     let updated = result.expect("expected header update");
@@ -810,12 +802,12 @@ fn revalidation_recomputes_the_authorized_permission() {
         CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=60"),
     );
-    store.update_entry_headers_by_key(key, not_modified, Some(&VaryRule::default()), None, false);
+    refresh(&store, key, not_modified);
     assert!(serves(&store, base_key, &authorized_request(), None));
 
     // One that drops it again takes it away.
     let mut not_modified = HeaderMap::new();
     not_modified.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
-    store.update_entry_headers_by_key(key, not_modified, Some(&VaryRule::default()), None, false);
+    refresh(&store, key, not_modified);
     assert!(!serves(&store, base_key, &authorized_request(), None));
 }

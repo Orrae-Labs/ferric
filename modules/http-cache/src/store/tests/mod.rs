@@ -40,6 +40,24 @@ fn request_cookies(pairs: &[(&str, &str)]) -> AHashMap<String, String> {
         .collect()
 }
 
+/// Updates the entry at `key` with the fields of a 304 about that entry.
+fn refresh(store: &CacheStore, key: &str, headers: HeaderMap) -> Option<Arc<HeaderMap>> {
+    let entry = store.entries.get(key)?;
+    store.update_entry_headers_by_key(
+        key,
+        HeaderUpdate {
+            headers,
+            vary: Some(&VaryRule::default()),
+            ls_control: None,
+            litespeed_override_cache_control: false,
+            validators: Validators {
+                etag: entry.etag.as_ref(),
+                last_modified: entry.last_modified.as_ref(),
+            },
+        },
+    )
+}
+
 fn stored_entry(base_key: &str, scope: CacheScope, body: &str, vary: VaryRule) -> StoredEntry {
     let mut headers = HeaderMap::new();
     headers.insert(

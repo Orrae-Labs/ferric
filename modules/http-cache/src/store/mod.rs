@@ -7,6 +7,7 @@ pub(crate) mod persist;
 mod purge;
 mod tests;
 mod types;
+mod validators;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -50,6 +51,12 @@ use self::types::StoredVariant;
 pub(crate) use self::types::{
     LookupEntry, LookupHit, LookupMiss, LookupOutcome, StoreStats, StoredEntry, VaryRule,
 };
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::validators::Validators;
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
 /// arbitrary `Vary` combinations cannot grow it without limit.
@@ -102,6 +109,21 @@ fn build_candidate_keys(
         ));
     }
     candidate_keys
+}
+
+/// The header fields of a `304`, for the entry it is about.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HeaderUpdate<'a> {
+    pub headers: HeaderMap,
+    /// The rule of the new headers, `None` when they rule out storing.
+    pub vary: Option<&'a VaryRule>,
+    pub ls_control: Option<&'a LiteSpeedCacheControl>,
+    pub litespeed_override_cache_control: bool,
+    /// The validators of the entry that was revalidated.
+    pub validators: Validators<'a>,
 }
 
 #[expect(
@@ -639,25 +661,27 @@ impl CacheStore {
     }
 
     /// Update headers on an existing cache entry without replacing the body,
-    /// or drop the entry when the new headers no longer allow storing it.
-    ///
-    /// `vary` is the rule of the new headers, `None` when they rule out
-    /// storing. An entry whose own rule does not cover it is dropped too: its
+    /// or drop the entry when the new headers no longer allow storing it. An
+    /// entry whose own vary rule does not cover the new one is dropped too: its
     /// key could match requests that need another response.
     ///
     /// Returns the merged headers in both cases: the revalidated response
-    /// still answers the request that asked for it.
+    /// still answers the request that asked for it. Returns `None` when the
+    /// entry is gone, or was replaced by one with other validators.
     #[inline]
     pub(crate) fn update_entry_headers_by_key(
         &self,
         cache_key: &str,
-        new_headers: HeaderMap,
-        vary: Option<&VaryRule>,
-        ls_control: Option<&LiteSpeedCacheControl>,
-        litespeed_override_cache_control: bool,
+        update: HeaderUpdate<'_>,
     ) -> Option<Arc<HeaderMap>> {
-        let mut entry = self.entries.get(cache_key)?;
-        let mut new_headers = new_headers;
+        let HeaderUpdate {
+            headers: mut new_headers,
+            vary,
+            ls_control,
+            litespeed_override_cache_control,
+            validators,
+        } = update;
+        let mut entry = self.entry_with_validators(cache_key, validators)?;
         strip_store_headers(&mut new_headers);
         {
             let headers = Arc::make_mut(&mut entry.headers);
@@ -714,6 +738,31 @@ impl CacheStore {
             self.record_put(cache_key, &entry);
         }
         Some(merged_headers)
+    }
+
+    /// Removes the entry, unless it was replaced by one with other validators.
+    pub(crate) fn remove_with_validators(&self, cache_key: &str, validators: Validators<'_>) {
+        if self.entry_with_validators(cache_key, validators).is_none() {
+            return;
+        }
+        if let Some((_, entry)) = self.remove(cache_key) {
+            self.record_delete(cache_key);
+            self.remove_orphaned_base_key(&entry.base_key);
+        }
+    }
+
+    fn entry_with_validators(
+        &self,
+        cache_key: &str,
+        validators: Validators<'_>,
+    ) -> Option<StoredEntry> {
+        self.entries.get(cache_key).filter(|entry| {
+            validators
+                == Validators {
+                    etag: entry.etag.as_ref(),
+                    last_modified: entry.last_modified.as_ref(),
+                }
+        })
     }
 
     /// Replay a restored `Put` record into the store. Returns `false` when

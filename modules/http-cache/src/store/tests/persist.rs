@@ -439,12 +439,10 @@ fn update_entry_headers_records_admitted_replace() {
                 HeaderName::from_static("x-refreshed"),
                 HeaderValue::from_static("yes"),
             );
-            let stored = store.update_entry_headers_by_key(
+            let stored = refresh(
+                &store,
                 "https://example.com/page\nscope=public",
                 refreshed.clone(),
-                Some(&VaryRule::default()),
-                None,
-                false,
             );
             assert!(stored.is_some());
             persist.flush_all_sync().unwrap();

@@ -22,8 +22,8 @@ use crate::policy::{
     StoreTerms, evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
-    CacheStore, Fetch, LookupEntry, LookupHit, LookupMiss, LookupOutcome, PrivatePurge, StoreStats,
-    StoredEntry, VaryRule, merge_revalidation_headers,
+    CacheStore, Fetch, HeaderUpdate, LookupEntry, LookupHit, LookupMiss, LookupOutcome,
+    PrivatePurge, StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
 use super::helpers::{
@@ -922,37 +922,8 @@ fn serve_revalidated(
         return false;
     }
 
-    let ls_control = parse_litespeed_cache_control(response.headers());
-    // A 304 without `X-LiteSpeed-Cache-Control` leaves `no-vary` as it was.
-    let no_vary = !state.config.litespeed_override_cache_control
-        || ls_control.as_ref().is_none_or(|control| control.no_vary);
-    let ignores_ls_vary = !state.config.litespeed_override_cache_control
-        || ls_control.as_ref().is_some_and(|control| control.no_vary);
-    let ls_vary = if ignores_ls_vary {
-        crate::lscache::LiteSpeedVary::default()
-    } else {
-        parse_litespeed_vary(response.headers())
-    };
-    let vary_rule = build_vary_rule(response.headers(), &state.config, &ls_vary, no_vary);
-    let mut fresh_headers = response.headers().clone();
-    strip_internal_headers(&mut fresh_headers);
-    let fresh_headers = state
-        .store
-        .update_entry_headers_by_key(
-            cache_key,
-            fresh_headers.clone(),
-            vary_rule.as_ref(),
-            ls_control.as_ref(),
-            state.config.litespeed_override_cache_control,
-        )
-        .unwrap_or_else(|| {
-            let mut merged_headers = (*cached_entry.headers).clone();
-            merge_revalidation_headers(&mut merged_headers, fresh_headers);
-            Arc::new(merged_headers)
-        });
-
     let mut entry = (**cached_entry).clone();
-    entry.headers = fresh_headers;
+    entry.headers = refreshed_headers(state, cached_entry, cache_key, response.headers());
     let response_200 = serve(
         entry,
         ServedState::Revalidated,
@@ -971,6 +942,61 @@ fn serve_revalidated(
 
     ctx.res = Some(HttpResponse::Custom(response_200));
     true
+}
+
+/// Updates the entry with the fields of the 304 that revalidated it, and
+/// returns the header fields to answer with.
+///
+/// A 304 about another response must not update the entry (RFC 9111 section
+/// 4.3.4). The upstream has then replaced the page, so the entry is removed and
+/// the next request fetches it again. This request can't be sent a second time,
+/// so it gets the entry as it was.
+fn refreshed_headers(
+    state: &RequestState,
+    cached_entry: &LookupEntry,
+    cache_key: &str,
+    not_modified: &HeaderMap,
+) -> Arc<HeaderMap> {
+    let validators = Validators {
+        etag: cached_entry.etag.as_ref(),
+        last_modified: cached_entry.last_modified.as_ref(),
+    };
+    if !validators.selected_by(not_modified) {
+        state.store.remove_with_validators(cache_key, validators);
+        return Arc::clone(&cached_entry.headers);
+    }
+
+    let ls_control = parse_litespeed_cache_control(not_modified);
+    // A 304 without `X-LiteSpeed-Cache-Control` leaves `no-vary` as it was.
+    let no_vary = !state.config.litespeed_override_cache_control
+        || ls_control.as_ref().is_none_or(|control| control.no_vary);
+    let ignores_ls_vary = !state.config.litespeed_override_cache_control
+        || ls_control.as_ref().is_some_and(|control| control.no_vary);
+    let ls_vary = if ignores_ls_vary {
+        crate::lscache::LiteSpeedVary::default()
+    } else {
+        parse_litespeed_vary(not_modified)
+    };
+    let vary_rule = build_vary_rule(not_modified, &state.config, &ls_vary, no_vary);
+    let mut fresh_headers = not_modified.clone();
+    strip_internal_headers(&mut fresh_headers);
+    state
+        .store
+        .update_entry_headers_by_key(
+            cache_key,
+            HeaderUpdate {
+                headers: fresh_headers.clone(),
+                vary: vary_rule.as_ref(),
+                ls_control: ls_control.as_ref(),
+                litespeed_override_cache_control: state.config.litespeed_override_cache_control,
+                validators,
+            },
+        )
+        .unwrap_or_else(|| {
+            let mut merged_headers = (*cached_entry.headers).clone();
+            merge_revalidation_headers(&mut merged_headers, fresh_headers);
+            Arc::new(merged_headers)
+        })
 }
 
 /// Serves a stored entry within its `stale-if-error` window in place of an

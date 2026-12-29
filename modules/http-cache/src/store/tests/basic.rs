@@ -969,15 +969,7 @@ fn revalidated_dictionary_delta_keeps_its_coding() {
         CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=120"),
     );
-    let refreshed = store
-        .update_entry_headers_by_key(
-            &first_key,
-            not_modified,
-            Some(&VaryRule::default()),
-            None,
-            false,
-        )
-        .expect("the entry exists to refresh");
+    let refreshed = refresh(&store, &first_key, not_modified).expect("the entry exists to refresh");
     assert_eq!(
         refreshed.get(header::CONTENT_ENCODING),
         Some(&HeaderValue::from_static("dcz"))

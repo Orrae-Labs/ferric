@@ -2454,3 +2454,31 @@ fn a_304_does_not_change_the_stored_content_length() {
         }
     });
 }
+
+// Requirement: RFC 9111 section 4.3.4: when no stored response has the strong
+// validator of a 304, "the cache MUST NOT use the new response to update any
+// stored responses."
+#[test]
+fn a_304_about_another_version_does_not_update_the_entry() {
+    for (received_etag, is_kept) in [("\"v1\"", true), ("\"v2\"", false)] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=300"), ("etag", "\"v1\"")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "version 1");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let update = [("etag", received_etag), ("x-updated", "yes")];
+            let not_modified = upstream_response(http::StatusCode::NOT_MODIFIED, &update, "");
+            let mut ctx = cached_context("/page", &[("cache-control", "no-cache")]);
+            let (_, response) = exchange_response(&stage, &mut ctx, not_modified).await;
+            assert_eq!(response.body(), "version 1");
+            assert_eq!(response.headers()["etag"], "\"v1\"");
+            assert_eq!(response.headers().contains_key("x-updated"), is_kept);
+
+            let next = upstream_response(http::StatusCode::OK, &stored, "version 2");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, _, _) = exchange(&stage, &mut ctx, next).await;
+            assert_eq!(asked_upstream, !is_kept, "{received_etag}");
+        });
+    }
+}
