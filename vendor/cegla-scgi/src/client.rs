@@ -90,12 +90,26 @@ enum Phase<Io, B> {
     BrokenOff,
 }
 
+/// Why nothing more of a request is sent.
+#[derive(Clone, Copy)]
+enum EndOfSending {
+    Complete,
+    /// The application takes no more, but it can have sent a response.
+    Refused,
+    /// The body of the request failed.
+    BodyFailed,
+}
+
 impl<Io, B> Phase<Io, B> {
-    /// Drops what is left of the request. A closed connection stays closed.
-    fn stop_sending(&mut self) {
-        *self = match std::mem::replace(self, Self::BrokenOff) {
-            Self::Sending { io, .. } | Self::Receiving { io } => Self::Receiving { io },
-            Self::BrokenOff => Self::BrokenOff,
+    /// Drops what is left of the request, and the connection as well if the body failed. The
+    /// sending ends only once, so the other phases stay.
+    fn end_sending(&mut self, end: EndOfSending) {
+        *self = match (std::mem::replace(self, Self::BrokenOff), end) {
+            (Self::Sending { io, .. }, EndOfSending::Complete | EndOfSending::Refused) => {
+                Self::Receiving { io }
+            }
+            (Self::Sending { .. }, EndOfSending::BodyFailed) => Self::BrokenOff,
+            (phase @ (Self::Receiving { .. } | Self::BrokenOff), _) => phase,
         };
     }
 }
@@ -122,7 +136,7 @@ where
                 match ready!(Pin::new(body).poll_next(cx)) {
                     Some(Ok(data)) => *unsent = data,
                     Some(Err(error)) => {
-                        self.phase = Phase::BrokenOff;
+                        self.phase.end_sending(EndOfSending::BodyFailed);
                         return Poll::Ready(Err(Error::new(
                             error.kind(),
                             format!("the upload broke off: {error}"),
@@ -132,15 +146,14 @@ where
                         // The response shows whether the application got everything.
                         ready!(Pin::new(&mut *io).poll_flush(cx)).ok();
                         io.set_on_close(OnClose::End);
-                        self.phase.stop_sending();
+                        self.phase.end_sending(EndOfSending::Complete);
                     }
                 }
                 continue;
             }
             match ready!(Pin::new(io).poll_write(cx, unsent)) {
                 Ok(length) if length > 0 => unsent.advance(length),
-                // The application takes no more, but it can have sent a response.
-                Ok(_) | Err(_) => self.phase.stop_sending(),
+                Ok(_) | Err(_) => self.phase.end_sending(EndOfSending::Refused),
             }
         }
     }
