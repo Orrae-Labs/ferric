@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use ferron_http::backend::{BoundedReads, http2_builder};
 use hyper::body::Incoming;
 use hyper::{Request, Response, Uri};
 use parking_lot::Mutex;
 use rustls::ClientConfig;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use zincio_hyper::ZincioIo;
 
@@ -110,8 +112,9 @@ async fn http1_handshake<I>(
     io: I,
 ) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
 where
-    I: hyper::rt::Read + hyper::rt::Write + Unpin + 'static,
+    I: AsyncRead + AsyncWrite + Unpin + 'static,
 {
+    let io = ZincioIo::new(BoundedReads::new(io));
     let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
     zincio::spawn_detached(async move {
         // A connection error ends the connection; the sender then reports it as closed.
@@ -126,10 +129,9 @@ async fn http2_handshake<I>(
     io: I,
 ) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
 where
-    I: hyper::rt::Read + hyper::rt::Write + Unpin + 'static,
+    I: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    let executor = zincio_hyper::ZincioExecutor;
-    let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
+    let (sender, conn) = http2_builder().handshake(ZincioIo::new(io)).await?;
     zincio::spawn_detached(async move {
         // A connection error ends the connection; the sender then reports it as closed.
         let _connection_result = conn.await;
@@ -218,10 +220,10 @@ async fn handshake_over<S>(
     transport: Transport,
 ) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    S: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     let (host, tls_config) = match transport {
-        Transport::Plain => return http1_handshake(ZincioIo::new(stream)).await,
+        Transport::Plain => return http1_handshake(stream).await,
         Transport::Tls { host, config } => (host, config),
     };
     let tls_stream = tokio_rustls::TlsConnector::from(tls_config)
@@ -230,9 +232,9 @@ where
         .await?;
 
     if tls_stream.get_ref().1.alpn_protocol() == Some(b"h2") {
-        http2_handshake(ZincioIo::new(tls_stream)).await
+        http2_handshake(tls_stream).await
     } else {
-        http1_handshake(ZincioIo::new(tls_stream)).await
+        http1_handshake(tls_stream).await
     }
 }
 

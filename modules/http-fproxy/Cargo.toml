@@ -13,7 +13,7 @@ http = "1"
 http-body-util = "0.1"
 bytes = "1"
 ferron-core = { path = "../../core" }
-ferron-http = { path = "../../types/http" }
+ferron-http = { path = "../../types/http", features = ["backend"] }
 ferron-observability = { path = "../../types/observability" }
 tokio = { version = "1", features = [
     "rt",

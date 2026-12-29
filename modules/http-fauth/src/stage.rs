@@ -970,6 +970,35 @@ mod tests {
         assert_eq!(other_connections.load(Ordering::Relaxed), 1);
     }
 
+    // Requirement: a response of the auth backend comes in pieces of at most
+    // 64 KiB, so that a client that does not read it holds little memory.
+    #[test]
+    fn a_refusal_comes_in_pieces_of_64_kib() {
+        let (url, _) = refusing_backend();
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let client = Arc::new(ForwardedAuthClient::new(None));
+                let response = respond(&client, &url).await;
+                let ferron_http::HttpResponse::Custom(response) = response else {
+                    panic!("no response");
+                };
+                let mut body = response.into_body();
+                let (mut received, mut longest) = (0, 0);
+                while let Some(frame) = body.frame().await {
+                    let length = frame.unwrap().into_data().unwrap().len();
+                    received += length;
+                    longest = longest.max(length);
+                    // The backend fills the socket again.
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(received, 1_000_000);
+                assert!(longest <= 64 * 1024, "{longest}");
+            });
+    }
+
     #[test]
     fn only_headers_from_a_backend_stay() {
         let mut ctx = context(&[

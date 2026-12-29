@@ -256,6 +256,8 @@
 - **`idle_timeout false` is refused**: Ferron accepted it in an `upstream` block, but still closed idle connections after 60 seconds. It is now a configuration error, as in an `srv` block. Set a duration instead.
 - **Durations of zero that break the proxy are refused**: with `connection_timeout "0s"` every connection failed, with `active_check` a zero `interval` probed without a pause, a zero `timeout` or `response_time_threshold` failed every probe, and in `circuit_breaker` a zero `latency_threshold` counted every response as a failure, while a zero `window` or `flapping_window` turned the check off. These are now configuration errors, also for `tunnel_timeout`. To turn off `connection_timeout` or `tunnel_timeout`, use `false`. Instead of a zero `window`, use `circuit_breaker false`, and instead of a zero `flapping_window`, use `flapping_transitions 0`. The error says so, too.
 - **`flapping_transitions 0` turns flapping detection off**: the documentation said so, but Ferron refused the value at startup. It is now valid.
+- **Responses that clients do not read take less memory**: Ferron read up to 2 MB of each response ahead from an HTTP/2 backend, and pieces of up to 512 KiB from an HTTP/1.1 backend, although the client did not read them. One client connection with many such requests could take more than 500 MB. Ferron now reads at most 512 KiB ahead from an HTTP/2 backend, and pieces of up to 64 KiB from an HTTP/1.1 backend. A single download from a distant HTTP/2 backend gets slower by that: 18 MB/s with a latency of 20 ms in a test, and 50 MB/s before. See [connection pooling](/docs/configuration/proxy/reverse-proxy#connection-pooling).
+- **Clients that do not read no longer stop other responses**: about three clients that did not read their responses were enough to stop all other responses on the same HTTP/2 connection to a backend. Each response now has room of its own on the connection. Ferron opens another connection after 1,024 requests, even if the backend allows more.
 
 #### Forward proxy
 
@@ -264,6 +266,7 @@
 - **Proxy credentials no longer reach the origin**: with `basic_auth` on a forward proxy, the client's `Authorization` header, which holds the username and password for the proxy, was sent on to the origin of every plain HTTP request. Ferron now removes it. Consider changing passwords that were used through such a proxy.
 - **`deny_ips "::/0"` denies IPv6 only**: Ferron also compared the IPv4-mapped form of an IPv4 address with every IPv6 range, so `::/0` or `::/64` denied all IPv4 destinations. Only a range inside `::ffff:0:0/96` now applies to IPv4 addresses. To deny all IPv4 destinations, add `0.0.0.0/0`.
 - **More ranges are denied by default**: without `deny_ips`, the forward proxy now also denies the Azure platform address `168.63.129.16`, `192.88.99.0/24`, `2001::/23` (including Teredo), `3fff::/20` and `5f00::/16`. The deny list, built-in or your own, also applies to the IPv4 address in `::a.b.c.d` and `::ffff:0:a.b.c.d`, so `::10.0.0.1` is denied as `10.0.0.1`.
+- **Responses that clients do not read take less memory**: Ferron read pieces of up to 512 KiB ahead from the target, although the client did not read them. The pieces are now at most 64 KiB.
 
 #### Forwarded authentication
 
@@ -288,6 +291,7 @@
 - **`auth_to false` with a block is a configuration error**: Ferron accepted the block and ignored it, so a backend `url` in it was never asked. Remove `false` to use the backend, or the block to turn authentication off.
 - **A reload uses new system certificates**: for HTTPS backends of `auth_to`, Ferron read the CA certificates of the operating system with the first request and kept them until a restart. If none could be used, every request read them again and waited for the others. Ferron now reads them when it loads a configuration, so a reload picks up a new CA.
 - **A reload drops all connections with old certificates**: a request during a reload could connect to an HTTPS backend with the old CA certificates and leave its connection to the new configuration. Ferron went on using that connection, even if its CA was no longer trusted. A new configuration now only has connections that were made with its own certificates.
+- **Responses that clients do not read take less memory**: when a client did not read the refusal of an authentication backend, Ferron read up to 2 MB of it ahead over HTTP/2, and pieces of up to 512 KiB over HTTP/1.1. This is now at most 512 KiB over HTTP/2, and pieces of up to 64 KiB over HTTP/1.1.
 
 #### Daemon mode
 

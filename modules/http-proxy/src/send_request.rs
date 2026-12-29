@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use ferron_http::backend::{BoundedReads, MAX_STREAMS, http2_builder};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
 use hyper::body::Incoming;
@@ -516,7 +517,7 @@ where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
 {
-    let io = ZincioIo::new(io);
+    let io = ZincioIo::new(BoundedReads::new(io));
     let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
     let conn_with_upgrades = conn.with_upgrades();
     let failure = ConnectionFailure::default();
@@ -554,11 +555,10 @@ where
 {
     let (io, extended_connect) = FirstSettings::watch(io);
     let io = ZincioIo::new(io);
-    let executor = zincio_hyper::ZincioExecutor;
-    let (sender, mut conn) = hyper::client::conn::http2::handshake(executor, io).await?;
+    let (sender, mut conn) = http2_builder().handshake(io).await?;
     let streams = Arc::new(StreamCount {
         open: AtomicUsize::new(0),
-        max: AtomicUsize::new(conn.current_max_send_streams()),
+        max: AtomicUsize::new(conn.current_max_send_streams().min(MAX_STREAMS)),
     });
     let task_streams = Arc::clone(&streams);
     let failure = ConnectionFailure::default();
@@ -567,7 +567,7 @@ where
         let ended = std::future::poll_fn(move |cx| {
             let poll = std::pin::Pin::new(&mut conn).poll(cx);
             // The backend can change its limit at any time.
-            let max = conn.current_max_send_streams();
+            let max = conn.current_max_send_streams().min(MAX_STREAMS);
             task_streams.max.store(max, Ordering::Relaxed);
             poll
         });
@@ -1193,14 +1193,16 @@ mod tests {
 
     /// Answers each request on each connection to it with `response`, and ends
     /// a connection after the first one if `closes` is set.
-    fn backend(response: &'static str, closes: bool) -> std::net::SocketAddr {
+    fn backend(response: impl Into<String>, closes: bool) -> std::net::SocketAddr {
         use std::io::{Read as _, Write as _};
 
+        let response: Arc<str> = response.into().into();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
+                let response = Arc::clone(&response);
                 std::thread::spawn(move || {
                     let mut head = Vec::new();
                     let mut byte = [0];
@@ -1663,5 +1665,171 @@ mod tests {
                 assert_eq!(error.is_unsent(), is_unsent, "{error}");
             }
         });
+    }
+
+    /// An HTTP/2 backend that allows 5000 streams. It answers `/long-head` with
+    /// a header of 15 KB, `/small` with 3 MB, and anything else with a body that
+    /// has no end. It tells how much of that it could send in `sent`.
+    fn http2_backend(sent: Arc<AtomicUsize>) -> std::net::SocketAddr {
+        async fn respond(
+            path: String,
+            mut respond: h2::server::SendResponse<Bytes>,
+            sent: Arc<AtomicUsize>,
+        ) {
+            let long = if path == "/long-head" { 15_000 } else { 0 };
+            let head = Response::builder().header("x-long", "a".repeat(long));
+            let mut stream = respond
+                .send_response(head.body(()).unwrap(), false)
+                .unwrap();
+            let mut left = match path.as_str() {
+                "/small" => 3_000_000,
+                "/long-head" => 1,
+                _ => usize::MAX,
+            };
+            while left > 0 {
+                stream.reserve_capacity(left.min(16 * 1024));
+                let Some(Ok(room)) = std::future::poll_fn(|cx| stream.poll_capacity(cx)).await
+                else {
+                    return;
+                };
+                let length = room.min(left);
+                left -= length;
+                if path == "/endless" {
+                    sent.fetch_add(length, Ordering::Relaxed);
+                }
+                stream
+                    .send_data(vec![b'a'; length].into(), left == 0)
+                    .unwrap();
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut connection = h2::server::Builder::new()
+                    .max_concurrent_streams(5000)
+                    .handshake(stream)
+                    .await
+                    .unwrap();
+                while let Some(Ok((request, response))) = connection.accept().await {
+                    let path = request.uri().path().to_owned();
+                    tokio::spawn(respond(path, response, Arc::clone(&sent)));
+                }
+            });
+        });
+        address
+    }
+
+    fn get(path: &str) -> Request<ProxyBody> {
+        Request::get(format!("http://backend{path}"))
+            .body(ProxyBody::with_length(empty_body(), None))
+            .unwrap()
+    }
+
+    // Requirement: clients that read nothing do not stop the response of another
+    // one on the same HTTP/2 connection, and each of them holds at most 512 KiB.
+    // Response headers up to the limit of 16 KiB still arrive.
+    #[test]
+    fn unread_http2_responses_are_limited_and_stop_no_other() {
+        use http_body_util::BodyExt as _;
+
+        const UNREAD: usize = 30;
+        let sent = Arc::new(AtomicUsize::new(0));
+        let address = http2_backend(Arc::clone(&sent));
+        run(async move {
+            let mut wrapper = connect(address, true).await;
+            let mut unread = Vec::new();
+            for _ in 0..UNREAD {
+                unread.push(wrapper.send_request(get("/endless")).await.unwrap());
+            }
+            while sent.load(Ordering::Relaxed) < UNREAD * 512 * 1024 {
+                zincio::time::sleep(Duration::from_millis(10)).await;
+            }
+            for (path, length) in [("/small", 3_000_000), ("/long-head", 1)] {
+                let (response, _stream) = wrapper.send_request(get(path)).await.unwrap();
+                let body = response.into_body().collect().await.unwrap();
+                assert_eq!(body.to_bytes().len(), length, "{path}");
+            }
+            assert_eq!(sent.load(Ordering::Relaxed), UNREAD * 512 * 1024);
+            drop(unread);
+        });
+    }
+
+    // Requirement: a connection never has more streams than its window has room
+    // for, whatever the backend allows. More requests need another connection.
+    #[test]
+    fn an_http2_connection_is_full_with_1024_streams() {
+        use http_body_util::BodyExt as _;
+
+        let address = http2_backend(Arc::default());
+        run(async move {
+            let mut wrapper = connect(address, true).await;
+            // The settings of the backend come before its response.
+            let (response, stream) = wrapper.send_request(get("/long-head")).await.unwrap();
+            response.into_body().collect().await.unwrap();
+            drop(stream);
+            assert!(wrapper.wait_ready(None).await);
+            let Some(SendRequestInner::Http2 { streams, .. }) = &wrapper.inner else {
+                panic!("not an HTTP/2 connection");
+            };
+            let mut open: Vec<_> = (0..1023).map(|_| OpenStream::new(streams)).collect();
+            assert!(matches!(wrapper.check_ready(None), Readiness::Ready));
+            open.push(OpenStream::new(streams));
+            assert!(matches!(wrapper.check_ready(None), Readiness::Full));
+            drop(open);
+        });
+    }
+
+    // Requirement: a fast HTTP/1 backend does not make `hyper` read much more
+    // than 64 KiB ahead for a client that reads slowly.
+    #[test]
+    fn http1_bodies_come_in_pieces_of_64_kib() {
+        use http_body_util::BodyExt as _;
+
+        const LENGTH: usize = 20_000_000;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {LENGTH}\r\n\r\n");
+        let address = backend(head + &"a".repeat(LENGTH), true);
+        run(async move {
+            let mut wrapper = connect(address, false).await;
+            let (response, _) = wrapper.send_request(get("/")).await.unwrap();
+            let mut body = response.into_body();
+            let (mut received, mut longest) = (0, 0);
+            while let Some(frame) = body.frame().await {
+                let length = frame.unwrap().into_data().unwrap().len();
+                received += length;
+                longest = longest.max(length);
+                // The backend fills the socket again.
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(received, LENGTH);
+            assert!((32 * 1024..=64 * 1024).contains(&longest), "{longest}");
+        });
+    }
+
+    // Requirement: the headers of an HTTP/1 response may be as long as before the
+    // limit for its body, 417,792 bytes.
+    #[test]
+    fn long_http1_response_headers_arrive() {
+        for (length, arrives) in [(417_000, true), (500_000, false)] {
+            let value = "a".repeat(length);
+            let address = backend(
+                format!("HTTP/1.1 200 OK\r\nx-long: {value}\r\nContent-Length: 0\r\n\r\n"),
+                false,
+            );
+            run(async move {
+                let mut wrapper = connect(address, false).await;
+                let response = wrapper.send_request(get("/")).await;
+                let long = response.map(|(response, _)| response.headers()["x-long"].len());
+                assert_eq!(long.ok(), arrives.then_some(length));
+            });
+        }
     }
 }

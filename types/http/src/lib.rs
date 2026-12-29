@@ -16,6 +16,8 @@
 #[cfg(feature = "abuse")]
 pub mod abuse;
 pub mod access_log;
+#[cfg(feature = "backend")]
+pub mod backend;
 pub mod cache_control;
 pub mod cgi;
 pub mod client_ip;

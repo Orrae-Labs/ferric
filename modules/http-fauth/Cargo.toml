@@ -7,7 +7,7 @@ edition = "2024"
 async-trait = "0.1"
 ferron-core = { path = "../../core" }
 ferron-tls = { path = "../../types/tls" }
-ferron-http = { path = "../../types/http" }
+ferron-http = { path = "../../types/http", features = ["backend"] }
 ferron-observability = { path = "../../types/observability" }
 http = "1"
 http-body = "1"

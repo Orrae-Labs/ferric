@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use bytes::Bytes;
 use ferron_http::HttpContext;
+use ferron_http::backend::BoundedReads;
 use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, UnsignedOrFloat,
@@ -667,7 +668,7 @@ async fn http_proxy_forward(
     proxy_request: Request<HttpBody>,
     ctx: &HttpContext,
 ) -> Response<HttpBody> {
-    let io = ZincioIo::new(stream);
+    let io = ZincioIo::new(BoundedReads::new(stream));
 
     let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
         Ok(data) => data,
@@ -1048,6 +1049,44 @@ mod tests {
             ("::1".to_string(), 8080)
         );
         assert_eq!(parse_host_port("[::1]", 443), ("::1".to_string(), 443));
+    }
+
+    // Requirement: a response comes in pieces of at most 64 KiB, so that a client
+    // that does not read it holds little memory.
+    #[test]
+    fn a_response_comes_in_pieces_of_64_kib() {
+        use std::io::{Read as _, Write as _};
+
+        const LENGTH: usize = 5_000_000;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {LENGTH}\r\n\r\n");
+            let response = [head.as_bytes(), &vec![b'a'; LENGTH]].concat();
+            assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+            stream.write_all(&response).unwrap();
+        });
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let stream = TcpStream::connect(address).await.unwrap();
+                let request = Request::new(Empty::new().map_err(|e| match e {}).boxed_unsync());
+                let stream = stream.into_poll().unwrap();
+                let response = http_proxy_forward(stream, request, &HttpContext::default()).await;
+                let mut body = response.into_body();
+                let (mut received, mut longest) = (0, 0);
+                while let Some(frame) = body.frame().await {
+                    let length = frame.unwrap().into_data().unwrap().len();
+                    received += length;
+                    longest = longest.max(length);
+                    // The backend fills the socket again.
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert_eq!(received, LENGTH);
+                assert!(longest <= 64 * 1024, "{longest}");
+            });
     }
 
     fn absolute_form_parts(headers: &[(&str, &str)]) -> http::request::Parts {

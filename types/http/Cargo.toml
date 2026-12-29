@@ -17,6 +17,9 @@ hex = "0.4.3"
 rasn = "0.30"
 rasn-pkix = "0.30"
 urlencoding = "2.1.3"
+hyper = { version = "1", features = ["client", "http2"], optional = true }
+tokio = { version = "1", features = ["io-util"], optional = true }
+zincio-hyper = { version = "0.2.22", optional = true }
 
 ferron-observability = { path = "../../types/observability" }
 ferron-core = { path = "../../core" }
@@ -34,6 +37,7 @@ tempfile = "3.27.0"
 util = []
 abuse = []
 mtls = ["rustls-pki-types"]
+backend = ["dep:hyper", "dep:tokio", "dep:zincio-hyper"]
 
 [lints]
 workspace = true
