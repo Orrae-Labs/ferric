@@ -165,7 +165,7 @@ Host blocks appear only at the top level. These selectors are supported:
 
 - `example.org`: hostname
 - `*.example.org`: wildcard hostname
-- `127.0.0.1`: IP-based host
+- `127.0.0.1`: IP-based host. Its numbers have no zeros before them, so `127.0.0.01` is an error
 - `[2001:db8::1]`: IPv6 address
 - `http example.org`: explicit protocol
 - `http example.org:8080`: explicit protocol and port

@@ -59,7 +59,7 @@ hostname        ::= host-label ( '.' host-label )*
 host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
 
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
-dec-octet       ::= DIGIT+   /* validated 0–255 by parser */
+dec-octet       ::= DIGIT+   /* 0 to 255 without leading zeros, validated by parser */
 
 ipv6            ::= ipv6-hex ( ':' ipv6-hex )*  /* validated by parser */
 ipv6-hex         ::= ( DIGIT | [A-Fa-f] )*

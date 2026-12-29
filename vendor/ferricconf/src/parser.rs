@@ -1,6 +1,6 @@
 //! Builds a [`Config`] from tokens. Each rule of the grammar has its own function.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use crate::ast::{
@@ -843,13 +843,13 @@ fn host_labels(host: &str, span: Span) -> Result<HostLabels, ParseError> {
     if !labels.iter().all(is_label) {
         return Err(ParseErrorKind::InvalidHost.at(span));
     }
-    if let [a, b, c, d] = labels.as_slice() {
-        if let (Ok(a), Ok(b), Ok(c), Ok(d)) = (a.parse(), b.parse(), c.parse(), d.parse()) {
-            return Ok(HostLabels::IpAddr(IpAddr::V4(Ipv4Addr::new(a, b, c, d))));
-        }
-        if labels.concat().chars().all(|c| c.is_ascii_digit()) {
-            return Err(ParseErrorKind::InvalidIpv4Address.at(span));
-        }
+    let is_number = |label: &&str| label.chars().all(|c| c.is_ascii_digit());
+    if labels.len() == 4 && labels.iter().all(is_number) {
+        return labels
+            .join(".")
+            .parse()
+            .map(|address| HostLabels::IpAddr(IpAddr::V4(address)))
+            .map_err(|_| ParseErrorKind::InvalidIpv4Address.at(span));
     }
     let labels = labels.into_iter().map(ToString::to_string).collect();
     Ok(HostLabels::Hostname(labels))

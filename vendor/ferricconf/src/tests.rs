@@ -712,6 +712,22 @@ fn test_error_ipv4_last_octet_out_of_range() {
     assert_eq!(error_kind(input), ParseErrorKind::InvalidIpv4Address);
 }
 
+// Requirement: a number of an address has no zeros before it (section 8.2). Other programs read
+// `010` as an octal number.
+#[test]
+fn zeros_before_a_number_of_an_ipv4_address_are_refused() {
+    for host in ["010.0.0.1", "10.0.0.01", "10.00.0.1", "10.0.0.0001"] {
+        let kind = error_kind(&format!("{host}:80 {{}}"));
+        assert_eq!(kind, ParseErrorKind::InvalidIpv4Address, "{host}");
+    }
+    let config = Config::from_str("10.0.0.1 {}").unwrap();
+    let address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    assert_eq!(
+        config.find_host_blocks()[0].hosts[0].labels,
+        HostLabels::IpAddr(address)
+    );
+}
+
 #[test]
 fn test_error_invalid_port_too_large() {
     let input = "example.com:99999 {}";

@@ -89,7 +89,7 @@ host            ::= ( '*' | hostname | ipv4 ) '.'? | '[' ipv6 ']'
 hostname        ::= host-label ( '.' host-label )*
 host-label      ::= ( ALPHA | DIGIT | '_' | '-' )+ | '*'
 ipv4            ::= dec-octet '.' dec-octet '.' dec-octet '.' dec-octet
-dec-octet       ::= DIGIT+  /* validated as 0–255 */
+dec-octet       ::= DIGIT+  /* 0 to 255 without leading zeros */
 ipv6            ::= ipv6-hex ( ':' ipv6-hex )*
 ipv6-hex         ::= ( DIGIT | [A-Fa-f] )*
 port            ::= DIGIT+
@@ -409,7 +409,7 @@ The reference parser reports errors with:
 
 ### 8.2 Validation rules
 
-- IPv4 octets must be in range 0–255 (validated by parser)
+- IPv4 octets must be in range 0–255 and have no leading zeros, because other programs read `010` as an octal number (validated by parser)
 - Host patterns require proper formatting
 - Match expressions require valid operands and operators
 

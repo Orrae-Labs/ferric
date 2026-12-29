@@ -171,7 +171,9 @@ impl fmt::Display for ParseErrorKind {
                 f,
                 "The host name `{host}` has two dots in a row. Write one dot between two labels"
             ),
-            Self::InvalidIpv4Address => f.write_str("Invalid IPv4 address"),
+            Self::InvalidIpv4Address => f.write_str(
+                "Invalid IPv4 address. Each of its four numbers is at most 255 and has no zeros before it",
+            ),
             Self::InvalidIpv6Address => f.write_str("Invalid IPv6 address"),
             Self::InvalidPort => f.write_str("Invalid port number"),
         }

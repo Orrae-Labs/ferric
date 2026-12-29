@@ -894,6 +894,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A comment ends at a lone carriage return**: in a file with old Mac line ends, or with a stray carriage return, the lines after a comment were a part of the comment, so `root /srv` or an access rule on them was lost without an error. `ferric-fmt` wrote them that way too. A lone carriage return now ends a comment, as it already ended other lines, and it counts as a line in error messages.
 - **Two dots in a row in a name are an error**: `a..example.com { ... }` was read as `a.example.com`, and `request..path` or `{{env..NAME}}` as the variable with one dot, so a typing error went unnoticed. One dot at the end of a host name, as in `example.com.`, is still accepted. **Check your configuration** with `ferric validate`.
 - **Variables in quotes follow the same rules as others**: `"{{}}"` and `"{{env..NAME}}"` were accepted and stayed in the value as text, because no variable has such a name. They are errors now, as without quotes. For braces that are not a variable, use a raw string: `r"{{}}"`. **Check your configuration** with `ferric validate`.
+- **IPv4 addresses with zeros before a number are an error**: `010.0.0.1 { ... }` was read as the address `10.0.0.1`, although other programs read `010` as the octal number 8. Write the address without the zeros. **Check your configuration** with `ferric validate`.
 
 #### Abuse protection
 
