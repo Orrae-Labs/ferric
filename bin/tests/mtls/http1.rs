@@ -1,6 +1,6 @@
 //! What Ferric takes for a request on an HTTP/1 connection.
 
-use std::io::{Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -138,19 +138,19 @@ fn a_tls_connection_ends_with_a_closure_alert_only_after_a_complete_response() {
         start_broken_backend()
     );
     let _server = Ferric::start(lab.path(), "http1", port, &config);
-    for (request, is_complete) in [
+    for (request, expected) in [
         (
             "GET /whole HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            true,
+            Ok(()),
         ),
-        ("GET /whole HTTP/1.0\r\nHost: localhost\r\n\r\n", true),
+        ("GET /whole HTTP/1.0\r\nHost: localhost\r\n\r\n", Ok(())),
         (
             "GET /whole HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1, 1\r\n\r\n",
-            true,
+            Ok(()),
         ),
         (
             "GET /broken HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            false,
+            Err(ErrorKind::UnexpectedEof),
         ),
     ] {
         let mut stream = tls_client(connect(port).unwrap(), &lab.ca.roots(), None);
@@ -160,9 +160,9 @@ fn a_tls_connection_ends_with_a_closure_alert_only_after_a_complete_response() {
         let response = String::from_utf8_lossy(&response);
         assert!(response.starts_with("HTTP/1."), "{request:?}: {result:?}");
         assert_eq!(
-            result.is_ok(),
-            is_complete,
-            "{request:?}: {result:?} {response}"
+            result.map(drop).map_err(|e| e.kind()),
+            expected,
+            "{request:?}: {response}"
         );
     }
 }
@@ -475,21 +475,29 @@ fn an_http_1_0_client_notices_a_body_that_breaks_off() {
         lab.server.key.display()
     );
     let _server = Ferric::start(lab.path(), "http1", port, &config);
-    for (path, is_whole) in [("/whole", true), ("/broken", false)] {
+    for (path, expected) in [
+        ("/whole", Ok(())),
+        ("/broken", Err(ErrorKind::ConnectionReset)),
+    ] {
         let request = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
         let mut stream = connect(port).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
         let mut response = Vec::new();
         let result = stream.read_to_end(&mut response);
-        assert_eq!(result.is_ok(), is_whole, "{path}: {result:?}");
-        if is_whole {
-            assert!(response.ends_with(b"\r\n\r\nhello"), "{response:?}");
-        }
+        assert_eq!(result.map(drop).map_err(|e| e.kind()), expected, "{path}");
+        assert!(
+            path == "/broken" || response.ends_with(b"\r\n\r\nhello"),
+            "{response:?}"
+        );
 
         let mut stream = tls_client(connect(tls_port).unwrap(), &lab.ca.roots(), None);
         stream.write_all(request.as_bytes()).unwrap();
         let result = stream.read_to_end(&mut Vec::new());
-        assert_eq!(result.is_ok(), is_whole, "TLS {path}: {result:?}");
+        assert_eq!(
+            result.map(drop).map_err(|e| e.kind()),
+            expected,
+            "TLS {path}"
+        );
     }
 }
 

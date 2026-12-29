@@ -22,7 +22,7 @@ use rcgen::{
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{HandshakeKind, RootCertStore};
+use rustls::{AlertDescription, HandshakeKind, RootCertStore};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -467,6 +467,25 @@ pub fn get_tls(
         tls_client(connect(port)?, roots, identity),
         &request_text(host, "/", headers),
     )
+}
+
+/// The TLS alert with which the server on `port` refuses a client certificate,
+/// or the lack of one.
+pub fn tls_refusal(
+    port: u16,
+    roots: &Arc<RootCertStore>,
+    identity: Option<&Identity>,
+) -> AlertDescription {
+    let mut client = tls_client(connect(port).unwrap(), roots, identity);
+    // This finishes the handshake of the client and waits for the server. Without
+    // a request on its way, the server cannot reset the connection because of it,
+    // which could hide the alert.
+    let error = client.read(&mut [0]).unwrap_err();
+    let alert = match error.get_ref().and_then(|e| e.downcast_ref()) {
+        Some(rustls::Error::AlertReceived(alert)) => Some(*alert),
+        _ => None,
+    };
+    alert.ok_or(error).unwrap()
 }
 
 /// A TLS client on `stream`. The handshake starts with the first read or write.

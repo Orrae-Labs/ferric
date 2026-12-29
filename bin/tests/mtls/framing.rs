@@ -6,7 +6,8 @@ use bytes::Bytes;
 use http::Request;
 
 use super::support::{
-    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, statuses, tls_client,
+    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, read_until_closed,
+    statuses, tls_client,
 };
 use super::{GLOBAL, Lab, upstream};
 
@@ -277,8 +278,7 @@ fn a_file_that_becomes_shorter_ends_the_connection() {
         let mut answer = vec![0; 1 << 16];
         client.read_exact(&mut answer).unwrap();
         file.set_len(1).unwrap();
-        // The connection can end without a TLS closure alert.
-        let _cut_off = client.read_to_end(&mut answer);
+        answer.extend(read_until_closed(&mut client).unwrap());
 
         let start = String::from_utf8_lossy(&answer[..1024]).to_lowercase();
         assert!(start.starts_with("http/1.1 200"), "{start}");

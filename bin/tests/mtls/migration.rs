@@ -6,8 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferric_kdl2ferric::{Conversion, convert_file};
+use rustls::AlertDescription;
 
-use crate::support::{Ca, Ferric, Identity, connect, exchange, free_port, get_tls, validate};
+use crate::support::{
+    Ca, Ferric, Identity, connect, exchange, free_port, get_tls, tls_refusal, validate,
+};
 use crate::{GLOBAL, Lab};
 
 fn convert(lab: &Lab, kdl: &str) -> Conversion {
@@ -63,12 +66,20 @@ fn client_certificates_are_required_after_a_migration() {
         let _ferric = Ferric::start(lab.path(), &format!("converted-{case}"), port, &config);
         let status = |identity| {
             let response = get_tls(port, &lab.ca.roots(), identity, "localhost", &[]);
-            response.ok().map(|response| response.status)
+            response.unwrap().status
         };
-        assert_eq!(status(Some(&known)), Some(200), "{config}");
-        let without_certificate = (!is_required).then_some(200);
-        assert_eq!(status(None), without_certificate, "{config}");
-        assert_eq!(status(Some(&stranger)), without_certificate, "{config}");
+        assert_eq!(status(Some(&known)), 200, "{config}");
+        for (identity, alert) in [
+            (None, AlertDescription::CertificateRequired),
+            (Some(&stranger), AlertDescription::UnknownCA),
+        ] {
+            if is_required {
+                let refusal = tls_refusal(port, &lab.ca.roots(), identity);
+                assert_eq!(refusal, alert, "{config}");
+            } else {
+                assert_eq!(status(identity), 200, "{config}");
+            }
+        }
     }
 
     // In Ferron 2, a directive without a value has the value `#true`.
@@ -131,11 +142,15 @@ fn hosts_on_other_ports_keep_tls_after_a_migration() {
             let _ferric = Ferric::start(lab.path(), &name, port, &config);
             let status = |identity| {
                 let response = get_tls(port, &lab.ca.roots(), identity, "localhost", &[]);
-                response.ok().map(|response| response.status)
+                response.unwrap().status
             };
-            assert_eq!(status(Some(&known)), Some(200), "{config}");
-            let without_certificate = (!is_required).then_some(200);
-            assert_eq!(status(None), without_certificate, "{config}");
+            assert_eq!(status(Some(&known)), 200, "{config}");
+            if is_required {
+                let refusal = tls_refusal(port, &lab.ca.roots(), None);
+                assert_eq!(refusal, AlertDescription::CertificateRequired, "{config}");
+            } else {
+                assert_eq!(status(None), 200, "{config}");
+            }
         }
     }
 }

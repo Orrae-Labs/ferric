@@ -50,12 +50,10 @@ impl Edge {
         }
     }
 
-    /// How many circuits the metrics count in `state`. No gauge may be
-    /// negative.
-    fn circuits(&self, state: &str) -> i64 {
-        let Ok(response) = get_path(self.metrics, "/metrics") else {
-            return 0;
-        };
+    /// How many circuits the metrics count in `state`, or `None` if the
+    /// endpoint does not answer. No gauge may be negative.
+    fn circuits(&self, state: &str) -> Option<i64> {
+        let response = get_path(self.metrics, "/metrics").ok()?;
         let mut count = 0;
         for line in response.text.lines() {
             if !line.starts_with("ferric_proxy_circuit_partial_state{")
@@ -69,7 +67,7 @@ impl Edge {
                 count += value;
             }
         }
-        count
+        Some(count)
     }
 }
 
@@ -87,7 +85,9 @@ fn circuits_stay_right_in_the_metrics_after_a_reload() {
         ),
     );
     assert_ne!(get(edge.port, "app.example", &[]).status, 200);
-    wait_until("the circuit counts as open", || edge.circuits("open") == 1);
+    wait_until("the circuit counts as open", || {
+        edge.circuits("open") == Some(1)
+    });
 
     let config = edge
         .config
@@ -102,9 +102,10 @@ fn circuits_stay_right_in_the_metrics_after_a_reload() {
     serve(TcpListener::bind(address).unwrap());
     wait_until("the circuit counts as closed", || {
         get(edge.port, "app.example", &[]);
-        edge.circuits("closed") == 1
+        edge.circuits("closed") == Some(1)
     });
-    assert_eq!(edge.circuits("open") + edge.circuits("half_open"), 0);
+    assert_eq!(edge.circuits("open"), Some(0));
+    assert_eq!(edge.circuits("half_open"), Some(0));
 }
 
 // Requirement: a circuit that stays as it is during a reload is in the metrics
@@ -125,7 +126,7 @@ fn circuits_stay_in_the_metrics_after_a_reload() {
     );
     let is_counted = || {
         get(edge.port, "app.example", &[]);
-        edge.circuits("open") == 1 && edge.circuits("closed") == 1
+        edge.circuits("open") == Some(1) && edge.circuits("closed") == Some(1)
     };
     wait_until("one circuit is open and one closed", is_counted);
 
@@ -162,12 +163,12 @@ fn forgotten_circuits_leave_the_metrics() {
     let count = 1100;
     (0..count).for_each(request);
     wait_until("the circuits count as closed", || {
-        edge.circuits("closed") == count
+        edge.circuits("closed") == Some(count)
     });
 
     std::thread::sleep(Duration::from_secs(62));
     wait_until("the unused circuits are gone", || {
         request(0);
-        edge.circuits("closed") <= 1
+        edge.circuits("closed") == Some(1)
     });
 }

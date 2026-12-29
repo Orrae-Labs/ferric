@@ -676,9 +676,7 @@ fn an_upgrade_that_the_backend_cannot_do_is_a_clear_502() {
             format!("http2 true\nupstream \"http://{}\"", cleartext.address),
         ),
     ] {
-        let (port, edge) = lab.edge(&format!(
-            "circuit_breaker {{\nenabled true\nfailure_threshold 2\n}}\n{proxy}"
-        ));
+        let (port, edge) = lab.edge(&format!("circuit_breaker {{\nmax_fails 2\n}}\n{proxy}"));
         for _ in 0..4 {
             let (head, _stream) = websocket(port, "/chat");
             assert!(head.starts_with("http/1.1 502 "), "{head}");

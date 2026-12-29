@@ -42,11 +42,12 @@ use std::time::{Duration, Instant};
 use rcgen::{
     PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PKCS_ML_DSA_65, PKCS_RSA_SHA256,
 };
+use rustls::AlertDescription;
 use tempfile::TempDir;
 
 use support::{
     Ca, Ferric, Identity, RawBackend, Response, SlowPost, Validity, free_port, get, get_tls,
-    read_head, upgrade_and_echo, wait_until,
+    read_head, tls_refusal, upgrade_and_echo, wait_until,
 };
 
 /// What the backend reports about the request it got.
@@ -1156,10 +1157,14 @@ fn a_reload_with_an_unusable_client_ca_file_keeps_the_old_one() {
                 .any(|line| names_the_file(line) && line.contains(error)),
             "{log}"
         );
-        let get = |identity| get_tls(port, &lab.ca.roots(), identity, "app.example", &[]);
-        assert_ok(&get(Some(&identity)).unwrap(), "cn=<edge>");
-        for refused in [None, Some(&other)] {
-            assert!(get(refused).is_err());
+        let roots = lab.ca.roots();
+        let response = get_tls(port, &roots, Some(&identity), "app.example", &[]);
+        assert_ok(&response.unwrap(), "cn=<edge>");
+        for (refused, alert) in [
+            (None, AlertDescription::CertificateRequired),
+            (Some(&other), AlertDescription::UnknownCA),
+        ] {
+            assert_eq!(tls_refusal(port, &roots, refused), alert);
         }
     }
 }
@@ -1345,9 +1350,13 @@ fn mtls_on_both_hops_keeps_the_identities_apart() {
     let expired = visitor_ca.issue("late", &PKCS_ECDSA_P256_SHA256, Validity::Expired);
     let edge_ca_visitor = lab.ca.client("intruder");
 
-    // Without a certificate the edge accepts, no request is answered.
-    for refused in [None, Some(&expired), Some(&edge_ca_visitor)] {
-        assert!(visit(refused, &[]).is_err());
+    // Without a certificate the edge accepts, it ends the handshake.
+    for (refused, alert) in [
+        (None, AlertDescription::CertificateRequired),
+        (Some(&expired), AlertDescription::CertificateExpired),
+        (Some(&edge_ca_visitor), AlertDescription::UnknownCA),
+    ] {
+        assert_eq!(tls_refusal(port, &roots, refused), alert);
     }
 
     // Visitors share pooled backend connections but not their identity, and
@@ -1367,8 +1376,11 @@ fn mtls_on_both_hops_keeps_the_identities_apart() {
     // The backend knows the CA of the edge only: a visitor certificate does
     // not open it, not even when the edge presents one.
     let server_roots = lab.ca.roots();
-    for refused in [None, Some(&alice)] {
-        assert!(get_tls(backend_port, &server_roots, refused, "app.example", &[]).is_err());
+    for (refused, alert) in [
+        (None, AlertDescription::CertificateRequired),
+        (Some(&alice), AlertDescription::UnknownCA),
+    ] {
+        assert_eq!(tls_refusal(backend_port, &server_roots, refused), alert);
     }
     let (port, _edge) = lab.edge(&upstream(&url, &lab.ca, &alice, ""));
     assert_eq!(get(port, "app.example", &[]).status, 502);

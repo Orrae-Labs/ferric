@@ -5,7 +5,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::support::{Ferric, connect, free_port, get_path, get_unix};
+use crate::support::{
+    Ferric, connect, free_port, get_path, get_unix, read_head, read_until_closed,
+};
 use crate::{ECHO, GLOBAL, Lab};
 
 /// Lists its open files. `ls` opens the directory itself.
@@ -112,7 +114,6 @@ fn a_wrong_length_does_not_reach_the_next_response() {
     );
     for (name, fields) in [
         ("long.sh", "Content-Length: 5"),
-        ("short.sh", "Content-Length: 500"),
         ("two.sh", "Content-Length: 5\\nContent-Length: 9"),
         ("sign.sh", "Content-Length: +11"),
     ] {
@@ -120,21 +121,39 @@ fn a_wrong_length_does_not_reach_the_next_response() {
             format!("#!/bin/sh\nprintf 'Content-Type: text/plain\\n{fields}\\n\\nhello world'\n");
         add_program(&root, name, &script);
     }
+    // This one ends after the client has read what there is.
+    let is_read = lab.path().join("is-read");
+    let script = format!(
+        "#!/bin/sh\nprintf 'Content-Type: text/plain\\nContent-Length: 500\\n\\nhello world'\n\
+         until [ -e '{}' ]; do sleep 0.1; done\n",
+        is_read.display()
+    );
+    add_program(&root, "short.sh", &script);
     let _ferric = Ferric::start(lab.path(), "edge", port, &config);
-    let exchange = |method: &str, name: &str| {
+    let start = |method: &str, name: &str| {
         let mut stream = connect(port).unwrap();
         let request = format!("{method} /cgi-bin/{name} HTTP/1.1\r\nHost: a\r\n\r\n{NEXT}");
         stream.write_all(request.as_bytes()).unwrap();
-        let mut text = String::new();
+        stream
+    };
+    let exchange = |method: &str, name: &str| {
+        let stream = start(method, name);
         // Ferric can reset the connection, because it does not read the rest.
-        let _reset = stream.read_to_string(&mut text);
-        text
+        String::from_utf8(read_until_closed(stream).unwrap()).unwrap()
     };
 
     let long = exchange("GET", "long.sh");
     assert!(long.ends_with("\r\n\r\nhello"), "{long}");
-    let short = exchange("GET", "short.sh");
-    assert!(!short.contains(" 204 "), "{short}");
+
+    let mut stream = start("GET", "short.sh");
+    let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    let mut body = [0; 11];
+    stream.read_exact(&mut body).unwrap();
+    assert_eq!(&body, b"hello world");
+    std::fs::write(&is_read, "").unwrap();
+    assert_eq!(read_until_closed(stream).unwrap(), b"");
+
     for method in ["GET", "HEAD"] {
         for name in ["two.sh", "sign.sh"] {
             let refused = exchange(method, name);

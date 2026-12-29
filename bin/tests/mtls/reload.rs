@@ -1,6 +1,6 @@
 //! What stays in use when a reload is refused, and requests during a load.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -322,9 +322,17 @@ fn a_slow_handshake_does_not_keep_the_previous_access_rules() {
     std::thread::sleep(Duration::from_millis(5_500).saturating_sub(is_loaded.elapsed()));
 
     let request = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    let responses =
-        [&mut late_request, &mut late_handshake].map(|stream| exchange(stream, request).ok());
-    assert!(matches!(responses, [None, None]), "{responses:?}");
+    for stream in [&mut late_request, &mut late_handshake] {
+        // A timeout would mean that the connection is still open.
+        std::assert_matches!(
+            exchange(stream, request).unwrap_err().kind(),
+            // `Other` is an end without a response.
+            ErrorKind::Other
+                | ErrorKind::BrokenPipe
+                | ErrorKind::ConnectionReset
+                | ErrorKind::UnexpectedEof
+        );
+    }
 }
 
 // Requirement: after a reload, the previous configuration answers one request
