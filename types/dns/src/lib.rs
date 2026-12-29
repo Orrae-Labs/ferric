@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ferric_core::config::ServerConfigurationBlock;
+use hickory_resolver::proto::rr::RData;
 
 /// A DNS record that can be created or updated via a [`DnsClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,42 +186,63 @@ pub struct DnsContext {
     pub client: Option<Arc<dyn DnsClient>>,
 }
 
-/// Separates subdomain from domain name.
-pub async fn separate_subdomain_from_domain_name(domain_name: &str) -> (String, String) {
-    let parts: Vec<&str> = domain_name
-        .strip_suffix(".")
-        .unwrap_or(domain_name)
-        .split('.')
-        .collect();
-    let Some(resolver) = system_resolver() else {
-        return (String::new(), parts.join("."));
-    };
-
-    for parts_index in 0..parts.len() {
-        let Some((subdomain_parts, domain_parts)) = parts.split_at_checked(parts_index) else {
-            break;
-        };
-        let domain = domain_parts.join(".");
-        if resolver.soa_lookup(format!("{domain}.")).await.is_ok() {
-            // SOA record found
-            return (subdomain_parts.join("."), domain);
-        }
-    }
-
-    (String::new(), parts.join("."))
+/// Finds the DNS zone that contains `name`: the closest name, starting with
+/// `name` itself, that has an SOA record.
+///
+/// # Errors
+///
+/// Returns an error when the system has no resolver configuration, when a
+/// lookup fails, or when no zone is found.
+pub async fn find_zone(name: &str) -> Result<String, DnsProviderError> {
+    find_zone_with(&system_resolver()?, name).await
 }
 
-/// Builds a resolver from the system configuration, or the default one.
-fn system_resolver() -> Option<hickory_resolver::TokioResolver> {
+async fn find_zone_with(
+    resolver: &hickory_resolver::TokioResolver,
+    name: &str,
+) -> Result<String, DnsProviderError> {
+    let name = name.trim_end_matches('.');
+    let mut candidate = name;
+    loop {
+        match resolver.soa_lookup(format!("{candidate}.")).await {
+            // The answer to a name with a CNAME record is the SOA record of
+            // the target, which is in another zone.
+            Ok(lookup)
+                if lookup.answers().iter().any(|record| {
+                    matches!(record.data, RData::SOA(_))
+                        && record
+                            .name
+                            .to_utf8()
+                            .trim_end_matches('.')
+                            .eq_ignore_ascii_case(candidate)
+                }) =>
+            {
+                return Ok(candidate.to_string());
+            }
+            Ok(_) => {}
+            Err(error) if error.is_no_records_found() => {}
+            Err(error) => {
+                return Err(DnsProviderError(format!(
+                    "cannot look up the zone of {name}: {error}"
+                )));
+            }
+        }
+        let Some((_, parent)) = candidate.split_once('.') else {
+            return Err(DnsProviderError(format!("no DNS zone found for {name}")));
+        };
+        candidate = parent;
+    }
+}
+
+/// Builds a resolver from the system configuration.
+fn system_resolver() -> Result<hickory_resolver::TokioResolver, DnsProviderError> {
     hickory_resolver::Resolver::builder_tokio()
-        .unwrap_or_else(|_| {
-            hickory_resolver::Resolver::builder_with_config(
-                hickory_resolver::config::ResolverConfig::default(),
-                hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
-            )
+        .and_then(hickory_resolver::ResolverBuilder::build)
+        .map_err(|error| {
+            DnsProviderError(format!(
+                "cannot use the DNS settings of the system: {error}"
+            ))
         })
-        .build()
-        .ok()
 }
 
 /// Checks a TXT record on every authoritative nameserver of its zone.
@@ -238,17 +260,23 @@ pub struct AuthoritativeTxtCheck {
 impl AuthoritativeTxtCheck {
     /// Finds the authoritative nameservers of the zone that contains `name`.
     ///
-    /// Returns `None` when the zone, any of its nameservers, or their addresses
+    /// # Errors
+    ///
+    /// Returns an error when the zone, any of its nameservers, or their addresses
     /// can't be resolved, for example for private zones the system resolver
     /// can't see, so callers never check only some of the nameservers.
-    pub async fn new(name: &str) -> Option<Self> {
+    pub async fn new(name: &str) -> Result<Self, DnsProviderError> {
         use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
-        use hickory_resolver::proto::rr::RData;
 
-        let name = format!("{}.", name.trim_end_matches('.'));
+        let failed = |error: &dyn fmt::Display| {
+            DnsProviderError(format!("cannot resolve the nameservers of {name}: {error}"))
+        };
         let resolver = system_resolver()?;
-        let (_, zone) = separate_subdomain_from_domain_name(&name).await;
-        let ns_lookup = resolver.ns_lookup(format!("{zone}.")).await.ok()?;
+        let zone = find_zone_with(&resolver, name).await?;
+        let ns_lookup = resolver
+            .ns_lookup(format!("{zone}."))
+            .await
+            .map_err(|error| failed(&error))?;
 
         let mut options = ResolverOpts::default();
         options.cache_size = 0;
@@ -261,7 +289,10 @@ impl AuthoritativeTxtCheck {
             let RData::NS(ns) = &record.data else {
                 continue;
             };
-            let addresses = resolver.lookup_ip(ns.0.clone()).await.ok()?;
+            let addresses = resolver
+                .lookup_ip(ns.0.clone())
+                .await
+                .map_err(|error| failed(&error))?;
             let resolvers = addresses
                 .iter()
                 .map(|address| {
@@ -275,16 +306,22 @@ impl AuthoritativeTxtCheck {
                     )
                     .with_options(options.clone())
                     .build()
-                    .ok()
+                    .map_err(|error| failed(&error))
                 })
-                .collect::<Option<Vec<_>>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
             if resolvers.is_empty() {
-                return None;
+                return Err(failed(&format_args!("{} has no address", ns.0)));
             }
             nameservers.push(resolvers);
         }
 
-        (!nameservers.is_empty()).then_some(Self { name, nameservers })
+        if nameservers.is_empty() {
+            return Err(failed(&format_args!("{zone} has no NS records")));
+        }
+        Ok(Self {
+            name: format!("{}.", name.trim_end_matches('.')),
+            nameservers,
+        })
     }
 
     /// Whether every nameserver serves a TXT record for the name with exactly `value`.
@@ -293,8 +330,6 @@ impl AuthoritativeTxtCheck {
     /// least one must answer; unreachable addresses (for example IPv6 ones on
     /// an IPv4-only host) are skipped.
     pub async fn is_served(&self, value: &str) -> bool {
-        use hickory_resolver::proto::rr::RData;
-
         for addresses in &self.nameservers {
             let mut answered = false;
             for address in addresses {
@@ -318,5 +353,104 @@ impl AuthoritativeTxtCheck {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hickory_resolver::TokioResolver;
+    use hickory_resolver::config::{
+        ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts,
+    };
+    use hickory_resolver::proto::op::{Message, ResponseCode};
+    use hickory_resolver::proto::rr::rdata::{CNAME, SOA};
+    use hickory_resolver::proto::rr::{Name, Record};
+
+    use super::*;
+
+    /// A resolver for a server that knows the zones `example.com` and
+    /// `acme.test`, a CNAME record from `_acme-challenge.www.example.com` to
+    /// `acme.test`, and answers names under `broken.test` with an error.
+    async fn resolver() -> TokioResolver {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = ConnectionConfig::udp();
+        connection.port = socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buffer = [0; 1500];
+            loop {
+                let (len, client) = socket.recv_from(&mut buffer).await.unwrap();
+                let query = Message::from_vec(&buffer[..len]).unwrap();
+                let answer = answer(&query).to_vec().unwrap();
+                socket.send_to(&answer, client).await.unwrap();
+            }
+        });
+        let mut server = NameServerConfig::udp_and_tcp([127, 0, 0, 1].into());
+        server.connections = vec![connection];
+        let mut options = ResolverOpts::default();
+        options.attempts = 0;
+        options.timeout = std::time::Duration::from_secs(2);
+        hickory_resolver::Resolver::builder_with_config(
+            ResolverConfig::from_parts(None, Vec::new(), vec![server]),
+            hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
+        )
+        .with_options(options)
+        .build()
+        .unwrap()
+    }
+
+    fn answer(query: &Message) -> Message {
+        let question = query.queries.first().unwrap();
+        let mut answer = Message::response(query.metadata.id, query.metadata.op_code);
+        answer.add_query(question.clone());
+        let soa = |zone: &str| {
+            let zone = Name::from_ascii(zone).unwrap();
+            let data = SOA::new(zone.clone(), zone.clone(), 1, 60, 60, 60, 60);
+            Record::from_rdata(zone, 60, RData::SOA(data))
+        };
+        match question.name().to_ascii().as_str() {
+            zone @ ("example.com." | "acme.test.") => {
+                answer.add_answer(soa(zone));
+            }
+            alias @ "_acme-challenge.www.example.com." => {
+                let target = CNAME(Name::from_ascii("acme.test.").unwrap());
+                let alias = Name::from_ascii(alias).unwrap();
+                answer.add_answer(Record::from_rdata(alias, 60, RData::CNAME(target)));
+                answer.add_answer(soa("acme.test."));
+            }
+            name if name.ends_with("broken.test.") => {
+                answer.metadata.response_code = ResponseCode::ServFail;
+            }
+            _ => answer.metadata.response_code = ResponseCode::NXDomain,
+        }
+        answer
+    }
+
+    // Requirement: the zone of a name is the closest one with an SOA record of
+    // its own. That of the target of a CNAME record is another zone.
+    #[tokio::test]
+    async fn the_zone_is_the_closest_name_with_an_soa_record() {
+        let resolver = resolver().await;
+        for name in [
+            "example.com",
+            "_acme-challenge.a.b.example.com.",
+            "_acme-challenge.www.example.com",
+        ] {
+            assert_eq!(
+                find_zone_with(&resolver, name).await.unwrap(),
+                "example.com",
+                "{name}"
+            );
+        }
+    }
+
+    // Requirement: without a zone there is an error with the cause, and never a
+    // guess, which would send the records to a zone that does not exist.
+    #[tokio::test]
+    async fn a_failed_lookup_is_not_a_zone() {
+        let resolver = resolver().await;
+        let missing = find_zone_with(&resolver, "a.missing.test").await;
+        assert!(missing.unwrap_err().to_string().contains("no DNS zone"));
+        let broken = find_zone_with(&resolver, "a.broken.test").await;
+        assert!(broken.unwrap_err().to_string().contains("cannot look up"));
     }
 }

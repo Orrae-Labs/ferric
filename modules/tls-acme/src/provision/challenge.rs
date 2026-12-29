@@ -33,22 +33,29 @@ pub(super) async fn wait_for_dns_propagation(
         deadline,
         ferric_dns::AuthoritativeTxtCheck::new(challenge_domain),
     )
-    .await;
-    let Ok(Some(check)) = check else {
-        emit_log(
-            event_sink,
-            ferric_observability::LogLevel::Debug,
-            "ACME DNS-01 propagation unchecked",
-            &format!(
-                "Couldn't resolve the authoritative nameservers for {challenge_domain}, \
+    .await
+    .map_or_else(
+        |elapsed| Err(elapsed.to_string()),
+        |check| check.map_err(|error| error.to_string()),
+    );
+    let check = match check {
+        Ok(check) => check,
+        Err(error) => {
+            emit_log(
+                event_sink,
+                ferric_observability::LogLevel::Debug,
+                "ACME DNS-01 propagation unchecked",
+                &format!(
+                    "Couldn't resolve the authoritative nameservers for {challenge_domain} ({error}), \
                  waiting out the {}-second DNS propagation delay",
-                DNS_PROPAGATION_TIMEOUT.as_secs()
-            ),
-            "ferric-tls-acme",
-            attributes(),
-        );
-        tokio::time::sleep_until(deadline).await;
-        return;
+                    DNS_PROPAGATION_TIMEOUT.as_secs()
+                ),
+                "ferric-tls-acme",
+                attributes(),
+            );
+            tokio::time::sleep_until(deadline).await;
+            return;
+        }
     };
 
     let served = tokio::time::timeout_at(deadline, async {

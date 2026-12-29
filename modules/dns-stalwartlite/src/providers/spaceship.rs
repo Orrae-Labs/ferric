@@ -4,7 +4,7 @@ use dns_update_lite::DnsUpdater;
 use ferric_core::providers::Provider;
 use ferric_dns::DnsContext;
 
-use crate::client::DnsStalwartClient;
+use crate::client::{DnsStalwartClient, ZoneSource};
 use crate::providers::util::required_string;
 
 pub(super) struct SpaceshipDnsProvider;
@@ -20,6 +20,7 @@ impl Provider<DnsContext> for SpaceshipDnsProvider {
 
         ctx.client = Some(Arc::new(DnsStalwartClient::new(
             DnsUpdater::new_spaceship(&api_key, &api_secret, None)?,
+            ZoneSource::Dns,
             60,
         )));
         Ok(())

@@ -13,20 +13,25 @@ pub(super) fn required_string(
         .ok_or_else(|| anyhow::anyhow!("Missing or invalid `{key}` for '{provider}' DNS provider"))
 }
 
-pub(super) fn opt_string(ctx: &DnsContext, key: &str) -> Option<String> {
+/// The text of an optional directive.
+///
+/// # Errors
+///
+/// Returns an error when the directive is there without text as its value.
+pub(super) fn opt_string(
+    ctx: &DnsContext,
+    key: &str,
+    provider: &str,
+) -> anyhow::Result<Option<String>> {
     ctx.config
-        .get_value(key)
-        .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
-}
-
-pub(super) fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
-    ctx.config
-        .get_value(key)
-        .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
+        .directives
+        .contains_key(key)
+        .then(|| required_string(ctx, key, provider))
+        .transpose()
 }
 
 macro_rules! dns_provider {
-    ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr_2021) => {
+    ($struct:ident, $name:literal, $key:literal, $updater:ident, $zone_source:ident, $ttl:expr_2021) => {
         pub(super) struct $struct;
 
         impl ::ferric_core::providers::Provider<::ferric_dns::DnsContext> for $struct {
@@ -45,6 +50,7 @@ macro_rules! dns_provider {
                             &credential,
                             ::std::option::Option::None,
                         )?,
+                        $crate::client::ZoneSource::$zone_source,
                         $ttl,
                     ),
                 ));

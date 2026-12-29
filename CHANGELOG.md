@@ -877,6 +877,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **An invalid `min_ttl` of the `command` DNS provider is an error**: a negative or too large number, or a string, was accepted and replaced by 60. The configuration is now refused.
 - **A cancelled DNS command is stopped**: when an order was given up, for example during a shutdown, the program of the `command` DNS provider kept running and could still change records. Ferric now stops it.
 - **Absolute paths on Windows**: a `command` such as `C:\dns.exe` got the warning about a relative path.
+- **A failed zone lookup stops a DNS-01 order**: when Ferric could not look up the DNS zone of a hostname, for example without usable name servers in `/etc/resolv.conf`, it used the whole record name as the zone, and the DNS provider reported a missing zone. The error now has the cause. Cloudflare, deSEC, Google Cloud DNS and Route 53 find the zone themselves, and no longer need the lookup. A `CNAME` record at `_acme-challenge` no longer leads to the zone of its target.
+- **An error of a DNS provider is reported as it is**: after a failed update, Ferric tried a second one that added the record to the existing ones, and logged only the error of that. It now makes one request and logs its error.
+- **TSIG algorithms that cannot work are refused**: `key_algorithm` accepted `GSS`, `HMAC-SHA1`, `HMAC-SHA224` and truncated algorithms, but no update could be signed with them. Ferric now accepts `HMAC-SHA256`, `HMAC-SHA384` and `HMAC-SHA512`, in any case, and refuses others when it checks the configuration.
+- **Optional DNS provider settings are checked**: a value of the wrong type, such as `private_zone "true"`, was ignored without a message. It is now a configuration error.
 
 #### Configuration formatter
 

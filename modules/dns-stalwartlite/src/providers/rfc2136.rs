@@ -7,9 +7,8 @@ use dns_update_lite::{DnsUpdater, TsigAlgorithm};
 use ferric_core::providers::Provider;
 use ferric_dns::DnsContext;
 
-use crate::client::DnsStalwartClient;
+use crate::client::{DnsStalwartClient, ZoneSource};
 use crate::providers::util::required_string;
-use crate::validator::{HMAC_MD5_REFUSED, HMAC_SHA1_DISCOURAGED};
 
 pub(super) struct Rfc2136DnsProvider;
 
@@ -49,28 +48,35 @@ impl Provider<DnsContext> for Rfc2136DnsProvider {
 
         ctx.client = Some(Arc::new(DnsStalwartClient::new(
             DnsUpdater::new_rfc2136_tsig(addr, &key_name, key, tsig_algorithm)?,
+            ZoneSource::Dns,
             1,
         )));
         Ok(())
     }
 }
 
-fn tsig_algorithm(name: &str) -> anyhow::Result<TsigAlgorithm> {
-    Ok(match name.to_uppercase().as_str() {
-        "HMAC-MD5" => anyhow::bail!(HMAC_MD5_REFUSED),
-        "GSS" => TsigAlgorithm::Gss,
-        "HMAC-SHA1" => {
-            ferric_core::log_warn!("{HMAC_SHA1_DISCOURAGED}");
-            TsigAlgorithm::HmacSha1
-        }
-        "HMAC-SHA224" => TsigAlgorithm::HmacSha224,
+/// The TSIG algorithm with this name. The names match in any case, like all
+/// domain names (RFC 8945 section 6).
+///
+/// # Errors
+///
+/// Returns an error that names the algorithms to use instead when `name` is not
+/// one that the DNS library can sign with, or one that is insecure.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn tsig_algorithm(name: &str) -> anyhow::Result<TsigAlgorithm> {
+    Ok(match name.to_ascii_uppercase().as_str() {
         "HMAC-SHA256" => TsigAlgorithm::HmacSha256,
-        "HMAC-SHA256-128" => TsigAlgorithm::HmacSha256_128,
         "HMAC-SHA384" => TsigAlgorithm::HmacSha384,
-        "HMAC-SHA384-192" => TsigAlgorithm::HmacSha384_192,
         "HMAC-SHA512" => TsigAlgorithm::HmacSha512,
-        "HMAC-SHA512-256" => TsigAlgorithm::HmacSha512_256,
-        _ => anyhow::bail!("Unsupported RFC 2136 TSIG algorithm"),
+        "HMAC-MD5" | "HMAC-SHA1" => anyhow::bail!(
+            "The TSIG algorithm {name} is insecure and not supported. Create a new key for HMAC-SHA256 on the DNS server, and set `key_algorithm \"HMAC-SHA256\"`"
+        ),
+        _ => anyhow::bail!(
+            "The TSIG algorithm {name} is not supported. Use HMAC-SHA256, HMAC-SHA384 or HMAC-SHA512"
+        ),
     })
 }
 
@@ -78,22 +84,27 @@ fn tsig_algorithm(name: &str) -> anyhow::Result<TsigAlgorithm> {
 mod tests {
     use super::*;
 
-    // Requirement (RFC 8945 section 6): HMAC-MD5 must not be used, and the error
-    // names the replacement. An interpolated value only gets here, not to the
-    // validator.
+    // Requirement (RFC 8945 section 6): HMAC-MD5 must not be used and HMAC-SHA1
+    // is not recommended. The error names the replacement.
     #[test]
-    fn hmac_md5_is_refused() {
-        for name in ["HMAC-MD5", "hmac-md5"] {
+    fn insecure_algorithms_are_refused() {
+        for name in ["HMAC-MD5", "hmac-md5", "HMAC-SHA1"] {
             let error = tsig_algorithm(name).err().unwrap().to_string();
             assert!(error.contains("HMAC-SHA256"), "{error}");
         }
-        assert!(matches!(
-            tsig_algorithm("hmac-sha256"),
-            Ok(TsigAlgorithm::HmacSha256)
-        ));
-        assert!(matches!(
-            tsig_algorithm("HMAC-SHA1"),
-            Ok(TsigAlgorithm::HmacSha1)
-        ));
+    }
+
+    // Requirement: every algorithm that is accepted can sign an update.
+    #[test]
+    fn accepted_algorithms_can_sign() {
+        let address = || DnsAddress::Udp(([192, 0, 2, 1], 53).into());
+        for name in ["HMAC-SHA256", "hmac-sha256", "HMAC-SHA384", "HMAC-SHA512"] {
+            let algorithm = tsig_algorithm(name).unwrap();
+            let updater = DnsUpdater::new_rfc2136_tsig(address(), "acme.", vec![1; 32], algorithm);
+            assert!(updater.is_ok(), "{name}");
+        }
+        for name in ["GSS", "HMAC-SHA224", "HMAC-SHA256-128", "HMAC-SHA512-256"] {
+            assert!(tsig_algorithm(name).is_err(), "{name}");
+        }
     }
 }

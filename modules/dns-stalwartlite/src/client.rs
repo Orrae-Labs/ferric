@@ -1,6 +1,22 @@
 use std::net::AddrParseError;
 
-use ferric_dns::{DnsClient, separate_subdomain_from_domain_name};
+use dns_update_lite::{CAARecord, HTTPSRecord, KeyValue, MXRecord, SRVRecord, TLSARecord};
+use ferric_dns::{DnsClient, DnsProviderError};
+
+/// How the zone of a record is found.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ZoneSource {
+    /// From the SOA record in the DNS.
+    Dns,
+    /// The API of the provider finds it from the name of the record, or it is
+    /// set in the configuration. This also works for a private zone that this
+    /// host cannot see.
+    Provider,
+}
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -8,12 +24,29 @@ use ferric_dns::{DnsClient, separate_subdomain_from_domain_name};
 )]
 pub(crate) struct DnsStalwartClient {
     inner: dns_update_lite::DnsUpdater,
+    zone_source: ZoneSource,
     min_ttl: u32,
 }
 
 impl DnsStalwartClient {
-    pub(crate) const fn new(inner: dns_update_lite::DnsUpdater, min_ttl: u32) -> Self {
-        Self { inner, min_ttl }
+    pub(crate) const fn new(
+        inner: dns_update_lite::DnsUpdater,
+        zone_source: ZoneSource,
+        min_ttl: u32,
+    ) -> Self {
+        Self {
+            inner,
+            zone_source,
+            min_ttl,
+        }
+    }
+
+    /// The name from which the provider finds the zone of the record `name`.
+    async fn origin(&self, name: &str) -> Result<String, DnsProviderError> {
+        match self.zone_source {
+            ZoneSource::Dns => ferric_dns::find_zone(name).await,
+            ZoneSource::Provider => Ok(name.to_string()),
+        }
     }
 }
 
@@ -23,10 +56,7 @@ impl DnsClient for DnsStalwartClient {
         self.min_ttl
     }
 
-    async fn update_record(
-        &self,
-        record: &ferric_dns::DnsRecord,
-    ) -> Result<(), ferric_dns::DnsProviderError> {
+    async fn update_record(&self, record: &ferric_dns::DnsRecord) -> Result<(), DnsProviderError> {
         self.create_records(
             &record.name,
             record.record_type,
@@ -43,8 +73,8 @@ impl DnsClient for DnsStalwartClient {
         record_type: ferric_dns::DnsRecordType,
         values: &[String],
         ttl: u32,
-    ) -> Result<(), ferric_dns::DnsProviderError> {
-        let (_, origin) = separate_subdomain_from_domain_name(name).await;
+    ) -> Result<(), DnsProviderError> {
+        let origin = self.origin(name).await?;
         let ttl = ttl.max(self.min_ttl);
         let records = values
             .iter()
@@ -55,27 +85,18 @@ impl DnsClient for DnsStalwartClient {
         };
         let record_type = first.as_type();
 
-        if self
-            .inner
-            .set_rrset(name, record_type, ttl, records.clone(), &origin)
+        self.inner
+            .set_rrset(name, record_type, ttl, records, &origin)
             .await
-            .is_err()
-        {
-            self.inner
-                .add_to_rrset(name, record_type, ttl, records, &origin)
-                .await
-                .map_err(|e| ferric_dns::DnsProviderError::new(e.to_string()))?;
-        }
-
-        Ok(())
+            .map_err(|e| DnsProviderError::new(e.to_string()))
     }
 
     async fn delete_record(
         &self,
         name: &str,
         record_type: ferric_dns::DnsRecordType,
-    ) -> Result<(), ferric_dns::DnsProviderError> {
-        let (_, origin) = separate_subdomain_from_domain_name(name).await;
+    ) -> Result<(), DnsProviderError> {
+        let origin = self.origin(name).await?;
 
         // In `dns_update_lite` 0.5.x, set_rrset with no records deletes the record set.
         self.inner
@@ -92,9 +113,7 @@ impl DnsClient for DnsStalwartClient {
                     ferric_dns::DnsRecordType::CAA => dns_update_lite::DnsRecordType::CAA,
                     ferric_dns::DnsRecordType::TLSA => dns_update_lite::DnsRecordType::TLSA,
                     ferric_dns::DnsRecordType::HTTPS => {
-                        return Err(ferric_dns::DnsProviderError::new(
-                            "HTTPS record type not supported",
-                        ));
+                        return Err(DnsProviderError::new("HTTPS record type not supported"));
                     }
                 },
                 3600,
@@ -102,7 +121,7 @@ impl DnsClient for DnsStalwartClient {
                 origin,
             )
             .await
-            .map_err(|e| ferric_dns::DnsProviderError::new(e.to_string()))?;
+            .map_err(|e| DnsProviderError::new(e.to_string()))?;
 
         Ok(())
     }
@@ -111,17 +130,17 @@ impl DnsClient for DnsStalwartClient {
 fn make_dns_record(
     record_type: ferric_dns::DnsRecordType,
     value: &str,
-) -> Result<dns_update_lite::DnsRecord, ferric_dns::DnsProviderError> {
+) -> Result<dns_update_lite::DnsRecord, DnsProviderError> {
     Ok(match record_type {
         ferric_dns::DnsRecordType::A => dns_update_lite::DnsRecord::A(
             value
                 .parse()
-                .map_err(|e: AddrParseError| ferric_dns::DnsProviderError::new(e.to_string()))?,
+                .map_err(|e: AddrParseError| DnsProviderError::new(e.to_string()))?,
         ),
         ferric_dns::DnsRecordType::AAAA => dns_update_lite::DnsRecord::AAAA(
             value
                 .parse()
-                .map_err(|e: AddrParseError| ferric_dns::DnsProviderError::new(e.to_string()))?,
+                .map_err(|e: AddrParseError| DnsProviderError::new(e.to_string()))?,
         ),
         ferric_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecord::CNAME(value.to_owned()),
         ferric_dns::DnsRecordType::TXT => dns_update_lite::DnsRecord::TXT(value.to_owned()),
@@ -138,163 +157,210 @@ fn make_dns_record(
     })
 }
 
-/// Parses an MX record value in the form `<priority> <exchange>`.
+/// Splits a record value into its fields, which are separated by white space.
 ///
-/// Fields are separated by exactly one space; any further space is part of the exchange.
-// FIXME: a second space after the priority is kept as a leading space in the exchange name
-// instead of being refused.
-fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferric_dns::DnsProviderError> {
-    let (priority, exchange) = value
-        .split_once(' ')
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid MX record"))?;
-    let priority = priority
-        .parse()
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid MX priority"))?;
-    Ok(dns_update_lite::MXRecord {
-        exchange: exchange.to_string(),
-        priority,
+/// A field, or a part of it, can be in double quotes to contain white space. A
+/// backslash takes away the meaning of the next character, or gives a byte with
+/// three decimal digits (RFC 1035 section 5.1, RFC 9460 appendix A).
+fn record_fields(value: &str) -> Result<Vec<String>, DnsProviderError> {
+    let mut fields = Vec::new();
+    let mut field: Option<Vec<u8>> = None;
+    let mut is_quoted = false;
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        match byte {
+            b'"' => {
+                is_quoted = !is_quoted;
+                field.get_or_insert_default();
+            }
+            b'\\' => {
+                let (escaped, after) = unescape(rest)?;
+                rest = after;
+                field.get_or_insert_default().push(escaped);
+            }
+            byte if byte.is_ascii_whitespace() && !is_quoted => fields.extend(field.take()),
+            byte => field.get_or_insert_default().push(byte),
+        }
+    }
+    if is_quoted {
+        return Err(DnsProviderError::new("record value has an open quote"));
+    }
+    fields.extend(field);
+    fields
+        .into_iter()
+        .map(|field| {
+            String::from_utf8(field)
+                .map_err(|_| DnsProviderError::new("record value is not UTF-8 text"))
+        })
+        .collect()
+}
+
+/// Reads what follows a backslash. Returns the byte and the rest of the value.
+fn unescape(after_backslash: &[u8]) -> Result<(u8, &[u8]), DnsProviderError> {
+    let invalid = || DnsProviderError::new("record value has an invalid escape sequence");
+    let (&first, after_first) = after_backslash.split_first().ok_or_else(invalid)?;
+    if !first.is_ascii_digit() {
+        return Ok((first, after_first));
+    }
+    let (digits, rest) = after_backslash.split_at_checked(3).ok_or_else(invalid)?;
+    let byte = std::str::from_utf8(digits)
+        .ok()
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(invalid)?;
+    Ok((byte, rest))
+}
+
+/// Parses an MX record value in the form `<priority> <exchange>`.
+fn parse_mx_record(value: &str) -> Result<MXRecord, DnsProviderError> {
+    let fields = record_fields(value)?;
+    let [priority, exchange] = fields.as_slice() else {
+        return Err(DnsProviderError::new("invalid MX record"));
+    };
+    Ok(MXRecord {
+        exchange: exchange.clone(),
+        priority: priority
+            .parse()
+            .map_err(|_| DnsProviderError::new("invalid MX priority"))?,
     })
 }
 
 /// Parses an SRV record value in the form `<priority> <weight> <port> <target>`.
-///
-/// Fields are separated by exactly one space; any other separator is refused.
-fn parse_srv_record(
-    value: &str,
-) -> Result<dns_update_lite::SRVRecord, ferric_dns::DnsProviderError> {
-    let fields = value.split(' ').collect::<Vec<_>>();
+fn parse_srv_record(value: &str) -> Result<SRVRecord, DnsProviderError> {
+    let invalid = || DnsProviderError::new("invalid SRV record");
+    let fields = record_fields(value)?;
     let [priority, weight, port, target] = fields.as_slice() else {
-        return Err(ferric_dns::DnsProviderError::new("invalid SRV record"));
+        return Err(invalid());
     };
-    let priority = priority
-        .parse()
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
-    let weight = weight
-        .parse()
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
-    let port = port
-        .parse()
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid SRV record"))?;
-    Ok(dns_update_lite::SRVRecord {
-        priority,
-        weight,
-        port,
-        target: (*target).to_string(),
+    Ok(SRVRecord {
+        priority: priority.parse().map_err(|_| invalid())?,
+        weight: weight.parse().map_err(|_| invalid())?,
+        port: port.parse().map_err(|_| invalid())?,
+        target: target.clone(),
     })
 }
 
-/// Parses a CAA record value in the form `<flags> <tag> <value>`.
-///
-/// Fields are separated by exactly one space; any further space is part of the value.
-fn parse_caa_record(
-    value: &str,
-) -> Result<dns_update_lite::CAARecord, ferric_dns::DnsProviderError> {
-    let (flags, rest) = value
-        .split_once(' ')
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid CAA record"))?;
+/// Parses a CAA record value in the form `<flags> <tag> <value>` (RFC 8659
+/// section 4.1.1). A value with spaces has to be in quotes.
+fn parse_caa_record(value: &str) -> Result<CAARecord, DnsProviderError> {
+    const ISSUER_CRITICAL: u8 = 0x80;
+
+    let fields = record_fields(value)?;
+    let [flags, tag, value] = fields.as_slice() else {
+        return Err(DnsProviderError::new("invalid CAA record"));
+    };
     let flags: u8 = flags
-        .parse::<u8>()
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid CAA flags"))?;
-    let (tag, tag_value) = rest
-        .split_once(' ')
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid CAA record"))?;
-    // FIXME: the issuer critical bit is only seen when `flags` is exactly 128, so a value with
-    // other bits also set (such as 129) is treated as non-critical.
-    Ok(match tag {
-        "iodef" => dns_update_lite::CAARecord::Iodef {
-            issuer_critical: flags == 128,
-            url: tag_value.to_string(),
-        },
-        "issue" => dns_update_lite::CAARecord::Issue {
-            issuer_critical: flags == 128,
-            name: Some(tag_value.to_string()),
-            options: vec![],
-        },
-        "issuewild" => dns_update_lite::CAARecord::IssueWild {
-            issuer_critical: flags == 128,
-            name: Some(tag_value.to_string()),
-            options: vec![],
-        },
-        _ => return Err(ferric_dns::DnsProviderError::new("invalid CAA record")),
-    })
+        .parse()
+        .map_err(|_| DnsProviderError::new("invalid CAA flags"))?;
+    let issuer_critical = flags & ISSUER_CRITICAL != 0;
+    match tag.to_ascii_lowercase().as_str() {
+        "iodef" => Ok(CAARecord::Iodef {
+            issuer_critical,
+            url: value.clone(),
+        }),
+        "issue" => {
+            let (name, options) = parse_caa_issuer(value)?;
+            Ok(CAARecord::Issue {
+                issuer_critical,
+                name,
+                options,
+            })
+        }
+        "issuewild" => {
+            let (name, options) = parse_caa_issuer(value)?;
+            Ok(CAARecord::IssueWild {
+                issuer_critical,
+                name,
+                options,
+            })
+        }
+        _ => Err(DnsProviderError::new("invalid CAA record")),
+    }
+}
+
+/// Parses `[<issuer>] [; <tag>=<value>]...` (RFC 8659 section 4.2). Without an
+/// issuer, no CA may issue.
+fn parse_caa_issuer(value: &str) -> Result<(Option<String>, Vec<KeyValue>), DnsProviderError> {
+    let (name, parameters) = value.split_once(';').unwrap_or((value, ""));
+    let name = Some(name.trim().to_string()).filter(|name| !name.is_empty());
+    let options = parameters
+        .split(';')
+        .map(str::trim)
+        .filter(|parameter| !parameter.is_empty())
+        .map(|parameter| {
+            let (key, value) = parameter
+                .split_once('=')
+                .ok_or_else(|| DnsProviderError::new("invalid CAA parameter"))?;
+            Ok(KeyValue {
+                key: key.trim().to_string(),
+                value: value.trim().to_string(),
+            })
+        })
+        .collect::<Result<_, DnsProviderError>>()?;
+    Ok((name, options))
 }
 
 /// Parses a TLSA record value in the form `<usage> <selector> <matching> <hex data>`.
-///
-/// Fields are separated by exactly one space; any other separator is refused.
-fn parse_tlsa_record(
-    value: &str,
-) -> Result<dns_update_lite::TLSARecord, ferric_dns::DnsProviderError> {
-    let fields = value.split(' ').collect::<Vec<_>>();
+fn parse_tlsa_record(value: &str) -> Result<TLSARecord, DnsProviderError> {
+    let invalid = || DnsProviderError::new("invalid TLSA record");
+    let fields = record_fields(value)?;
     let [cert_usage, selector, matching, cert_data] = fields.as_slice() else {
-        return Err(ferric_dns::DnsProviderError::new("invalid TLSA record"));
+        return Err(invalid());
     };
-    let cert_usage = match *cert_usage {
-        "0" => dns_update_lite::TlsaCertUsage::PkixTa,
-        "1" => dns_update_lite::TlsaCertUsage::PkixEe,
-        "2" => dns_update_lite::TlsaCertUsage::DaneTa,
-        "3" => dns_update_lite::TlsaCertUsage::DaneEe,
-        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
-    };
-    let selector = match *selector {
-        "0" => dns_update_lite::TlsaSelector::Full,
-        "1" => dns_update_lite::TlsaSelector::Spki,
-        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
-    };
-    let matching = match *matching {
-        "0" => dns_update_lite::TlsaMatching::Raw,
-        "1" => dns_update_lite::TlsaMatching::Sha256,
-        "2" => dns_update_lite::TlsaMatching::Sha512,
-        _ => return Err(ferric_dns::DnsProviderError::new("invalid TLSA record")),
-    };
-    let cert_data: Vec<u8> = hex::decode(cert_data)
-        .map_err(|_| ferric_dns::DnsProviderError::new("invalid TLSA record"))?;
-    Ok(dns_update_lite::TLSARecord {
-        cert_usage,
-        selector,
-        matching,
-        cert_data,
+    Ok(TLSARecord {
+        cert_usage: match cert_usage.as_str() {
+            "0" => dns_update_lite::TlsaCertUsage::PkixTa,
+            "1" => dns_update_lite::TlsaCertUsage::PkixEe,
+            "2" => dns_update_lite::TlsaCertUsage::DaneTa,
+            "3" => dns_update_lite::TlsaCertUsage::DaneEe,
+            _ => return Err(invalid()),
+        },
+        selector: match selector.as_str() {
+            "0" => dns_update_lite::TlsaSelector::Full,
+            "1" => dns_update_lite::TlsaSelector::Spki,
+            _ => return Err(invalid()),
+        },
+        matching: match matching.as_str() {
+            "0" => dns_update_lite::TlsaMatching::Raw,
+            "1" => dns_update_lite::TlsaMatching::Sha256,
+            "2" => dns_update_lite::TlsaMatching::Sha512,
+            _ => return Err(invalid()),
+        },
+        cert_data: hex::decode(cert_data).map_err(|_| invalid())?,
     })
 }
 
-/// Parses an HTTPS record value in the form `<priority> <target> <params...>`.
-///
-/// The value is split at every single space. Each parameter is split at its first `=`, and
-/// double quotes around the value are removed.
-// FIXME: repeated spaces and parameters without `=` are not refused. A second space after the
-// priority gives an empty target name, a second space between parameters gives a parameter with
-// an empty key and value, and a parameter without `=` gets an empty value.
-fn parse_https_record(
-    value: &str,
-) -> Result<dns_update_lite::HTTPSRecord, ferric_dns::DnsProviderError> {
-    let mut fields = value.splitn(3, ' ');
-    let svc_priority = fields
-        .next()
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
-        .parse::<u16>()
-        // FIXME: a priority that is not a `u16` becomes 0 (alias mode) instead of being refused.
-        .unwrap_or(0);
-    let target_name = fields
-        .next()
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
-        .to_string();
-    let svc_params_orig = fields
-        .next()
-        .ok_or_else(|| ferric_dns::DnsProviderError::new("invalid HTTPS record"))?
-        .to_string();
-    let svc_params = svc_params_orig
-        .split(' ')
-        .map(|s| {
-            let mut parts = s.splitn(2, '=');
-            dns_update_lite::KeyValue {
-                key: parts.next().unwrap_or("").to_string(),
-                value: parts.next().unwrap_or("").trim_matches('"').to_string(),
+/// Parses an HTTPS record value in the form `<priority> <target> [<key>[=<value>]]...`
+/// (RFC 9460 section 2.1). Only the alias form, with the priority 0, can be
+/// without parameters.
+fn parse_https_record(value: &str) -> Result<HTTPSRecord, DnsProviderError> {
+    let invalid = || DnsProviderError::new("invalid HTTPS record");
+    let fields = record_fields(value)?;
+    let [svc_priority, target_name, params @ ..] = fields.as_slice() else {
+        return Err(invalid());
+    };
+    let svc_priority = svc_priority
+        .parse()
+        .map_err(|_| DnsProviderError::new("invalid HTTPS priority"))?;
+    if params.is_empty() && svc_priority != 0 {
+        return Err(invalid());
+    }
+    let svc_params = params
+        .iter()
+        .map(|param| {
+            let (key, value) = param.split_once('=').unwrap_or((param, ""));
+            if key.is_empty() {
+                return Err(invalid());
             }
+            Ok(KeyValue {
+                key: key.to_string(),
+                value: value.to_string(),
+            })
         })
-        .collect::<Vec<_>>();
-    Ok(dns_update_lite::HTTPSRecord {
+        .collect::<Result<_, _>>()?;
+    Ok(HTTPSRecord {
         svc_priority,
-        target_name,
+        target_name: target_name.clone(),
         svc_params,
     })
 }
@@ -340,6 +406,10 @@ mod tests {
             error_text(parse_mx_record("65536 mx.example.com")),
             "DNS provider error: invalid MX priority"
         );
+        assert_eq!(
+            error_text(parse_mx_record("10 mx.example.com extra")),
+            "DNS provider error: invalid MX record"
+        );
     }
 
     // Requirement: an SRV value is `<priority> <weight> <port> <target>`.
@@ -361,7 +431,6 @@ mod tests {
         for value in [
             "10 5 443",
             "10 5 443 target.example.com extra",
-            "10  5 443 target.example.com",
             "ten 5 443 target.example.com",
             "10 five 443 target.example.com",
             "10 5 70000 target.example.com",
@@ -375,7 +444,7 @@ mod tests {
     }
 
     // Requirement: a CAA value is `<flags> <tag> <value>` with the tag `issue`, `issuewild` or
-    // `iodef`, and flags 128 mark the record as issuer critical.
+    // `iodef`, and the highest bit of the flags marks the record as issuer critical.
     #[test]
     fn caa_record_parses_each_tag() {
         assert_eq!(
@@ -458,7 +527,6 @@ mod tests {
             "3 1 3 abcdef",
             "3 1 1 xyz",
             "3 1 1",
-            "3  1 1 abcdef",
         ] {
             assert_eq!(
                 error_text(parse_tlsa_record(value)),
@@ -468,8 +536,8 @@ mod tests {
         }
     }
 
-    // Requirement: an HTTPS value is `<priority> <target> <key=value>...`, with quotes removed
-    // from parameter values.
+    // Requirement (RFC 9460 section 2.1): an HTTPS value is `<priority> <target> <key=value>...`,
+    // with quotes removed from parameter values.
     #[test]
     fn https_record_parses_priority_target_and_params() {
         assert_eq!(
@@ -493,10 +561,112 @@ mod tests {
 
     #[test]
     fn https_record_refuses_missing_fields() {
-        for value in ["1", "1 ."] {
+        for value in ["1", "1 .", "1 . =h2"] {
             assert_eq!(
                 error_text(parse_https_record(value)),
                 "DNS provider error: invalid HTTPS record",
+                "{value}"
+            );
+        }
+    }
+
+    // Requirement (RFC 1035 section 5.1): any white space separates fields.
+    #[test]
+    fn fields_can_be_separated_by_several_spaces() {
+        assert_eq!(
+            parse_mx_record("10  mx.example.com ").unwrap(),
+            parse_mx_record("10 mx.example.com").unwrap()
+        );
+        assert_eq!(
+            parse_srv_record("10\t5  443 target.example.com").unwrap(),
+            parse_srv_record("10 5 443 target.example.com").unwrap()
+        );
+        assert_eq!(
+            parse_https_record("1  .  alpn=h2  port=8443").unwrap(),
+            parse_https_record("1 . alpn=h2 port=8443").unwrap()
+        );
+    }
+
+    // Requirement (RFC 1035 section 5.1): quotes keep white space in a field, and
+    // a backslash escapes one character or gives a byte with three digits.
+    #[test]
+    fn quotes_and_escapes_are_decoded() {
+        assert_eq!(
+            super::record_fields(r#"a="b c" "" \"d\032e f\\"#).unwrap(),
+            ["a=b c", "", "\"d e", "f\\"]
+        );
+        for value in ["\"open", "end\\", "\\25", "\\256", "\\255"] {
+            assert!(super::record_fields(value).is_err(), "{value}");
+        }
+    }
+
+    // Requirement (RFC 8659 section 4.1): the critical flag is the highest bit,
+    // whatever the other bits are.
+    #[test]
+    fn caa_critical_flag_is_the_highest_bit() {
+        for (flags, critical) in [(0, false), (127, false), (128, true), (129, true)] {
+            assert_eq!(
+                parse_caa_record(&format!("{flags} iodef mailto:a@example.com")).unwrap(),
+                CAARecord::Iodef {
+                    issuer_critical: critical,
+                    url: "mailto:a@example.com".to_string(),
+                },
+                "{flags}"
+            );
+        }
+    }
+
+    // Requirement (RFC 8659 sections 4.1 and 4.2): tags match in any case, the
+    // value can be quoted, and parameters follow the issuer after a `;`.
+    #[test]
+    fn caa_issuer_can_have_quotes_and_parameters() {
+        assert_eq!(
+            parse_caa_record(
+                r#"0 ISSUE "letsencrypt.org; validationmethods=dns-01; accounturi=https://a/1""#
+            )
+            .unwrap(),
+            CAARecord::Issue {
+                issuer_critical: false,
+                name: Some("letsencrypt.org".to_string()),
+                options: vec![
+                    KeyValue {
+                        key: "validationmethods".to_string(),
+                        value: "dns-01".to_string(),
+                    },
+                    KeyValue {
+                        key: "accounturi".to_string(),
+                        value: "https://a/1".to_string(),
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            parse_caa_record(r#"0 issue ";""#).unwrap(),
+            CAARecord::Issue {
+                issuer_critical: false,
+                name: None,
+                options: vec![],
+            }
+        );
+        assert!(parse_caa_record(r#"0 issue "letsencrypt.org; dns-01""#).is_err());
+    }
+
+    // Requirement (RFC 9460 section 2.4.2): an alias has the priority 0 and needs
+    // no parameters. Another value never turns into an alias.
+    #[test]
+    fn https_alias_needs_the_priority_zero() {
+        assert_eq!(
+            parse_https_record("0 example.net.").unwrap(),
+            HTTPSRecord {
+                svc_priority: 0,
+                target_name: "example.net.".to_string(),
+                svc_params: vec![],
+            }
+        );
+        for value in ["abc example.net. alpn=h2", "65536 example.net. alpn=h2"] {
+            assert_eq!(
+                error_text(parse_https_record(value)),
+                "DNS provider error: invalid HTTPS priority",
                 "{value}"
             );
         }

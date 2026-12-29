@@ -4,7 +4,7 @@ use dns_update_lite::DnsUpdater;
 use ferric_core::providers::Provider;
 use ferric_dns::DnsContext;
 
-use crate::client::DnsStalwartClient;
+use crate::client::{DnsStalwartClient, ZoneSource};
 use crate::providers::util::required_string;
 
 pub(super) struct PorkbunDnsProvider;
@@ -20,6 +20,7 @@ impl Provider<DnsContext> for PorkbunDnsProvider {
 
         ctx.client = Some(Arc::new(DnsStalwartClient::new(
             DnsUpdater::new_porkbun(&api_key, &secret_key, None)?,
+            ZoneSource::Dns,
             600,
         )));
         Ok(())

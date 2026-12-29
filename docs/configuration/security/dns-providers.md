@@ -43,6 +43,8 @@ All directives in this table are required strings with no default. All string di
 
 For Cloudflare, use a scoped API token.
 
+Ferric finds the DNS zone of a hostname with SOA lookups through the name servers of the system, such as those in `/etc/resolv.conf`. When these lookups fail, the order fails. Bunny.net, DigitalOcean, DNSimple, OVH, Porkbun, RFC 2136 and Spaceship need this. The APIs of Cloudflare, deSEC, Google Cloud DNS and Route 53 find the zone themselves, so a private zone also works when Ferric cannot resolve it.
+
 ## Google Cloud DNS
 
 | Directive                     | Arguments  | Description                                                                            | Default         |
@@ -115,11 +117,11 @@ Updates records on any authoritative server that supports RFC 2136 dynamic updat
 | `server`        | `<uri>`                                                                                                                                             | DNS server address as a URI with scheme `tcp` or `udp` (for example `udp://ns1.example.com:53`). | none (required) |
 | `key_name`      | `<string>`                                                                                                                                          | TSIG key name.                                                                                   | none (required) |
 | `key_secret`    | `<string>`                                                                                                                                          | TSIG key secret, Base64-encoded.                                                                 | none (required) |
-| `key_algorithm` | `GSS`, `HMAC-SHA1`, `HMAC-SHA224`, `HMAC-SHA256`, `HMAC-SHA256-128`, `HMAC-SHA384`, `HMAC-SHA384-192`, `HMAC-SHA512`, `HMAC-SHA512-256`             | TSIG algorithm.                                                                                  | none (required) |
+| `key_algorithm` | `HMAC-SHA256`, `HMAC-SHA384`, `HMAC-SHA512`           | TSIG algorithm.                                                                                  | none (required) |
 
 `key_secret` must be the raw TSIG key bytes encoded as standard Base64 with padding. BIND `tsig-keygen` and `dnssec-keygen` already output this format.
 
-Use `HMAC-SHA256` or stronger. Ferric warns about `HMAC-SHA1`, and refuses a configuration with `HMAC-MD5`, which RFC 8945 forbids. To replace such a key, run `tsig-keygen -a hmac-sha256 <name>`.
+Ferric refuses other algorithms, such as `HMAC-SHA1` and `HMAC-MD5`. To replace such a key, run `tsig-keygen -a hmac-sha256 <name>`.
 
 ```ferric
 *.example.com {
