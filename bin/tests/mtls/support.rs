@@ -433,7 +433,8 @@ pub fn tls_client(
 
 /// What a [`RawBackend`] saw of one request.
 pub struct Seen {
-    /// Whether the request came on a connection of its own.
+    /// The index of the connection that carried the request, from 0 in the order
+    /// of accept.
     pub connection: usize,
     /// The request line and the header fields, in lowercase.
     pub head: String,

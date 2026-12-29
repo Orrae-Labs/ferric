@@ -1197,8 +1197,6 @@ fn a_reload_with_an_unusable_credential_keeps_the_old_one() {
     }
 }
 
-/// A certificate chosen by the request can only be checked per request. When
-/// it is unusable, no other handler of the host answers instead.
 #[test]
 fn a_refused_reload_changes_nothing() {
     let lab = Lab::new();
@@ -1251,6 +1249,8 @@ fn a_refused_reload_changes_nothing() {
     });
 }
 
+/// A certificate chosen by the request can only be checked per request. When
+/// it is unusable, no other handler of the host answers instead.
 #[test]
 fn a_credential_that_fails_for_a_request_does_not_fall_through() {
     let lab = Lab::new();
@@ -1286,8 +1286,6 @@ fn a_credential_that_fails_for_a_request_does_not_fall_through() {
     assert!(!response.text.contains("static file"), "{response:?}");
 }
 
-/// A visitor with a certificate from one CA, an edge that authenticates it,
-/// and a backend that only knows the CA of the edge's own certificate.
 #[test]
 fn an_upstream_with_a_certificate_is_never_used_without_tls() {
     let lab = Lab::new();
@@ -1327,6 +1325,8 @@ fn an_upstream_with_a_certificate_is_never_used_without_tls() {
     assert!(log.contains("`https://` URL"), "{log}");
 }
 
+/// A visitor with a certificate from one CA, an edge that authenticates it,
+/// and a backend that only knows the CA of the edge's own certificate.
 #[test]
 fn mtls_on_both_hops_keeps_the_identities_apart() {
     let lab = Lab::new();

@@ -317,7 +317,8 @@ fn the_body_of_a_get_reaches_an_http1_backend() {
     });
 }
 
-// Requirement: the same for tunnels.
+// Requirement: tunnels whose echoes come while their bytes still go out all
+// complete on one shared connection.
 #[test]
 fn large_tunnel_echoes_on_one_connection_complete() {
     let lab = Lab::new();
