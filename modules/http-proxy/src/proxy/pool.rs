@@ -7,6 +7,7 @@ use ferric_http::HttpContext;
 use ferric_http::backend::on_interim_response;
 use ferric_http::connection::remove_response_connection_fields;
 use ferric_http::trace_context::current_event_trace_context;
+use ferric_http::tunnel::{TunnelEnd, TunnelLimits, copy_tunnel};
 use http_body_util::BodyExt;
 use hyper::body::Body;
 use rustls::pki_types::ServerName;
@@ -32,7 +33,7 @@ use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
 use super::ext_connect::tunnel_protocol;
-use super::tunnel::{TunnelEnd, TunnelError, TunnelLimits, copy_tunnel};
+use super::tunnel::TunnelError;
 
 /// How much of the body of a replaced error response is read.
 const MAX_DRAINED_BYTES: u64 = 256 * 1024;
@@ -954,7 +955,9 @@ fn handle_upgrade(
                 };
                 let backend = ZincioIo::new(upgraded_backend);
                 match client.await {
-                    Some(client) => copy_tunnel(client, backend, limits).await,
+                    Some(client) => copy_tunnel(client, backend, limits)
+                        .await
+                        .map_err(TunnelError::Copy),
                     None => Err(TunnelError::Client),
                 }
             }

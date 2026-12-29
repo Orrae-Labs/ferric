@@ -35,6 +35,8 @@ pub mod mtls;
 pub mod path;
 pub mod span;
 pub mod trace_context;
+#[cfg(feature = "backend")]
+pub mod tunnel;
 #[cfg(feature = "util")]
 pub mod util;
 pub mod variables;

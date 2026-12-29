@@ -31,13 +31,14 @@ nix = { version = "0.32", features = ["fs"] }
 windows = { version = "0.62", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros"] }
 tempfile = "3.27.0"
 
 [features]
 util = []
 abuse = []
 mtls = ["rustls-pki-types"]
-backend = ["dep:hyper", "dep:tokio", "dep:zincio-hyper"]
+backend = ["dep:hyper", "dep:tokio", "dep:zincio-hyper", "zincio/time"]
 
 [lints]
 workspace = true
