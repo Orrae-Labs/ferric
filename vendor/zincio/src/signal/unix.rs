@@ -414,10 +414,17 @@ fn dispatch_signal(registry: &Registry, signum: libc::c_int) {
 
 extern "C" fn signal_handler(signum: libc::c_int) {
     let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
-    if fd < 0 {
-        return;
+    if fd >= 0 {
+        send_signal(fd, signum);
     }
+}
 
+/// Tells the dispatch thread about the signal.
+///
+/// The interrupted code can be between a system call and its look at `errno`, so this leaves
+/// `errno` as it was.
+fn send_signal(fd: RawFd, signum: libc::c_int) {
+    let interrupted = errno::errno();
     let bytes = signum.to_ne_bytes();
     // SAFETY: `write` may be called in a signal handler, and `bytes` outlives the call.
     #[expect(
@@ -426,6 +433,7 @@ extern "C" fn signal_handler(signum: libc::c_int) {
     )]
     let _a_full_pipe_already_wakes_the_thread =
         unsafe { libc::write(fd, bytes.as_ptr().cast::<libc::c_void>(), bytes.len()) };
+    errno::set_errno(interrupted);
 }
 
 #[expect(
@@ -465,6 +473,8 @@ fn create_pipe() -> io::Result<(PipeReader, RawFd)> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
+
     use super::*;
     use crate::driver::AnyDriver;
     use std::time::Duration;
@@ -541,6 +551,16 @@ mod tests {
         let polled = signal.poll_recv(&Context::from_waker(&waker));
         assert!(matches!(polled, Poll::Ready(Ok(()))));
         state.wakers.lock().clear();
+    }
+
+    // Requirement: the code that a signal interrupts still sees the error of its last call.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn the_handler_keeps_errno() {
+        let unwritable = std::fs::File::open("/dev/null").unwrap();
+        errno::set_errno(errno::Errno(libc::ENOENT));
+        send_signal(unwritable.as_raw_fd(), libc::SIGWINCH);
+        assert_eq!(errno::errno().0, libc::ENOENT);
     }
 
     #[cfg_attr(miri, ignore)]

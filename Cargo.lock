@@ -6071,6 +6071,7 @@ version = "0.2.30"
 dependencies = [
  "async-channel",
  "crossbeam-queue",
+ "errno",
  "futures-util",
  "io-uring 0.6.4",
  "io-uring 0.7.16",
