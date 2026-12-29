@@ -134,8 +134,8 @@ impl<B: IoBufMut> Op for ReadOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
-    fn raw_handle(&self) -> RawOsHandle {
-        self.handle.handle
+    fn handle(&self) -> &InnerRawHandle {
+        self.handle
     }
 
     #[cfg(windows)]

@@ -176,9 +176,9 @@ pub(crate) trait Op {
         ))
     }
 
-    /// The handle that the operation works on, to cancel it.
+    /// The handle that the operation works on.
     #[cfg(windows)]
-    fn raw_handle(&self) -> crate::fd_inner::RawOsHandle;
+    fn handle(&self) -> &crate::fd_inner::InnerRawHandle;
 
     /// Submits a Windows overlapped I/O operation for this operation.
     #[cfg(windows)]

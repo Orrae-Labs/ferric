@@ -13,6 +13,12 @@ use std::{io, time::Duration};
 use ::mio::{Interest, Token};
 
 #[cfg(windows)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use crate::driver::iocp::PortAssociation;
+#[cfg(windows)]
 use crate::driver::iocp::{IocpDriver, IocpInterruptor};
 #[cfg(unix)]
 use crate::driver::mio::{MioDriver, MioInterruptor};
@@ -880,5 +886,51 @@ mod tests {
     #[test]
     fn a_dropped_operation_ends_on_iocp() {
         drop_a_running_operation(AnyDriver::new_iocp().expect("a driver"));
+    }
+
+    // Requirement: what a dropped operation held is freed once it has ended, also if its handle was
+    // closed or changed its mode before that. A handle that has changed its mode still works.
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_operation_is_freed_after_its_handle_on_iocp() {
+        const SOON: Duration = Duration::from_secs(5);
+        let driver = Rc::new(AnyDriver::new_iocp().expect("a driver"));
+        let bind = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let held = Arc::new(());
+        let start_and_drop = |handle: &InnerRawHandle| {
+            let buffer = CountedBuffer(vec![0; 4], Arc::clone(&held));
+            let started = RecvOp::new(handle, buffer)
+                .poll_completion(&mut Context::from_waker(Waker::noop()), &driver);
+            assert!(started.is_pending());
+        };
+        let wait_until_freed = || {
+            let start = std::time::Instant::now();
+            while Arc::strong_count(&held) > 1 {
+                assert!(start.elapsed() < SOON, "the buffer is still there");
+                driver.wait(Some(Duration::from_millis(10)));
+            }
+        };
+
+        let closed = bind();
+        let handle = register(&driver, &closed, RegistrationMode::Completion);
+        start_and_drop(&handle);
+        drop((handle, closed));
+        wait_until_freed();
+
+        let receiver = bind();
+        let mut handle = register(&driver, &receiver, RegistrationMode::Completion);
+        start_and_drop(&handle);
+        for mode in [RegistrationMode::Poll, RegistrationMode::Completion] {
+            handle.rebind_mode(mode).expect("the driver has both modes");
+        }
+        wait_until_freed();
+        let mut operation = RecvOp::new(&handle, vec![0; 4]);
+        let mut poll =
+            || operation.poll_completion(&mut Context::from_waker(Waker::noop()), &driver);
+        assert!(poll().is_pending());
+        let address = receiver.local_addr().expect("an address");
+        bind().send_to(b"ping", address).expect("a datagram");
+        driver.wait(Some(SOON));
+        assert!(matches!(poll(), Poll::Ready(Ok(4))));
     }
 }

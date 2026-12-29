@@ -152,8 +152,8 @@ impl<B: IoBufMut> Op for RecvOp<'_, B> {
 
     #[cfg(windows)]
     #[inline]
-    fn raw_handle(&self) -> RawOsHandle {
-        self.handle.handle
+    fn handle(&self) -> &InnerRawHandle {
+        self.handle
     }
 
     #[cfg(windows)]

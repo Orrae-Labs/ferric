@@ -371,8 +371,8 @@ impl<A: 'static> Op for ConnectOp<'_, A> {
 
     #[cfg(windows)]
     #[inline]
-    fn raw_handle(&self) -> RawOsHandle {
-        self.handle.handle
+    fn handle(&self) -> &InnerRawHandle {
+        self.handle
     }
 
     #[cfg(windows)]

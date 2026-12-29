@@ -7,6 +7,8 @@ use std::task::{ready, Context, Poll};
 use mio::{Interest, Token};
 use tokio::io::ReadBuf;
 
+#[cfg(windows)]
+use crate::driver::PortAssociation;
 #[cfg(target_os = "linux")]
 use crate::op::LateAccepts;
 use crate::{
@@ -45,6 +47,8 @@ pub struct InnerRawHandle {
     driver: Rc<AnyDriver>,
     #[cfg(target_os = "linux")]
     late_accepts: OnceCell<Rc<LateAccepts>>,
+    #[cfg(windows)]
+    pub(crate) association: PortAssociation,
 }
 
 impl InnerRawHandle {
@@ -98,6 +102,8 @@ impl InnerRawHandle {
             driver: driver.clone(),
             #[cfg(target_os = "linux")]
             late_accepts: OnceCell::new(),
+            #[cfg(windows)]
+            association: PortAssociation::default(),
         };
 
         inner.token = driver.register_handle_with_mode(&inner, interest, mode)?;

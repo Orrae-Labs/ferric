@@ -1,9 +1,10 @@
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::io::{self, ErrorKind};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
@@ -123,9 +124,28 @@ impl Interruptor for IocpInterruptor {
     }
 }
 
+/// Whether the port gets the completions of a handle.
+///
+/// Each operation of the handle has a clone until its completion has arrived. Without the port, the
+/// driver would not learn that the system is done with the memory of the operation.
+#[derive(Clone, Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PortAssociation(Rc<Cell<bool>>);
+
+impl PortAssociation {
+    fn is_awaited(&self) -> bool {
+        Rc::strong_count(&self.0) > 1
+    }
+}
+
 struct Completion {
     /// Open until the operation is done or abandoned.
     handle: HANDLE,
+    #[expect(dead_code, reason = "this keeps the handle at the port")]
+    association: PortAssociation,
     waiter: Option<Waker>,
     completed: Option<CompletionCode>,
     overlapped: Option<Box<OverlappedCtx>>,
@@ -241,8 +261,7 @@ impl Drop for IocpDriver {
 impl IocpDriver {
     /// Whether the system uses no memory of the driver.
     ///
-    /// A handle leaves the port when its registration ends. An operation of it that ends after
-    /// that gives no completion, so this looks at the operation itself.
+    /// This looks at each operation itself, so a completion that never arrives does not matter.
     fn is_unused(&self) -> bool {
         let state = self.state.borrow();
         state.poll_ops.is_empty()
@@ -636,8 +655,23 @@ impl IocpDriver {
             unsafe { NtCancelIoFileEx(afd_handle, io_status_ptr, &raw mut cancel_status) };
     }
 
+    /// Takes the handle away from the port, so that another one can get it.
+    ///
+    /// It stays if an abandoned operation still runs. Its completion arrives also if the handle is
+    /// closed meanwhile.
     #[inline]
-    fn disassociate_iocp_handle(handle: &InnerRawHandle) {
+    fn disassociate_iocp_handle(&self, handle: &InnerRawHandle) {
+        let association = &handle.association;
+        if !association.0.get() {
+            return;
+        }
+        if association.is_awaited() {
+            // Many canceled operations end at once.
+            let _the_next_wait_reports_the_error = self.process_ready_completions();
+        }
+        if association.is_awaited() {
+            return;
+        }
         let windows_handle = Self::raw_os_handle_to_windows_handle(handle.handle);
         let info: FILE_COMPLETION_INFORMATION = FILE_COMPLETION_INFORMATION {
             Port: std::ptr::null_mut(),
@@ -647,7 +681,7 @@ impl IocpDriver {
         // SAFETY: the registration ends before its handle is closed, and `info` has the length that
         // is given.
         #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
-        let _older_systems_cannot_do_this = unsafe {
+        let result = unsafe {
             NtSetInformationFile(
                 windows_handle,
                 &raw mut status,
@@ -656,6 +690,8 @@ impl IocpDriver {
                 FileReplaceCompletionInformation,
             )
         };
+        // Systems before Windows 8.1 cannot do this.
+        association.0.set(!Self::status_is_success(result));
     }
 
     #[inline]
@@ -812,6 +848,11 @@ impl Driver for IocpDriver {
                     entry.insert(HandleRegistration::Completion);
                     token
                 };
+                if handle.association.0.get() {
+                    // The driver does not use the key of a handle, so it can stay that of the
+                    // earlier registration.
+                    return Ok(token);
+                }
 
                 let source_handle = Self::raw_os_handle_to_windows_handle(handle.handle);
                 // SAFETY: the handle and the port are open, and no pointer is passed.
@@ -824,6 +865,7 @@ impl Driver for IocpDriver {
                     state.registrations.remove(token.0);
                     return Err(io::Error::last_os_error());
                 }
+                handle.association.0.set(true);
 
                 Ok(token)
             }
@@ -868,12 +910,9 @@ impl Driver for IocpDriver {
         };
 
         if let Some(poll_token) = poll_token {
-            // Poll-based I/O
             self.cancel_poll_operation(poll_token);
-        } else {
-            // Completion-based I/O
-            Self::disassociate_iocp_handle(handle);
         }
+        self.disassociate_iocp_handle(handle);
 
         Ok(())
     }
@@ -889,6 +928,7 @@ impl Driver for IocpDriver {
         O: Op,
     {
         let (completion_token, overlapped_ptr) = {
+            let handle = op.handle();
             let mut state = self.state.borrow_mut();
             let vacant_completion = state.completions.vacant_entry();
             let completion_token = vacant_completion.key();
@@ -900,7 +940,8 @@ impl Driver for IocpDriver {
             let overlapped_ptr: *mut OVERLAPPED = &raw mut overlapped.overlapped;
 
             vacant_completion.insert(Completion {
-                handle: Self::raw_os_handle_to_windows_handle(op.raw_handle()),
+                handle: Self::raw_os_handle_to_windows_handle(handle.handle),
+                association: handle.association.clone(),
                 waiter: Some(waker),
                 completed: None,
                 overlapped: Some(overlapped),

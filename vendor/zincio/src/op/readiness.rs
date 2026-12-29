@@ -37,8 +37,8 @@ impl Op for ReadinessOp<'_> {
 
     #[cfg(windows)]
     #[inline]
-    fn raw_handle(&self) -> crate::fd_inner::RawOsHandle {
-        self.handle.handle
+    fn handle(&self) -> &InnerRawHandle {
+        self.handle
     }
 
     #[inline]
