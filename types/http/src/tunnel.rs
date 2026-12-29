@@ -165,8 +165,11 @@ impl<S: AsyncWrite + Unpin, C: Clock> AsyncWrite for Watched<'_, S, C> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let poll = Pin::new(&mut this.stream).poll_write(cx, buf);
-        if matches!(poll, Poll::Ready(Ok(1..))) {
-            this.activity.record();
+        match poll {
+            // The copying takes this for an error of its own.
+            Poll::Ready(Ok(0)) if !buf.is_empty() => this.activity.failed.set(this.side),
+            Poll::Ready(Ok(1..)) => this.activity.record(),
+            Poll::Ready(Ok(0) | Err(_)) | Poll::Pending => {}
         }
         this.watch(poll)
     }
@@ -489,6 +492,29 @@ mod tests {
             };
             assert_eq!(failure.side, side);
             assert_eq!(end.is_upload_complete, is_complete, "{upload} {side:?}");
+        }
+    }
+
+    // Requirement: a failure names the side that takes no more data without an error of its own.
+    #[test]
+    fn a_side_that_takes_nothing_is_the_one_that_failed() {
+        for side in [TunnelSide::Client, TunnelSide::Backend] {
+            let mut no_room = [];
+            let full = tokio::io::join(tokio::io::empty(), io::Cursor::new(&mut no_room[..]));
+            let sending = tokio::io::join(&b"x"[..], tokio::io::sink());
+            let clock = ManualClock::new();
+            let limits = TunnelLimits::new(None);
+            let end = clock.run(async {
+                match side {
+                    TunnelSide::Client => copy_with_clock(full, sending, limits, &clock).await,
+                    TunnelSide::Backend => copy_with_clock(sending, full, limits, &clock).await,
+                }
+            });
+            let EndCause::Failed(failure) = &end.cause else {
+                panic!("{end:?}");
+            };
+            assert_eq!(failure.error.kind(), io::ErrorKind::WriteZero);
+            assert_eq!(failure.side, side);
         }
     }
 

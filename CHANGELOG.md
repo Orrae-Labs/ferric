@@ -344,6 +344,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`flapping_transitions 0` turns flapping detection off**: the documentation said so, but Ferron refused the value at startup. It is now valid.
 - **Responses that clients do not read take less memory**: Ferron read up to 2 MB of each response ahead from an HTTP/2 backend, and pieces of up to 512 KiB from an HTTP/1.1 backend, although the client did not read them. One client connection with many such requests could take more than 500 MB. Ferron now reads at most 512 KiB ahead from an HTTP/2 backend, and pieces of up to 64 KiB from an HTTP/1.1 backend. A single download from a distant HTTP/2 backend gets slower by that: 18 MB/s with a latency of 20 ms in a test, and 50 MB/s before. See [connection pooling](/docs/configuration/proxy/reverse-proxy#connection-pooling).
 - **Clients that do not read no longer stop other responses**: about three clients that did not read their responses were enough to stop all other responses on the same HTTP/2 connection to a backend. Each response now has room of its own on the connection. Ferron opens another connection after 1,024 requests, even if the backend allows more.
+- **The log names the right side of a broken tunnel**: when the backend of a WebSocket or another tunnel, or the target of a forward proxy `CONNECT`, took no more data without an error of its own, the log said that the client connection had failed.
 
 #### Forward proxy
 
