@@ -11,6 +11,9 @@ Ferric obtains and renews certificates from ACME CAs such as Let's Encrypt. Issu
 | `tls-alpn-01`              | Ferric answers the handshake with a self-signed `acme-tls/1` certificate. | Port 443 reachable. No wildcards.     |
 | `dns-01`                   | Ferric creates a `_acme-challenge.<domain>` TXT record.                   | A DNS provider. Supports wildcards.   |
 
+> [!note]
+> When Ferric creates the ACME account, it agrees to the terms of service of the certificate authority for you. If you use the `acme` provider, also through the automatic TLS default, you accept these terms: those of Let's Encrypt, or of the CA that you set with `directory` and `fallback`. Read them first. To use no ACME CA, choose another TLS provider, or set `tls false` for the host.
+
 Ferric enables ACME automatically for public hosts:
 
 ```ferric

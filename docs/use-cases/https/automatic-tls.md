@@ -11,6 +11,8 @@ Ferric gets certificates from an ACME certificate authority such as Let's Encryp
 | `tls-alpn-01`  | Answers the challenge during the TLS handshake.                     | Only port 443 is reachable.          |
 | `dns-01`       | Creates a TXT record at `_acme-challenge.<domain>`.                 | You need a wildcard certificate.     |
 
+When you use automatic TLS, you agree to the terms of service of the certificate authority, which is Let's Encrypt by default. See [ACME automatic TLS](/docs/configuration/security/acme).
+
 ## Basic configuration
 
 ```ferric

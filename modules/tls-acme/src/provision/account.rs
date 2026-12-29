@@ -60,6 +60,9 @@ pub(super) async fn create_new_account(
         .create(
             &NewAccount {
                 contact: &contact_refs,
+                // RFC 8555 section 7.3 asks clients for user interaction here. The
+                // documentation says that configuring the ACME provider is this
+                // agreement, so there is no separate directive for it.
                 terms_of_service_agreed: true,
                 only_return_existing: false,
             },
