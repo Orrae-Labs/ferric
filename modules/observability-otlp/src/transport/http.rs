@@ -76,7 +76,8 @@ fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {
 }
 
 /// HTTP statuses that are retryable per the OTLP specification.
-const RETRYABLE_STATUSES: [StatusCode; 4] = [
+const RETRYABLE_STATUSES: [StatusCode; 5] = [
+    StatusCode::REQUEST_TIMEOUT,
     StatusCode::TOO_MANY_REQUESTS,
     StatusCode::BAD_GATEWAY,
     StatusCode::SERVICE_UNAVAILABLE,
@@ -656,6 +657,47 @@ mod tests {
 
         headers.remove(http::header::RETRY_AFTER);
         assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    // Requirement: OTLP specification, "Retryable Response Codes": these statuses, and no other
+    // 4xx or 5xx, are retried.
+    #[tokio::test]
+    async fn only_the_listed_statuses_are_retried() {
+        for (status, attempts) in [
+            (408, 2),
+            (429, 2),
+            (502, 2),
+            (503, 2),
+            (504, 2),
+            (400, 1),
+            (413, 1),
+            (500, 1),
+        ] {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let handler = {
+                let requests = requests.clone();
+                move |_req: http::Request<Bytes>| {
+                    let is_first = requests.fetch_add(1, Ordering::SeqCst) == 0;
+                    http::Response::builder()
+                        .status(if is_first { status } else { 200 })
+                        .body(Full::default())
+                        .unwrap()
+                }
+            };
+            let addr = spawn_http_server(Arc::new(handler)).await;
+            let signal = HttpSignal::<TracesSignal>::new(
+                format!("http://{addr}/v1/traces"),
+                HttpEncoding::Protobuf,
+                false,
+                None,
+                RequestCompression::Identity,
+            )
+            .unwrap();
+
+            signal.export(&sample_trace_request(), &test_retry()).await;
+
+            assert_eq!(requests.load(Ordering::SeqCst), attempts, "{status}");
+        }
     }
 
     #[tokio::test]
