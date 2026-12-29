@@ -8,7 +8,9 @@ use super::{
     Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg,
     ToConnection, body_channel, e2io, octets, sanitize_response,
 };
-use crate::h2::stream::{StreamKind, is_connection_specific};
+use crate::h2::stream::{
+    Exchange, StreamKind, TunnelOffer, is_connection_specific, recv::BodyReader,
+};
 use smallvec::SmallVec;
 
 /// Why a connection ends with `COMPRESSION_ERROR` although the block may be
@@ -239,9 +241,8 @@ where
         self.end_request_body(stream_id, Some(trailers));
     }
 
-    /// Opens a stream for a parsed request (RFC 9113 Section 8.1.1): builds
-    /// the `Request<Incoming>`, boxes the handler response, and hands the
-    /// channels to a [`StreamDriver`].
+    /// Opens a stream for a parsed request (RFC 9113 Section 8.1.1), and starts
+    /// the [`StreamDriver`] that runs the request handler.
     #[inline]
     fn open_request_stream<F, Fut, ResB, ResBE, ResE>(
         &mut self,
@@ -292,46 +293,8 @@ where
         });
         self.streams.insert(stream_id, entry);
 
-        let is_head = parsed.method == http::Method::HEAD;
-        let send_continue = self.opts.send_continue_response && parsed.expect_continue;
-        let send_continue_body = send_continue.then(|| Arc::new(AtomicBool::new(false)));
-        let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
-
-        let (mut request, upgrade) = if let Some(body_rx) = body_rx {
-            if parsed.is_connect {
-                (Request::new(Incoming::Empty), Some(body_rx))
-            } else {
-                (
-                    Request::new(Incoming::H2(H2Body::new(
-                        body_rx,
-                        send_continue_body.clone(),
-                    ))),
-                    None,
-                )
-            }
-        } else {
-            // The request ended with HEADERS, so no body frames can
-            // arrive; expose an empty body without a channel for it.
-            (Request::new(Incoming::Empty), None)
-        };
-        *request.method_mut() = parsed.method;
-        *request.uri_mut() = parsed.uri;
-        *request.version_mut() = http::Version::HTTP_2;
-        *request.headers_mut() = parsed.headers;
-        request.extensions_mut().insert(early_hints);
-        if let Some(protocol) = parsed.protocol {
-            request.extensions_mut().insert(protocol);
-        }
-
-        let upgrade = if let Some(recv_stream) = upgrade {
-            let (upgrade_tx, upgrade_rx) = oneshot::async_channel();
-            let upgrade = crate::Upgrade::new(upgrade_rx);
-            let upgraded = upgrade.upgraded.clone();
-            request.extensions_mut().insert(upgrade);
-            Some((upgrade_tx, upgraded, recv_stream))
-        } else {
-            None
-        };
+        let (request, exchange) =
+            prepare_request(parsed, body_rx, self.opts.send_continue_response);
 
         let date_cache = self.date_cache.clone();
         let send_date_header = self.opts.send_date_header;
@@ -359,12 +322,7 @@ where
                 wake: self.wake_tx.clone(),
                 queue,
             },
-            early_hints_rx,
-            send_continue,
-            send_continue_body,
-            parsed.is_connect,
-            is_head,
-            upgrade,
+            exchange,
         );
         zincio::spawn_detached(async move {
             // The cancellation goes first (unlike in `run_until_cancelled`), so
@@ -1226,4 +1184,55 @@ where
         self.out.clear();
         Ok(())
     }
+}
+
+/// Builds the request for the handler, and what the stream task has to know
+/// about it. `body` is `None` when the request ended with its headers.
+fn prepare_request(
+    parsed: ParsedRequest,
+    body: Option<BodyReader>,
+    answers_expect: bool,
+) -> (Request<Incoming>, Exchange) {
+    let is_head = parsed.method == http::Method::HEAD;
+    let continue_wanted =
+        (answers_expect && parsed.expect_continue).then(|| Arc::new(AtomicBool::new(false)));
+    let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
+
+    let (incoming, tunnel_body) = match body {
+        Some(body) if parsed.is_connect => (Incoming::Empty, Some(body)),
+        Some(body) => (
+            Incoming::H2(H2Body::new(body, continue_wanted.clone())),
+            None,
+        ),
+        None => (Incoming::Empty, None),
+    };
+    let mut request = Request::new(incoming);
+    *request.method_mut() = parsed.method;
+    *request.uri_mut() = parsed.uri;
+    *request.version_mut() = http::Version::HTTP_2;
+    *request.headers_mut() = parsed.headers;
+    request.extensions_mut().insert(early_hints);
+    if let Some(protocol) = parsed.protocol {
+        request.extensions_mut().insert(protocol);
+    }
+    let tunnel_offer = tunnel_body.map(|body| {
+        let (sender, receiver) = oneshot::async_channel();
+        let upgrade = crate::Upgrade::new(receiver);
+        let accepted = upgrade.upgraded.clone();
+        request.extensions_mut().insert(upgrade);
+        TunnelOffer {
+            sender,
+            accepted,
+            body,
+        }
+    });
+
+    let exchange = Exchange {
+        continue_wanted,
+        early_hints: early_hints_rx,
+        is_connect: parsed.is_connect,
+        is_head,
+        tunnel_offer,
+    };
+    (request, exchange)
 }

@@ -2,9 +2,40 @@ use std::task::ready;
 
 use super::{
     Arc, AtomicBool, Body, BodyEvent, BodyReader, Bytes, Context, EarlyHintsReceiver, Future,
-    Ordering, Pin, Poll, Response, SendSlot, StatusCode, StreamMsg, ToConnection, VecDeque,
-    pin_project,
+    HeaderMap, Ordering, Pin, Poll, Response, SendSlot, StatusCode, StreamMsg, ToConnection,
+    VecDeque, pin_project,
 };
+
+/// What the stream task has to know about the request.
+pub(in crate::h2) struct Exchange {
+    /// Set once the handler reads the body. `None` when the request does not
+    /// wait for a `100 Continue` response.
+    pub(in crate::h2) continue_wanted: Option<Arc<AtomicBool>>,
+    pub(in crate::h2) early_hints: EarlyHintsReceiver,
+    /// A CONNECT request, plain or extended.
+    pub(in crate::h2) is_connect: bool,
+    pub(in crate::h2) is_head: bool,
+    pub(in crate::h2) tunnel_offer: Option<TunnelOffer>,
+}
+
+/// The offer to take the stream of a CONNECT request over as a tunnel.
+pub(in crate::h2) struct TunnelOffer {
+    pub(in crate::h2) sender: oneshot::Sender<crate::Upgraded>,
+    /// Set by the application when it takes the offer.
+    pub(in crate::h2) accepted: Arc<AtomicBool>,
+    pub(in crate::h2) body: BodyReader,
+}
+
+/// What a poll of the response body leads to.
+enum BodyStep {
+    Send(StreamMsg),
+    /// The frame has nothing to send.
+    Skip,
+    /// The body has nothing yet.
+    Wait,
+    /// The body gave a frame that HTTP/2 cannot carry.
+    Stop,
+}
 
 enum ServicePoll<ResB> {
     /// The stream task is done (response fully handed over).
@@ -13,8 +44,12 @@ enum ServicePoll<ResB> {
     Failed,
     /// Waiting on a response or early hints.
     Pending,
-    /// The final response is ready to be piped to the connection.
-    Body(ResB),
+    /// The final response is ready to be piped to the connection. The
+    /// headers are left out if they are on their way already.
+    Body {
+        headers: Option<http::response::Parts>,
+        body: ResB,
+    },
     /// The stream is upgraded
     Upgrade(Box<Tunnel>),
 }
@@ -47,22 +82,9 @@ pin_project! {
         Service {
             #[pin]
             response_fut: Fut,
-            #[pin]
-            early_hints_rx: EarlyHintsReceiver,
-            response_done: bool,
-            headers: Option<http::response::Parts>,
-            body: Option<ResB>,
-            send_continue: bool,
-            send_continue_body: Option<Arc<AtomicBool>>,
+            exchange: Exchange,
             continue_sent: bool,
             early_hints_open: bool,
-            extended_connect: bool,
-            is_head: bool,
-            upgrade: Option<(
-                oneshot::Sender<crate::Upgraded>,
-                Arc<AtomicBool>,
-                BodyReader,
-            )>,
         },
         Body {
             headers: Option<http::response::Parts>,
@@ -183,21 +205,11 @@ impl Future for Tunnel {
 }
 
 impl<Fut, ResB> StreamDriver<Fut, ResB> {
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(in crate::h2) fn new(
         response_fut: Fut,
         connection: ToConnection,
-        early_hints_rx: EarlyHintsReceiver,
-        send_continue: bool,
-        send_continue_body: Option<Arc<AtomicBool>>,
-        extended_connect: bool,
-        is_head: bool,
-        upgrade: Option<(
-            oneshot::Sender<crate::Upgraded>,
-            Arc<AtomicBool>,
-            BodyReader,
-        )>,
+        exchange: Exchange,
     ) -> Self {
         Self {
             outbound: SendSlot::new(connection.messages.clone()),
@@ -207,17 +219,9 @@ impl<Fut, ResB> StreamDriver<Fut, ResB> {
             done: false,
             state: StreamDriverState::Service {
                 response_fut,
-                early_hints_rx,
-                response_done: false,
-                headers: None,
-                body: None,
-                send_continue,
-                send_continue_body,
+                exchange,
                 continue_sent: false,
                 early_hints_open: true,
-                extended_connect,
-                is_head,
-                upgrade,
             },
         }
     }
@@ -257,33 +261,17 @@ where
             match this.state.as_mut().project() {
                 StreamDriverProj::Service {
                     response_fut,
-                    early_hints_rx,
-                    response_done,
-                    headers,
-                    body,
-                    send_continue,
-                    send_continue_body,
+                    exchange,
                     continue_sent,
                     early_hints_open,
-                    extended_connect,
-                    is_head,
-                    upgrade,
                 } => {
                     match Self::poll_service(
                         this.connection,
                         this.queue,
                         response_fut,
-                        early_hints_rx,
-                        response_done,
-                        headers,
-                        body,
-                        send_continue,
-                        send_continue_body,
+                        exchange,
                         continue_sent,
                         early_hints_open,
-                        *extended_connect,
-                        *is_head,
-                        upgrade,
                         cx,
                     ) {
                         ServicePoll::Done => {}
@@ -295,8 +283,7 @@ where
                         // What it has to say goes out before it is polled again.
                         ServicePoll::Pending if !this.queue.is_empty() => continue,
                         ServicePoll::Pending => return Poll::Pending,
-                        ServicePoll::Body(body) => {
-                            let headers = headers.take();
+                        ServicePoll::Body { headers, body } => {
                             this.state.set(StreamDriverState::Body {
                                 headers,
                                 body,
@@ -341,7 +328,6 @@ where
             // the task exits, so the connection always sees Closed.
             this.queue.push_back(StreamMsg::Closed);
             *this.done = true;
-            continue;
         }
     }
 }
@@ -357,114 +343,51 @@ where
     /// `100 Continue` trigger and early hints. Messages go into `queue`,
     /// never straight into the channel: that can be full, and the response
     /// future must not be polled again to find out.
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_service(
         connection: &ToConnection,
         queue: &mut VecDeque<StreamMsg>,
         mut response_fut: Pin<&mut Fut>,
-        mut early_hints_rx: Pin<&mut EarlyHintsReceiver>,
-        response_done: &mut bool,
-        headers: &mut Option<http::response::Parts>,
-        body: &mut Option<ResB>,
-        send_continue: &bool,
-        send_continue_body: &Option<Arc<AtomicBool>>,
+        exchange: &mut Exchange,
         continue_sent: &mut bool,
         early_hints_open: &mut bool,
-        extended_connect: bool,
-        is_head: bool,
-        upgrade: &mut Option<(
-            oneshot::Sender<crate::Upgraded>,
-            Arc<AtomicBool>,
-            BodyReader,
-        )>,
         cx: &mut Context<'_>,
     ) -> ServicePoll<ResB> {
         loop {
-            if *response_done {
-                if let Some((upgrade_tx, upgraded, recv_stream)) = upgrade.take()
-                    && upgraded.load(Ordering::Relaxed)
-                {
-                    let (io, tunnel) = Tunnel::new(recv_stream, connection.clone());
-                    let _ = upgrade_tx.send(crate::Upgraded::new(io, None));
-                    return ServicePoll::Upgrade(Box::new(tunnel));
-                }
-
-                match body.take() {
-                    Some(body) => return ServicePoll::Body(body),
-                    None => return ServicePoll::Done,
-                }
-            }
             if let Poll::Ready(result) = response_fut.as_mut().poll(cx) {
                 let Ok(response) = result else {
                     // Handler error: no reply, so the stream is reset (as hyper
                     // does); left alone, the client would wait on it and the
                     // connection keep it for good.
-                    *response_done = true;
                     return ServicePoll::Failed;
                 };
-                if *send_continue && !*continue_sent {
-                    if !response.status().is_client_error() && !response.status().is_server_error()
-                    {
-                        let mut interim = Response::new(());
-                        *interim.status_mut() = StatusCode::CONTINUE;
-                        let (parts, ()) = interim.into_parts();
-
-                        queue.push_back(StreamMsg::Informational { parts });
-                    }
-                    *continue_sent = true;
+                if exchange.continue_wanted.is_some()
+                    && !*continue_sent
+                    && !response.status().is_client_error()
+                    && !response.status().is_server_error()
+                {
+                    queue.push_back(interim_response(StatusCode::CONTINUE, HeaderMap::new()));
                 }
-                let (response_is_end_stream, mut parts, response_body) = if is_head {
-                    let (parts, _) = response.into_parts();
-                    (true, parts, None)
-                } else {
-                    let response_is_end_stream =
-                        response.body().is_end_stream() && !extended_connect;
-                    let (parts, response_body) = response.into_parts();
-                    (response_is_end_stream, parts, Some(response_body))
-                };
-
-                if extended_connect && parts.status == StatusCode::SWITCHING_PROTOCOLS {
-                    // HTTP/2 upgrades use 200 OK, not 101 Switching Protocols
-                    parts.status = StatusCode::OK;
-                }
-                if response_is_end_stream || extended_connect {
-                    queue.push_back(StreamMsg::Headers {
-                        parts,
-                        end_stream: response_is_end_stream,
-                    });
-                } else {
-                    *headers = Some(parts);
-                }
-                *body = response_body;
-                *response_done = true;
-                continue;
+                return Self::start_response(connection, queue, exchange, response);
             }
-            if *send_continue
-                && !*continue_sent
-                && send_continue_body
+            if !*continue_sent
+                && exchange
+                    .continue_wanted
                     .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    .is_some_and(|wanted| wanted.load(Ordering::Relaxed))
             {
-                let mut interim = Response::new(());
-                *interim.status_mut() = StatusCode::CONTINUE;
-                let (parts, ()) = interim.into_parts();
-                queue.push_back(StreamMsg::Informational { parts });
+                queue.push_back(interim_response(StatusCode::CONTINUE, HeaderMap::new()));
                 *continue_sent = true;
                 continue;
             }
             if *early_hints_open {
-                match early_hints_rx.poll_recv(cx) {
+                match exchange.early_hints.poll_recv(cx) {
                     Poll::Ready(Some((headers, sender))) => {
-                        let mut interim = Response::new(());
-                        *interim.status_mut() = StatusCode::EARLY_HINTS;
-                        *interim.headers_mut() = headers;
-                        let (parts, ()) = interim.into_parts();
-                        queue.push_back(StreamMsg::Informational { parts });
+                        queue.push_back(interim_response(StatusCode::EARLY_HINTS, headers));
                         // The write itself happens later on the
                         // connection task; enqueueing is the failure
                         // surface that matters here.
-                        sender.into_inner().send(Ok(())).ok();
+                        let _handler_gone = sender.into_inner().send(Ok(()));
                         continue;
                     }
                     Poll::Ready(None) => {
@@ -478,10 +401,45 @@ where
         }
     }
 
+    /// Decides how the stream goes on after the handler has responded.
+    #[inline]
+    fn start_response(
+        connection: &ToConnection,
+        queue: &mut VecDeque<StreamMsg>,
+        exchange: &mut Exchange,
+        response: Response<ResB>,
+    ) -> ServicePoll<ResB> {
+        let is_connect = exchange.is_connect;
+        let end_stream = exchange.is_head || (response.body().is_end_stream() && !is_connect);
+        let (mut parts, body) = response.into_parts();
+        if is_connect && parts.status == StatusCode::SWITCHING_PROTOCOLS {
+            // HTTP/2 upgrades use 200 OK, not 101 Switching Protocols
+            parts.status = StatusCode::OK;
+        }
+        // Other headers wait for the first frame of the body.
+        let headers = if end_stream || is_connect {
+            queue.push_back(StreamMsg::Headers { parts, end_stream });
+            None
+        } else {
+            Some(parts)
+        };
+
+        if let Some(offer) = exchange.tunnel_offer.take()
+            && offer.accepted.load(Ordering::Relaxed)
+        {
+            let (io, tunnel) = Tunnel::new(offer.body, connection.clone());
+            let _application_gone = offer.sender.send(crate::Upgraded::new(io, None));
+            return ServicePoll::Upgrade(Box::new(tunnel));
+        }
+        if exchange.is_head {
+            return ServicePoll::Done;
+        }
+        ServicePoll::Body { headers, body }
+    }
+
     /// Pipes the response body to the connection: DATA frames, then an
     /// `END_STREAM` (empty DATA when the body yields nothing more, or a
     /// HEADERS block carrying trailers).
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn poll_body(
         mut outbound: Pin<&mut SendSlot<StreamMsg>>,
@@ -520,88 +478,15 @@ where
                 return Poll::Pending;
             }
 
-            let poll_frame = if let Some(frame) = first_frame.take() {
-                Poll::Ready(Some(Ok(frame)))
-            } else {
-                body.as_mut().poll_frame(cx)
+            let polled = match first_frame.take() {
+                Some(frame) => Poll::Ready(Some(Ok(frame))),
+                None => body.as_mut().poll_frame(cx),
             };
-            match poll_frame {
-                Poll::Ready(Some(Ok(frame))) => {
-                    if let Some(headers) = headers.take() {
-                        *first_frame = Some(frame);
-                        let msg = StreamMsg::Headers {
-                            parts: headers,
-                            end_stream: false,
-                        };
-
-                        outbound.as_mut().start_send(msg);
-
-                        continue;
-                    }
-
-                    match frame.into_data() {
-                        Ok(data) => {
-                            let end_stream = body.is_end_stream();
-
-                            if data.is_empty() && !end_stream {
-                                // Reduce unnecessary data transfers
-                                continue;
-                            }
-
-                            let msg = connection.data(data, end_stream);
-                            outbound.as_mut().start_send(msg);
-                        }
-                        Err(frame) => match frame.into_trailers() {
-                            Ok(trailers) => {
-                                outbound
-                                    .as_mut()
-                                    .start_send(StreamMsg::Trailers { trailers });
-                                *end = true;
-                            }
-                            Err(_) => return Poll::Ready(()),
-                        },
-                    }
-                }
-                Poll::Ready(Some(Err(_))) => {
-                    let msg = StreamMsg::Reset {
-                        error_code: crate::h2::error::Reason::InternalError.code(),
-                    };
-                    outbound.as_mut().start_send(msg);
-                    *end = true;
-                }
-                Poll::Ready(None) => {
-                    if let Some(headers) = headers.take() {
-                        let msg = StreamMsg::Headers {
-                            parts: headers,
-                            end_stream: true,
-                        };
-
-                        outbound.as_mut().start_send(msg);
-                        *end = true;
-
-                        continue;
-                    }
-
-                    // The body has no more frames: close with an empty
-                    // END_STREAM DATA frame.
-                    let msg = StreamMsg::Data {
-                        data: Bytes::new(),
-                        end_stream: true,
-                    };
-                    outbound.as_mut().start_send(msg);
-                    *end = true;
-                }
-                // The body has nothing yet, but the client can use the head: an event
-                // stream is open then, and a gRPC client may send its first message.
-                Poll::Pending if headers.is_some() => {
-                    if let Some(parts) = headers.take() {
-                        outbound.as_mut().start_send(StreamMsg::Headers {
-                            parts,
-                            end_stream: false,
-                        });
-                    }
-                }
-                Poll::Pending => {
+            match Self::body_step(connection, headers, first_frame, &body, end, polled) {
+                BodyStep::Send(message) => outbound.as_mut().start_send(message),
+                BodyStep::Skip => {}
+                BodyStep::Stop => return Poll::Ready(()),
+                BodyStep::Wait => {
                     if flush {
                         connection.wake();
                     }
@@ -610,4 +495,83 @@ where
             }
         }
     }
+
+    /// Turns what the response body gave into a message. The headers go before
+    /// the first frame, which waits in `first_frame` for the next step. `end`
+    /// is set with the last message.
+    #[inline]
+    fn body_step(
+        connection: &ToConnection,
+        headers: &mut Option<http::response::Parts>,
+        first_frame: &mut Option<http_body::Frame<Bytes>>,
+        body: &ResB,
+        end: &mut bool,
+        polled: Poll<Option<Result<http_body::Frame<Bytes>, ResBE>>>,
+    ) -> BodyStep {
+        match polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(parts) = headers.take() {
+                    *first_frame = Some(frame);
+                    return BodyStep::Send(StreamMsg::Headers {
+                        parts,
+                        end_stream: false,
+                    });
+                }
+                let frame = match frame.into_data() {
+                    Ok(data) => {
+                        let end_stream = body.is_end_stream();
+                        if data.is_empty() && !end_stream {
+                            // Reduce unnecessary data transfers
+                            return BodyStep::Skip;
+                        }
+                        return BodyStep::Send(connection.data(data, end_stream));
+                    }
+                    Err(frame) => frame,
+                };
+                let Ok(trailers) = frame.into_trailers() else {
+                    return BodyStep::Stop;
+                };
+                *end = true;
+                BodyStep::Send(StreamMsg::Trailers { trailers })
+            }
+            Poll::Ready(Some(Err(_))) => {
+                *end = true;
+                BodyStep::Send(StreamMsg::Reset {
+                    error_code: crate::h2::error::Reason::InternalError.code(),
+                })
+            }
+            Poll::Ready(None) => {
+                *end = true;
+                BodyStep::Send(match headers.take() {
+                    Some(parts) => StreamMsg::Headers {
+                        parts,
+                        end_stream: true,
+                    },
+                    // The body has no more frames: close with an empty
+                    // END_STREAM DATA frame.
+                    None => StreamMsg::Data {
+                        data: Bytes::new(),
+                        end_stream: true,
+                    },
+                })
+            }
+            // The body has nothing yet, but the client can use the head: an event
+            // stream is open then, and a gRPC client may send its first message.
+            Poll::Pending => headers.take().map_or(BodyStep::Wait, |parts| {
+                BodyStep::Send(StreamMsg::Headers {
+                    parts,
+                    end_stream: false,
+                })
+            }),
+        }
+    }
+}
+
+/// An interim response, which goes out before the final one.
+fn interim_response(status: StatusCode, headers: HeaderMap) -> StreamMsg {
+    let mut response = Response::new(());
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    let (parts, ()) = response.into_parts();
+    StreamMsg::Informational { parts }
 }

@@ -298,6 +298,35 @@ pub(super) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
     CONNECTION_SPECIFIC.contains(&name) || (name == b"te" && !te_is_trailers(value))
 }
 
+/// The pseudo-headers of a request (RFC 9113 Section 8.3.1, RFC 8441).
+#[derive(Default)]
+struct PseudoHeaders<'a> {
+    method: Option<&'a [u8]>,
+    scheme: Option<&'a [u8]>,
+    authority: Option<&'a [u8]>,
+    path: Option<&'a [u8]>,
+    protocol: Option<&'a [u8]>,
+}
+
+impl<'a> PseudoHeaders<'a> {
+    /// Fails for a name that a request does not have, and for the second value
+    /// of a name.
+    fn set(&mut self, name: &[u8], value: &'a [u8]) -> Result<(), MalformedRequest> {
+        let field = match name {
+            b":method" => &mut self.method,
+            b":scheme" => &mut self.scheme,
+            b":authority" => &mut self.authority,
+            b":path" => &mut self.path,
+            b":protocol" => &mut self.protocol,
+            _ => return Err(MalformedRequest),
+        };
+        match field.replace(value) {
+            Some(_) => Err(MalformedRequest),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Validates a decoded request field block and builds an
 /// `http::Request`-ready representation.
 ///
@@ -313,14 +342,9 @@ pub(super) fn parse_request(
     headers: &[Header],
     connect_protocol: bool,
 ) -> Result<ParsedRequest, MalformedRequest> {
-    let mut method: Option<&[u8]> = None;
-    let mut scheme: Option<&[u8]> = None;
-    let mut authority: Option<&[u8]> = None;
-    let mut path: Option<&[u8]> = None;
-    let mut protocol: Option<&[u8]> = None;
+    let mut pseudo_headers = PseudoHeaders::default();
     let mut regular = HeaderMap::new();
     let mut content_length: Option<u64> = None;
-    let mut content_length_conflict = false;
 
     let mut pseudo_phase = true;
     for header in headers {
@@ -332,69 +356,39 @@ pub(super) fn parse_request(
                 // 8.1.2.1).
                 return Err(MalformedRequest);
             }
-            match name {
-                b":method" => {
-                    if method.is_some() {
-                        return Err(MalformedRequest);
-                    }
-                    method = Some(value);
-                }
-                b":scheme" => {
-                    if scheme.is_some() {
-                        return Err(MalformedRequest);
-                    }
-                    scheme = Some(value);
-                }
-                b":authority" => {
-                    if authority.is_some() {
-                        return Err(MalformedRequest);
-                    }
-                    authority = Some(value);
-                }
-                b":path" => {
-                    if path.is_some() {
-                        return Err(MalformedRequest);
-                    }
-                    path = Some(value);
-                }
-                b":protocol" => {
-                    if protocol.is_some() {
-                        return Err(MalformedRequest);
-                    }
-                    protocol = Some(value);
-                }
-                // Unknown or response-defined pseudo-header (Sections
-                // 8.1.2.1).
-                _ => return Err(MalformedRequest),
-            }
-        } else {
-            pseudo_phase = false;
-            if is_connection_specific(name, value) {
-                return Err(MalformedRequest);
-            }
-            if name == b"content-length" {
-                let value = parse_content_length(value)?;
-                if let Some(previous) = content_length {
-                    if previous != value {
-                        content_length_conflict = true;
-                    }
-                } else {
-                    content_length = Some(value);
-                }
-            }
-            if name.iter().any(u8::is_ascii_uppercase) {
-                // Field names must be lowercase (Section 8.1.2.1);
-                // `HeaderName::from_bytes` would quietly normalize.
-                return Err(MalformedRequest);
-            }
-            let name = http::header::HeaderName::from_bytes(name).map_err(|_| MalformedRequest)?;
-            let value = http::header::HeaderValue::from_maybe_shared(value.clone())
-                .map_err(|_| MalformedRequest)?;
-            regular
-                .try_append(name, value)
-                .map_err(|_| MalformedRequest)?;
+            pseudo_headers.set(name, value)?;
+            continue;
         }
+        pseudo_phase = false;
+        if is_connection_specific(name, value) {
+            return Err(MalformedRequest);
+        }
+        if name == b"content-length" {
+            let length = parse_content_length(value)?;
+            if content_length.is_some_and(|previous| previous != length) {
+                return Err(MalformedRequest);
+            }
+            content_length = Some(length);
+        }
+        if name.iter().any(u8::is_ascii_uppercase) {
+            // Field names must be lowercase (Section 8.1.2.1);
+            // `HeaderName::from_bytes` would quietly normalize.
+            return Err(MalformedRequest);
+        }
+        let name = http::header::HeaderName::from_bytes(name).map_err(|_| MalformedRequest)?;
+        let value = http::header::HeaderValue::from_maybe_shared(value.clone())
+            .map_err(|_| MalformedRequest)?;
+        regular
+            .try_append(name, value)
+            .map_err(|_| MalformedRequest)?;
     }
+    let PseudoHeaders {
+        method,
+        scheme,
+        authority,
+        path,
+        protocol,
+    } = pseudo_headers;
 
     let is_connect = method == Some(&b"CONNECT"[..]);
     let Some(method) = method else {
@@ -406,9 +400,6 @@ pub(super) fn parse_request(
             return Err(MalformedRequest);
         };
         if scheme.is_some() || path.is_some() {
-            return Err(MalformedRequest);
-        }
-        if content_length_conflict {
             return Err(MalformedRequest);
         }
         // The host and the port to connect to (Section 8.5).
@@ -449,10 +440,6 @@ pub(super) fn parse_request(
         .get(http::header::EXPECT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"));
-
-    if content_length_conflict {
-        return Err(MalformedRequest);
-    }
 
     Ok(ParsedRequest {
         method: Method::from_bytes(method).map_err(|_| MalformedRequest)?,
@@ -553,7 +540,7 @@ pub(super) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
     Ok(trailers)
 }
 
-pub(super) use service::StreamDriver;
+pub(super) use service::{Exchange, StreamDriver, TunnelOffer};
 
 pub(super) mod recv;
 pub(super) mod send;

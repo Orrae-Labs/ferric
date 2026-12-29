@@ -419,12 +419,13 @@ fn a_full_channel_does_not_poll_the_handler_again() {
             wake: wake_tx,
             queue: Arc::new(SendQueue::new(send::ConnectionQueue::default())),
         },
-        hints_rx,
-        true,
-        None,
-        true,
-        false,
-        None,
+        Exchange {
+            continue_wanted: Some(Arc::new(AtomicBool::new(false))),
+            early_hints: hints_rx,
+            is_connect: true,
+            is_head: false,
+            tunnel_offer: None,
+        },
     ));
     // `100 Continue` fills the channel, so the response head has to wait.
     let mut received = Vec::new();
