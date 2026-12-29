@@ -70,6 +70,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Forwarded authentication
 
 - **Forwarded auth method change**: Ferron now uses GET method by default instead of the original request method, with option to set a custom method using `method` subdirective. Use the `method {{request.method}}` subdirective to restore the previous behavior. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))
+- **The auth backend gets its own `Host`**: Ferric sent the whole backend URL as the request target, together with the `Host` of the client, so different backends saw different hosts. With `auth_to http://auth:9000/check`, the backend now gets `GET /check` and `Host: auth:9000`. If your auth backend or a web server in front of it uses `Host` to choose a site or to find the requested host, change it to `auth:9000` or to `X-Forwarded-Host`, which has had the host of the client all along.
 
 #### HTTP basic authentication
 

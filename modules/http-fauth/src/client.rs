@@ -8,6 +8,7 @@ use std::time::Duration;
 use ferric_http::backend::{BoundedReads, http2_builder};
 use ferric_tls::client::ResumingClient;
 use hyper::body::Incoming;
+use hyper::http::uri::Authority;
 use hyper::{Request, Response, Uri};
 use parking_lot::Mutex;
 use rustls::ClientConfig;
@@ -88,16 +89,18 @@ impl SendRequestWrapper {
     #[inline]
     pub(crate) async fn send_request(
         &mut self,
-        req: Request<ProxyBody>,
+        mut req: Request<ProxyBody>,
     ) -> Result<Response<Incoming>, Box<dyn std::error::Error + Send + Sync>> {
         self.last_used = std::time::Instant::now();
         match self.inner.take() {
             Some(SendRequestInner::Http1(mut inner)) => {
+                use_origin_form(&mut req)?;
                 let resp = inner.send_request(req).await?;
                 self.inner = Some(SendRequestInner::Http1(inner));
                 Ok(resp)
             }
             Some(SendRequestInner::Http2(mut inner)) => {
+                move_host_to_uri(&mut req)?;
                 let resp = inner.send_request(req).await?;
                 self.inner = Some(SendRequestInner::Http2(inner));
                 Ok(resp)
@@ -105,6 +108,34 @@ impl SendRequestWrapper {
             None => Err("send_request wrapper empty".into()),
         }
     }
+}
+
+/// Leaves only the path and the query in the URI: an origin server gets no host there in HTTP/1
+/// (RFC 9112 section 3.2.1).
+///
+/// # Errors
+///
+/// Returns an error when the path and the query are no URI of their own.
+fn use_origin_form<B>(request: &mut Request<B>) -> Result<(), hyper::http::Error> {
+    let mut parts = hyper::http::uri::Parts::default();
+    parts.path_and_query = request.uri().path_and_query().cloned();
+    *request.uri_mut() = Uri::from_parts(parts)?;
+    Ok(())
+}
+
+/// Moves `Host` into the URI, from which HTTP/2 takes `:authority`. A request must not have both
+/// with different values (RFC 9113 section 8.3.1).
+///
+/// # Errors
+///
+/// Returns an error when `Host` is no host with an optional port.
+fn move_host_to_uri<B>(request: &mut Request<B>) -> Result<(), hyper::http::Error> {
+    if let Some(host) = request.headers_mut().remove(hyper::header::HOST) {
+        let mut parts = request.uri().clone().into_parts();
+        parts.authority = Some(Authority::try_from(host.as_bytes())?);
+        *request.uri_mut() = Uri::from_parts(parts)?;
+    }
+    Ok(())
 }
 
 /// HTTP/1.x handshake using zincio executor.
@@ -568,7 +599,23 @@ impl ServerCertVerifier for NoServerVerifier {
 
 #[cfg(test)]
 mod tests {
-    use super::AuthPool;
+    use hyper::Request;
+
+    use super::{AuthPool, move_host_to_uri};
+
+    // Requirement: RFC 9113 section 8.3.1, `:authority`, which comes from the URI, has the host,
+    // and no `Host` can differ from it.
+    #[test]
+    fn an_http2_request_has_one_host() {
+        let mut request = Request::builder()
+            .uri("https://user:password@auth.example/check?q=1")
+            .header("host", "vhost.example:8443")
+            .body(())
+            .unwrap();
+        move_host_to_uri(&mut request).unwrap();
+        assert_eq!(request.uri(), "https://vhost.example:8443/check?q=1");
+        assert!(!request.headers().contains_key("host"));
+    }
 
     #[test]
     fn an_enormous_limit_is_no_panic() {

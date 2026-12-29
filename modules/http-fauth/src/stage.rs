@@ -73,8 +73,8 @@ impl ForwardedAuthenticationStage {
     /// a repeated header, so that the backend decides on the same values as the upstream sees.
     fn copy_client_headers(client_headers: &http::HeaderMap, headers: &mut http::HeaderMap) {
         for (name, value) in client_headers {
-            // The auth request has no body.
-            if name.as_str().starts_with("content-") {
+            // The auth request has no body, and goes to another host.
+            if name.as_str().starts_with("content-") || name == http::header::HOST {
                 continue;
             }
             headers.append(name.clone(), value.clone());
@@ -190,6 +190,9 @@ impl ForwardedAuthenticationStage {
         for action in &config.headers_to_add {
             let (name, value) = action;
             headers.append(name.clone(), http::HeaderValue::from_str(value)?);
+        }
+        if !headers.contains_key(http::header::HOST) {
+            headers.insert(http::header::HOST, backend_host(&config.backend_url)?);
         }
 
         let client_ip = ctx.remote_address.map(|a| a.ip());
@@ -328,6 +331,21 @@ impl ForwardedAuthenticationStage {
             }
         }
     }
+}
+
+/// The `Host` for the auth backend: the host and the port of its URL, without user information
+/// (RFC 9112 section 3.2).
+///
+/// # Errors
+///
+/// Returns an error when the URL is invalid or has no host.
+fn backend_host(backend_url: &str) -> Result<http::HeaderValue, Box<dyn std::error::Error>> {
+    let uri: http::Uri = backend_url.parse()?;
+    let authority = uri.authority().ok_or("the URL has no host")?.as_str();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    Ok(http::HeaderValue::from_str(host)?)
 }
 
 /// A `Forwarded` node (RFC 7239, section 6): an IPv6 address is bracketed and quoted.
@@ -1037,6 +1055,64 @@ mod tests {
                 request.uri().to_string(),
                 format!("http://auth.example.com/check{sent}")
             );
+        }
+    }
+
+    // Requirement: RFC 9112 sections 3.2 and 3.2.1, an HTTP/1 backend gets the path and the query
+    // as the request target, and the host of its own URL in `Host`. The host of the client is in
+    // `X-Forwarded-Host`. `request_header` can set another `Host`.
+    #[test]
+    fn an_http1_backend_gets_its_own_host_and_a_path() {
+        use std::io::{BufRead, BufReader, Write};
+
+        for (path, configured_host, target) in [
+            ("/check", None, "/check?q=1"),
+            ("", None, "/?q=1"),
+            ("/check", Some("vhost.example"), "/check?q=1"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let backend = std::thread::spawn(move || {
+                let mut reader = BufReader::new(listener.accept().unwrap().0);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut head).unwrap() > 0, "{head}");
+                }
+                let answer = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                head
+            });
+
+            let mut config = auth_config(&[]);
+            config.backend_url = format!("http://user:password@{address}{path}?q=1");
+            if let Some(host) = configured_host {
+                config
+                    .headers_to_replace
+                    .push((http::header::HOST, host.to_owned()));
+            }
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let client = Arc::new(ForwardedAuthClient::new(None));
+                    let mut ctx = context(&[("host", "app.example")]);
+                    ForwardedAuthenticationStage::new(client)
+                        .send_auth_request(&mut ctx, &config, &mut Vec::new())
+                        .await
+                        .unwrap();
+                });
+
+            let head = backend.join().unwrap();
+            let mut lines = head.lines();
+            assert_eq!(lines.next(), Some(&*format!("GET {target} HTTP/1.1")));
+            let hosts: Vec<&str> = lines
+                .filter(|line| line.to_ascii_lowercase().contains("host:"))
+                .collect();
+            let host = configured_host.unwrap_or(&address);
+            assert_eq!(hosts.len(), 2, "{head}");
+            assert!(hosts.contains(&&*format!("host: {host}")), "{head}");
+            assert!(hosts.contains(&"x-forwarded-host: app.example"), "{head}");
         }
     }
 

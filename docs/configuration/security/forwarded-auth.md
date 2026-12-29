@@ -71,7 +71,7 @@ example.com {
 }
 ```
 
-With `unix`, Ferric ignores the URL host for the connection. The host must still be present for the HTTP scheme.
+With `unix`, Ferric ignores the URL host for the connection. The URL still needs a host, which the backend gets in the `Host` header.
 
 ### Connection limit
 
@@ -146,6 +146,8 @@ The auth backend can trust the forwarding headers, because Ferric removes the cl
 - `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`, unless the client IP is itself a `trusted_proxy` of `client_ip_from_header`. Ferric sets the first three when it knows the client address.
 - `X-Original-URL`, `X-Original-URI`, `X-Original-Method` and `X-Rewrite-URL`. Ferric doesn't set these. If your auth backend needs one, set it with `request_header`, for example `request_header X-Original-URI "{{request.uri}}"`.
 
+The `Host` header of the auth request is the host of the backend URL, not the one that the client sent. Read the client's host from `X-Forwarded-Host`.
+
 If a proxy in front of Ferric changes the host, set the original one with `request_header X-Forwarded-Host "..."`.
 
 ### Transform request headers
@@ -206,7 +208,7 @@ To choose a limit, estimate the longest queue that is still served in time: limi
 ## Authentication flow
 
 1. The stage parses the `auth_to` configuration for the request.
-2. It builds an HTTP request with the original headers, without the client's own [forwarding headers](#forwarding-headers), and sets `X-Forwarded-Host` to the host of the request.
+2. It builds an HTTP request with the original headers, without the client's own [forwarding headers](#forwarding-headers), sets `Host` to the host of the backend URL, and sets `X-Forwarded-Host` to the host of the request.
 3. It applies the configured `request_header` transformations.
 4. It adds the other forwarding headers: `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Real-IP`, and `Forwarded`. The address headers are left out when the listener knows no client address, such as a Unix socket.
 5. It sends the request to the backend through the connection pool.
