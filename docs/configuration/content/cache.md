@@ -300,6 +300,8 @@ Ferric stores each zone under `<persist dir>/<zone>`. The global zone uses `@glo
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferric replays the snapshot and then the journal.
 
+When mutations come in faster than Ferric can write them, it drops the waiting ones and writes a new snapshot instead of the journal. When the journal can't be written, or that snapshot can't, Ferric stops persisting the zone until the next start and removes both files, because they could bring purged responses back. If it can't remove them, the warning in the log names them. When only a periodic snapshot fails, the journal goes on, and Ferric tries again after five minutes.
+
 Both files start with a marker for the version of the format, which also covers the rules for storing responses and the cache keys. If one of them has another marker, for example after an update or a downgrade, Ferric restores nothing, logs a warning and starts with an empty cache.
 
 Settings apply per zone in this order:
@@ -585,7 +587,7 @@ Ferric does not include a control plane. Implement one with any HTTP framework, 
 | `ferric.cache.coalesced_requests`          | Counter | none                                                                                                        | Requests intercepted by singleflight deduplication.                          |
 | `ferric.cache.singleflight_active_locks`   | Gauge   | none                                                                                                        | Active in-flight upstream fetches coordinated by singleflight.               |
 | `ferric.cache.persistence_errors`          | Counter | `ferric.cache.zone`                                                                                         | Persistence failures: a journal flush failure or a snapshot compaction failure. |
-| `ferric.cache.persistence_dropped_records` | Counter | `ferric.cache.zone`                                                                                         | Journal records dropped because the zone write queue exceeded capacity.      |
+| `ferric.cache.persistence_dropped_records` | Counter | `ferric.cache.zone`                                                                                         | Journal records dropped because the zone write queue exceeded capacity. A new snapshot replaces the journal. |
 | `ferric.cache.persistence_active`          | Gauge   | `ferric.cache.zone`                                                                                         | `0` after a journal flush failure. Not emitted while the zone is healthy.    |
 
 `ferric.cache.zone` is `global` for the shared global zone, the zone name for named zones, and the hostname for per-host zones.

@@ -674,34 +674,106 @@ fn private_entries_filtered() {
     assert_eq!(decoded.scope, CacheScope::Private);
 }
 
-#[test]
-fn overflow_drops_oldest_prefix() {
-    let dir = TempDir::new().unwrap();
+/// The keys that a restart would restore from `dir`.
+fn restored_keys(dir: &Path) -> Vec<String> {
+    let dir = dir.to_path_buf();
+    zincio::RuntimeBuilder::new()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let keys = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            restore_zone(
+                &dir,
+                |key, _| keys.borrow_mut().insert(key),
+                |key| {
+                    keys.borrow_mut().remove(&key);
+                },
+            )
+            .await;
+            keys.into_inner().into_iter().collect()
+        })
+}
+
+/// A zone with the entry `old` on disk, and then a full queue that lost the
+/// `Delete` of it. Only `new` is live.
+fn overflown_zone(dir: &Path) -> ZonePersistState {
     let zone = ZonePersistState::new(
         "zone".to_string(),
-        dir.path().to_path_buf(),
+        dir.to_path_buf(),
         false,
-        Duration::from_secs(1),
+        Duration::ZERO,
         4,
         wake_pair(),
         None,
     );
-    // Fill to capacity, then overflow.
-    for i in 0..6 {
-        zone.record_put(&format!("k{i}"), &public_entry());
-    }
-    // Capacity 4: at the 5th push two records are dropped (len 4 -> 2),
-    // the 6th push fits. The journal holds only k2..k5.
-    assert_eq!(zone.records_dropped_on_overflow(), 2);
+    zone.register_entry_source(Arc::new(|visit| visit("new", &public_entry())));
+    zone.record_put("old", &public_entry());
+    zone.compact().unwrap();
+    zone.record_put("old", &public_entry());
     zone.flush_all_sync().unwrap();
-    let records = decode_file(&zone.journal_path());
-    let keys: Vec<&str> = records
-        .iter()
-        .map(|r| match r {
-            DecodedRecord::Put { key, .. } | DecodedRecord::Delete { key } => key.as_str(),
-        })
-        .collect();
-    assert_eq!(keys, vec!["k2", "k3", "k4", "k5"]);
+    assert!(!zone.compact_due());
+
+    zone.record_delete("old");
+    for _ in 0..4 {
+        zone.record_put("new", &public_entry());
+    }
+    assert_eq!(zone.records_dropped_on_overflow(), 5);
+    zone
+}
+
+// Requirement: "Deletions such as `PURGE` persist", so a purged entry stays away
+// after a restart also when the queue was full.
+#[test]
+fn an_overflow_does_not_bring_deleted_entries_back() {
+    let dir = TempDir::new().unwrap();
+    let zone = overflown_zone(dir.path());
+    // Nothing is written on top of the gap.
+    zone.record_put("later", &public_entry());
+    zone.flush().unwrap();
+    assert_eq!(restored_keys(dir.path()), ["new", "old"]);
+
+    assert!(zone.compact_due());
+    assert!(zone.maybe_compact().unwrap());
+    assert_eq!(restored_keys(dir.path()), ["new"]);
+    assert!(!zone.compact_due());
+    zone.record_put("later", &public_entry());
+    zone.flush().unwrap();
+    assert_eq!(restored_keys(dir.path()), ["later", "new"]);
+
+    let dir = TempDir::new().unwrap();
+    let zone = overflown_zone(dir.path());
+    // As at the shutdown.
+    zone.flush_all_sync().unwrap();
+    assert_eq!(restored_keys(dir.path()), ["new"]);
+}
+
+// Requirement: when the lost records can't be made up for, nothing is restored
+// after a restart, because a purged entry could be.
+#[test]
+fn a_failure_that_loses_records_removes_the_files() {
+    let dir = TempDir::new().unwrap();
+    let zone = overflown_zone(dir.path());
+    // Neither a file nor empty, so the snapshot can't be written.
+    std::fs::create_dir_all(dir.path().join("snapshot.tmp/in-the-way")).unwrap();
+    assert!(!zone.maybe_compact().unwrap());
+    assert!(!zone.is_active());
+    assert_eq!(restored_keys(dir.path()), [] as [String; 0]);
+}
+
+// Requirement: a compaction that fails while the journal is complete loses
+// nothing. It is tried again after the interval, not in every turn of the writer.
+#[test]
+fn a_failed_compaction_is_retried_after_the_interval() {
+    let dir = TempDir::new().unwrap();
+    let zone = persist_zone(dir.path().to_path_buf());
+    zone.register_entry_source(Arc::new(|visit| visit("k1", &public_entry())));
+    zone.record_put("k1", &public_entry());
+    std::fs::create_dir_all(dir.path().join("snapshot.tmp/in-the-way")).unwrap();
+    assert!(zone.compact_due());
+    zone.maybe_compact().unwrap_err();
+    assert!(zone.is_active());
+    assert!(!zone.compact_due());
+    assert_eq!(restored_keys(dir.path()), ["k1"]);
 }
 
 #[test]
@@ -842,7 +914,7 @@ fn compact_writes_snapshot_and_truncates_journal() {
     zone.flush_all_sync().unwrap();
     assert_eq!(decode_file(&zone.journal_path()).len(), 3);
 
-    let stats = zone.compact().unwrap();
+    let stats = zone.compact().unwrap().unwrap();
     assert_eq!(stats.entries, 2);
 
     // The snapshot holds only the live entries, the journal is empty.
@@ -881,7 +953,8 @@ fn compact_without_source_is_noop() {
     );
     zone.record_put("k1", &public_entry());
     zone.flush_all_sync().unwrap();
-    zone.compact().unwrap();
+    assert_eq!(zone.compact().unwrap(), None);
+    assert!(!zone.maybe_compact().unwrap());
     assert!(!dir.path().join(SNAPSHOT_FILE).exists());
     assert_eq!(decode_file(&zone.journal_path()).len(), 1);
 }
@@ -902,7 +975,7 @@ fn a_source_registered_during_a_compaction_is_kept() {
     }));
 
     for expected_key in ["earlier", "later"] {
-        assert_eq!(zone.compact().unwrap().entries, 1);
+        assert_eq!(zone.compact().unwrap().unwrap().entries, 1);
         let snapshot = decode_file(&dir.path().join(SNAPSHOT_FILE));
         std::assert_matches!(
             snapshot.as_slice(),

@@ -13,14 +13,16 @@
 //! - A truncated or checksum-corrupted tail of the journal is treated as
 //!   "not written": replay stops there. Corruption before a valid record is
 //!   reported on load.
-//! - When the queue overflows, the oldest *prefix* is dropped, never a tail.
-//!   The newest record for every key therefore always survives, so replay of
-//!   the remaining suffix converges to the same state as memory.
-//! - A flush failure disables the zone's persistence (memory caching keeps
-//!   serving) and is reported once.
+//! - When the queue overflows, all of it is dropped. The journal then misses
+//!   records, such as the `Delete` of a purge, so no more are written until a
+//!   snapshot of the live entries has replaced it.
+//! - When records are lost and there is no such snapshot, because a flush or
+//!   that compaction failed, the zone's persistence is disabled and its files
+//!   are removed: they could bring purged entries back. Memory caching keeps
+//!   serving. This is reported once.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,9 +48,10 @@ const LOG_TARGET: &str = "ferric-http-cache";
 
 pub(in crate::store) const SNAPSHOT_FILE: &str = "snapshot";
 pub(in crate::store) const JOURNAL_FILE: &str = "journal";
+const SNAPSHOT_TEMPORARY_FILE: &str = "snapshot.tmp";
 
-/// Default upper bound of buffered mutations per zone before the oldest
-/// prefix is dropped. The writer drains far faster than the request path
+/// Default upper bound of buffered mutations per zone before they are dropped
+/// and a compaction replaces the journal. The writer drains far faster than the request path
 /// fills the queue; this only guards pathological bursts or a wedged disk.
 const DEFAULT_QUEUE_CAPACITY: usize = 8192;
 
@@ -65,6 +68,14 @@ const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub(in crate::store) type EntrySource =
     Arc<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
 
+/// The records that wait for the writer.
+#[derive(Default)]
+struct RecordQueue {
+    records: Vec<Vec<u8>>,
+    /// Whether records were dropped, so that the journal misses them.
+    has_dropped: bool,
+}
+
 /// Per-zone persistence state shared between the request path (producer)
 /// and the writer task (consumer).
 pub struct ZonePersistState {
@@ -74,7 +85,7 @@ pub struct ZonePersistState {
     persist_interval: Duration,
     compact_interval: Duration,
     queue_capacity: usize,
-    queue: Mutex<VecDeque<Vec<u8>>>,
+    queue: Mutex<RecordQueue>,
     last_flush: Mutex<Instant>,
     last_compact: Mutex<Instant>,
     entry_source: Mutex<Option<EntrySource>>,
@@ -119,7 +130,7 @@ impl ZonePersistState {
             persist_interval,
             compact_interval: COMPACT_INTERVAL,
             queue_capacity: queue_capacity.max(1),
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(RecordQueue::default()),
             // First flush is due immediately so the journal is written
             // promptly after the first mutation instead of after a full
             // interval.
@@ -211,19 +222,17 @@ impl ZonePersistState {
         }
     }
 
-    /// Returns how many of the oldest records were dropped to make room.
+    /// Returns how many records were dropped.
     fn enqueue(&self, record: Vec<u8>) -> usize {
         let mut queue = self.queue.lock();
-        let capacity = self.queue_capacity;
-        let dropped = if queue.len() >= capacity {
-            // Drop the oldest prefix, never a tail: the newest record for
-            // every key stays in the suffix, so replay converges.
-            queue.len().saturating_sub(capacity / 2).max(1)
-        } else {
-            0
-        };
-        queue.drain(..dropped);
-        queue.push_back(record);
+        queue.records.push(record);
+        if !queue.has_dropped && queue.records.len() <= self.queue_capacity {
+            return 0;
+        }
+        // The next snapshot has the state that these records lead to.
+        queue.has_dropped = true;
+        let dropped = queue.records.len();
+        queue.records.clear();
         dropped
     }
 
@@ -241,7 +250,7 @@ impl ZonePersistState {
         self.emit_log(
             LogLevel::Warn,
             format!(
-                "cache persistence: dropping {dropped} journal record(s) for zone `{}`: the write queue exceeded its capacity and the oldest records were discarded",
+                "cache persistence: dropping {dropped} journal record(s) for zone `{}`: the write queue exceeded its capacity; a new snapshot replaces the journal",
                 self.label
             ),
             "Journal records dropped because the write queue exceeded capacity",
@@ -297,14 +306,11 @@ impl ZonePersistState {
         if !self.is_active() {
             return Ok(());
         }
-        let records: Vec<Vec<u8>> = self.queue.lock().drain(..).collect();
+        let records = std::mem::take(&mut self.queue.lock().records);
         if records.is_empty() {
             return Ok(());
         }
-        let mut buf = Vec::new();
-        for record in &records {
-            buf.extend_from_slice(record);
-        }
+        let batch = records.concat();
 
         let mut slot = self.journal.lock();
         let file = if let Some(file) = slot.as_mut() {
@@ -314,20 +320,23 @@ impl ZonePersistState {
             let file = open_journal(&self.journal_path())?;
             slot.insert(file)
         };
-        file.write_all(&buf)?;
+        file.write_all(&batch)?;
         drop(slot);
         *self.last_flush.lock() = Instant::now();
         Ok(())
     }
 
-    /// Flush the queue and sync the journal to disk. Used by the graceful
-    /// shutdown path and by tests.
+    /// Flush the queue and sync the journal to disk, after a compaction if
+    /// records were dropped. Used by the graceful shutdown path and by tests.
     ///
     /// # Errors
     ///
-    /// Returns the error from writing the queued records or from syncing
-    /// the journal file.
+    /// Returns the error from writing the queued records or the snapshot, or
+    /// from syncing the journal file.
     pub fn flush_all_sync(&self) -> io::Result<()> {
+        if self.has_dropped_records() && self.compact()?.is_none() {
+            return Err(io::Error::other("journal records were dropped"));
+        }
         self.flush()?;
         if let Some(file) = self.journal.lock().as_ref() {
             file.sync_all()?;
@@ -341,9 +350,16 @@ impl ZonePersistState {
         *self.entry_source.lock() = Some(source);
     }
 
-    /// Whether the interval since the last compaction has elapsed.
+    fn has_dropped_records(&self) -> bool {
+        self.queue.lock().has_dropped
+    }
+
+    /// Whether the interval since the last compaction has elapsed, or the
+    /// journal misses records.
     pub fn compact_due(&self) -> bool {
-        self.is_active() && self.last_compact.lock().elapsed() >= self.compact_interval
+        self.is_active()
+            && (self.has_dropped_records()
+                || self.last_compact.lock().elapsed() >= self.compact_interval)
     }
 
     /// Compact when due: flush the queue, dump a fresh snapshot of the live
@@ -354,36 +370,56 @@ impl ZonePersistState {
     /// at any point replays to the same state, because the old journal still
     /// covers the pre-compaction records and the snapshot is idempotent with
     /// them (re-putting the same keys converges).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a failed compaction that lost nothing: the journal
+    /// still works. The next attempt is an interval away. Any other failure
+    /// disables the zone.
     pub(crate) fn maybe_compact(&self) -> io::Result<bool> {
         if !self.compact_due() {
             return Ok(false);
         }
-        self.compact()?;
-        Ok(true)
+        // First, because its failure loses records.
+        if let Err(error) = self.flush() {
+            self.on_flush_error(&error);
+            return Ok(false);
+        }
+        let journal_misses_records = self.has_dropped_records();
+        match self.compact() {
+            Ok(stats) => Ok(stats.is_some()),
+            Err(error) if journal_misses_records => {
+                self.on_flush_error(&error);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Write a full snapshot of the live entries and truncate the journal.
-    /// Writer task only.
+    /// Returns `None` when there is no entry source yet. Writer task only.
     ///
     /// # Errors
     ///
     /// Returns the error from flushing the queue, writing or syncing the
     /// snapshot, renaming it into place, or truncating the journal.
-    pub fn compact(&self) -> io::Result<CompactionStats> {
+    pub fn compact(&self) -> io::Result<Option<CompactionStats>> {
         self.flush()?;
-        let source = self.entry_source.lock().clone();
-        source.map_or_else(
-            || Ok(CompactionStats::default()),
-            |source| self.compact_with(&source),
-        )
+        let Some(source) = self.entry_source.lock().clone() else {
+            return Ok(None);
+        };
+        *self.last_compact.lock() = Instant::now();
+        // Before the entries are read: the records of later changes count again.
+        self.queue.lock().has_dropped = false;
+        self.compact_with(&source).map(Some)
     }
 
     fn compact_with(&self, source: &EntrySource) -> io::Result<CompactionStats> {
         create_private_dir(&self.dir)?;
-        let tmp_path = self.dir.join("snapshot.tmp");
+        let temporary_path = self.dir.join(SNAPSHOT_TEMPORARY_FILE);
         let mut entries = 0u64;
         {
-            let mut file = create_private_file(&tmp_path)?;
+            let mut file = create_private_file(&temporary_path)?;
             file.write_all(FORMAT_MARKER)?;
             let mut result = Ok(());
             source(&mut |key, entry| {
@@ -400,11 +436,10 @@ impl ZonePersistState {
             result?;
             file.sync_all()?;
         }
-        fs::rename(&tmp_path, self.dir.join(SNAPSHOT_FILE))?;
+        fs::rename(&temporary_path, self.dir.join(SNAPSHOT_FILE))?;
         sync_dir(&self.dir)?;
 
         self.swap_in_truncated_journal()?;
-        *self.last_compact.lock() = Instant::now();
         Ok(CompactionStats { entries })
     }
 
@@ -414,12 +449,39 @@ impl ZonePersistState {
     )]
     fn swap_in_truncated_journal(&self) -> io::Result<()> {
         let mut slot = self.journal.lock();
+        // After a failure the next flush opens the file again.
+        *slot = None;
         *slot = Some(create_journal(&self.journal_path())?);
         Ok(())
     }
 
+    /// Removes the files, which miss records. Returns a text about each one that
+    /// is left.
+    fn remove_files(&self) -> String {
+        *self.journal.lock() = None;
+        [JOURNAL_FILE, SNAPSHOT_FILE, SNAPSHOT_TEMPORARY_FILE]
+            .into_iter()
+            .filter_map(|name| {
+                let path = self.dir.join(name);
+                let error = fs::remove_file(&path).err()?;
+                (error.kind() != io::ErrorKind::NotFound).then(|| {
+                    format!(
+                        "; remove `{}` before the next start, it can hold purged responses: {error}",
+                        path.display()
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Disables the zone after an error that lost records.
     fn on_flush_error(&self, error: &io::Error) {
         let was_active = self.disable_reason.set(error.to_string()).is_ok();
+        let left_files = if was_active {
+            self.remove_files()
+        } else {
+            String::new()
+        };
         self.emit_metric(
             "ferric.cache.persistence_errors",
             Measurement::Counter(UnsignedOrFloat::U64(1)),
@@ -437,7 +499,7 @@ impl ZonePersistState {
             self.emit_log(
                 LogLevel::Warn,
                 format!(
-                    "cache persistence: journal flush failed for zone `{}`: {error}",
+                    "cache persistence: journal flush failed for zone `{}`, its responses are no longer persisted: {error}{left_files}",
                     self.label
                 ),
                 "Cache persistence journal flush failed",
@@ -715,9 +777,13 @@ fn create_private_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Fsync a directory so a rename within it is durable.
+/// Fsync a directory so a rename within it is durable. Only Unix can open one
+/// as a file.
 fn sync_dir(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
+    if cfg!(unix) {
+        File::open(path)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Registry of per-zone persistence states plus the writer task. One
@@ -892,9 +958,7 @@ impl PersistManager {
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    // Compaction is a durability optimization, not the source
-                    // of truth: the journal keeps working, so warn and retry
-                    // on the next cycle instead of disabling the zone.
+                    // The journal keeps working, so the zone is not disabled.
                     zone.emit_metric(
                         "ferric.cache.persistence_errors",
                         Measurement::Counter(UnsignedOrFloat::U64(1)),

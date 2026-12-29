@@ -115,8 +115,7 @@ fn a_replaced_entry_is_not_removed_as_expired() {
     assert_eq!(store.index.len(), 0);
 }
 
-// Requirement: the cleanup of expired entries ends with its zone, for example
-// after a reload that no longer has it.
+// Requirement: the cleanup of expired entries ends with its zone.
 #[tokio::test]
 async fn the_cleanup_task_does_not_keep_the_store() {
     let store = Arc::new(CacheStore::new(4));

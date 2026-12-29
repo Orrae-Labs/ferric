@@ -869,7 +869,7 @@ impl CacheStore {
         if self.cleanup_task_active.swap(true, Ordering::Relaxed) {
             return;
         }
-        // A reload can drop the zone, and the task must not keep it.
+        // The task must not keep the store.
         let store = Arc::downgrade(self);
         secondary_runtime.spawn(async move {
             let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
