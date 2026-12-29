@@ -218,3 +218,44 @@ async fn an_expired_certificate_is_renewed_without_a_check() {
     assert!(server.requests("/renewal").is_empty());
     assert!(!server.requests("/order").is_empty());
 }
+
+// Requirement: a failed order is not repeated in the next cycle, but a new
+// configuration places its first order at once. A certificate that a peer puts
+// into the shared cache is still installed.
+#[tokio::test]
+async fn a_failed_order_is_not_repeated_in_the_next_cycle() {
+    let server = AcmeServer::start(Box::new(|_| Answer {
+        status: 500,
+        body: Value::Null,
+    }))
+    .await;
+    let mut config = server.config().await;
+
+    assert!(
+        provision_certificate(&mut config, &event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/order").len(), 1);
+    for _cycle in 0..3 {
+        let outcome = provision_certificate(&mut config, &event_sink())
+            .await
+            .unwrap();
+        assert_eq!(outcome, ProvisionOutcome::Delayed);
+    }
+    assert_eq!(server.requests("/order").len(), 1);
+
+    let mut new_config = server.config().await;
+    assert!(
+        provision_certificate(&mut new_config, &event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/order").len(), 2);
+
+    cache_certificate(&config, DAY, DAY * 90).await;
+    let outcome = provision_certificate(&mut config, &event_sink())
+        .await
+        .unwrap();
+    assert_eq!(outcome, ProvisionOutcome::AlreadyValid);
+}

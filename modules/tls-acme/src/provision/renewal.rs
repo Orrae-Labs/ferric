@@ -18,6 +18,45 @@ pub struct RenewalState {
     /// By certificate DER: the installed certificate, and the cached one while
     /// it differs.
     schedules: HashMap<Vec<u8>, RenewalSchedule>,
+    pub(crate) orders: OrderBackoff,
+}
+
+/// Delay before an order is repeated for the first time. A short one, because
+/// the server may only have started.
+const FIRST_ORDER_DELAY: Duration = Duration::from_secs(30);
+/// With this factor, no more than five orders fail within an hour, which is a
+/// common limit of ACME servers.
+const ORDER_DELAY_FACTOR: u32 = 4;
+const MAX_ORDER_DELAY: Duration = Duration::from_hours(4);
+
+/// Holds back orders after failed ones.
+#[derive(Default)]
+pub struct OrderBackoff {
+    /// The delay after the last order, if it failed, and when it ends.
+    delay: Option<(Duration, Instant)>,
+}
+
+impl OrderBackoff {
+    pub(super) fn is_order_allowed(&self, now: Instant) -> bool {
+        self.delay.is_none_or(|(_, end)| end <= now)
+    }
+
+    /// Increases the delay, up to [`MAX_ORDER_DELAY`].
+    pub(super) fn record_failure(&mut self, now: Instant) {
+        let delay = self.delay.map_or(FIRST_ORDER_DELAY, |(last, _)| {
+            last.saturating_mul(ORDER_DELAY_FACTOR).min(MAX_ORDER_DELAY)
+        });
+        self.delay = Some((delay, now + delay));
+    }
+
+    pub(super) const fn record_success(&mut self) {
+        self.delay = None;
+    }
+
+    /// The delay after the last order, if it failed.
+    pub(crate) fn delay(&self) -> Option<Duration> {
+        self.delay.map(|(delay, _)| delay)
+    }
 }
 
 /// What the ACME server last said about the renewal of a certificate.
@@ -164,6 +203,29 @@ mod tests {
             assert!(state.is_renewal_due(CERTIFICATE, true, now));
             assert!(!state.is_renewal_due(CERTIFICATE, false, now));
         }
+    }
+
+    // Requirement: the first order is immediate, failed orders are repeated
+    // after 30 seconds, then after four times as long each time, up to 4 hours,
+    // and an issued certificate ends the delay.
+    #[test]
+    fn failed_orders_are_repeated_after_growing_delays() {
+        let mut orders = OrderBackoff::default();
+        let mut now = Instant::now();
+        assert!(orders.is_order_allowed(now));
+        for seconds in [30, 120, 480, 1920, 7680, 14400, 14400] {
+            orders.record_failure(now);
+            let delay = Duration::from_secs(seconds);
+            assert_eq!(orders.delay(), Some(delay));
+            assert!(!orders.is_order_allowed(now + delay.saturating_sub(Duration::from_secs(1))));
+            now += delay;
+            assert!(orders.is_order_allowed(now));
+        }
+
+        orders.record_failure(now);
+        orders.record_success();
+        assert!(orders.is_order_allowed(now));
+        assert_eq!(orders.delay(), None);
     }
 
     // Requirement (RFC 9773 section 4.2): the renewal time is a uniform random

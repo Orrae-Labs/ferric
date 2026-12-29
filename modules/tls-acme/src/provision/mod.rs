@@ -16,7 +16,7 @@ mod validity;
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use instant_acme::{AuthorizationStatus, Identifier, NewOrder, OrderStatus, RetryPolicy};
 use rustls_pki_types::pem::PemObject;
@@ -84,6 +84,9 @@ pub async fn provision_certificate(
     if check_certificate_validity_or_install_cached(config, event_sink).await? {
         return Ok(ProvisionOutcome::AlreadyValid);
     }
+    if !config.renewal.orders.is_order_allowed(Instant::now()) {
+        return Ok(ProvisionOutcome::Delayed);
+    }
 
     // Orders run concurrently. Orders sharing a name would collide on its
     // challenge (a TLS-ALPN-01 certificate, a DNS-01 `_acme-challenge` record)
@@ -110,6 +113,10 @@ pub async fn provision_certificate(
 
     let outcome = provision_with_providers(config, &permit, event_sink).await;
     permit.release().await;
+    match &outcome {
+        Ok(()) => config.renewal.orders.record_success(),
+        Err(_) => config.renewal.orders.record_failure(Instant::now()),
+    }
     outcome.map(|()| ProvisionOutcome::Issued)
 }
 
@@ -123,6 +130,8 @@ pub enum ProvisionOutcome {
     /// A peer node sharing the cache holds the provisioning lock and is
     /// ordering; its certificate is picked up on a later cycle.
     LeftToPeer,
+    /// The last order failed a short time ago, so no order was placed.
+    Delayed,
 }
 
 /// Outcome of trying to take the cross-node provisioning lock.

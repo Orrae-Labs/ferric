@@ -985,8 +985,16 @@ async fn provision_and_report(
                 ],
             );
         }
-        Ok(ProvisionOutcome::AlreadyValid | ProvisionOutcome::LeftToPeer) => {}
+        Ok(
+            ProvisionOutcome::AlreadyValid
+            | ProvisionOutcome::LeftToPeer
+            | ProvisionOutcome::Delayed,
+        ) => {}
         Err(e) => {
+            let next_order =
+                config.renewal.orders.delay().map_or_default(|delay| {
+                    format!(" (next order in {} seconds)", delay.as_secs())
+                });
             *config.error_message.write() = Some(format!(
                 "ACME certificate provisioning error for {domains}: {e}"
             ));
@@ -994,7 +1002,7 @@ async fn provision_and_report(
                 event_sink,
                 LogLevel::Warn,
                 "ACME certificate provisioning error",
-                &format!("ACME certificate provisioning error for {domains}: {e}"),
+                &format!("ACME certificate provisioning error for {domains}: {e}{next_order}"),
                 "ferric-tls-acme",
                 vec![
                     ("ferric.acme.domains", LogAttributeValue::String(domains)),
