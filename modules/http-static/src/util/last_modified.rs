@@ -58,18 +58,23 @@ mod tests {
     // 8.8.2.1), and every date can be formatted.
     #[test]
     fn a_date_outside_1970_to_now_is_clamped() {
-        for (modified, date) in [
-            (at(9_000), at(7_000)),
-            (at(7_500), at(7_000)),
-            (at(6_000), at(6_000)),
+        for (modified, date, http_date) in [
+            (at(9_000), at(7_000), "Thu, 01 Jan 1970 00:00:07 GMT"),
+            (at(7_500), at(7_000), "Thu, 01 Jan 1970 00:00:07 GMT"),
+            (at(6_000), at(6_000), "Thu, 01 Jan 1970 00:00:06 GMT"),
             (
                 SystemTime::UNIX_EPOCH - Duration::from_millis(1),
                 SystemTime::UNIX_EPOCH,
+                "Thu, 01 Jan 1970 00:00:00 GMT",
             ),
         ] {
             let last_modified = LastModified::new(modified, at(7_200));
             assert_eq!(last_modified.date(), date, "{modified:?}");
-            assert_ne!(httpdate::fmt_http_date(last_modified.date()), "");
+            assert_eq!(
+                httpdate::fmt_http_date(last_modified.date()),
+                http_date,
+                "{modified:?}"
+            );
         }
         // A file from the future has no strong date, because its date is new
         // with every response.
