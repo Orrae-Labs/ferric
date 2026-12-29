@@ -90,6 +90,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **SHA-256 in OCSP requests**: Ferric asked responders with SHA-1 hashes first, as the replaced RFC 5019 required. It now uses SHA-256 (RFC 9919), and SHA-1 only when the responder does not know the certificate by its SHA-256 hash. FIPS builds still never use SHA-1. When all requests fail, the log has the error of the SHA-256 request.
 - **OCSP requests use `GET`**: Ferric sent every OCSP request with `POST`, so HTTP caches and CDNs in front of a responder could not answer it. It now uses `GET` when the whole URL has at most 255 characters (RFC 9919 section 6), and `POST` for longer ones and when the responder refuses `GET`.
 
+#### Automatic TLS
+
+- **Renewals are spread over the window that the ACME server suggests**: Ferric renewed every certificate at the start of the window in the renewal information (ARI), so all servers asked at the same time. It now uses a random point in the window for each certificate, as RFC 9773 recommends. An expired certificate is renewed at once, without asking for renewal information first.
+
 ### Fixed
 
 #### Installation

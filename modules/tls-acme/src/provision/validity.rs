@@ -10,41 +10,44 @@ use crate::provision::account::HttpsClientForAcme;
 
 use super::install_certified_key;
 
-const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
+/// How long before its expiry a certificate is renewed when the ACME server
+/// gives no renewal information.
+const RENEWAL_PERIOD: Duration = Duration::from_hours(24);
 
-/// Checks if a TLS certificate is still valid (not needing renewal).
-fn check_certificate_validity(
+/// How much of its lifetime a certificate has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lifetime {
+    Expired,
+    /// To be renewed when the ACME server gives no renewal information.
+    Ending,
+    Running,
+}
+
+/// Finds out how much of its lifetime `certificate` has left at `now`.
+fn certificate_lifetime(
     certificate: &CertificateDer,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    now: SystemTime,
+) -> Result<Lifetime, rasn::error::DecodeError> {
     let x509_certificate = rasn::der::decode::<rasn_pkix::Certificate>(certificate)?;
     let validity = &x509_certificate.tbs_certificate.validity;
-    let time_to_expiration_delta = match &validity.not_after {
-        rasn_pkix::Time::Utc(t) => {
-            t.signed_duration_since(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()))
-        }
-        rasn_pkix::Time::General(t) => {
-            t.signed_duration_since(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()))
-        }
+    let [not_before, not_after] =
+        [validity.not_before, validity.not_after].map(|time| match time {
+            rasn_pkix::Time::Utc(time) => SystemTime::from(time),
+            rasn_pkix::Time::General(time) => SystemTime::from(time),
+        });
+    let Ok(time_to_expiration) = not_after.duration_since(now) else {
+        return Ok(Lifetime::Expired);
     };
-    if let Ok(time_to_expiration) = time_to_expiration_delta.to_std() {
-        let valid_duration_delta = match (&validity.not_before, &validity.not_after) {
-            (rasn_pkix::Time::Utc(b), rasn_pkix::Time::Utc(a)) => a.signed_duration_since(b),
-            (rasn_pkix::Time::Utc(b), rasn_pkix::Time::General(a)) => a.signed_duration_since(b),
-            (rasn_pkix::Time::General(b), rasn_pkix::Time::Utc(a)) => a.signed_duration_since(b),
-            (rasn_pkix::Time::General(b), rasn_pkix::Time::General(a)) => {
-                a.signed_duration_since(b)
-            }
-        };
-        let time_before_expiration = valid_duration_delta
-            .to_std()
-            .map_or(SECONDS_BEFORE_RENEWAL, |valid_duration| {
-                (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
-            });
-        if time_to_expiration >= Duration::from_secs(time_before_expiration) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let renewal_period = not_after
+        .duration_since(not_before)
+        .map_or(RENEWAL_PERIOD, |lifetime| {
+            (lifetime / 2).min(RENEWAL_PERIOD)
+        });
+    Ok(if time_to_expiration >= renewal_period {
+        Lifetime::Running
+    } else {
+        Lifetime::Ending
+    })
 }
 
 /// Whether `certificate` can stay in use. The ACME server is asked for its
@@ -53,7 +56,12 @@ async fn is_certificate_current(
     config: &mut AcmeConfig,
     certificate: &CertificateDer<'_>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let is_due_by_lifetime = !check_certificate_validity(certificate)?;
+    let is_due_by_lifetime = match certificate_lifetime(certificate, SystemTime::now())? {
+        // RFC 9773 section 4.3: no check after the certificate has expired.
+        Lifetime::Expired => return Ok(false),
+        Lifetime::Ending => true,
+        Lifetime::Running => false,
+    };
     let Ok(certificate_id) = cert_id_from_cert(certificate) else {
         return Ok(!is_due_by_lifetime);
     };

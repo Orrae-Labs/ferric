@@ -192,3 +192,29 @@ async fn renewal_information_is_not_fetched_in_every_cycle() {
         assert_eq!(server.requests("/directory").len(), 1);
     }
 }
+
+// Requirement (RFC 9773 section 4.3): the renewal information of an expired
+// certificate is not fetched, and the certificate is renewed at once, whatever
+// the server would say.
+#[tokio::test]
+async fn an_expired_certificate_is_renewed_without_a_check() {
+    let server = AcmeServer::start(Box::new(|_| Answer {
+        status: 200,
+        body: json!({"suggestedWindow": {
+            "start": "2999-01-01T00:00:00Z",
+            "end": "2999-01-02T00:00:00Z",
+        }}),
+    }))
+    .await;
+    let mut config = server.config().await;
+    cache_certificate(&config, DAY * 91, DAY * 90).await;
+
+    // The order fails, because the server does not answer like an ACME server.
+    assert!(
+        provision_certificate(&mut config, &event_sink())
+            .await
+            .is_err()
+    );
+    assert!(server.requests("/renewal").is_empty());
+    assert!(!server.requests("/order").is_empty());
+}

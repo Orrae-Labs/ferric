@@ -208,7 +208,7 @@ To debug, run `ls lock_*`. Stuck entries show the owner as `host-pid`. Also chec
 
 Ferric checks for renewal in the background every 10 seconds. It uses the ACME `renewalInfo` endpoint (RFC 9773) when available. Otherwise it falls back to half of the certificate lifetime, capped at 24 hours before expiry.
 
-Ferric asks the `renewalInfo` endpoint at the start, after each issuance, and then as often as the ACME server requests it, between once a minute and once a day. After an error it asks again after 6 hours.
+Ferric asks the `renewalInfo` endpoint at the start, after each issuance, and then as often as the ACME server requests it, between once a minute and once a day. After an error it asks again after 6 hours. It renews the certificate at a point in the suggested window that is random for each certificate, but the same for every instance and after a restart. An expired certificate is renewed at once.
 
 A configuration reload does not cancel an order in progress. The order finishes under the previous configuration, or is cancelled if it is still running after 5 minutes. With a file-based `cache` (the default), the reloaded configuration then installs the certificate from the cache.
 

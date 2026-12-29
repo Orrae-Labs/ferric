@@ -46,8 +46,8 @@ impl RenewalState {
     ) {
         let answer = answer.and_then(|(info, retry_after)| {
             let window = info.suggested_window;
-            // RFC 9773 section 4.2: such a window counts as no response.
-            (window.start < window.end).then(|| (SystemTime::from(window.start), retry_after))
+            let renew_at = renewal_time(certificate, window.start.into(), window.end.into())?;
+            Some((renew_at, retry_after))
         });
         let schedule = match answer {
             Some((renew_at, retry_after)) => RenewalSchedule {
@@ -87,6 +87,20 @@ impl RenewalState {
     pub(super) fn keep_only(&mut self, certificate: &[u8]) {
         self.schedules.retain(|known, _| known == certificate);
     }
+}
+
+/// A random point in the suggested window (RFC 9773 section 4.2), or `None` for
+/// an empty or reversed window. It depends only on the certificate and the
+/// window, so that later checks and instances that share a cache agree.
+fn renewal_time(certificate: &[u8], start: SystemTime, end: SystemTime) -> Option<SystemTime> {
+    let window = end.duration_since(start).ok()?;
+    if window.is_zero() {
+        return None;
+    }
+    let hash = xxhash_rust::xxh3::xxh3_64(certificate);
+    // The hash is a fraction of 2^64, so the offset is less than the window.
+    let offset_secs = (u128::from(window.as_secs()) * u128::from(hash)) >> 64;
+    start.checked_add(Duration::from_secs(u64::try_from(offset_secs).ok()?))
 }
 
 #[cfg(test)]
@@ -149,6 +163,36 @@ mod tests {
             assert_next_check(&state, checked, Duration::from_hours(6));
             assert!(state.is_renewal_due(CERTIFICATE, true, now));
             assert!(!state.is_renewal_due(CERTIFICATE, false, now));
+        }
+    }
+
+    // Requirement (RFC 9773 section 4.2): the renewal time is a uniform random
+    // time within the window. The same certificate always gets the same one.
+    #[test]
+    fn the_renewal_time_is_a_stable_point_in_the_window() {
+        let start = SystemTime::now();
+        let window = Duration::from_hours(48);
+        let offsets: Vec<Duration> = (0..1000_u32)
+            .map(|serial| {
+                let certificate = serial.to_be_bytes();
+                let time = renewal_time(&certificate, start, start + window).unwrap();
+                assert_eq!(
+                    renewal_time(&certificate, start, start + window),
+                    Some(time)
+                );
+                time.duration_since(start).unwrap()
+            })
+            .collect();
+        assert!(offsets.iter().all(|offset| *offset < window));
+        // Each quarter of the window gets about 250 of the 1000 certificates.
+        for quarter in 0..4 {
+            let from = window / 4 * quarter;
+            let quarter = from..from + window / 4;
+            let count = offsets
+                .iter()
+                .filter(|offset| quarter.contains(*offset))
+                .count();
+            assert!((200..=300).contains(&count), "{count}");
         }
     }
 
