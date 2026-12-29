@@ -1,96 +1,94 @@
-//! Flapping detection for upstream state transitions.
+//! Reports backends whose circuits open and close all the time.
 //!
-//! When an upstream oscillates rapidly between healthy/unhealthy states,
-//! individual transition logs are suppressed and a single flapping notification
-//! is emitted instead.
+//! One log entry says that a backend started to flap and one that it stopped.
+//! In between, the single transitions are not logged.
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::config::CircuitBreakerConfig;
-use crate::types::flapping::{FlappingState, FlappingStateMap};
+use ferric_observability::{
+    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
+};
 
-/// Record a state transition for flapping detection and return whether
-/// the upstream is currently flapping.
+use crate::config::CircuitBreakerConfig;
+use crate::types::circuit::CircuitStatus;
+use crate::types::flapping::{FlappingStateMap, Stability};
+use crate::types::upstream::ResolvedUpstream;
+
+/// Records a transition of the circuit of `upstream`.
 ///
-/// Returns `true` if the upstream is now considered flapping (callers
-/// should suppress individual transition logs when this returns `true`).
+/// Returns whether the backend is flapping, so that the caller does not log the
+/// transition.
+#[must_use]
 pub(super) fn record_circuit_transition(
-    flapping_state_map: Option<&FlappingStateMap>,
+    flapping: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
-    upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
+    upstream: &Arc<ResolvedUpstream>,
     now: Instant,
-    event_sink: &ferric_observability::CompositeEventSink,
-    event_trace_context: Option<ferric_observability::EventTraceContext>,
+    event_sink: &CompositeEventSink,
+    trace_context: Option<EventTraceContext>,
 ) -> bool {
-    let Some(flapping_state_map) = flapping_state_map else {
+    let threshold = usize::try_from(circuit_breaker.flapping_transitions).unwrap_or(usize::MAX);
+    let Some(flapping) = flapping.filter(|_| threshold > 0) else {
         return false;
     };
-
-    let threshold = circuit_breaker.flapping_transitions;
-    if threshold == 0 {
-        return false;
-    }
-
     let window = circuit_breaker.flapping_window;
-
-    let state = flapping_state_map.get(upstream).map_or_else(
-        || {
-            flapping_state_map
-                .entry(upstream.to_owned())
-                .or_insert_with(|| FlappingState::with_threshold(threshold))
-                .downgrade()
-        },
-        |state| {
-            if (threshold > 1 && state.threshold().is_none_or(|t| t != threshold))
-                || (threshold <= 1 && state.threshold().is_some())
-            {
-                drop(state);
-                let mut state = flapping_state_map
-                    .entry(upstream.to_owned())
-                    .or_insert_with(|| FlappingState::with_threshold(threshold));
-                state.set_threshold(threshold);
-                state.downgrade()
-            } else {
-                state
-            }
-        },
-    );
-
-    let was_flapping = state.is_flapping();
-    let is_flapping = state.record_transition(window, now);
-    drop(state);
-
-    if is_flapping && !was_flapping {
-        let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        event_sink.emit(ferric_observability::Event::Log(
-            ferric_observability::LogEvent {
-                level: ferric_observability::LogLevel::Warn,
+    let stability = flapping
+        .entry(Arc::clone(upstream))
+        .or_default()
+        .record_transition(threshold, window, now);
+    match stability {
+        Stability::Stable => false,
+        Stability::Flapping => true,
+        Stability::StartsToFlap => {
+            let (attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
+            event_sink.emit(Event::Log(LogEvent {
+                level: LogLevel::Warn,
                 message: format!(
                     "Upstream {upstream_id} is flapping ({threshold}+ transitions within {window:?})"
                 ),
                 summary: "Upstream is flapping".into(),
                 target: crate::LOG_TARGET,
-                attributes: log_attributes,
-                trace_context: event_trace_context,
-            },
-        ));
-    } else if !is_flapping && was_flapping {
-        let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
-        event_sink.emit(ferric_observability::Event::Log(
-            ferric_observability::LogEvent {
-                level: ferric_observability::LogLevel::Info,
-                message: format!(
-                    "Upstream {upstream_id} flapping resolved — transitions have stabilized"
-                ),
-                summary: "Upstream flapping resolved".into(),
-                target: crate::LOG_TARGET,
-                attributes: log_attributes,
-                trace_context: event_trace_context,
-            },
-        ));
+                attributes,
+                trace_context,
+            }));
+            true
+        }
     }
+}
 
-    is_flapping
+/// Logs that `upstream` no longer flaps, once. Every request to it calls this, as
+/// the end of the flapping is no transition.
+///
+/// Returns whether it stopped since the last call.
+pub(super) fn report_recovery(
+    flapping: Option<&FlappingStateMap>,
+    upstream: &Arc<ResolvedUpstream>,
+    status: CircuitStatus,
+    event_sink: &CompositeEventSink,
+    trace_context: Option<&EventTraceContext>,
+) -> bool {
+    let has_recovered = flapping
+        .and_then(|flapping| flapping.get(upstream))
+        .is_some_and(|state| state.take_recovery(Instant::now()));
+    if has_recovered {
+        let (mut attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
+        let status = status.label();
+        attributes.push((
+            "ferric.proxy.upstream.circuit_state",
+            LogAttributeValue::StaticStr(status),
+        ));
+        event_sink.emit(Event::Log(LogEvent {
+            level: LogLevel::Info,
+            // The transitions that led to this state were not logged.
+            message: format!("Upstream {upstream_id} no longer flaps, its circuit is {status}"),
+            summary: "Upstream flapping resolved".into(),
+            target: crate::LOG_TARGET,
+            attributes,
+            trace_context: trace_context.cloned(),
+        }));
+    }
+    has_recovered
 }
 
 #[expect(
@@ -98,13 +96,13 @@ pub(super) fn record_circuit_transition(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_flapping_metric(
-    event_sink: &ferric_observability::CompositeEventSink,
-    upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
+    event_sink: &CompositeEventSink,
+    upstream: &Arc<ResolvedUpstream>,
     value: u64,
-    trace_context: Option<ferric_observability::EventTraceContext>,
+    trace_context: Option<EventTraceContext>,
     metrics_resolved_ip: bool,
 ) {
-    use ferric_observability::{Event, Measurement, MetricEvent, MetricValue};
+    use ferric_observability::{Measurement, MetricEvent, MetricValue};
 
     let attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
     event_sink.emit(Event::Metric(MetricEvent {
@@ -115,178 +113,4 @@ pub(crate) fn emit_flapping_metric(
         description: Some("Whether an upstream backend is flapping (1 = flapping, 0 = stable)."),
         trace_context,
     }));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::flapping::FlappingStateMap;
-    use crate::types::upstream::{ResolvedUpstream, UpstreamInner};
-    use dashmap::DashMap;
-    use rustc_hash::FxBuildHasher;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    fn make_upstream(hostname: &str) -> Arc<ResolvedUpstream> {
-        Arc::new(ResolvedUpstream {
-            proxy_to: hostname.to_string(),
-            connect_to: None,
-            proxy_unix: None,
-            inner: UpstreamInner {
-                weight: 0,
-                mtls: None,
-                priority: 0,
-                connection_timeout: None,
-                idle_timeout: Duration::MAX,
-                limit: None,
-                settings: Arc::default(),
-            },
-            dns_status: crate::types::upstream::DnsResolutionStatus::NotApplicable,
-        })
-    }
-
-    #[test]
-    fn test_no_flapping_below_threshold() {
-        let state_map: FlappingStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let cb = CircuitBreakerConfig {
-            flapping_transitions: 3,
-            flapping_window: Duration::from_secs(10),
-            ..Default::default()
-        };
-        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
-        let now = Instant::now();
-
-        assert!(!record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-        assert!(!record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-        // 2 transitions < threshold of 3 -> not flapping
-    }
-
-    #[test]
-    fn test_flapping_at_threshold() {
-        let state_map: FlappingStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let cb = CircuitBreakerConfig {
-            flapping_transitions: 3,
-            flapping_window: Duration::from_secs(10),
-            ..Default::default()
-        };
-        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
-        let now = Instant::now();
-
-        record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        );
-        record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        );
-        // 3rd transition reaches threshold -> flapping
-        assert!(record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-    }
-
-    #[test]
-    fn test_flapping_resolves_after_window() {
-        let state_map: FlappingStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let cb = CircuitBreakerConfig {
-            flapping_transitions: 2,
-            flapping_window: Duration::from_millis(50),
-            ..Default::default()
-        };
-        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
-        let now = Instant::now();
-
-        // Trigger flapping
-        record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        );
-        assert!(record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-
-        // The last transition is outside the window by then.
-        assert!(!record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now + Duration::from_millis(60),
-            &event_sink,
-            None,
-        ));
-    }
-
-    #[test]
-    fn test_zero_threshold_disables() {
-        let state_map: FlappingStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
-        let cb = CircuitBreakerConfig {
-            flapping_transitions: 0,
-            flapping_window: Duration::from_secs(10),
-            ..Default::default()
-        };
-        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
-        let now = Instant::now();
-
-        assert!(!record_circuit_transition(
-            Some(&state_map),
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-    }
-
-    #[test]
-    fn test_none_map_returns_false() {
-        let cb = CircuitBreakerConfig::default();
-        let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
-        let now = Instant::now();
-
-        assert!(!record_circuit_transition(
-            None,
-            &cb,
-            &make_upstream("http://localhost:8080"),
-            now,
-            &event_sink,
-            None,
-        ));
-    }
 }

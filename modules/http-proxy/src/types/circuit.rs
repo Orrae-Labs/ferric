@@ -128,12 +128,51 @@ pub(crate) enum CircuitTransition {
     Closed,
 }
 
+/// The latest failures of a closed circuit, oldest first.
+///
+/// Hosts that share the backend can have different limits. The history is long
+/// enough for all of them.
+#[derive(Debug, Default)]
+struct RecentFailures {
+    times: VecDeque<Instant>,
+    /// The highest `max_fails` so far.
+    max_fails: usize,
+    /// The longest `window` so far.
+    window: Duration,
+}
+
+impl RecentFailures {
+    /// Adds a failure at `now`. Returns whether it is one too many for `config`.
+    fn add(&mut self, now: Instant, config: &CircuitBreakerConfig) -> bool {
+        let max_fails = usize::try_from(config.max_fails)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        self.max_fails = self.max_fails.max(max_fails);
+        self.window = self.window.max(config.window);
+        self.times.push_back(now);
+        while self.times.len() > self.max_fails
+            || self
+                .times
+                .front()
+                .is_some_and(|oldest| now.duration_since(*oldest) > self.window)
+        {
+            self.times.pop_front();
+        }
+        max_fails == 1
+            || self
+                .times
+                .iter()
+                .rev()
+                .nth(max_fails - 1)
+                .is_some_and(|first| now.duration_since(*first) < config.window)
+    }
+}
+
 #[derive(Debug)]
 enum Phase {
     Closed {
         period: Ticket,
-        /// The latest failures, oldest first, at most `max_fails`.
-        recent_failures: VecDeque<Instant>,
+        recent_failures: RecentFailures,
         /// When the circuit closed again. The slow start lasts for the
         /// configured time from then on.
         recovered_at: Option<Instant>,
@@ -263,7 +302,7 @@ impl Default for CircuitBreakerState {
         Self(parking_lot::Mutex::new(Circuit {
             phase: Phase::Closed {
                 period: Ticket::next(),
-                recent_failures: VecDeque::new(),
+                recent_failures: RecentFailures::default(),
                 recovered_at: None,
             },
             needed_until: Instant::now() + KEEP_UNUSED,
@@ -391,20 +430,7 @@ impl CircuitBreakerState {
         } = &mut circuit.phase
             && admission == Admission::Closed(*period)
         {
-            let max_fails = usize::try_from(config.max_fails)
-                .unwrap_or(usize::MAX)
-                .max(1);
-            recent_failures.push_back(now);
-            // Hosts that share the backend can have different limits.
-            while recent_failures.len() > max_fails {
-                recent_failures.pop_front();
-            }
-            let has_enough = recent_failures.len() == max_fails;
-            let is_within_window = max_fails == 1
-                || recent_failures
-                    .front()
-                    .is_some_and(|oldest| now.duration_since(*oldest) < config.window);
-            if !has_enough || !is_within_window {
+            if !recent_failures.add(now, config) {
                 circuit.keep_for(config.window);
                 return None;
             }
@@ -444,7 +470,7 @@ impl CircuitBreakerState {
         }
         circuit.phase = Phase::Closed {
             period: Ticket::next(),
-            recent_failures: VecDeque::new(),
+            recent_failures: RecentFailures::default(),
             recovered_at: Some(Instant::now()),
         };
         circuit.keep_for(config.slow_start_duration.max(config.flapping_window));
@@ -541,6 +567,27 @@ pub(crate) type CircuitBreakerStateMap = Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: hosts that share a backend each apply their own `max_fails`
+    // and `window` to all of its failures.
+    #[test]
+    fn a_low_limit_does_not_cut_the_history_of_a_high_one() {
+        let config = |max_fails, secs| CircuitBreakerConfig {
+            max_fails,
+            window: Duration::from_secs(secs),
+            ..CircuitBreakerConfig::default()
+        };
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut failures = RecentFailures::default();
+        assert!(!failures.add(at(0), &config(4, 60)));
+        assert!(!failures.add(at(10), &config(2, 5)));
+        assert!(!failures.add(at(20), &config(2, 5)));
+        assert!(failures.add(at(30), &config(4, 60)));
+        assert!(!failures.add(at(200), &config(4, 60)));
+        assert_eq!(failures.times.len(), 1, "old failures are dropped");
+        assert!(failures.add(at(300), &config(1, 60)));
+    }
 
     #[test]
     fn the_state_gauge_keeps_its_documented_values() {

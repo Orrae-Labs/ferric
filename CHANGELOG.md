@@ -417,6 +417,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Responses that break off are reported**: `ferric.proxy.upstream.response_truncated` and its warning were missing if an HTTP/1 backend closed the connection before the end of the response.
 - **Reloads don't multiply the pool metrics**: each reload started one more task that sent the pool and DNS cache metrics, also to the observability settings of earlier configurations.
 - **Reverse proxy errors have the log target of the other messages**: configuration and proxy errors had the target `ferric-proxy` instead of `ferric-http-proxy`.
+- **An upstream stops flapping when its circuit is stable**: `ferric.proxy.circuit.flapping` and the span attribute stayed at flapping until the circuit changed again, and never went back with `flapping_transitions 1`. The log says when it ends and in which state the circuit is.
+- **A flapping upstream doesn't flood the log**: the single changes of its circuit were logged in spite of the documentation.
+- **Hosts that share a backend each get their own `max_fails`**: a host with a low `max_fails` could keep the circuit of a host with a higher one from opening.
 
 #### Forward proxy
 

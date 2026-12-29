@@ -1,89 +1,114 @@
-//! Flapping detection types for circuit breaker and health check state transitions.
+//! Which backends have circuits that open and close all the time.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crossbeam_queue::ArrayQueue;
-use ferric_core::cast::usize_to_u64;
+use parking_lot::Mutex;
 
-/// The highest `flapping_transitions`. Each backend keeps a history of that length.
+/// The highest `flapping_transitions`. Each backend keeps a history of up to that
+/// length.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) const MAX_FLAPPING_TRANSITIONS: usize = 1000;
 
-#[derive(Clone, Debug)]
+/// The sum with an [`Instant`] overflows for the longest times that a directive
+/// can set.
+const MAX_WINDOW: Duration = Duration::from_hours(24 * 365);
+
+#[derive(Debug, Default)]
+struct History {
+    /// The latest transitions, oldest first.
+    transitions: VecDeque<Instant>,
+    /// The highest threshold so far. Hosts that share the backend can have
+    /// different ones.
+    kept: usize,
+    /// The end of the window of the transitions that reached a threshold.
+    flapping_until: Option<Instant>,
+}
+
+impl History {
+    fn is_flapping(&self, now: Instant) -> bool {
+        self.flapping_until.is_some_and(|until| now <= until)
+    }
+}
+
+/// The recent transitions of the circuit of one backend.
+#[derive(Debug, Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct FlappingState {
-    /// The transitions before the next one that count towards the threshold.
-    /// `None` for a threshold of 0 or 1, which needs no history.
-    pub transitions: Option<Arc<ArrayQueue<Instant>>>,
-    pub is_flapping: Arc<AtomicBool>,
-}
+pub(crate) struct FlappingState(Mutex<History>);
 
-/// Number of past transitions to keep for a threshold (`threshold - 1`),
-/// saturating where `threshold` does not fit in `usize`.
-fn history_len(threshold: u64) -> usize {
-    usize::try_from(threshold)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(1)
+/// What a transition says about its backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Stability {
+    Stable,
+    /// This transition reached the threshold.
+    StartsToFlap,
+    Flapping,
 }
 
 impl FlappingState {
+    /// Whether enough transitions were within the window that ends `now`. That
+    /// needs no further transition to become false.
     #[inline]
     #[must_use]
-    pub(crate) fn with_threshold(threshold: u64) -> Self {
-        Self {
-            transitions: (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold)))),
-            is_flapping: Arc::new(AtomicBool::new(false)),
+    pub(crate) fn is_flapping(&self, now: Instant) -> bool {
+        self.0.lock().is_flapping(now)
+    }
+
+    /// Whether the backend has stopped flapping by `now`. Only the first call
+    /// says so.
+    #[inline]
+    #[must_use]
+    pub(crate) fn take_recovery(&self, now: Instant) -> bool {
+        self.0
+            .lock()
+            .flapping_until
+            .take_if(|until| *until < now)
+            .is_some()
+    }
+
+    /// Records a transition at `now`. The backend flaps if the last `threshold`
+    /// transitions, this one included, are within `window`.
+    #[must_use]
+    pub(crate) fn record_transition(
+        &self,
+        threshold: usize,
+        window: Duration,
+        now: Instant,
+    ) -> Stability {
+        let threshold = threshold.clamp(1, MAX_FLAPPING_TRANSITIONS);
+        let mut history = self.0.lock();
+        let was_flapping = history.is_flapping(now);
+        history.kept = history.kept.max(threshold);
+        if history.transitions.len() == history.kept {
+            history.transitions.pop_front();
         }
-    }
-
-    /// Also forgets the recorded transitions.
-    #[inline]
-    pub(crate) fn set_threshold(&mut self, threshold: u64) {
-        self.transitions =
-            (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold))));
-        self.is_flapping = Arc::new(AtomicBool::new(false));
-    }
-
-    /// `None` for a threshold of 0 or 1.
-    #[inline]
-    #[must_use]
-    pub(crate) fn threshold(&self) -> Option<u64> {
-        self.transitions
-            .as_ref()
-            .map(|t| usize_to_u64(t.capacity()) + 1)
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn is_flapping(&self) -> bool {
-        self.is_flapping.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn set_flapping(&self, flapping: bool) {
-        self.is_flapping.store(flapping, Ordering::Relaxed);
-    }
-
-    /// Records a transition at `now`. The upstream is flapping if the last
-    /// `threshold` transitions, this one included, are within `window`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn record_transition(&self, window: std::time::Duration, now: Instant) -> bool {
-        let flapping = self.transitions.as_ref().is_none_or(|transitions| {
-            let evicted = transitions.force_push(now);
-            evicted.is_some_and(|t| now.duration_since(t) <= window)
-        });
-
-        self.set_flapping(flapping);
-        flapping
+        history.transitions.push_back(now);
+        let window_end = history
+            .transitions
+            .iter()
+            .rev()
+            .nth(threshold - 1)
+            .map(|first| *first + window.min(MAX_WINDOW))
+            .filter(|end| now <= *end);
+        history.flapping_until = history.flapping_until.max(window_end);
+        let is_flapping = history.is_flapping(now);
+        drop(history);
+        match (was_flapping, is_flapping) {
+            (_, false) => Stability::Stable,
+            (false, true) => Stability::StartsToFlap,
+            (true, true) => Stability::Flapping,
+        }
     }
 }
 
@@ -98,3 +123,64 @@ pub(crate) type FlappingStateMap = Arc<
         rustc_hash::FxBuildHasher,
     >,
 >;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    // Requirement: a backend flaps from the transition that reaches the
+    // threshold until the window has passed, without a further transition.
+    #[test]
+    fn a_backend_flaps_for_as_long_as_the_window_has_enough_transitions() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        for (threshold, times, end) in [(1, &[0][..], 60), (3, &[0, 10, 20], 60)] {
+            let state = FlappingState::default();
+            for (index, time) in times.iter().enumerate() {
+                let stability = state.record_transition(threshold, WINDOW, at(*time));
+                let expected = if index + 1 == threshold {
+                    Stability::StartsToFlap
+                } else {
+                    Stability::Stable
+                };
+                assert_eq!(stability, expected);
+            }
+            assert!(state.is_flapping(at(end)));
+            assert!(!state.take_recovery(at(end)));
+            assert!(!state.is_flapping(at(end + 1)));
+            assert!(state.take_recovery(at(end + 1)));
+            assert!(!state.take_recovery(at(end + 1)), "reported twice");
+        }
+    }
+
+    #[test]
+    fn slow_transitions_are_no_flapping() {
+        let state = FlappingState::default();
+        let start = Instant::now();
+        for minute in 0..10 {
+            let now = start + Duration::from_mins(minute);
+            assert_eq!(state.record_transition(3, WINDOW, now), Stability::Stable);
+        }
+    }
+
+    // Requirement: hosts that share a backend each apply their own threshold.
+    #[test]
+    fn a_low_threshold_does_not_cut_the_history_of_a_high_one() {
+        let state = FlappingState::default();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        assert_eq!(state.record_transition(3, WINDOW, at(0)), Stability::Stable);
+        let short = Duration::from_secs(1);
+        assert_eq!(state.record_transition(2, short, at(10)), Stability::Stable);
+        assert_eq!(
+            state.record_transition(3, WINDOW, at(20)),
+            Stability::StartsToFlap
+        );
+        assert_eq!(
+            state.record_transition(1, Duration::MAX, at(30)),
+            Stability::Flapping
+        );
+    }
+}

@@ -113,7 +113,7 @@ impl<'a> CircuitBreaker<'a> {
                 .then_some(self.flapping_state)
                 .flatten()
                 .and_then(|s| s.get(upstream))
-                .map(|s| s.is_flapping()),
+                .map(|s| s.is_flapping(Instant::now())),
         })
     }
 
@@ -139,6 +139,7 @@ impl<'a> CircuitBreaker<'a> {
         });
         let admitted = circuit.admit(config);
         let is_counted = circuit.is_counted();
+        let status = circuit.status();
         // The events are emitted after the entry is unlocked.
         drop(circuit);
 
@@ -146,7 +147,15 @@ impl<'a> CircuitBreaker<'a> {
         if !is_counted {
             self.count(upstream);
         }
-        let mut state_changed = is_new;
+        let has_recovered = crate::upstream::flapping::report_recovery(
+            self.flapping_state,
+            upstream,
+            status,
+            self.event_sink,
+            self.event_trace_context.as_ref(),
+        );
+        // The end of the flapping belongs in the metrics too.
+        let mut state_changed = is_new || has_recovered;
         let result = admitted.map(|admitted| {
             if admitted.replaced_trial {
                 report_trial_timeout(
@@ -175,9 +184,7 @@ impl<'a> CircuitBreaker<'a> {
         upstream: &Arc<ResolvedUpstream>,
         transition: CircuitTransition,
     ) {
-        use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
-
-        crate::upstream::flapping::record_circuit_transition(
+        let is_flapping = crate::upstream::flapping::record_circuit_transition(
             self.flapping_state,
             config,
             upstream,
@@ -185,6 +192,19 @@ impl<'a> CircuitBreaker<'a> {
             self.event_sink,
             self.event_trace_context.clone(),
         );
+        if !is_flapping {
+            self.log_transition(config, upstream, transition);
+        }
+        self.count(upstream);
+    }
+
+    fn log_transition(
+        &self,
+        config: &CircuitBreakerConfig,
+        upstream: &Arc<ResolvedUpstream>,
+        transition: CircuitTransition,
+    ) {
+        use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};
 
         let (mut attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
         let (level, message, summary) = match transition {
@@ -232,7 +252,6 @@ impl<'a> CircuitBreaker<'a> {
                 attributes,
                 trace_context: self.event_trace_context.clone(),
             }));
-        self.count(upstream);
     }
 
     /// Moves the circuit to its present state in the metrics that count

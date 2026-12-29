@@ -246,7 +246,7 @@ mod tests {
             let admission = circuit.admit(&at_once()).unwrap().admission;
             drop(circuit);
             self.flapping
-                .insert(Arc::clone(upstream), FlappingState::with_threshold(3));
+                .insert(Arc::clone(upstream), FlappingState::default());
             update_ewma(&self.ewma, upstream, 0.1, &P2cEwmaParams::default());
             (
                 admission,

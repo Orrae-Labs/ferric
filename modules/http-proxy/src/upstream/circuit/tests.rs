@@ -57,6 +57,7 @@ impl EventSink for Recorder {
 /// One backend with its circuit.
 struct Fixture {
     circuits: CircuitBreakerStateMap,
+    flapping: FlappingStateMap,
     upstream: Arc<ResolvedUpstream>,
     recorder: Arc<Recorder>,
     sink: CompositeEventSink,
@@ -69,6 +70,7 @@ impl Fixture {
         let sink: Arc<dyn EventSink> = recorder.clone();
         Self {
             circuits: Arc::default(),
+            flapping: Arc::default(),
             upstream: make_upstream("http://backend"),
             recorder,
             sink: CompositeEventSink::new(vec![sink]),
@@ -79,7 +81,7 @@ impl Fixture {
     const fn breaker<'a>(&'a self, config: &'a CircuitBreakerConfig) -> CircuitBreaker<'a> {
         CircuitBreaker::new(
             Some(&self.circuits),
-            None,
+            Some(&self.flapping),
             Some(config),
             &self.sink,
             None,
@@ -677,4 +679,46 @@ fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
     assert!(!disabled.record_failure(&unknown, Admission::Unchecked));
     assert!(!disabled.record_response(&unknown, Admission::Unchecked, 500, None));
     assert_eq!(fixture.circuits.len(), 1);
+}
+
+// Requirement: while a backend flaps, one warning replaces the logs of its
+// transitions. The end is logged and in the metrics with the next request,
+// without a further transition.
+#[test]
+fn a_flapping_backend_is_logged_once_and_recovers_by_itself() {
+    let fixture = Fixture::new();
+    let config = CircuitBreakerConfig {
+        flapping_transitions: 3,
+        flapping_window: Duration::from_millis(500),
+        ..config(Duration::ZERO)
+    };
+    let is_flapping = || {
+        let reading = fixture.breaker(&config).upstream_state(&fixture.upstream);
+        reading.expect("circuit").is_flapping
+    };
+    let transitions = || {
+        [
+            "Upstream circuit opened",
+            "Upstream circuit reopened after half-open trial failure",
+        ]
+        .map(|summary| fixture.logs(summary))
+    };
+    for _ in 0..5 {
+        let admission = fixture.admit(&config);
+        fixture.fail(&config, admission);
+    }
+    assert_eq!(fixture.logs("Upstream is flapping"), 1);
+    assert_eq!(
+        fixture.logs("Upstream circuit transitioned to half-open"),
+        1
+    );
+    assert_eq!(transitions(), [1, 0]);
+    assert_eq!(is_flapping(), Some(true));
+    assert_eq!(fixture.logs("Upstream flapping resolved"), 0);
+
+    std::thread::sleep(config.flapping_window + Duration::from_millis(10));
+    assert_eq!(is_flapping(), Some(false));
+    let acquisition = fixture.breaker(&config).try_acquire(&fixture.upstream);
+    assert!(acquisition.state_changed);
+    assert_eq!(fixture.logs("Upstream flapping resolved"), 1);
 }

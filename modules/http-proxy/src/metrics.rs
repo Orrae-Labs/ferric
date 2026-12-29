@@ -199,7 +199,7 @@ pub(crate) fn inject_upstream_state_span_attributes(
     if let Some(flapping) = flapping_state.get(backend) {
         sa.insert(
             "ferric.proxy.upstream.is_flapping",
-            TraceAttributeValue::Bool(flapping.is_flapping()),
+            TraceAttributeValue::Bool(flapping.is_flapping(std::time::Instant::now())),
         );
     }
 
