@@ -83,7 +83,7 @@ When the upstream changes the `Vary` of a page, several stored responses can mat
 
 `ignore` removes response headers from the stored copy only. The live response still includes them.
 
-`coalesce_timeout` sets how long a request that coalesces onto an in-flight upstream fetch waits for the leader. After the timeout, the request stops coalescing and fetches from the upstream itself. This stops one hung upstream request from stalling every concurrent request for the same entry.
+`coalesce_timeout` sets how long a request that coalesces onto an in-flight upstream fetch waits for the leader. After the timeout, the request stops coalescing and fetches from the upstream itself. This stops one hung upstream request from stalling every concurrent request for the same entry. The waiting requests get the response of the leader even when it expired while the upstream made it, for example with `max-age=1` and a page that takes two seconds. With `no-cache`, `must-revalidate`, `proxy-revalidate` or `s-maxage` they go to the upstream instead.
 
 You can specify `purge_allowed_ips`, `vary`, `vary_cookies`, and `ignore` more than once. `enable_stale_while_revalidate` and `enable_stale_if_error` are described in [Stale-while-revalidate](#stale-while-revalidate) and [Stale-if-error](#stale-if-error). Zone and persistence options are described in [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
 

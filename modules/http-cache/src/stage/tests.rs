@@ -79,6 +79,7 @@ fn client_conditionals_if_none_match() {
             headers: std::sync::Arc::new(HeaderMap::new()),
             body: None,
             lsc_cookies: std::sync::Arc::new(Vec::new()),
+            created_at: std::time::Instant::now(),
             age: Duration::from_secs(0),
             etag: Some(HeaderValue::from_static("\"v1\"")),
             last_modified: None,
@@ -169,6 +170,7 @@ fn client_conditionals_if_modified_since() {
             headers: std::sync::Arc::new(HeaderMap::new()),
             body: None,
             lsc_cookies: std::sync::Arc::new(Vec::new()),
+            created_at: std::time::Instant::now(),
             age: Duration::from_secs(0),
             etag: None,
             last_modified: Some(HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT")),
@@ -3208,6 +3210,69 @@ fn a_stale_if_error_window_that_is_off_is_not_stored() {
                     .collect();
                 assert_eq!(windows, [expected], "{enabled:?}");
             }
+        });
+    }
+}
+
+// Requirement: RFC 9111 section 4: a cache "can use a response that is stored or
+// storable to satisfy multiple requests", here those that waited for it. Section
+// 5.2.2.2 forbids it with `must-revalidate` once the response is stale.
+#[test]
+fn followers_use_a_response_that_expired_while_it_was_fetched() {
+    use std::time::Duration;
+
+    const REFRESH: &[(&str, &str)] = &[("cache-control", "max-age=0")];
+
+    let context = |headers: &[(&'static str, &str)]| {
+        let mut ctx = cached_context("/slow", headers);
+        ctx.configuration = config_with_coalesce_timeout(Some(5));
+        ctx
+    };
+    for (cache_control, request, is_answered) in [
+        ("public, max-age=1", &[][..], true),
+        ("public, max-age=1", REFRESH, false),
+        ("public, max-age=1, must-revalidate", &[][..], false),
+        ("public, s-maxage=1", &[][..], false),
+        ("no-cache", &[][..], false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let expired = [("cache-control", "public, max-age=60"), ("age", "90")];
+            let page = upstream_response(http::StatusCode::OK, &expired, "old");
+            exchange(&stage, &mut context(&[]), page).await;
+
+            let mut leader = context(&[]);
+            stage.run(&mut leader).await.unwrap();
+            let pending = leader.extensions.get_mut::<super::RequestStateKey>();
+            pending.unwrap().request_time -= Duration::from_secs(2);
+
+            let mut follower = context(request);
+            let wait = stage.run(&mut follower);
+            let answer_leader = async {
+                // The follower waits by the time this runs.
+                zincio::time::sleep(Duration::from_millis(20)).await;
+                let headers = [("cache-control", cache_control)];
+                leader.res = Some(upstream_response(http::StatusCode::OK, &headers, "new"));
+                stage.run_inverse(&mut leader).await.unwrap();
+            };
+            let (outcome, ()) = futures_util::join!(wait, answer_leader);
+            let expected = if is_answered {
+                StageOutcome::Stop
+            } else {
+                StageOutcome::Continue
+            };
+            assert_eq!(outcome.unwrap(), expected, "{cache_control} {request:?}");
+            if is_answered {
+                let Some(ferric_http::HttpResponse::Custom(response)) = follower.res.take() else {
+                    panic!("no response");
+                };
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body, "new");
+            }
+
+            // Later requests did not wait, so they go to the upstream.
+            let next = upstream_response(http::StatusCode::OK, &[], "next");
+            assert!(exchange(&stage, &mut context(&[]), next).await.0);
         });
     }
 }

@@ -213,6 +213,46 @@ impl<'a> Forward<'a> {
         )
     }
 
+    /// The entries that can be chosen for the request, see [`CacheStore::candidates`].
+    fn candidates(self, variables: &FxHashMap<String, String>) -> Vec<(String, LookupEntry)> {
+        self.store.candidates(
+            &self.request.base_key,
+            &self.request.request_headers,
+            &self.request.request_cookies,
+            self.request.private_key.as_deref(),
+            variables,
+        )
+    }
+
+    /// When the latest entry for the request was created.
+    fn latest_created_at(self, variables: &FxHashMap<String, String>) -> Option<Instant> {
+        self.candidates(variables)
+            .iter()
+            .map(|(_, entry)| entry.created_at)
+            .max()
+    }
+
+    /// The entry that was created after `previous`, unless it must be revalidated
+    /// for this request. It may have expired while it was fetched.
+    fn fetched_since(
+        self,
+        previous: Option<Instant>,
+        variables: &FxHashMap<String, String>,
+    ) -> Option<LookupEntry> {
+        let policy = &self.request.request_policy;
+        if policy.reason.requires_revalidation() {
+            return None;
+        }
+        self.candidates(variables)
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .find(|entry| {
+                Some(entry.created_at) > previous
+                    && !entry.must_revalidate
+                    && satisfies_freshness_constraints(policy, entry.age, entry.ttl)
+            })
+    }
+
     fn outcome(self, result: CacheResult) -> CacheOutcome<'a> {
         CacheOutcome::new(result, self.zone_id, &self.request.base_key)
     }
@@ -561,6 +601,10 @@ fn serve_fresh_hit(
 /// leader that fetches upstream; the others wait for it and serve what it
 /// stored.
 ///
+/// They use that response even if it expired before the leader had it: one
+/// response can answer the requests that waited for it (RFC 9111 section 4), and
+/// otherwise all of them would go to a slow upstream at once.
+///
 /// Returns `None` when a follower was answered from the leader's entry.
 #[expect(
     clippy::future_not_send,
@@ -594,6 +638,8 @@ async fn coalesce(
         Fetch::Follower(notify) => notify,
     };
 
+    let previous = fwd.latest_created_at(&ctx.variables);
+
     // FIXME: a leader that completes between `begin_fetch` and `notified()` is
     // missed, and this request then waits for the whole timeout.
     let coalesced = zincio::time::timeout(fwd.config.coalesce_timeout, notify.notified())
@@ -616,7 +662,16 @@ async fn coalesce(
         stats: retry_stats,
         items: retry_items,
     } = fwd.lookup(&ctx.variables);
-    let Ok((entry, _cache_key, hit_kind)) = retry_lookup else {
+    let found = match retry_lookup {
+        Ok((entry, _cache_key, LookupHit::Fresh)) => Some((entry, ServedState::Hit)),
+        Ok((entry, _cache_key, LookupHit::StaleWhileRevalidate)) => {
+            Some((entry, ServedState::StaleWhileRevalidate))
+        }
+        Err(_miss) => fwd
+            .fetched_since(previous, &ctx.variables)
+            .map(|entry| (entry, ServedState::Hit)),
+    };
+    let Some((entry, served_state)) = found else {
         return Some(LookupResult::Miss {
             stats: retry_stats,
             forward,
@@ -635,10 +690,7 @@ async fn coalesce(
     );
     ctx.res = Some(answer(
         entry,
-        match hit_kind {
-            LookupHit::Fresh => ServedState::Hit,
-            LookupHit::StaleWhileRevalidate => ServedState::StaleWhileRevalidate,
-        },
+        served_state,
         fwd.request.client(),
         fwd.config.emit_litespeed_headers,
     ));

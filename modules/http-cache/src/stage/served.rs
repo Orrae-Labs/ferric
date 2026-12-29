@@ -195,6 +195,7 @@ mod tests {
             headers: std::sync::Arc::new(HeaderMap::new()),
             body: Some(Bytes::from_static(b"hello")),
             lsc_cookies: std::sync::Arc::new(Vec::new()),
+            created_at: std::time::Instant::now(),
             age: Duration::from_secs(5),
             etag: None,
             last_modified: None,
