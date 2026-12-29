@@ -213,7 +213,7 @@ Ferric checks for renewal in the background every 10 seconds. It uses the ACME `
 
 Ferric asks the `renewalInfo` endpoint at the start, after each issuance, and then as often as the ACME server requests it, between once a minute and once a day. After an error it asks again after 6 hours. It renews the certificate at a point in the suggested window that is random for each certificate, but the same for every instance and after a restart. An expired certificate is renewed at once. The order names the certificate that it replaces, which an ACME server can use to exempt the renewal from rate limits.
 
-After a failed order, Ferric waits before the next one: 30 seconds at first, then four times as long after every failure, up to 4 hours. Each Ferric instance counts its own failures. A configuration reload or a restart ends the wait, so reload the configuration after you have fixed the cause.
+After a failed order, Ferric waits before the next one: 30 seconds at first, then four times as long after every failure, up to 4 hours. Each Ferric instance counts its own failures. The same delays apply when a new certificate is due for renewal as soon as it is issued, for example because the clock of the server is wrong. A configuration reload or a restart ends the wait, so reload the configuration after you have fixed the cause.
 
 A configuration reload does not cancel an order in progress. The order finishes under the previous configuration, or is cancelled if it is still running after 5 minutes. With a file-based `cache` (the default), the reloaded configuration then installs the certificate from the cache.
 

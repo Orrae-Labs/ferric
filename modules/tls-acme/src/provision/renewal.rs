@@ -29,11 +29,19 @@ const FIRST_ORDER_DELAY: Duration = Duration::from_secs(30);
 const ORDER_DELAY_FACTOR: u32 = 4;
 const MAX_ORDER_DELAY: Duration = Duration::from_hours(4);
 
-/// Holds back orders after failed ones.
+/// How soon after the end of a delay the order after a successful one counts as
+/// repeated, in addition to the length of that delay.
+const REPEATED_ORDER_TOLERANCE: Duration = Duration::from_mins(1);
+
+/// Holds back orders after failed ones, and orders that repeat too soon.
+///
+/// Orders repeat when each new certificate is due for renewal at once, because
+/// the clock is wrong or because the ACME server says so.
 #[derive(Default)]
 pub struct OrderBackoff {
-    /// The delay after the last order, if it failed, and when it ends.
+    /// The delay after the last order, and when it ends.
     delay: Option<(Duration, Instant)>,
+    has_failed: bool,
 }
 
 impl OrderBackoff {
@@ -41,21 +49,35 @@ impl OrderBackoff {
         self.delay.is_none_or(|(_, end)| end <= now)
     }
 
-    /// Increases the delay, up to [`MAX_ORDER_DELAY`].
+    /// Increases the delay after the last failure, up to [`MAX_ORDER_DELAY`].
     pub(super) fn record_failure(&mut self, now: Instant) {
-        let delay = self.delay.map_or(FIRST_ORDER_DELAY, |(last, _)| {
+        let last = self.delay.filter(|_| self.has_failed);
+        self.delay_next(last.map(|(last, _)| last), now);
+        self.has_failed = true;
+    }
+
+    /// Increases the delay after the last success if this order came right after
+    /// that delay.
+    pub(super) fn record_success(&mut self, now: Instant) {
+        let last = self.delay.filter(|&(last, end)| {
+            !self.has_failed && now <= end + last + REPEATED_ORDER_TOLERANCE
+        });
+        self.delay_next(last.map(|(last, _)| last), now);
+        self.has_failed = false;
+    }
+
+    fn delay_next(&mut self, last: Option<Duration>, now: Instant) {
+        let delay = last.map_or(FIRST_ORDER_DELAY, |last| {
             last.saturating_mul(ORDER_DELAY_FACTOR).min(MAX_ORDER_DELAY)
         });
         self.delay = Some((delay, now + delay));
     }
 
-    pub(super) const fn record_success(&mut self) {
-        self.delay = None;
-    }
-
     /// The delay after the last order, if it failed.
     pub(crate) fn delay(&self) -> Option<Duration> {
-        self.delay.map(|(delay, _)| delay)
+        self.delay
+            .filter(|_| self.has_failed)
+            .map(|(delay, _)| delay)
     }
 }
 
@@ -222,10 +244,35 @@ mod tests {
             assert!(orders.is_order_allowed(now));
         }
 
-        orders.record_failure(now);
-        orders.record_success();
-        assert!(orders.is_order_allowed(now));
+        orders.record_success(now);
         assert_eq!(orders.delay(), None);
+        now += FIRST_ORDER_DELAY;
+        assert!(orders.is_order_allowed(now));
+    }
+
+    // Requirement: certificates that are due for renewal as soon as they are
+    // issued do not use up the limits of the ACME server. Short-lived
+    // certificates are renewed in time.
+    #[test]
+    fn orders_right_after_a_success_are_delayed_more_and_more() {
+        let mut orders = OrderBackoff::default();
+        let mut now = Instant::now();
+        for seconds in [30, 120, 480, 1920, 7680, 14400, 14400] {
+            orders.record_success(now);
+            let delay = Duration::from_secs(seconds);
+            assert!(!orders.is_order_allowed(now + delay.saturating_sub(Duration::from_secs(1))));
+            now += delay;
+            assert!(orders.is_order_allowed(now));
+            // The check runs every 10 seconds, and the order takes some time.
+            now += Duration::from_secs(20);
+        }
+
+        let mut orders = OrderBackoff::default();
+        for _ in 0..10 {
+            assert!(orders.is_order_allowed(now));
+            orders.record_success(now);
+            now += Duration::from_mins(3);
+        }
     }
 
     // Requirement (RFC 9773 section 4.2): the renewal time is a uniform random

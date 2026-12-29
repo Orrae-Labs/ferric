@@ -99,7 +99,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Automatic TLS
 
 - **Renewals are spread over the window that the ACME server suggests**: Ferric renewed every certificate at the start of the window in the renewal information (ARI), so all servers asked at the same time. It now uses a random point in the window for each certificate, as RFC 9773 recommends. An expired certificate is renewed at once, without asking for renewal information first.
-- **Failed orders are repeated less often**: after a failed order, Ferric tried again every 10 to 12 seconds, which uses up the rate limits of an ACME server. It now waits 30 seconds, then four times as long after every failure, up to 4 hours. Reload the configuration to try again at once. The log message about the failure says when the next order follows.
+- **Failed orders are repeated less often**: after a failed order, Ferric tried again every 10 to 12 seconds, which uses up the rate limits of an ACME server. It now waits 30 seconds, then four times as long after every failure, up to 4 hours. Reload the configuration to try again at once. The log message about the failure says when the next order follows. The same delays apply when each new certificate is due for renewal at once, for example because of a wrong clock.
 - **Breaking: `HMAC-MD5` is refused for RFC 2136 DNS updates**: Ferric no longer loads a configuration with `key_algorithm "HMAC-MD5"`, which RFC 8945 forbids because MD5 is insecure. Create a new TSIG key for `HMAC-SHA256` on the DNS server and use it with `key_algorithm "HMAC-SHA256"`. Ferric also warns about `HMAC-SHA1`, which still works.
 
 #### CGI, FastCGI and SCGI

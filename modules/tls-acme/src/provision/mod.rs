@@ -116,7 +116,7 @@ pub async fn provision_certificate(
     let outcome = provision_with_providers(config, &permit, event_sink).await;
     permit.release().await;
     match &outcome {
-        Ok(()) => config.renewal.orders.record_success(),
+        Ok(()) => config.renewal.orders.record_success(Instant::now()),
         Err(_) => config.renewal.orders.record_failure(Instant::now()),
     }
     outcome.map(|()| ProvisionOutcome::Issued)
