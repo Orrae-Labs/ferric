@@ -7,8 +7,8 @@ use ferric_core::config::validator::{
     entry_span, first_entry_span,
 };
 use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-    ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
+    ServerConfigurationValue,
 };
 use http::header::HeaderName;
 
@@ -75,7 +75,6 @@ fn validate_proxy_entries(
                 .with_span(entry_span(entry)));
             }
             validate_upstream_url(arg, entry)?;
-            warn_user_controlled_upstream(arg, entry, ctx);
         }
         if let Some(block) = &entry.children {
             validate_proxy_block(block, ctx)?;
@@ -429,7 +428,6 @@ fn validate_upstream_directives(
             }
             if let Some(value) = e.args.first() {
                 validate_upstream_url(value, e)?;
-                warn_user_controlled_upstream(value, e, ctx);
             }
             if let Some(up_block) = &e.children {
                 validate_upstream_block(up_block, ctx)?;
@@ -879,39 +877,11 @@ fn block_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool>
         .map(ServerConfigurationDirectiveEntry::get_flag)
 }
 
-fn value_uses_request_header_interpolation(value: &ServerConfigurationValue) -> bool {
-    match value {
-        ServerConfigurationValue::InterpolatedString(parts, _) => {
-            parts.iter().any(|part| match part {
-                ServerConfigurationInterpolatedStringPart::Variable(variable) => {
-                    variable.starts_with("request.header.")
-                }
-                ServerConfigurationInterpolatedStringPart::String(_) => false,
-            })
-        }
-        ServerConfigurationValue::String(value, _) => value.contains("{{request.header."),
-        ServerConfigurationValue::Number(..)
-        | ServerConfigurationValue::Float(..)
-        | ServerConfigurationValue::Boolean(..) => false,
-    }
-}
-
-fn warn_user_controlled_upstream(
-    value: &ServerConfigurationValue,
-    entry: &ServerConfigurationDirectiveEntry,
-    ctx: &mut ConfigurationValidatorContext,
-) {
-    if value_uses_request_header_interpolation(value) {
-        ctx.add_best_practice_violation(
-            "Proxy upstream URLs interpolate user-controlled request headers; derive upstream targets from static configuration or trusted server-controlled variables to avoid SSRF",
-            entry_span(entry),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use ferric_core::config::ServerConfigurationInterpolatedStringPart;
 
     use super::*;
 

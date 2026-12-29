@@ -380,7 +380,7 @@ example.com {
 }
 ```
 
-Safe: `request.host` in a block for one name, because it can only be that name. In a `*` or `*.example.com` block, or one for an IP address, the client chooses it:
+Safe: `request.host` in a block for one name, because it can only be that name. In a `*` or `*.example.com` block, or one for an IP address, the client chooses it, and `ferric doctor` warns:
 
 ```ferric
 example.com {

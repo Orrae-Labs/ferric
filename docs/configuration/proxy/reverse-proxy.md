@@ -117,6 +117,8 @@ example.com {
 
 In a block such as `*.example.com`, the client can name every host in that domain. In a block for an IP address, it can name any host.
 
+The same applies to `srv` names. `ferric doctor` reports upstreams whose server the client can choose.
+
 Ferric preserves the incoming `Host` header by default. To set it explicitly, for example after other header rules, use the raw header variable:
 
 ```ferric
@@ -935,4 +937,5 @@ The reverse proxy stage sets these attributes on its `ferric.stage.reverse_proxy
 
 ### Upstream SSRF risk
 
-- Upstream URL with request header interpolation: URLs that contain `{{request.header.*}}` are vulnerable to SSRF. Derive upstream targets from static configuration or trusted server-controlled variables.
+- Upstream with `request.header.*`, `request.cookie.*`, `request.uri*` or `request.path_info` before the path of the URL: the client chooses the server (SSRF). Use a fixed upstream, or variables that the client does not control.
+- Upstream with `request.host` outside a block for one name: under `*`, a wildcard, an IP address or in the global block, the client chooses the name. Use a host block for each name.

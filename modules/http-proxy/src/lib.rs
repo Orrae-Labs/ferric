@@ -12,6 +12,7 @@ mod runtime_handle;
 mod send_net_io;
 mod send_request;
 mod stage;
+mod target_advice;
 mod types;
 mod upstream;
 mod validator;
@@ -267,6 +268,17 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             .entry("http")
             .or_default()
             .push(Box::new(ProxyConfigurationValidator));
+    }
+
+    #[inline]
+    fn validate_configuration(
+        &self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<
+        Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic>,
+        ferric_core::config::validator::ConfigurationValidationError,
+    > {
+        Ok(target_advice::client_chosen_targets(config))
     }
 
     #[inline]
