@@ -4,7 +4,12 @@ use std::task::{Context, Poll, Waker};
 
 use futures_util::FutureExt;
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::{
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+    System::Threading::{
+        RegisterWaitForSingleObject, UnregisterWaitEx, INFINITE, WT_EXECUTEONLYONCE,
+    },
+};
 
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
@@ -87,81 +92,113 @@ pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<ZombieReaperM
     tx
 }
 
+/// Tells the task that waits for a child about its exit. `None` once this has happened.
 #[cfg(windows)]
-struct WaitContext {
+type ExitSender = Option<oneshot::Sender<()>>;
+
+/// A child whose exit a thread of the system waits for.
+///
+/// The system uses the handle of the child and the context until the wait is unregistered, which
+/// this does before they go.
+#[cfg(windows)]
+struct RegisteredWait {
     child: std::process::Child,
-    sender: Option<StatusSender>,
-    wait_handle: windows_sys::Win32::Foundation::HANDLE,
+    wait_handle: HANDLE,
+    /// From `Box::into_raw`.
+    context: *mut ExitSender,
 }
 
-// SAFETY: `wait_handle` is the only field that is not `Send`, and nothing reads it: Windows only
-// needs a place for it.
 #[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "a raw handle is not `Send`, but any thread may use it"
-)]
-unsafe impl Send for WaitContext {}
+impl RegisteredWait {
+    /// Sends to `exited` once the child has exited. Gives the child back if the system refuses.
+    fn new(
+        child: std::process::Child,
+        exited: oneshot::Sender<()>,
+    ) -> Result<Self, std::process::Child> {
+        let mut wait_handle: HANDLE = std::ptr::null_mut();
+        let context = Box::into_raw(Box::new(Some(exited)));
+        // SAFETY: the process handle and the context stay valid until `drop` has unregistered the
+        // wait. The system stores the wait handle before the call returns.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        let is_registered = unsafe {
+            RegisterWaitForSingleObject(
+                &raw mut wait_handle,
+                child.as_raw_handle(),
+                Some(report_exit),
+                context.cast(),
+                INFINITE,
+                WT_EXECUTEONLYONCE,
+            )
+        } != 0;
+        if !is_registered {
+            // SAFETY: the callback is not registered, so nothing else has the context.
+            #[expect(
+                unsafe_code,
+                reason = "the context was given away as a raw pointer, and has to be freed"
+            )]
+            drop(unsafe { Box::from_raw(context) });
+            return Err(child);
+        }
+        Ok(Self {
+            child,
+            wait_handle,
+            context,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RegisteredWait {
+    fn drop(&mut self) {
+        // SAFETY: the wait is registered, and this is not its callback. The call returns once the
+        // callback has ended or cannot start any more.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        let is_unregistered =
+            unsafe { UnregisterWaitEx(self.wait_handle, INVALID_HANDLE_VALUE) } != 0;
+        // The callback could still use the context otherwise.
+        if is_unregistered {
+            // SAFETY: the context comes from `Box::into_raw`, and the callback is done with it.
+            #[expect(
+                unsafe_code,
+                reason = "the context was given away as a raw pointer, and has to be freed"
+            )]
+            drop(unsafe { Box::from_raw(self.context) });
+        }
+    }
+}
 
 /// # Safety
 ///
-/// `ctx` must come from `Box::into_raw` of a box with a [`WaitContext`], which this call takes.
+/// `context` must be that of a [`RegisteredWait`], and nothing else may use it during this call.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "the system calls this function with a raw pointer"
 )]
-unsafe extern "system" fn wait_callback(ctx: *mut std::ffi::c_void, _timed_out: bool) {
-    let WaitContext {
-        mut child, sender, ..
-    } = *Box::from_raw(ctx.cast::<WaitContext>());
-    report(sender, child.wait());
+unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out: bool) {
+    if let Some(exited) = (*context.cast::<ExitSender>()).take() {
+        let _the_task_may_be_gone = exited.send(());
+    }
 }
 
 #[inline]
 #[cfg(windows)]
 async fn zombie_reaper_fn(rx: async_channel::Receiver<ZombieReaperMessage>) {
-    use windows_sys::Win32::System::Threading::{
-        RegisterWaitForSingleObject, INFINITE, WT_EXECUTEONLYONCE,
-    };
-
     while let Ok(message) = rx.recv().await {
         let Some((child, sender)) = report_if_exited(message) else {
             continue;
         };
 
-        let process_handle = child.as_raw_handle();
-        let ctx_ptr = Box::into_raw(Box::new(WaitContext {
-            child,
-            sender,
-            wait_handle: INVALID_HANDLE_VALUE,
-        }));
-
-        // FIXME: the callback frees the context, also while this call may still have to store the
-        // handle in it. Nothing passes the handle to `UnregisterWait` either, which Windows asks
-        // for even with `WT_EXECUTEONLYONCE`.
-        // SAFETY: the context has the process handle, which stays open until the callback has
-        // waited for the process, and it goes to the callback, which runs once.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
-        let ok = unsafe {
-            RegisterWaitForSingleObject(
-                &raw mut (*ctx_ptr).wait_handle,
-                process_handle,
-                Some(wait_callback),
-                ctx_ptr.cast::<std::ffi::c_void>(),
-                INFINITE,
-                WT_EXECUTEONLYONCE,
-            )
-        };
-
-        if ok == 0 {
-            // SAFETY: the callback is not registered, so the context is still that of this function.
-            #[expect(
-                unsafe_code,
-                reason = "the context was given away as a raw pointer, and has to be freed"
-            )]
-            let mut ctx = unsafe { Box::from_raw(ctx_ptr) };
-            std::thread::spawn(move || report(ctx.sender.take(), ctx.child.wait()));
+        let (exited, has_exited) = oneshot::async_channel();
+        match RegisteredWait::new(child, exited) {
+            Ok(mut wait) => {
+                // A task per child lets the reaper go on with the next one.
+                crate::spawn(async move {
+                    let _the_callback_always_sends = has_exited.await;
+                    report(sender, wait.child.wait());
+                });
+            }
+            Err(child) => wait_on_thread((child, sender)),
         }
     }
 }

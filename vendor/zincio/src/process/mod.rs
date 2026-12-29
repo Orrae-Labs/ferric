@@ -909,6 +909,8 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+
     use super::*;
     use crate::driver::AnyDriver;
     use crate::executor::Runtime;
@@ -987,6 +989,79 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Starts a program that exits with 7 once its input ends.
+    fn spawn_until_end_of_input() -> (super::Child, super::ChildStdin) {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "set /p line= & exit 7"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "read line; exit 7"]);
+            command
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn should succeed");
+        let stdin = child.stdin.take().expect("stdin should be piped");
+        (child, stdin)
+    }
+
+    // Requirement: `wait` returns the status of a child that exits during the wait.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn wait_returns_the_status_of_a_child_that_still_runs() {
+        make_runtime().block_on(async {
+            for _ in 0..5 {
+                let (mut child, stdin) = spawn_until_end_of_input();
+                let mut status = std::pin::pin!(child.wait());
+                let mut stdin = Some(stdin);
+                let mut polls = 0;
+                let status = std::future::poll_fn(|cx| {
+                    let polled = status.as_mut().poll(cx);
+                    polls += 1;
+                    if polls < 10 {
+                        assert!(polled.is_pending());
+                        cx.waker().wake_by_ref();
+                    } else {
+                        // The reaper has the child by now.
+                        drop(stdin.take());
+                    }
+                    polled
+                })
+                .await
+                .expect("wait succeeds");
+                assert_eq!(status.code(), Some(7));
+            }
+        });
+    }
+
+    // Requirement: a runtime can go while a task of it waits for a child.
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn a_runtime_goes_while_a_child_runs() {
+        let runtime = make_runtime();
+        let stdin = runtime.block_on(async {
+            let (mut child, stdin) = spawn_until_end_of_input();
+            crate::spawn(async move { child.wait().await });
+            for _ in 0..10 {
+                let mut has_yielded = false;
+                std::future::poll_fn(|cx| {
+                    if std::mem::replace(&mut has_yielded, true) {
+                        return std::task::Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                })
+                .await;
+            }
+            stdin
+        });
+        drop(runtime);
+        drop(stdin);
     }
 
     #[cfg_attr(miri, ignore)]
