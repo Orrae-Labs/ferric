@@ -85,15 +85,44 @@ pub struct Token {
     /// quotes and escapes, and empty for other tokens.
     pub lexeme: String,
     pub span: Span,
-    pub had_whitespace: bool,
-    /// Whether this token is on another line than the one before it. A backslash at the end of
-    /// a line joins it with the next one.
-    pub had_newline: bool,
+    pub gap: Gap,
     /// Whether a comma separates this token from the one before it. The lexer skips commas,
     /// but a host after one starts a new pattern.
     pub had_comma: bool,
-    /// How many blank lines are before this token.
-    pub blank_lines: usize,
+}
+
+/// The whitespace between a token and the token or comma before it.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Gap {
+    None,
+    /// A backslash at the end of a line joins it with the next one.
+    SameLine,
+    NewLine {
+        blank_lines: usize,
+    },
+}
+
+impl Gap {
+    pub(crate) const fn is_none(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::SameLine | Self::NewLine { .. } => false,
+        }
+    }
+
+    pub(crate) const fn has_newline(self) -> bool {
+        match self {
+            Self::NewLine { .. } => true,
+            Self::None | Self::SameLine => false,
+        }
+    }
+
+    pub(crate) const fn blank_lines(self) -> usize {
+        match self {
+            Self::NewLine { blank_lines } => blank_lines,
+            Self::None | Self::SameLine => 0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -139,19 +168,16 @@ impl Cursor<'_> {
     }
 }
 
-/// The whitespace before a token.
-#[derive(Default)]
-struct Gap {
-    is_empty: bool,
-    has_newline: bool,
-    blank_lines: usize,
+#[derive(Copy, Clone)]
+struct PreviousToken {
+    kind: TokenKind,
+    line: usize,
 }
 
 pub struct Lexer<'a> {
     cursor: Cursor<'a>,
     /// The last token that is not a comment.
-    previous: Option<TokenKind>,
-    previous_line: usize,
+    previous: Option<PreviousToken>,
     /// Whether there was a comma since the last token that is not a comment.
     has_pending_comma: bool,
 }
@@ -165,7 +191,6 @@ impl<'a> Lexer<'a> {
                 position: Span { line: 1, column: 1 },
             },
             previous: None,
-            previous_line: 0,
             has_pending_comma: false,
         }
     }
@@ -190,7 +215,7 @@ impl<'a> Lexer<'a> {
             };
             // Some editors start a file with a byte order mark.
             let is_byte_order_mark = first == '\u{feff}' && (span.line, span.column) == (1, 1);
-            if first == ',' && (gap.has_newline || self.previous.is_none()) {
+            if first == ',' && (gap.has_newline() || self.previous.is_none()) {
                 return Err(ParseErrorKind::CommaAtLineStart.at(span));
             }
             if first == ',' || is_byte_order_mark {
@@ -200,46 +225,48 @@ impl<'a> Lexer<'a> {
             }
 
             let (kind, lexeme) = if first == '#' {
-                self.read_comment(&gap)
+                self.read_comment(gap)
             } else {
-                self.read_token(first, &gap)?
+                self.read_token(first, gap)?
             };
             let is_comment = kind.is_comment();
             if !is_comment {
-                self.previous = Some(kind);
-                self.previous_line = span.line;
+                self.previous = Some(PreviousToken {
+                    kind,
+                    line: span.line,
+                });
             }
             return Ok(Some(Token {
                 kind,
                 lexeme,
                 span,
-                had_whitespace: !gap.is_empty,
-                had_newline: gap.has_newline,
+                gap,
                 had_comma: !is_comment && std::mem::take(&mut self.has_pending_comma),
-                blank_lines: gap.blank_lines,
             }));
         }
     }
 
     fn skip_whitespace(&mut self) -> Gap {
-        let mut newlines: usize = 0;
-        let mut gap = Gap {
-            is_empty: true,
-            ..Gap::default()
-        };
+        let mut line_feeds: usize = 0;
+        let mut gap = Gap::None;
         loop {
             while let Some(character) = self.cursor.advance_if(char::is_whitespace) {
-                gap.is_empty = false;
-                gap.has_newline |= matches!(character, '\n' | '\r');
-                newlines += usize::from(character == '\n');
+                line_feeds += usize::from(character == '\n');
+                gap = if gap.has_newline() || matches!(character, '\n' | '\r') {
+                    Gap::NewLine {
+                        blank_lines: line_feeds.saturating_sub(1),
+                    }
+                } else {
+                    Gap::SameLine
+                };
             }
             if !self.skip_line_continuation() {
-                break;
+                return gap;
             }
-            gap.is_empty = false;
+            if gap.is_none() {
+                gap = Gap::SameLine;
+            }
         }
-        gap.blank_lines = newlines.saturating_sub(1);
-        gap
     }
 
     /// Skips a backslash at the end of a line, which can have a comment behind it, together
@@ -264,10 +291,10 @@ impl<'a> Lexer<'a> {
         line_end.is_some()
     }
 
-    fn read_comment(&mut self, gap: &Gap) -> (TokenKind, String) {
-        let is_behind_token = self.previous.is_some()
-            && !gap.has_newline
-            && self.previous_line == self.cursor.position.line;
+    fn read_comment(&mut self, gap: Gap) -> (TokenKind, String) {
+        let line = self.cursor.position.line;
+        let is_behind_token =
+            !gap.has_newline() && self.previous.is_some_and(|previous| previous.line == line);
         let mut text = self.cursor.take_while(|c| c != '\n');
         text.truncate(text.trim_end_matches('\r').len());
         let kind = if is_behind_token {
@@ -279,7 +306,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads the token that starts with `first`, which is the next character.
-    fn read_token(&mut self, first: char, gap: &Gap) -> Result<(TokenKind, String), ParseError> {
+    fn read_token(&mut self, first: char, gap: Gap) -> Result<(TokenKind, String), ParseError> {
         let span = self.cursor.position;
         let second = self.cursor.peek_second();
 
@@ -302,7 +329,11 @@ impl<'a> Lexer<'a> {
             let digits = self.cursor.take_while(|c| c.is_ascii_digit());
             return Ok((TokenKind::Number, format!("{first}{digits}")));
         }
-        if !gap.has_newline && self.previous.is_some_and(can_precede_bare_string) {
+        let can_be_bare_string = !gap.has_newline()
+            && self
+                .previous
+                .is_some_and(|previous| can_precede_bare_string(previous.kind));
+        if can_be_bare_string {
             if is_bare_string_character(first) {
                 let text = self.cursor.take_while(is_bare_string_character);
                 let kind = match text.as_str() {

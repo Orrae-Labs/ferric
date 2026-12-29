@@ -32,5 +32,5 @@ pub use ast::{
     Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 pub use error::{ParseError, ParseErrorKind};
-pub use lexer::{Lexer, Span, Token, TokenKind};
+pub use lexer::{Gap, Lexer, Span, Token, TokenKind};
 pub use parser::MAX_BLOCK_DEPTH;

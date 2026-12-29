@@ -421,7 +421,7 @@ The reference parser reports errors with:
 - Any other character that no token can start with is a lexer error, and so is a string without a closing quote. A byte order mark at the start of a file is skipped.
 - IPv6 addresses use `[`/`]` as bracket tokens. `:8080` after `]` is a `StringBare` token.
 - `[` and `]` are structural at line start (for IPv6 host patterns) but part of bare strings in directive arguments.
-- Each token records a `had_whitespace` flag indicating whether whitespace preceded it. This is used by the parser for adjacency validation.
+- Each token records the gap before it: none, whitespace on the same line, or a line end with a number of blank lines. This is used by the parser for adjacency validation.
 - Invalid escape sequences in quoted strings (e.g., `\z`, `\$`) are a lexer error.
 - Raw strings (`r"..."`) are tokenized as `StringRaw` tokens with the content between the quotes taken literally — no escape processing.
 - A backslash (`\`) at the end of a line (optionally followed by a comment) is treated as whitespace — the newline is discarded and the next line is joined. This does NOT count as a newline for bare-string parsing purposes.

@@ -8,7 +8,7 @@ use crate::ast::{
     Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 use crate::error::{ParseError, ParseErrorKind};
-use crate::lexer::{Span, Token, TokenKind};
+use crate::lexer::{Gap, Span, Token, TokenKind};
 
 /// How deep blocks can be nested.
 ///
@@ -52,10 +52,8 @@ impl Parser {
                 kind: TokenKind::Eof,
                 lexeme: String::new(),
                 span: end,
-                had_whitespace: true,
-                had_newline: true,
+                gap: Gap::NewLine { blank_lines: 0 },
                 had_comma: false,
-                blank_lines: 0,
             },
             depth: 0,
             max_tokens_at_host_block: usize::MAX,
@@ -130,7 +128,7 @@ impl Parser {
             if self.check(end) {
                 return Ok(list);
             }
-            let blank_lines = self.peek().blank_lines;
+            let blank_lines = self.peek().gap.blank_lines();
             if blank_lines > 0 {
                 list.blank_lines_before
                     .insert(list.statements.len(), blank_lines);
@@ -261,7 +259,7 @@ impl Parser {
         let op = self.parse_operator()?;
         // Behind an operator, a name is text. The lexer doesn't know this on the next line.
         let next = self.peek();
-        if next.had_newline && next.kind == TokenKind::Identifier {
+        if next.gap.has_newline() && next.kind == TokenKind::Identifier {
             return Err(ParseErrorKind::OperandOnNextLine.at(next.span));
         }
         Ok(MatcherExpression {
@@ -350,25 +348,25 @@ impl Parser {
         let is_one_line = is_include_name(&name.lexeme);
         let mut args = Vec::new();
         while can_start_value(self.peek().kind) {
-            if is_one_line && self.peek().had_newline {
+            if is_one_line && self.peek().gap.has_newline() {
                 break;
             }
             // Values can go on in the next line, but not with a host such as `*` or `[::1]`.
-            if self.depth == 0 && self.peek().had_newline && self.is_at_host_block() {
+            if self.depth == 0 && self.peek().gap.has_newline() && self.is_at_host_block() {
                 break;
             }
             let next = self.peek();
-            if !args.is_empty() && !next.had_whitespace {
+            if !args.is_empty() && next.gap.is_none() {
                 return Err(ParseErrorKind::ValuesNotSeparated.at(next.span));
             }
             args.push(self.parse_value()?);
         }
         let next = self.peek();
-        let has_block = next.kind == TokenKind::LBrace && !(is_one_line && next.had_newline);
+        let has_block = next.kind == TokenKind::LBrace && !(is_one_line && next.gap.has_newline());
         if has_block && is_one_line {
             return Err(ParseErrorKind::BlockAfterInclude { name: name.lexeme }.at(next.span));
         }
-        if has_block && next.had_newline {
+        if has_block && next.gap.has_newline() {
             return Err(ParseErrorKind::BlockOnNextLine { name: name.lexeme }.at(next.span));
         }
         let block = if has_block {
@@ -526,7 +524,7 @@ impl Parser {
         let mut hosts = Vec::new();
         while hosts.is_empty() || can_start_host(self.peek().kind) {
             let next = self.peek();
-            if !hosts.is_empty() && !next.had_whitespace && !next.had_comma {
+            if !hosts.is_empty() && next.gap.is_none() && !next.had_comma {
                 return Err(ParseErrorKind::HostsNotSeparated.at(next.span));
             }
             hosts.push(self.parse_host_pattern()?);
@@ -550,7 +548,7 @@ impl Parser {
             let next = self.peek();
             let is_protocol = labels.len() == 1
                 && port.is_none()
-                && next.had_whitespace
+                && !next.gap.is_none()
                 && !next.had_comma
                 && can_start_host(next.kind);
             if !is_protocol {
@@ -624,8 +622,8 @@ impl Parser {
         name.kind == TokenKind::Identifier
             && is_include_name(&name.lexeme)
             && can_start_value(value.kind)
-            && value.had_whitespace
-            && !value.had_newline
+            && !value.gap.is_none()
+            && !value.gap.has_newline()
             && !value.had_comma
     }
 
@@ -652,7 +650,7 @@ impl Parser {
                 return None;
             }
             // On another line, a host without a comma before it is in another statement.
-            if token.had_newline && !token.had_comma && !is_first && !is_comment(token) {
+            if token.gap.has_newline() && !token.had_comma && !is_first && !is_comment(token) {
                 return Some(rest.len());
             }
             is_first = false;
@@ -738,7 +736,7 @@ const fn is_comment(token: &Token) -> bool {
 /// Whether the token is of `kind` and belongs to the one before it, with neither whitespace
 /// nor a comma between them.
 fn is_adjacent(token: &Token, kind: TokenKind) -> bool {
-    token.kind == kind && !token.had_whitespace && !token.had_comma
+    token.kind == kind && token.gap.is_none() && !token.had_comma
 }
 
 /// Whether the token is more of the text without quotes before it.
