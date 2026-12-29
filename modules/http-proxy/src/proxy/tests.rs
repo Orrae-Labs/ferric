@@ -131,13 +131,24 @@ fn read_until(stream: &mut TcpStream, end: &str) -> Option<String> {
 
 /// Serves HTTP/2 on `stream`, and answers each request with what `answer` returns.
 fn serve_http2(stream: TcpStream, answer: impl Fn(Request<()>) -> String) {
+    serve_http2_over(stream, async |stream| stream, answer);
+}
+
+/// Like [`serve_http2`], on what `accept` makes of `stream`.
+fn serve_http2_over<S>(
+    stream: TcpStream,
+    accept: impl AsyncFnOnce(tokio::net::TcpStream) -> S,
+    answer: impl Fn(Request<()>) -> String,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     stream.set_nonblocking(true).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+        let stream = accept(tokio::net::TcpStream::from_std(stream).unwrap()).await;
         let mut connection = h2::server::handshake(stream).await.unwrap();
         while let Some(Ok((request, mut respond))) = connection.accept().await {
             let body = answer(request.map(drop));
@@ -200,6 +211,66 @@ fn a_connection_only_carries_requests_of_the_client_in_its_proxy_header() {
                     "{protocol}"
                 );
             }
+        });
+    }
+}
+
+// Requirement: a backend over HTTP/2 gets `:authority` and `:scheme` (RFC 9113 section 8.3.1), and
+// a `Host` that says the same, with and without TLS.
+#[test]
+fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
+    let answer = |request: Request<()>| {
+        let uri = request.uri();
+        format!(
+            "{} {} {} {}",
+            uri.scheme_str().unwrap_or("-"),
+            uri.authority().map_or("-", |authority| authority.as_str()),
+            uri.path(),
+            request.headers()["host"].to_str().unwrap()
+        )
+    };
+    let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certified.cert.der().clone()],
+        rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap(),
+    )
+    .unwrap();
+    tls.alpn_protocols = vec![b"h2".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+
+    let plain = backend(move |stream| serve_http2(stream, answer));
+    let secured = backend(move |stream| {
+        let acceptor = acceptor.clone();
+        serve_http2_over(
+            stream,
+            async move |stream| acceptor.accept(stream).await.unwrap(),
+            answer,
+        );
+    });
+    for (scheme, address) in [("http", plain), ("https", secured)] {
+        let proxy = Proxy::new(
+            &format!("{scheme}://localhost:{}", address.port()),
+            &[&["http2_only"], &["no_verification"]],
+        );
+        run(async move {
+            let request = Request::get("/a").header("host", "[2001:db8::1]:8443");
+            let ctx = proxy.context(request.body("").unwrap());
+            assert_eq!(
+                proxy.send(ctx).await.2,
+                format!("{scheme} [2001:db8::1]:8443 /a [2001:db8::1]:8443")
+            );
+            let request = Request::options("*").header("host", "app.example");
+            let ctx = proxy.context(request.body("").unwrap());
+            assert_eq!(
+                proxy.send(ctx).await.2,
+                format!("{scheme} app.example * app.example")
+            );
         });
     }
 }

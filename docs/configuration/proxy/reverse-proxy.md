@@ -658,6 +658,8 @@ example.com {
 
 Every request to a backend has a `Host`. It is the one of the client, unless `request_header` replaces it. If the client sent none, which only HTTP/1.0 allows, or if you remove it with `request_header -Host`, the backend gets the host and port of the URL of the upstream.
 
+An HTTP/2 backend also gets this value as `:authority`, and always exactly one `Host` with the same value. Its `:scheme` is that of the URL of the upstream, `https` with TLS and `http` without, because servers can refuse a scheme that does not match the connection. The scheme that the client used is in `X-Forwarded-Proto`.
+
 ## Health checking
 
 ### Circuit breaking

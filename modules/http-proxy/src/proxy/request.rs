@@ -249,7 +249,6 @@ pub(super) fn construct_proxy_request(
                 .extensions
                 .insert(hyper::ext::Protocol::from(protocol.to_str()?));
             parts.method = http::Method::CONNECT;
-            parts.uri = tunnel_uri(proxy_request_url, &parts)?;
             Handshake::to_extended_connect(protocol, parts.version, &mut parts.headers)?
         }
         // Also if the protocol was not forwarded, because the client would take
@@ -263,6 +262,7 @@ pub(super) fn construct_proxy_request(
     };
     if extended_connect {
         parts.headers.remove(http::header::UPGRADE);
+        name_target(proxy_request_url, &mut parts)?;
     }
 
     let client_ip = ctx.remote_address.map(|a| a.ip());
@@ -327,15 +327,36 @@ fn upstream_host(upstream: &Uri) -> Result<&str, ProxyError> {
         .map_or(authority, |(_, host)| host))
 }
 
-/// The target of an extended CONNECT, which needs a scheme and an authority
-/// (RFC 8441 section 4).
-fn tunnel_uri(backend: &Uri, request: &http::request::Parts) -> Result<Uri, ProxyError> {
-    let mut target = backend.clone().into_parts();
-    target.path_and_query = request.uri.path_and_query().cloned();
-    if let Some(host) = request.headers.get(http::header::HOST) {
-        target.authority = Some(http::uri::Authority::try_from(host.as_bytes())?);
-    }
-    Uri::from_parts(target).map_err(ProxyError::InvalidTunnelTarget)
+/// Gives a request for an HTTP/2 backend the scheme and the authority that its
+/// `:scheme` and `:authority` are made of (RFC 9113 section 8.3.1).
+///
+/// The authority is that of the `Host`, which can come from the client or from
+/// `request_header`. The backend also gets the `Host`, because some applications
+/// read only that. It is one field with the same value, as it must not differ.
+///
+/// The scheme is that of the connection to the backend, not that of the client.
+/// To the backend, Ferric is the client, and the request is for the resource
+/// below the URL of the upstream. An origin server must refuse a request for an
+/// `https` resource that comes over a connection without TLS, unless it trusts
+/// the gateway (RFC 9110 section 7.4), and some servers refuse each scheme that
+/// does not match the connection. `X-Forwarded-Proto` has the scheme of the
+/// client.
+fn name_target(upstream: &Uri, request: &mut http::request::Parts) -> Result<(), ProxyError> {
+    let host = request
+        .headers
+        .get(http::header::HOST)
+        .filter(|host| !host.is_empty())
+        .cloned();
+    let host = match host {
+        Some(host) => host,
+        None => HeaderValue::from_str(upstream_host(upstream)?)?,
+    };
+    let mut target = std::mem::take(&mut request.uri).into_parts();
+    target.scheme = upstream.scheme().cloned();
+    target.authority = Some(http::uri::Authority::try_from(host.as_bytes())?);
+    request.uri = Uri::from_parts(target).map_err(ProxyError::InvalidTarget)?;
+    request.headers.insert(http::header::HOST, host);
+    Ok(())
 }
 
 #[inline]
@@ -674,6 +695,115 @@ mod tests {
         ] {
             let request = forwarded(request, upstream, &ProxyConfig::default(), false);
             assert_eq!(lines(&request.headers, "host"), [host], "{upstream}");
+        }
+    }
+
+    // Requirement: a request over HTTP/2 names the authority of the original request, and a `Host`
+    // never differs from it (RFC 9113 section 8.3.1). The scheme is that of the connection to the
+    // backend.
+    #[test]
+    fn an_http2_request_names_its_scheme_and_authority() {
+        let set_host = |host: &str| ProxyConfig {
+            headers_to_replace: vec![(http::header::HOST, host.to_owned())],
+            ..ProxyConfig::default()
+        };
+        let default = ProxyConfig::default;
+        let client = "app.example:8443";
+        for (host, upstream, config, scheme, authority) in [
+            (
+                Some(client),
+                "https://backend/base",
+                default(),
+                "https",
+                client,
+            ),
+            (
+                Some(client),
+                "http://backend/base",
+                default(),
+                "http",
+                client,
+            ),
+            (
+                Some("[2001:db8::1]:80"),
+                "http://backend/base",
+                default(),
+                "http",
+                "[2001:db8::1]:80",
+            ),
+            (
+                Some(client),
+                "https://backend/base",
+                set_host("other"),
+                "https",
+                "other",
+            ),
+            (
+                None,
+                "https://u:p@[::1]:1/base",
+                default(),
+                "https",
+                "[::1]:1",
+            ),
+            (
+                Some(""),
+                "http://backend:1/base",
+                default(),
+                "http",
+                "backend:1",
+            ),
+        ] {
+            let request = Request::get("/a?b").version(Version::HTTP_10);
+            let request = match host {
+                Some(host) => request.header("host", host),
+                None => request,
+            };
+            let request = forwarded(request, upstream, &config, true);
+            assert_eq!(request.uri, *format!("{scheme}://{authority}/base/a?b"));
+            assert_eq!(lines(&request.headers, "host"), [authority]);
+        }
+    }
+
+    // Requirement: two `Host` lines cannot both be equal to `:authority`, so only one is left.
+    #[test]
+    fn an_http2_request_has_one_host() {
+        let config = ProxyConfig {
+            headers_to_add: vec![(http::header::HOST, "other".to_owned())],
+            ..ProxyConfig::default()
+        };
+        let request = Request::get("/").header("host", "app.example");
+        let request = forwarded(request, "http://backend", &config, true);
+        assert_eq!(request.uri, "http://app.example/");
+        assert_eq!(lines(&request.headers, "host"), ["app.example"]);
+    }
+
+    // Requirement: HTTP/1.1 has the authority in `Host` only, and the target in origin-form (RFC
+    // 9112 section 3.2.1).
+    #[test]
+    fn an_http1_request_has_an_origin_form_target() {
+        let request = Request::get("/a?b").header("host", "app.example");
+        let request = forwarded(
+            request,
+            "https://backend/base",
+            &ProxyConfig::default(),
+            false,
+        );
+        assert_eq!(request.uri, "/base/a?b");
+        assert_eq!(lines(&request.headers, "host"), ["app.example"]);
+    }
+
+    // Requirement: a request for the whole server stays one (RFC 9113 section 8.3.1).
+    #[test]
+    fn an_asterisk_target_is_kept() {
+        for is_http2 in [false, true] {
+            let request = Request::options("*").header("host", "app.example");
+            let request = forwarded(
+                request,
+                "http://backend/base",
+                &ProxyConfig::default(),
+                is_http2,
+            );
+            assert_eq!(request.uri.path(), "*", "{is_http2}");
         }
     }
 }

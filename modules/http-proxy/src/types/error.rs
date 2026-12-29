@@ -34,7 +34,7 @@ pub(crate) enum ProxyError {
     InvalidRequestUri(http::uri::InvalidUri),
     InvalidRequestHeader(http::header::InvalidHeaderValue),
     UnreadableRequestHeader(http::header::ToStrError),
-    InvalidTunnelTarget(http::uri::InvalidUriParts),
+    InvalidTarget(http::uri::InvalidUriParts),
     /// `Content-Length` is not one decimal number.
     InvalidContentLength,
     /// A WebSocket client over HTTP/1.1 did not send one valid
@@ -144,7 +144,7 @@ impl fmt::Display for ProxyError {
             Self::UnreadableRequestHeader(error) => {
                 write!(f, "Request construct failed: {error}")
             }
-            Self::InvalidTunnelTarget(error) => write!(f, "Request construct failed: {error}"),
+            Self::InvalidTarget(error) => write!(f, "Request construct failed: {error}"),
             Self::InvalidContentLength => {
                 f.write_str("`Content-Length` is not one decimal number")
             }
@@ -191,7 +191,7 @@ impl StdError for ProxyError {
             Self::InvalidRequestUri(error) => error.source(),
             Self::InvalidRequestHeader(error) => error.source(),
             Self::UnreadableRequestHeader(error) => error.source(),
-            Self::InvalidTunnelTarget(error) => error.source(),
+            Self::InvalidTarget(error) => error.source(),
             Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
@@ -259,7 +259,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidTarget(_)
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
@@ -281,7 +281,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidTarget(_)
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
@@ -328,7 +328,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidTarget(_)
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
@@ -369,7 +369,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_) => "request_construct_error",
+            | Self::InvalidTarget(_) => "request_construct_error",
             Self::InvalidContentLength => "invalid_content_length",
             Self::InvalidWebSocketKey => "invalid_websocket_key",
             Self::ExtendedConnectUnsupported => "extended_connect_unsupported",
@@ -400,7 +400,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_) => "Reverse proxy: request construction failed",
+            | Self::InvalidTarget(_) => "Reverse proxy: request construction failed",
             Self::InvalidContentLength => "Reverse proxy: invalid Content-Length",
             Self::InvalidWebSocketKey => "Reverse proxy: invalid WebSocket key",
             Self::ExtendedConnectUnsupported => {
@@ -442,7 +442,7 @@ impl ProxyError {
             | Self::InvalidRequestUri(_)
             | Self::InvalidRequestHeader(_)
             | Self::UnreadableRequestHeader(_)
-            | Self::InvalidTunnelTarget(_)
+            | Self::InvalidTarget(_)
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
