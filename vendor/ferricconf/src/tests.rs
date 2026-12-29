@@ -816,7 +816,7 @@ fn test_ast_value_as_str_on_non_string() {
 }
 
 #[test]
-fn test_ast_hostpattern_as_str_without_port() {
+fn a_host_without_a_port_has_only_its_name() {
     let input = "example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -824,7 +824,7 @@ fn test_ast_hostpattern_as_str_without_port() {
 }
 
 #[test]
-fn test_ast_hostpattern_as_str_with_port() {
+fn a_host_with_a_port_has_both() {
     let input = "example.com:8080 {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -832,7 +832,7 @@ fn test_ast_hostpattern_as_str_with_port() {
 }
 
 #[test]
-fn test_ast_hostpattern_as_full_str_without_protocol() {
+fn a_host_without_a_protocol_has_none_in_its_text() {
     let input = "example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -840,7 +840,7 @@ fn test_ast_hostpattern_as_full_str_without_protocol() {
 }
 
 #[test]
-fn test_ast_hostpattern_as_full_str_with_protocol() {
+fn a_host_with_a_protocol_has_it_first_in_its_text() {
     let input = "http example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -848,7 +848,7 @@ fn test_ast_hostpattern_as_full_str_with_protocol() {
 }
 
 #[test]
-fn test_ast_stringpart_literal_as_str() {
+fn the_source_of_a_literal_is_its_text() {
     let input = "directive \"hello world\"";
     let config = Config::from_str(input).expect("parse");
     let d = config.find_directives("directive")[0];
@@ -861,7 +861,7 @@ fn test_ast_stringpart_literal_as_str() {
 }
 
 #[test]
-fn test_ast_stringpart_expression_as_str() {
+fn the_source_of_a_variable_has_braces() {
     let input = "directive \"{{app.root}}\"";
     let config = Config::from_str(input).expect("parse");
     let d = config.find_directives("directive")[0];
@@ -878,7 +878,7 @@ fn test_ast_stringpart_expression_as_str() {
 }
 
 #[test]
-fn test_ast_hostlabels_wildcard_as_str() {
+fn the_text_of_a_wildcard_is_an_asterisk() {
     let input = "* {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -886,7 +886,7 @@ fn test_ast_hostlabels_wildcard_as_str() {
 }
 
 #[test]
-fn test_ast_hostlabels_hostname_as_str() {
+fn the_text_of_a_host_name_has_its_dots() {
     let input = "example.com {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -894,7 +894,7 @@ fn test_ast_hostlabels_hostname_as_str() {
 }
 
 #[test]
-fn test_ast_hostlabels_ipaddr_as_str() {
+fn the_text_of_an_address_is_the_address() {
     let input = "127.0.0.1 {}";
     let config = Config::from_str(input).expect("parse");
     let hb = config.find_host_blocks()[0];
@@ -1506,7 +1506,7 @@ fn test_number_trailing_dot_is_error() {
 }
 
 #[test]
-fn test_comments_inside_match_block_are_ignored() {
+fn a_comment_inside_a_match_block_is_kept_before_it() {
     // Requirement: a match block has only expressions. A comment in it is kept before the block.
     let input = r#"
 match curl_client {
