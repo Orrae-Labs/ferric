@@ -394,3 +394,20 @@ fn a_206_and_a_304_have_the_etag_of_the_200() {
         assert_eq!((served.status, served.header(header::ETAG)), (304, of_gzip));
     }
 }
+
+// Requirement: 416 only when no range overlaps the file (RFC 9110 section
+// 15.5.17). One range that is left gives a plain 206.
+#[test]
+fn one_satisfiable_range_is_enough() {
+    let site = Site::new(&[]);
+    let served = site.request("GET", &[("range", "bytes=0-9,5000-")]);
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (206, &page()[..10])
+    );
+    assert_eq!(served.header(header::CONTENT_RANGE), Some("bytes 0-9/1000"));
+
+    let served = site.request("GET", &[("range", "bytes=4000-4009,5000-")]);
+    assert_eq!(served.status, 416);
+    assert_eq!(served.header(header::CONTENT_RANGE), Some("bytes */1000"));
+}

@@ -12,8 +12,8 @@ pub(crate) enum RangeParseError {
     /// The syntax is invalid (e.g. missing `bytes=` prefix, non-numeric values).
     /// Per RFC 7233 section 3.1, the server SHOULD treat this as if the header were absent.
     InvalidSyntax,
-    /// The syntax is valid but the range cannot be satisfied (e.g. `bytes=100-50`).
-    /// Per RFC 7233 section 4.4, the server MUST respond with 416.
+    /// No range is inside the file (e.g. `bytes=5000-` for a shorter file),
+    /// or one ends before it starts (e.g. `bytes=100-50`).
     Unsatisfiable,
 }
 
@@ -31,8 +31,10 @@ impl std::error::Error for RangeParseError {}
 /// Parse the HTTP Range header value.
 ///
 /// Returns `Ok(ranges)` for valid range requests, `Err(InvalidSyntax)` for
-/// syntactically invalid headers, and `Err(Unsatisfiable)` for valid syntax
-/// with unsatisfiable ranges (e.g. `bytes=100-50`).
+/// syntactically invalid headers, and `Err(Unsatisfiable)` when no range is
+/// inside the file. A range outside it is left out when another one is inside
+/// (RFC 9110 section 14.1.2). A range that ends before it starts, such as
+/// `100-50`, is invalid and rejects the whole field, which section 14.2 allows.
 ///
 /// The `default_end` parameter is the last byte index (file length - 1).
 ///
@@ -76,8 +78,7 @@ pub(crate) fn parse_range_header(
                 .parse::<u64>()
                 .map_err(|_| RangeParseError::InvalidSyntax)?;
             if n == 0 {
-                // See RFC 9110, section 14.1.1
-                return Err(RangeParseError::Unsatisfiable);
+                continue;
             }
             let file_len = default_end.saturating_add(1);
             if n >= file_len {
@@ -90,7 +91,7 @@ pub(crate) fn parse_range_header(
                 .parse::<u64>()
                 .map_err(|_| RangeParseError::InvalidSyntax)?;
             if start > default_end {
-                return Err(RangeParseError::Unsatisfiable);
+                continue;
             }
             ranges.push((start, default_end));
         } else {
@@ -100,11 +101,18 @@ pub(crate) fn parse_range_header(
             let end = b
                 .parse::<u64>()
                 .map_err(|_| RangeParseError::InvalidSyntax)?;
-            if start > default_end || start > end {
+            if start > end {
                 return Err(RangeParseError::Unsatisfiable);
+            }
+            if start > default_end {
+                continue;
             }
             ranges.push((start, end));
         }
+    }
+
+    if ranges.is_empty() {
+        return Err(RangeParseError::Unsatisfiable);
     }
 
     // Coalesce overlapping ranges (permitted in RFC7233)
@@ -209,6 +217,36 @@ mod tests {
         assert_eq!(
             parse_range_header("bytes=-0", 999),
             Err(RangeParseError::Unsatisfiable)
+        );
+    }
+
+    // Requirement: a set of ranges is satisfiable when one of them is, and
+    // the others are left out (RFC 9110 sections 14.1.2 and 15.5.17).
+    #[test]
+    fn ranges_outside_the_file_are_left_out() {
+        for header in [
+            "bytes=0-9,5000-",
+            "bytes=5000-6000,0-9",
+            "bytes=-0,0-9",
+            "bytes=1000-,0-9,-0",
+        ] {
+            assert_eq!(
+                parse_range_header(header, 999),
+                Ok(vec![(0, 9)]),
+                "{header}"
+            );
+        }
+        for header in ["bytes=1000-,-0", "bytes=1000-1001", "bytes=0-9,100-50"] {
+            assert_eq!(
+                parse_range_header(header, 999),
+                Err(RangeParseError::Unsatisfiable),
+                "{header}"
+            );
+        }
+        // An invalid range is not hidden by one that is left out.
+        assert_eq!(
+            parse_range_header("bytes=5000-,x-9", 999),
+            Err(RangeParseError::InvalidSyntax)
         );
     }
 

@@ -103,6 +103,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`304 Not Modified` for a compressed file**: `If-None-Match` matched the ETag of any coding, so a client could get `304` for content in a coding that it no longer accepts, and the `304` for a pre-compressed file had a different ETag than the `200`. Now only the ETag that the `200` would have matches, and the `304` repeats it (RFC 9110 sections 13.1.2 and 15.4.5). All `If-None-Match` lines are read.
 - **`If-Match` and `If-None-Match` with `etag false`**: Ferric ignored both, and used `If-Unmodified-Since` or `If-Modified-Since` instead when the request had them. A `POST` with an `If-Match` that could not match was answered with the file. Now only `*` matches, and the date conditions do not count next to them (RFC 9110 sections 13.1.1 to 13.1.4).
 - **`ETag` on `206` and `304` responses**: a `206 Partial Content` and a `304 Not Modified` for `If-Modified-Since` had no `ETag`, although the `200 OK` has one. Both have it now (RFC 9110 sections 15.3.7 and 15.4.5).
+- **`Range` with one part outside the file**: a request such as `bytes=0-9,5000-` for a shorter file got `416 Range Not Satisfiable`. The part outside the file is now left out, and `416` is sent only when no part is inside (RFC 9110 section 14.1.2).
 
 #### Dynamic compression
 
