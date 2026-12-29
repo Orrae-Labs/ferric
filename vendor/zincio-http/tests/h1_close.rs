@@ -23,7 +23,7 @@ use tokio::io::{
     AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream, ReadBuf,
 };
 use tokio::task::{JoinHandle, LocalSet};
-use zincio_http::{Http1, Http1Options, HttpProtocol as _, Incoming};
+use zincio_http::{Http1, Http1Options, HttpProtocol as _, Incoming, prepare_upgrade};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -320,5 +320,100 @@ async fn a_handler_can_answer_a_request_that_broke_off() {
                 assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
             })
             .await;
+    }
+}
+
+/// How a handler answers a `CONNECT`.
+struct ConnectAnswer {
+    status: u16,
+    prepares_tunnel: bool,
+    connection: Option<&'static str>,
+}
+
+/// Sends a `CONNECT` with a request behind it to a handler that gives `answer` to everything.
+/// Returns what the client got, and how many requests the handler did.
+#[expect(
+    clippy::future_not_send,
+    reason = "no test sends these futures to another thread"
+)]
+async fn connect(version: &str, answer: ConnectAnswer) -> (String, usize) {
+    LocalSet::new()
+        .run_until(async {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let requests = Rc::new(Cell::new(0));
+            let requests_here = Rc::clone(&requests);
+            let connection = Http1::new(server, options()).handle(move |mut request| {
+                requests.set(requests.get() + 1);
+                if answer.prepares_tunnel {
+                    let tunnel = prepare_upgrade(&mut request).unwrap();
+                    tokio::task::spawn_local(async move {
+                        if let Some(mut tunnel) = tunnel.await {
+                            tunnel.write_all(b"tunnel").await.unwrap();
+                            tunnel.shutdown().await.unwrap();
+                        }
+                    });
+                }
+                let mut response = Response::builder().status(answer.status);
+                if let Some(connection) = answer.connection {
+                    response = response.header("connection", connection);
+                }
+                let response = response.body(Full::new(Bytes::from_static(b"no")));
+                async move { Ok::<_, Infallible>(response.unwrap()) }
+            });
+            let connection_task = tokio::task::spawn_local(connection);
+            let requests = format!(
+                "CONNECT a:443 {version}\r\nHost: a:443\r\nConnection: keep-alive\r\n\r\n\
+                 POST /smuggled HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n"
+            );
+            client.write_all(requests.as_bytes()).await.unwrap();
+            let response = read_all(&mut client).await;
+            within(connection_task).await.unwrap().unwrap();
+            (response, requests_here.get())
+        })
+        .await
+}
+
+// Requirement: RFC 9931 section 8. A CONNECT that is refused ends the connection, whether or not
+// the client asked for that, and nothing after it is processed.
+#[tokio::test]
+async fn nothing_after_a_refused_connect_is_a_request() {
+    for version in ["HTTP/1.1", "HTTP/1.0"] {
+        for status in [101, 302, 400, 401, 403, 407, 501, 503] {
+            for prepares_tunnel in [false, true] {
+                for connection in [None, Some("keep-alive")] {
+                    let answer = ConnectAnswer {
+                        status,
+                        prepares_tunnel,
+                        connection,
+                    };
+                    let (response, requests) = connect(version, answer).await;
+                    let case = format!("{version} {status} {prepares_tunnel}: {response}");
+                    assert_eq!(requests, 1, "{case}");
+                    assert!(
+                        response.starts_with(&format!("{version} {status} ")),
+                        "{case}"
+                    );
+                    assert_eq!(response.matches("connection: ").count(), 1, "{case}");
+                    assert!(response.contains("\r\nconnection: close\r\n"), "{case}");
+                    assert!(!response.contains("tunnel"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+// Requirement: RFC 9110 section 9.3.6. A client takes every 2xx for the start of the tunnel.
+#[tokio::test]
+async fn nothing_after_an_accepted_connect_is_a_request() {
+    for (prepares_tunnel, end) in [(true, "\r\n\r\ntunnel"), (false, "\r\n\r\nno")] {
+        let answer = ConnectAnswer {
+            status: 200,
+            prepares_tunnel,
+            connection: None,
+        };
+        let (response, requests) = connect("HTTP/1.1", answer).await;
+        assert_eq!(requests, 1, "{response}");
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        assert!(response.ends_with(end), "{response}");
     }
 }

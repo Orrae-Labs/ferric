@@ -21,13 +21,14 @@ use std::{
     future::{Future as _, poll_fn},
     mem::MaybeUninit,
     pin::pin,
+    sync::atomic::Ordering,
     task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::FutureExt;
-use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Version, header};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version, header};
 use http_body::Body;
 use http_body_util::Empty;
 use tokio::io::AsyncWriteExt as _;
@@ -603,9 +604,9 @@ where
             body_length,
             send_continue_body,
         } = request;
-        let mut keep_alive = wants_keep_alive(&request);
+        let mut keep_alive = allows_keep_alive(&request);
         let version = request.version();
-        let is_head = request.method() == http::Method::HEAD;
+        let method = request.method().clone();
         let is_100_continue = send_continue_body.is_some();
         let write_trailers = accepts_trailers(request.headers());
         let write_timeout = self.options.write_timeout;
@@ -615,12 +616,11 @@ where
         let early_hints = self.options.enable_early_hints.then(|| {
             let (early_hints, early_hints_rx) = EarlyHints::new_lazy();
             request.extensions_mut().insert(early_hints);
-            let is_known = version != Version::HTTP_10;
             send_early_hints(
                 early_hints_rx,
                 SharedIo(&io),
                 write_timeout,
-                is_known,
+                version != Version::HTTP_10,
                 &progress,
             )
         });
@@ -648,7 +648,8 @@ where
             .await
             .into_response(&progress)?;
 
-        let is_upgrade = upgraded.load(std::sync::atomic::Ordering::Relaxed);
+        let is_upgrade =
+            upgraded.load(Ordering::Relaxed) && allows_upgrade(&method, response.status());
         finish_body(body.as_mut(), is_upgrade, &progress).await;
         // If the body is not complete by now, nobody knows whether it ever will be.
         keep_alive &= progress.is_body_complete();
@@ -666,7 +667,7 @@ where
 
         let is_shutting_down = is_cancelled(self.cancel_token.as_ref())
             || is_cancelled(self.last_response_token.as_ref());
-        let framing = set_framing(&mut response, version, is_head, is_upgrade)
+        let framing = set_framing(&mut response, version, method == Method::HEAD, is_upgrade)
             .map_err(Unanswered::WithoutLength)?;
         self.is_ended_by_close = framing == Framing::UntilClose;
         keep_alive &= !is_shutting_down
@@ -704,11 +705,21 @@ where
     }
 }
 
-/// Whether the client wants to reuse the connection (RFC 9112 section 9.3).
-fn wants_keep_alive<B>(request: &Request<B>) -> bool {
+/// Whether another request can follow this one (RFC 9112 section 9.3).
+///
+/// None can follow a `CONNECT`. If it gets no tunnel, the client can still have sent data for one,
+/// which must not count as a request (RFC 9931 section 8).
+fn allows_keep_alive<B>(request: &Request<B>) -> bool {
     let headers = request.headers();
-    !has_connection_option(headers, "close")
+    request.method() != Method::CONNECT
+        && !has_connection_option(headers, "close")
         && (request.version() == Version::HTTP_11 || has_connection_option(headers, "keep-alive"))
+}
+
+/// Whether an upgrade that the handler has prepared can start with this response. Another part of the
+/// server can have refused the `CONNECT` after that (RFC 9110 section 9.3.6).
+fn allows_upgrade(method: &Method, status: StatusCode) -> bool {
+    *method != Method::CONNECT || status.is_success()
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {
