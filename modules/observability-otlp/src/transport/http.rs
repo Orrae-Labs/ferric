@@ -8,8 +8,8 @@ use http_body_util::Full;
 use prost::Message;
 
 use super::client::{
-    ExportFailure, ExportResponse, ExportResult, FailureReason, MAX_RESPONSE_SIZE,
-    RequestCompression, RetryConfig, TransportFailure, retry_with_backoff,
+    ExportFailure, ExportResponse, ExportResult, FailureReason, MAX_REQUEST_SIZE,
+    MAX_RESPONSE_SIZE, RequestCompression, RetryConfig, TransportFailure, retry_with_backoff,
 };
 use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
@@ -127,23 +127,36 @@ impl<S: Signal> HttpSignal<S> {
     pub(super) async fn export(&self, request: &S::Request, retry: &RetryConfig) -> ExportResult {
         let body = match self.encode(request) {
             Ok(body) => body,
-            Err(error) => {
-                return ExportResult::Failure(ExportFailure::Permanent(FailureReason::Encode {
-                    detail: error.to_string(),
-                }));
-            }
+            Err(reason) => return ExportResult::Failure(ExportFailure::Permanent(reason)),
         };
         retry_with_backoff(retry, || self.single_attempt(&body)).await
     }
 
     /// Encode the request body: OTLP JSON (pbjson + hex-ID handling) or
     /// binary protobuf, optionally gzip-compressed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request is larger than `MAX_REQUEST_SIZE`
+    /// before compression, or cannot be encoded.
     #[inline]
-    fn encode(&self, request: &S::Request) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
-        let body = self.encoding.encode(request)?;
+    fn encode(&self, request: &S::Request) -> Result<Bytes, FailureReason> {
+        let body = self
+            .encoding
+            .encode(request)
+            .map_err(|error| FailureReason::Encode {
+                detail: error.to_string(),
+            })?;
+        if body.len() > MAX_REQUEST_SIZE {
+            return Err(FailureReason::RequestTooLarge);
+        }
         match self.compression {
             RequestCompression::Identity => Ok(body.into()),
-            RequestCompression::Gzip => Ok(gzip_compress(&body)?),
+            RequestCompression::Gzip => {
+                gzip_compress(&body).map_err(|error| FailureReason::Encode {
+                    detail: error.to_string(),
+                })
+            }
         }
     }
 
@@ -734,6 +747,45 @@ mod tests {
             }))
         );
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    // Requirement: OTLP specification, "OTLP/HTTP Request": a request over the limit before
+    // compression is not made.
+    #[tokio::test]
+    async fn http_request_larger_than_cap_is_not_sent() {
+        for (encoding, compression) in [
+            (HttpEncoding::Protobuf, RequestCompression::Identity),
+            (HttpEncoding::Protobuf, RequestCompression::Gzip),
+            (HttpEncoding::Json, RequestCompression::Identity),
+        ] {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let handler = {
+                let requests = requests.clone();
+                move |_req: http::Request<Bytes>| {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    http::Response::new(Full::default())
+                }
+            };
+            let addr = spawn_http_server(Arc::new(handler)).await;
+            let signal = HttpSignal::<TracesSignal>::new(
+                format!("http://{addr}/v1/traces"),
+                encoding,
+                false,
+                None,
+                compression,
+            )
+            .unwrap();
+            let mut request = sample_trace_request();
+            request.resource_spans[0].schema_url = "x".repeat(MAX_REQUEST_SIZE);
+
+            let result = signal.export(&request, &test_retry()).await;
+
+            assert_eq!(
+                result,
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::RequestTooLarge))
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

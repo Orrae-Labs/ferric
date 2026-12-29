@@ -17,7 +17,8 @@ use super::signal::{LogsSignal, MetricsSignal, Signal, TracesSignal};
 
 /// Default cap on the exponential backoff delay between retries.
 const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
-/// Max size of a request body sent to the OTLP receiver (spec recommendation).
+/// Max size of a request body sent to the OTLP receiver (spec recommendation),
+/// before compression. A larger request is discarded.
 pub(super) const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
 /// Max size of a response body accepted from the OTLP receiver (spec
 /// recommendation). Responses larger than this are discarded.
@@ -72,6 +73,8 @@ pub(crate) enum ExportFailure {
 pub(crate) enum FailureReason {
     /// No transport is configured for the signal.
     NotConfigured { signal: &'static str },
+    /// The encoded request exceeds `MAX_REQUEST_SIZE`, so it was not sent.
+    RequestTooLarge,
     /// The request could not be encoded.
     Encode { detail: String },
     /// The HTTP request could not be built.

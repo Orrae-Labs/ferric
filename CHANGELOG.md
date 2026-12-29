@@ -604,6 +604,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OTLP/gRPC waits as long as an overloaded collector asks**: when a collector answered `UNAVAILABLE` with a retry delay, Ferric ignored the delay and tried again after about one second. It now waits for the delay, as it did for `RESOURCE_EXHAUSTED`.
 - **OTLP over HTTP repeats an export after a 408**: when a collector answered `408 Request Timeout`, Ferric dropped the batch. It now tries again, as after a 429, 502, 503 or 504.
 - **OTLP over HTTP accepts a date in `Retry-After`**: when an overloaded collector answered with `Retry-After` as a date, Ferric tried again after about one second. It now waits until that time, as it did for a number of seconds. The documentation now describes [when Ferric repeats an export](/docs/configuration/observability/otlp#failed-exports).
+- **OTLP over HTTP has a size limit for requests**: Ferric now drops a batch of more than 64 MiB before compression instead of sending it, as OTLP over gRPC already did. If you see dropped logs or spans, lower `export_batch_size`.
 
 #### CGI, FastCGI and SCGI
 
