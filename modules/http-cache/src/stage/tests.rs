@@ -2327,3 +2327,51 @@ fn cache_key_fingerprint_shows_listener_and_configuration() {
         "http://a.test/s l=unix c=0123456789abcdef i=0123456789abcdef t=https://a.test"
     );
 }
+
+/// [`cached_context`] with another method than `GET`.
+fn method_context(
+    method: http::Method,
+    path: &str,
+    headers: &[(&'static str, &str)],
+) -> HttpContext {
+    let mut ctx = cached_context(path, headers);
+    *ctx.req.as_mut().unwrap().method_mut() = method;
+    ctx
+}
+
+// Requirement: RFC 9111 section 4: a stored response answers a request only if
+// "the request method associated with the stored response allows it to be used
+// for the presented request", and a cache must write unsafe requests through.
+#[test]
+fn stale_if_error_answers_only_get_and_head() {
+    use http::Method;
+
+    const UPGRADE: &[(&str, &str)] = &[("upgrade", "websocket"), ("connection", "upgrade")];
+    for (method, headers, may_use_stored) in [
+        (Method::GET, &[][..], true),
+        (Method::HEAD, &[][..], true),
+        (Method::GET, UPGRADE, false),
+        (Method::POST, &[][..], false),
+        (Method::PUT, &[][..], false),
+        (Method::DELETE, &[][..], false),
+        (Method::OPTIONS, &[][..], false),
+        (Method::from_bytes(b"QUERY").unwrap(), &[][..], false),
+        (Method::from_bytes(b"UNKNOWN").unwrap(), &[][..], false),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            let stored = [("cache-control", "public, max-age=300, stale-if-error=60")];
+            let page = upstream_response(http::StatusCode::OK, &stored, "page");
+            exchange(&stage, &mut cached_context("/page", &[]), page).await;
+
+            let mut request_headers = vec![("cache-control", "no-cache")];
+            request_headers.extend_from_slice(headers);
+            let mut ctx = method_context(method.clone(), "/page", &request_headers);
+            let failed = upstream_response(http::StatusCode::BAD_GATEWAY, &[], "failed");
+            let (asked_upstream, status, _) = exchange(&stage, &mut ctx, failed).await;
+            assert!(asked_upstream);
+            let expected = if may_use_stored { 200 } else { 502 };
+            assert_eq!(status.as_u16(), expected, "{method} {headers:?}");
+        });
+    }
+}

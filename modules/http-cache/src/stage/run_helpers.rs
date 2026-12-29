@@ -291,7 +291,7 @@ pub(super) async fn run_forward(
         host,
         base_key,
         private_key,
-        head_only,
+        method,
         ..
     } = request;
     ctx.extensions.insert::<RequestStateKey>(RequestState {
@@ -306,7 +306,7 @@ pub(super) async fn run_forward(
         purge_url,
         request_policy,
         has_authorization,
-        head_only,
+        method,
         lookup_result,
         store,
         _inflight_guard: inflight_guard,
@@ -756,8 +756,7 @@ pub(super) async fn run_inverse_handler(
     }
 
     if response.status().is_server_error()
-        && state.config.enable_stale_if_error
-        && !state.request_policy.reason.excludes_cache()
+        && state.may_use_stale_on_error()
         && serve_stale_if_error(ctx, &state)
     {
         return Ok(());
@@ -861,7 +860,7 @@ fn answered_in_forward_pass(ctx: &mut HttpContext, state: &RequestState) -> bool
             ctx.res = Some(hit_response(
                 (**entry).clone(),
                 ServedState::StaleWhileRevalidate,
-                state.head_only,
+                state.head_only(),
                 state.config.emit_litespeed_headers,
             ));
             report(
@@ -960,7 +959,7 @@ fn serve_revalidated(
     let response_200 = serve(
         entry,
         ServedState::Revalidated,
-        state.head_only,
+        state.head_only(),
         state.config.emit_litespeed_headers,
     );
 
@@ -1004,7 +1003,7 @@ fn serve_stale_if_error(ctx: &mut HttpContext, state: &RequestState) -> bool {
     let stale_response = serve(
         stale_entry,
         ServedState::StaleIfError,
-        state.head_only,
+        state.head_only(),
         state.config.emit_litespeed_headers,
     );
 
@@ -1072,7 +1071,7 @@ fn response_decision(
     response: &UpstreamResponse,
     ls_control: Option<&LiteSpeedCacheControl>,
 ) -> ResponseCacheDecision {
-    if state.head_only {
+    if state.head_only() {
         return ResponseCacheDecision::Reject(RejectReason::HeadNoStore);
     }
     if !state.request_policy.allow_store || matches!(state.lookup_result, LookupResult::Bypass) {
@@ -1177,7 +1176,7 @@ fn store_complete(
     let status = parts.status;
     let mut stored_headers = parts.headers.clone();
     let outgoing_response = if let Some(body) = body_bytes.clone() {
-        let mut response = response_from_parts(parts, body, state.head_only);
+        let mut response = response_from_parts(parts, body, state.head_only());
         annotate_response_headers(response.headers_mut(), header_state, emit_ls_headers);
         HttpResponse::Custom(response)
     } else {

@@ -163,6 +163,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **IPv4-mapped ranges work in `purge_allowed_ips`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron refused their `PURGE` requests. It now counts as the IPv4 range.
 - **Rate-limit answers are never stored**: a `429 Too Many Requests` with `Cache-Control: public` or `s-maxage` was stored, so one client's rate limit was served to every other client until it expired. `428`, `429`, `431` and `511` responses now always pass through uncached, as RFC 6585 requires. With `persist`, the stored responses of earlier versions are dropped once at startup.
 - **`Proxy-Authentication-Info` is not stored**: with a proxy that asks for a login in front of the origin, the cache stored this header of one client's response and sent it to other clients. It is now left out of stored responses, like `Proxy-Authenticate` and `Proxy-Authorization` (RFC 9111 section 3.1).
+- **A failed write is reported as failed**: when a page was stored with `stale-if-error` and a `POST`, `PUT`, `DELETE` or WebSocket request for the same URL got a 5xx error from the backend, the client got `200` with the stored page, as if the write had worked. `stale-if-error` now answers only `GET` and `HEAD` requests.
 
 #### HTTP server core
 

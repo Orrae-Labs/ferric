@@ -424,7 +424,7 @@ Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even i
 
 ### Stale-if-error
 
-When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferric can serve the stale copy when revalidation fails with a 5xx error:
+When an upstream response has the `stale-if-error` directive in `Cache-Control`, Ferric can serve the stale copy when revalidation fails with a 5xx error. This applies only to `GET` and `HEAD` requests: when a `POST` or another write fails, the client always gets the error.
 
 ```http
 Cache-Control: public, max-age=300, stale-if-error=3600

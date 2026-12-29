@@ -21,7 +21,7 @@ use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
 use ferric_http::HttpContext;
-use http::HeaderMap;
+use http::{HeaderMap, Method, header};
 use rustc_hash::FxHashMap;
 use typemap_rev::TypeMapKey;
 
@@ -55,11 +55,27 @@ struct RequestState {
     purge_url: String,
     request_policy: RequestCachePolicy,
     has_authorization: bool,
-    head_only: bool,
+    method: Method,
     lookup_result: LookupResult,
     store: Arc<CacheStore>,
     /// When present, notifies coalesced waiters when the leader completes.
     _inflight_guard: Option<InflightGuard>,
+}
+
+impl RequestState {
+    fn head_only(&self) -> bool {
+        self.method == Method::HEAD
+    }
+
+    /// Whether a stored response may answer the request when the upstream
+    /// fails. Only `GET` responses are stored, and they answer only `GET` and
+    /// `HEAD`: a failed write must be reported as failed (RFC 9111 section 4).
+    fn may_use_stale_on_error(&self) -> bool {
+        self.config.enable_stale_if_error
+            && !self.request_policy.reason.excludes_cache()
+            && matches!(self.method, Method::GET | Method::HEAD)
+            && !self.request_headers.contains_key(header::UPGRADE)
+    }
 }
 
 enum LookupResult {
