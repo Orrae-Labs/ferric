@@ -199,14 +199,22 @@ impl Signal {
     }
 
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let current = self.state.counter.load(Ordering::Acquire);
-        if current != self.last_seen {
-            self.last_seen = current;
+        if self.take_received() {
             return Poll::Ready(Ok(()));
         }
-
         register_waker(&self.state, cx.waker());
+        // The signal can have arrived before the waker was there to be woken.
+        if self.take_received() {
+            return Poll::Ready(Ok(()));
+        }
         Poll::Pending
+    }
+
+    /// Returns whether the signal has arrived since the last time.
+    #[inline]
+    fn take_received(&mut self) -> bool {
+        let current = self.state.counter.load(Ordering::Acquire);
+        std::mem::replace(&mut self.last_seen, current) != current
     }
 }
 
@@ -540,6 +548,40 @@ mod tests {
                 libc::kill(pid, signum);
             }
         });
+    }
+
+    // Requirement: a signal that arrives while a task begins to wait for it is not missed.
+    #[test]
+    fn a_signal_during_the_registration_is_seen() {
+        use std::task::{RawWaker, RawWakerVTable};
+
+        fn clone(counter: *const ()) -> RawWaker {
+            // SAFETY: `counter` is the one of `state` below, which outlives the waker.
+            let counter = unsafe { &*counter.cast::<AtomicUsize>() };
+            counter.fetch_add(1, Ordering::AcqRel);
+            RawWaker::new(std::ptr::from_ref(counter).cast(), &ARRIVES_ON_CLONE)
+        }
+        fn ignore(_counter: *const ()) {}
+        static ARRIVES_ON_CLONE: RawWakerVTable =
+            RawWakerVTable::new(clone, ignore, ignore, ignore);
+
+        let state = Arc::new(SignalState {
+            counter: AtomicUsize::new(0),
+            wakers: Mutex::new(Vec::new()),
+        });
+        // Dropping it would unregister a signal that was never registered.
+        let mut signal = std::mem::ManuallyDrop::new(Signal {
+            kind: SignalKind::user_defined2(),
+            state: Arc::clone(&state),
+            last_seen: 0,
+        });
+        // SAFETY: the functions of the table uphold what `RawWakerVTable` asks for, since the
+        // data is a shared reference to an atomic.
+        let waker =
+            unsafe { Waker::new(std::ptr::from_ref(&state.counter).cast(), &ARRIVES_ON_CLONE) };
+        let polled = signal.poll_recv(&mut Context::from_waker(&waker));
+        assert!(matches!(polled, Poll::Ready(Ok(()))));
+        state.wakers.lock().clear();
     }
 
     #[cfg_attr(miri, ignore)]

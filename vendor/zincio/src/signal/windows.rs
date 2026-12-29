@@ -44,14 +44,22 @@ impl CtrlC {
     }
 
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let current = self.state.counter.load(Ordering::Acquire);
-        if current != self.last_seen {
-            self.last_seen = current;
+        if self.take_received() {
             return Poll::Ready(Ok(()));
         }
-
         register_waker(&self.state, cx.waker());
+        // The event can have arrived before the waker was there to be woken.
+        if self.take_received() {
+            return Poll::Ready(Ok(()));
+        }
         Poll::Pending
+    }
+
+    /// Returns whether the event has arrived since the last time.
+    #[inline]
+    fn take_received(&mut self) -> bool {
+        let current = self.state.counter.load(Ordering::Acquire);
+        std::mem::replace(&mut self.last_seen, current) != current
     }
 }
 
