@@ -656,6 +656,8 @@ example.com {
 }
 ```
 
+Every request to a backend has a `Host`. It is the one of the client, unless `request_header` replaces it. If the client sent none, which only HTTP/1.0 allows, or if you remove it with `request_header -Host`, the backend gets the host and port of the URL of the upstream.
+
 ## Health checking
 
 ### Circuit breaking

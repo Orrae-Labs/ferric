@@ -233,6 +233,13 @@ pub(super) fn construct_proxy_request(
         parts.headers.append(name, hv);
     }
 
+    // HTTP/1.1 requires it (RFC 9112 section 3.2), but an HTTP/1.0 client need
+    // not send it.
+    if !parts.headers.contains_key(http::header::HOST) {
+        let host = HeaderValue::from_str(upstream_host(proxy_request_url)?)?;
+        parts.headers.insert(http::header::HOST, host);
+    }
+
     let tunnel_protocol = tunnel_protocol(&parts.method, parts.version, &parts.headers);
     strip_hop_by_hop_headers(&mut parts.headers, extended_connect);
 
@@ -307,6 +314,17 @@ pub(super) fn construct_proxy_request(
     let length = declared_length(&mut parts.headers)?;
     let request = Request::from_parts(parts, ProxyBody::with_length(body, length));
     Ok((request, handshake))
+}
+
+/// The host and port of the URL of a backend, without a user and password.
+fn upstream_host(upstream: &Uri) -> Result<&str, ProxyError> {
+    let authority = upstream
+        .authority()
+        .ok_or(ProxyError::UpstreamUrlWithoutHost)?
+        .as_str();
+    Ok(authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host))
 }
 
 /// The target of an extended CONNECT, which needs a scheme and an authority
@@ -607,5 +625,55 @@ mod tests {
             lines("forwarded"),
             ["for=192.0.2.1, for=192.0.2.2, for=192.0.2.3;proto=https;by=192.0.2.4"]
         );
+    }
+
+    /// The request that a backend at `upstream` gets for `request`.
+    fn forwarded(
+        request: http::request::Builder,
+        upstream: &'static str,
+        config: &ProxyConfig,
+        is_http2: bool,
+    ) -> http::request::Parts {
+        let mut ctx = HttpContext::default();
+        ctx.req = Some(request.body(empty_body()).unwrap());
+        let upstream = Uri::from_static(upstream);
+        let (request, _) = construct_proxy_request(&mut ctx, config, &upstream, is_http2).unwrap();
+        request.into_parts().0
+    }
+
+    fn lines<'a>(headers: &'a http::HeaderMap, name: &str) -> Vec<&'a str> {
+        let values = headers.get_all(name).iter();
+        values.map(|value| value.to_str().unwrap()).collect()
+    }
+
+    // Requirement: every HTTP/1.1 request has a `Host` (RFC 9112 section 3.2), also if the client
+    // had to send none.
+    #[test]
+    fn a_request_without_host_gets_that_of_the_backend() {
+        let without_host = || Request::get("/").version(Version::HTTP_10);
+        for (request, upstream, host) in [
+            (without_host(), "http://backend/base", "backend"),
+            (without_host(), "http://backend:8080", "backend:8080"),
+            (
+                without_host(),
+                "http://user:secret@backend:8080",
+                "backend:8080",
+            ),
+            (
+                without_host(),
+                "http://[2001:db8::1]:8080",
+                "[2001:db8::1]:8080",
+            ),
+            (
+                without_host().header("host", "app.example"),
+                "http://backend",
+                "app.example",
+            ),
+            // An empty one is valid (RFC 9110 section 7.2).
+            (without_host().header("host", ""), "http://backend", ""),
+        ] {
+            let request = forwarded(request, upstream, &ProxyConfig::default(), false);
+            assert_eq!(lines(&request.headers, "host"), [host], "{upstream}");
+        }
     }
 }
