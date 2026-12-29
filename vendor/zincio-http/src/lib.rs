@@ -58,6 +58,9 @@
 //! ```
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(not(any(feature = "h1", feature = "h2", feature = "h3")))]
+compile_error!("`zincio-http` needs at least one of its features `h1`, `h2` and `h3`");
+
 #[cfg(any(feature = "h2", feature = "h3"))]
 #[expect(
     clippy::redundant_pub_crate,
