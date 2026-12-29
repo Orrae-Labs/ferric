@@ -632,6 +632,11 @@ impl Drop for ConnectionCountGuard {
     }
 }
 
+/// Ends the handshake for a server name without TLS configuration.
+///
+/// RFC 6066 section 3 names the alert `unrecognized_name` for this. rustls 0.23
+/// always sends `access_denied` when a resolver has no certificate, and a
+/// resolver or a server configuration cannot choose another alert.
 #[derive(Debug)]
 pub(super) struct NoCertResolver;
 
