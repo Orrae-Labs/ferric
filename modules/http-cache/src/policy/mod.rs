@@ -858,11 +858,13 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
     // RFC 9111 permits caches to use heuristic freshness to estimate how long the content
     // is valid. This is typically calculated as 10% of the time since the resource was
     // last modified (if a `Last-Modified` date is present).
+    // A date that can't be read says nothing, like an absent one.
     let last_modified = headers.get(header::LAST_MODIFIED)?.to_str().ok()?;
-    let date = response_date(headers);
+    let last_modified = httpdate::parse_http_date(last_modified).ok()?;
 
     Some(
-        date.duration_since(httpdate::parse_http_date(last_modified).unwrap_or(date))
+        response_date(headers)
+            .duration_since(last_modified)
             .map_or(Duration::ZERO, |delta| delta / 10),
     )
 }

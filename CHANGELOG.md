@@ -255,6 +255,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`X-LiteSpeed-Purge: *~s` marks everything as stale**: it was read as a tag with the name `*`, so nothing was purged. An empty tag or URL, as in `tag=`, is now ignored.
 - **`Cache-Control: no-cache, no-store` on a request asks the backend**: `no-store` hid the `no-cache` next to it, and a `Pragma: no-cache`, so a forced reload of a browser that sends both could get the stored page. The page is now revalidated, and the answer isn't stored.
 - **`Cache-Status` and the logs name the reason for a bypass and for a refused `Vary`**: a request with another method, `Range` or `Upgrade` was reported as `eligible`, and a response with `Vary: *` or an invalid `Vary` as `storable`, though nothing was stored. The reasons are now `request-method`, `request-range`, `request-upgrade`, `vary-any` and `vary-invalid`.
+- **A response with an unreadable `Last-Modified` and no lifetime isn't stored**: it was stored as already expired, and took a place that nothing used. An absent `Last-Modified` was already handled this way.
+- **A response with an unreadable `Last-Modified` and no lifetime isn't stored**: it was stored as already expired. An absent `Last-Modified` was already handled this way.
+- **`Proxy-Connection` isn't stored**: this old field is about one connection, and was sent again with each cached response.
+- **Trailers reach the client when the response is stored**: the cache dropped them, for example a checksum. They aren't stored: a response from the cache has none.
 
 #### HTTP server core
 

@@ -1417,6 +1417,28 @@ fn an_invalid_expires_means_already_expired() {
     }
 }
 
+// Requirement: RFC 9111 section 4.2.2: the heuristic lifetime comes from
+// `Last-Modified`. A value that is not a date gives none, as if it was absent.
+#[test]
+fn a_last_modified_that_is_not_a_date_gives_no_lifetime() {
+    let decide = |last_modified: Option<&'static str>| {
+        let mut headers = HeaderMap::new();
+        headers.extend(
+            last_modified.map(|value| (header::LAST_MODIFIED, HeaderValue::from_static(value))),
+        );
+        evaluate_response_policy(StatusCode::OK, &headers, false, false, None, false)
+    };
+    for unusable in [None, Some("yesterday"), Some("")] {
+        std::assert_matches!(
+            decide(unusable),
+            ResponseCacheDecision::Reject(RejectReason::ZeroTtl),
+            "{unusable:?}"
+        );
+    }
+    let terms = store_terms(decide(Some("Wed, 21 Oct 2015 07:28:00 GMT")));
+    assert!(terms.freshness.ttl > Duration::ZERO);
+}
+
 // Requirement: RFC 9111 section 3: a response with `must-understand` is stored
 // only if "the cache understands the response status code".
 #[test]
