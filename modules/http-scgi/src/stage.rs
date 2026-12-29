@@ -63,6 +63,7 @@ impl Stage<HttpContext> for ScgiStage {
         else {
             return Ok(StageOutcome::Stop);
         };
+        ferric_http::cgi::remove_connection_headers(request.headers_mut());
         ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx.get::<ferric_http::trace_context::TraceContextKey>() {
@@ -534,6 +535,26 @@ mod tests {
             assert_eq!(value("AUTH_TYPE"), is_checked.then_some("Basic"));
             assert_eq!(value("REMOTE_USER"), is_checked.then_some("alice"));
         }
+    }
+
+    // Requirement: RFC 9110 section 7.6.1, the headers for the connection between the client and
+    // Ferric go no further. A header with a similar name is not one of them.
+    #[test]
+    fn connection_headers_do_not_reach_the_backend() {
+        let mut names: Vec<String> = variables_sent(&[
+            ("connection", "keep-alive, upgrade"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "x-digest"),
+            ("upgrade", "websocket"),
+            ("upgrade-insecure-requests", "1"),
+        ])
+        .into_keys()
+        .filter(|name| name.starts_with("HTTP_"))
+        .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["HTTP_UPGRADE_INSECURE_REQUESTS", "HTTP_X_FOO"]);
     }
 
     #[test]

@@ -92,7 +92,7 @@ A script does not get the environment of the Ferric process, because that can ho
 
 To pass another variable of the Ferric process on, name it, as with `APP_SECRET` above. Scripts often need `HOME` or `LANG`.
 
-Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability. Ferric sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
+Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability, and the headers that are only for the connection of the client: `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`. Ferric sets `SERVER_SOFTWARE`, `SERVER_NAME`, and `SERVER_PORT` automatically, and also sets `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN`.
 
 Ferric also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 

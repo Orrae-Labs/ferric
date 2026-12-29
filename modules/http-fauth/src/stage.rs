@@ -224,15 +224,12 @@ impl ForwardedAuthenticationStage {
             http::header::HeaderValue::from_str(original_request.method().as_str())?,
         );
 
-        // Remove upgrade headers (no HTTP upgrades for auth requests)
-        headers.remove(http::header::UPGRADE);
-        headers.remove(http::header::CONNECTION);
+        ferric_http::cgi::remove_connection_headers(headers);
         headers.insert(
             http::header::CONNECTION,
             http::header::HeaderValue::from_static("keep-alive"),
         );
 
-        headers.remove(http::header::TE);
         ferric_http::connection::remove_body_framing(headers);
 
         Ok(auth_request.body(
@@ -1067,6 +1064,26 @@ mod tests {
         ]);
         let headers = auth_request_headers(&ctx, &auth_config(&[]));
         for name in ["content-length", "transfer-encoding", "trailer", "expect"] {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+    }
+
+    // Requirement: RFC 9110 section 7.6.1, the auth backend gets no header that is for the
+    // connection of the client.
+    #[test]
+    fn the_auth_backend_gets_no_connection_headers() {
+        let ctx = context(&[
+            ("connection", "upgrade"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("upgrade", "websocket"),
+            ("upgrade-insecure-requests", "1"),
+        ]);
+        let headers = auth_request_headers(&ctx, &auth_config(&[]));
+        assert_eq!(values(&headers, "connection"), ["keep-alive"]);
+        assert_eq!(values(&headers, "upgrade-insecure-requests"), ["1"]);
+        for name in ["keep-alive", "proxy-connection", "te", "upgrade"] {
             assert!(values(&headers, name).is_empty(), "{name}");
         }
     }

@@ -6,8 +6,8 @@ use bytes::BytesMut;
 use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use http::header::{
-    AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
-    TRANSFER_ENCODING,
+    AUTHORIZATION, CONNECTION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue,
+    PROXY_AUTHORIZATION, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
 };
 use http::uri::Authority;
 use http_body_util::{BodyExt, Full};
@@ -147,6 +147,25 @@ pub async fn with_content_length(
         .map_err(|never| match never {})
         .boxed_unsync();
     Some(HttpRequest::from_parts(parts, body))
+}
+
+/// Removes the request headers that are only for the connection of the client (RFC 9110 section
+/// 7.6.1), which ends at Ferric.
+///
+/// The HTTP server has removed the fields that `Connection` names before any module runs, so
+/// that a client cannot name a header that a module sets.
+pub fn remove_connection_headers(headers: &mut HeaderMap) {
+    for name in [
+        CONNECTION,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
+        TE,
+        TRAILER,
+        TRANSFER_ENCODING,
+        UPGRADE,
+    ] {
+        headers.remove(name);
+    }
 }
 
 /// Removes the request headers that a CGI-like program cannot tell apart from others.

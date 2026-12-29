@@ -900,3 +900,30 @@ fn a_checked_password_does_not_reach_the_application() {
         }
     }
 }
+
+// Requirement: RFC 9110 section 7.6.1, the headers for the connection between the client and Ferric
+// go no further. A header with a similar name is not one of them.
+#[test]
+fn connection_headers_do_not_reach_the_application() {
+    for sent in [Sent::Pass("/"), Sent::Script(None)] {
+        let mut names: Vec<String> = variables_sent(sent, ("keepalive", Vec::new()), |ctx| {
+            for (name, value) in [
+                ("connection", "keep-alive, upgrade"),
+                ("keep-alive", "timeout=5"),
+                ("proxy-connection", "keep-alive"),
+                ("te", "trailers"),
+                ("trailer", "x-digest"),
+                ("upgrade", "websocket"),
+                ("upgrade-insecure-requests", "1"),
+            ] {
+                let headers = ctx.req.as_mut().unwrap().headers_mut();
+                headers.insert(name, value.parse().unwrap());
+            }
+        })
+        .into_keys()
+        .filter(|name| name.starts_with("HTTP_"))
+        .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["HTTP_UPGRADE_INSECURE_REQUESTS"], "{sent:?}");
+    }
+}

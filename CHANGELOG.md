@@ -611,6 +611,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Much error output before the headers no longer stops a CGI script**: a script that wrote more than 64 KiB to stderr before its headers waited for Ferron, and the client got a `504`. Ferron now reads stderr from the start, and logs it also when the script sends no headers in time or the client disconnects.
 - **Error output of any size and encoding is logged**: Ferron kept everything that a CGI script or FastCGI application wrote to stderr in memory until its end, and logged nothing if a part of it was not valid UTF-8. It now logs the first 64 KiB and replaces invalid characters.
 - **Error output before the response no longer stops an application**: a FastCGI application that wrote more than 8 messages to stderr before its headers waited for Ferron without end, and so did the client. Ferron now reads stderr from the start, and also logs it when the application sends no response.
+- **Applications get no headers for the connection of the client**: a CGI program or a FastCGI or SCGI backend got `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer` and `Upgrade` from the client as variables such as `HTTP_CONNECTION`. These headers are for Ferric only, and it now removes them. The `auth_to` backend no longer gets `Keep-Alive` and `Proxy-Connection` either.
 
 #### FastCGI
 

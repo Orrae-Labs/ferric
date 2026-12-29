@@ -80,6 +80,7 @@ impl Stage<HttpFileContext> for CgiStage {
         else {
             return Ok(StageOutcome::Stop);
         };
+        ferric_http::cgi::remove_connection_headers(request.headers_mut());
         ferric_http::cgi::remove_ambiguous_headers(request.headers_mut());
 
         if let Some(tc) = ctx
@@ -1316,6 +1317,31 @@ mod tests {
             .filter(|line| line.starts_with("HTTP_REMOTE_USER=") || line.starts_with("HTTP_PROXY="))
             .collect();
         assert_eq!(http_variables, ["HTTP_REMOTE_USER=alice"]);
+    }
+
+    // Requirement: RFC 9110 section 7.6.1, the headers for the connection between the client and
+    // Ferric go no further. A header with a similar name is not one of them.
+    #[cfg(unix)]
+    #[test]
+    fn connection_headers_do_not_reach_the_program() {
+        let variables = variables_received(&[
+            ("connection", "keep-alive, upgrade"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "x-digest"),
+            ("upgrade", "websocket"),
+            ("upgrade-insecure-requests", "1"),
+        ]);
+        let mut received: Vec<_> = variables
+            .lines()
+            .filter(|line| line.starts_with("HTTP_"))
+            .collect();
+        received.sort_unstable();
+        assert_eq!(
+            received,
+            ["HTTP_UPGRADE_INSECURE_REQUESTS=1", "HTTP_X_FOO=operator"]
+        );
     }
 
     #[cfg(unix)]

@@ -35,7 +35,7 @@ example.com {
 | `append_uri`       | `[bool]`      | Append the path and query string of the original request to the backend URL.                     | `false`                 |
 | `method`           | `<string>`    | HTTP method to use when forwarding requests to the auth backend.                                | GET                     |
 
-Ferric sets `X-Forwarded-For` to the client IP. When the client IP is itself a `trusted_proxy` of [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), it appends the client IP to the existing chain instead. Ferric removes the `Content-*` (by default), `Upgrade` and `Connection` headers from auth requests. It sends every value of a repeated header, and joins several `Cookie` headers into one.
+Ferric sets `X-Forwarded-For` to the client IP. When the client IP is itself a `trusted_proxy` of [`client_ip_from_header`](/docs/configuration/server/host#client-ip-from-forwarded-headers), it appends the client IP to the existing chain instead. Ferric removes the `Content-*` (by default) headers and the headers for the connection of the client, such as `Connection`, `Keep-Alive`, `TE` and `Upgrade`, from auth requests. It sends every value of a repeated header, and joins several `Cookie` headers into one.
 
 With several `auth_to` blocks, a request must pass all of them. Ferric asks the backends one after the other in the order of the configuration, and the first one that rejects the request answers it. `last` ends the list of its scope early.
 
