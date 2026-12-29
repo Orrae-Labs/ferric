@@ -55,7 +55,7 @@ impl<B: crate::io::IoBuf> CompletionBuffer<B> {
 pub(crate) fn poll_result_or_wait(
     result: io::Result<usize>,
     handle: &InnerRawHandle,
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
     driver: &AnyDriver,
     interest: Interest,
 ) -> Poll<io::Result<usize>> {

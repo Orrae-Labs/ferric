@@ -52,17 +52,23 @@ impl<'a> LateAcceptWaiter<'a> {
 
     /// Takes a late connection, or remembers the waker for the next one.
     #[inline]
-    pub(crate) fn take(&mut self, cx: &mut Context<'_>) -> Option<OwnedFd> {
+    pub(crate) fn take(&mut self, cx: &Context<'_>) -> Option<OwnedFd> {
         let socket = self.accepts.sockets.borrow_mut().pop_front();
         if socket.is_none() {
-            let _replaced;
-            let mut waiters = self.accepts.waiters.borrow_mut();
-            match self.key {
-                Some(key) => _replaced = replace_waker(&mut waiters[key], cx.waker()),
-                None => self.key = Some(waiters.insert(cx.waker().clone())),
-            }
+            // Dropped after the borrow ends, because this can run any code.
+            let _replaced = self.remember(cx.waker());
         }
         socket
+    }
+
+    /// Stores the waker, and returns the one that it replaces.
+    fn remember(&mut self, waker: &Waker) -> Option<Waker> {
+        let mut waiters = self.accepts.waiters.borrow_mut();
+        if let Some(current) = self.key.and_then(|key| waiters.get_mut(key)) {
+            return replace_waker(current, waker);
+        }
+        self.key = Some(waiters.insert(waker.clone()));
+        None
     }
 
     /// What to do with the connection of an accept that is dropped.

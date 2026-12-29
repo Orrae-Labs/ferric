@@ -44,7 +44,7 @@ pub(crate) trait SubmitOp: Op {
 #[inline]
 pub(crate) fn poll_submitted<O: SubmitOp>(
     op: &mut O,
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
     driver: &Rc<AnyDriver>,
 ) -> Poll<io::Result<i32>> {
     let Some(in_flight) = op.in_flight() else {

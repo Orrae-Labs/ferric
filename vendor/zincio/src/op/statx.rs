@@ -65,11 +65,7 @@ impl Op for StatxOp {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
-        let mut statxbuf = if let Some(statxbuf) = self.statxbuf.take() {
-            statxbuf
-        } else {
-            Box::new_uninit()
-        };
+        let statxbuf = self.statxbuf.get_or_insert_with(Box::new_uninit);
 
         let entry = opcode::Statx::new(
             types::Fd(self.dirfd),
@@ -80,8 +76,6 @@ impl Op for StatxOp {
         .mask(self.mask)
         .build()
         .user_data(user_data);
-
-        self.statxbuf = Some(statxbuf);
 
         Ok(entry)
     }

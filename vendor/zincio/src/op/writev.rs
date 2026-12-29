@@ -36,6 +36,7 @@ pub(crate) struct WritevOp<'a, B: IoVectoredBuf> {
     completion_wsabufs: Option<Box<[WSABUF]>>,
     #[cfg(windows)]
     completion_staging: Option<Vec<u8>>,
+    /// The system reads this list until the operation is done.
     #[cfg(target_os = "linux")]
     completion_system_iovecs: Option<Box<[libc::iovec]>>,
 }
@@ -176,11 +177,9 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
 
         let bufs = self.bufs.get();
 
-        let iovecs = if let Some(iovecs) = self.completion_system_iovecs.take() {
-            iovecs
-        } else {
-            system_iovecs(&bufs.as_iovecs())
-        };
+        let iovecs = self
+            .completion_system_iovecs
+            .get_or_insert_with(|| system_iovecs(&bufs.as_iovecs()));
 
         let entry = opcode::Writev::new(
             types::Fd(self.handle.handle),
@@ -194,10 +193,6 @@ impl<B: IoVectoredBuf> Op for WritevOp<'_, B> {
         )
         .build()
         .user_data(user_data);
-
-        // Store the iovec array for the completion, because it needs to be kept alive until the
-        // completion is ready.
-        self.completion_system_iovecs = Some(iovecs);
 
         Ok(entry)
     }

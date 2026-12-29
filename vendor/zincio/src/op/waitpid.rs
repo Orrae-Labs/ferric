@@ -71,7 +71,7 @@ impl WaitPidOp {
 
     /// Registers for the exit of the child before it looks whether the child has exited, so an
     /// exit in between still wakes the task.
-    fn poll_exit(&mut self, cx: &mut Context<'_>, driver: &AnyDriver) -> Poll<io::Result<i32>> {
+    fn poll_exit(&mut self, cx: &Context<'_>, driver: &AnyDriver) -> Poll<io::Result<i32>> {
         if matches!(self.state, WaitPidState::Done) {
             return Poll::Ready(Err(io::Error::other("WaitPidOp already completed")));
         }

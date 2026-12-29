@@ -162,7 +162,7 @@ fn accept_poll_unix(
     fd: RawFd,
     handle: &InnerRawHandle,
     driver: &AnyDriver,
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
 ) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     #[cfg(syscall_accept4)]
     let accepted_fd = unsafe {
@@ -200,7 +200,7 @@ fn accept_poll_unix(
 fn accept_poll_windows(
     handle: &InnerRawHandle,
     driver: &AnyDriver,
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
 ) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     let RawOsHandle::Socket(listener_socket) = handle.handle else {
         return Poll::Ready(Err(io::Error::new(
