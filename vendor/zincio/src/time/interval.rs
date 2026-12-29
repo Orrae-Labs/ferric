@@ -13,9 +13,10 @@ pub enum MissedTickBehavior {
     CatchUp,
 }
 
-/// Interval provides a simple API to await periodic ticks while maintaining
-/// a steady cadence (accounting for drift): each tick tries to occur at an
-/// integer multiple of the original period relative to the interval start.
+/// Periodic ticks at a steady cadence.
+///
+/// Each tick tries to occur at an integer multiple of the period after the start of the
+/// interval, so that delays do not add up.
 ///
 /// Example:
 /// ```ignore
@@ -67,6 +68,10 @@ impl Interval {
     ///
     /// Panics if the number of missed ticks when catching up overflows `u64`
     /// (only possible with an extremely large elapsed time and tiny period).
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic: even a period of 1 ns has to be late by 584 years"
+    )]
     pub async fn tick(&mut self) -> u64 {
         let now = Instant::now();
 
@@ -84,13 +89,12 @@ impl Interval {
                         target = now;
                     } else {
                         // Advance by whole periods until target > now.
-                        // Use a loop; the number of iterations is typically small.
+                        // The number of iterations is typically small.
                         let mut cnt: u64 = 0;
                         while target <= now {
                             target = deadline_after(target, self.period);
                             cnt = cnt.saturating_add(1);
-                            // Safety: in pathological cases we break after huge iterations,
-                            // but such large loops are unlikely in practice.
+                            // `deadline_after` cannot advance a target at the end of the clock.
                             if cnt == u64::MAX {
                                 break;
                             }

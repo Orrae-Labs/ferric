@@ -4,7 +4,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    task::{ready, Context, Poll},
     time::Duration,
 };
 
@@ -52,35 +52,27 @@ where
 {
     type Output = Result<F::Output, TimeoutError>;
 
+    #[expect(
+        unsafe_code,
+        reason = "projection of the pin to `future`; no crate for it is a dependency"
+    )]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // Safety: we don't move the fields out; we only create pinned projections.
+        // SAFETY: nothing here moves `future` out of `self`.
         let this = unsafe { self.get_unchecked_mut() };
 
         if this.timed_out {
             return Poll::Ready(Err(TimeoutError));
         }
 
-        // First, poll the inner future. If it completes, return the value and
-        // allow `sleep` to be dropped (which cancels the timer).
-        // We need a pinned projection of `future`.
-        let mut future_pin = unsafe { Pin::new_unchecked(&mut this.future) };
-        match Future::poll(future_pin.as_mut(), cx) {
-            Poll::Ready(output) => return Poll::Ready(Ok(output)),
-            Poll::Pending => {}
+        // SAFETY: `future` is pinned together with `self`.
+        let future = unsafe { Pin::new_unchecked(&mut this.future) };
+        if let Poll::Ready(output) = future.poll(cx) {
+            return Poll::Ready(Ok(output));
         }
 
-        // Next, poll the timeout sleep. If it is ready, mark timed out and
-        // return Err. Otherwise remain Pending.
-        let mut sleep_pin = unsafe { Pin::new_unchecked(&mut this.sleep) };
-        match sleep_pin.as_mut().poll(cx) {
-            Poll::Ready(()) => {
-                this.timed_out = true;
-                // Dropping `future` happens naturally when this Timeout is dropped
-                // by the executor or after we return. Return Err now.
-                Poll::Ready(Err(TimeoutError))
-            }
-            Poll::Pending => Poll::Pending,
-        }
+        ready!(Pin::new(&mut this.sleep).poll(cx));
+        this.timed_out = true;
+        Poll::Ready(Err(TimeoutError))
     }
 }
 

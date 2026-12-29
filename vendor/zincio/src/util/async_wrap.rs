@@ -16,6 +16,8 @@
 
 use std::{
     future::Future,
+    io,
+    ops::Range,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -24,6 +26,8 @@ use futures_util::FutureExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 type Buffer = Box<[u8]>;
+/// A running operation, which gives the inner value back.
+type Operation<O> = Pin<Box<dyn Future<Output = O>>>;
 const BUFFER_SIZE: usize = 4096;
 
 /// A wrapper that adapts `zincio`'s `AsyncRead`/`AsyncWrite` to `tokio::io` traits.
@@ -46,13 +50,11 @@ const BUFFER_SIZE: usize = 4096;
 /// ```
 pub struct AsyncWrap<T> {
     inner: Option<T>,
-    read_buf: Option<(Buffer, usize, usize)>,
-    #[allow(clippy::type_complexity)]
-    read_fut: Option<Pin<Box<dyn Future<Output = (Result<usize, std::io::Error>, Buffer, T)>>>>,
-    #[allow(clippy::type_complexity)]
-    write_fut: Option<Pin<Box<dyn Future<Output = (Result<usize, std::io::Error>, T)>>>>,
-    #[allow(clippy::type_complexity)]
-    flush_fut: Option<Pin<Box<dyn Future<Output = (Result<(), std::io::Error>, T)>>>>,
+    /// What has been read but not taken yet, as a part of the buffer.
+    read_buf: Option<(Buffer, Range<usize>)>,
+    read_fut: Option<Operation<(io::Result<usize>, Buffer, T)>>,
+    write_fut: Option<Operation<(io::Result<usize>, T)>>,
+    flush_fut: Option<Operation<(io::Result<()>, T)>>,
 }
 
 impl<T> AsyncWrap<T> {
@@ -67,6 +69,29 @@ impl<T> AsyncWrap<T> {
             flush_fut: None,
         }
     }
+
+    /// Moves as much of `unread` as fits to `buf`, and keeps the rest for the next read.
+    fn deliver(
+        &mut self,
+        buffer: Buffer,
+        unread: Range<usize>,
+        buf: &mut ReadBuf<'_>,
+    ) -> io::Result<()> {
+        let bytes = buffer
+            .get(unread.clone())
+            .ok_or_else(|| io::Error::other("the reader returned more than the buffer holds"))?;
+        let (now, later) = bytes.split_at(bytes.len().min(buf.remaining()));
+        buf.put_slice(now);
+        if !later.is_empty() {
+            let start = unread.start + now.len();
+            self.read_buf = Some((buffer, start..unread.end));
+        }
+        Ok(())
+    }
+}
+
+fn operation_in_progress() -> io::Error {
+    io::Error::other("another operation is already in progress")
 }
 
 impl<T> AsyncRead for AsyncWrap<T>
@@ -78,51 +103,33 @@ where
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
+    ) -> Poll<io::Result<()>> {
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
 
         let this = self.get_mut();
 
-        if this.read_fut.is_none() {
-            let buf_read = this.read_buf.take();
-            if let Some((buf_read, advanced, n)) = buf_read {
-                let copy_len = (n - advanced).min(buf.remaining());
-                buf.put_slice(&buf_read[advanced..advanced + copy_len]);
-                if advanced + copy_len < n {
-                    this.read_buf = Some((buf_read, advanced + copy_len, n));
-                }
-                return Poll::Ready(Ok(()));
+        let read_fut = if let Some(read_fut) = &mut this.read_fut {
+            read_fut
+        } else {
+            if let Some((buffer, unread)) = this.read_buf.take() {
+                return Poll::Ready(this.deliver(buffer, unread, buf));
             }
             // Zeroed: a `u8` must be initialized even before it is read.
-            let buf: Buffer = vec![0; BUFFER_SIZE].into_boxed_slice();
+            let buffer: Buffer = vec![0; BUFFER_SIZE].into_boxed_slice();
             let Some(mut inner) = this.inner.take() else {
-                return Poll::Ready(Err(std::io::Error::other(
-                    "another operation is already in progress",
-                )));
+                return Poll::Ready(Err(operation_in_progress()));
             };
-            let fut = Box::pin(async move {
-                let (read, buf) = crate::io::AsyncRead::read(&mut inner, buf).await;
-                (read, buf, inner)
-            });
-            this.read_fut = Some(fut);
-        }
-        let read_fut = this.read_fut.as_mut().expect("read_fut is None");
-        let (read, buf_read, inner) = futures_util::ready!(read_fut.poll_unpin(cx));
+            this.read_fut.insert(Box::pin(async move {
+                let (read, buffer) = crate::io::AsyncRead::read(&mut inner, buffer).await;
+                (read, buffer, inner)
+            }))
+        };
+        let (read, buffer, inner) = futures_util::ready!(read_fut.poll_unpin(cx));
         this.read_fut = None;
         this.inner = Some(inner);
-        match read {
-            Ok(n) => {
-                let copy_len = n.min(buf.remaining());
-                buf.put_slice(&buf_read[..copy_len]);
-                if copy_len < n {
-                    this.read_buf = Some((buf_read, copy_len, n));
-                }
-                Poll::Ready(Ok(()))
-            }
-            Err(e) => Poll::Ready(Err(e)),
-        }
+        Poll::Ready(read.and_then(|read| this.deliver(buffer, 0..read, buf)))
     }
 }
 
@@ -135,21 +142,21 @@ where
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
+    ) -> Poll<io::Result<usize>> {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
 
         let this = self.get_mut();
 
-        if this.write_fut.is_none() {
+        let write_fut = if let Some(write_fut) = &mut this.write_fut {
+            write_fut
+        } else {
             let buf: Vec<u8> = buf.into();
             let Some(mut inner) = this.inner.take() else {
-                return Poll::Ready(Err(std::io::Error::other(
-                    "another operation is already in progress",
-                )));
+                return Poll::Ready(Err(operation_in_progress()));
             };
-            let fut = Box::pin(async move {
+            this.write_fut.insert(Box::pin(async move {
                 // Equivalent to write_all (since we don't have a way to return the
                 // remaining bytes)
                 let mut buf = buf;
@@ -168,10 +175,8 @@ where
                     }
                 }
                 (Ok(total_written), inner)
-            });
-            this.write_fut = Some(fut);
-        }
-        let write_fut = this.write_fut.as_mut().expect("write_fut is None");
+            }))
+        };
         let (written, inner) = futures_util::ready!(write_fut.poll_unpin(cx));
         this.write_fut = None;
         this.inner = Some(inner);
@@ -179,22 +184,20 @@ where
     }
 
     #[inline]
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
 
-        if this.flush_fut.is_none() {
+        let flush_fut = if let Some(flush_fut) = &mut this.flush_fut {
+            flush_fut
+        } else {
             let Some(mut inner) = this.inner.take() else {
-                return Poll::Ready(Err(std::io::Error::other(
-                    "another operation is already in progress",
-                )));
+                return Poll::Ready(Err(operation_in_progress()));
             };
-            let fut = Box::pin(async move {
+            this.flush_fut.insert(Box::pin(async move {
                 let flush = crate::io::AsyncWrite::flush(&mut inner).await;
                 (flush, inner)
-            });
-            this.flush_fut = Some(fut);
-        }
-        let flush_fut = this.flush_fut.as_mut().expect("flush_fut is None");
+            }))
+        };
         let (flush, inner) = futures_util::ready!(flush_fut.poll_unpin(cx));
         this.flush_fut = None;
         this.inner = Some(inner);
@@ -202,7 +205,7 @@ where
     }
 
     #[inline]
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         // `zincio::io::AsyncWrite` doesn't have an equivalent `shutdown` method...
         Poll::Ready(Ok(()))
     }
@@ -259,6 +262,9 @@ mod tests {
             let cap = buf.buf_capacity();
             let read_len = remaining.min(cap);
 
+            #[expect(unsafe_code, reason = "a reader fills the buffer through its pointer")]
+            // SAFETY: `read_len` is at most the capacity and the length of the rest of `data`,
+            // which the buffer does not overlap.
             unsafe {
                 let ptr = buf.as_buf_mut_ptr();
                 std::ptr::copy_nonoverlapping(self.data[self.offset..].as_ptr(), ptr, read_len);
@@ -298,18 +304,21 @@ mod tests {
             }
 
             let write_len = len.min(self.chunk_size.max(1));
+            #[expect(unsafe_code, reason = "a writer reads the buffer through its pointer")]
+            // SAFETY: an `IoBuf` is valid for reads of its length, and `write_len` is not more.
             let slice = unsafe { std::slice::from_raw_parts(buf.as_buf_ptr(), write_len) };
 
-            let mut guard = self.state.lock();
-            guard.writes += 1;
-            guard.data.extend_from_slice(slice);
+            {
+                let mut state = self.state.lock();
+                state.writes += 1;
+                state.data.extend_from_slice(slice);
+            }
 
             std::future::ready((Ok(write_len), buf))
         }
 
         fn flush(&mut self) -> impl Future<Output = Result<(), io::Error>> {
-            let mut guard = self.state.lock();
-            guard.flushed = true;
+            self.state.lock().flushed = true;
             std::future::ready(Ok(()))
         }
     }
@@ -380,10 +389,11 @@ mod tests {
             assert_eq!(n, payload.len());
             wrap.flush().await.expect("flush should succeed");
 
-            let guard = state.lock();
-            assert_eq!(guard.data, payload);
-            assert!(guard.flushed);
-            assert!(guard.writes > 1);
+            let state = state.lock();
+            assert_eq!(state.data, payload);
+            assert!(state.flushed);
+            assert!(state.writes > 1);
+            drop(state);
         });
     }
 
@@ -399,11 +409,9 @@ mod tests {
         assert!(matches!(poll, Poll::Pending));
 
         let poll_write: Poll<io::Result<usize>> = Pin::new(&mut wrap).poll_write(&mut cx, b"hi");
-        match poll_write {
-            Poll::Ready(Err(err)) => {
-                assert_eq!(err.kind(), io::ErrorKind::Other);
-            }
-            _ => panic!("expected concurrent write to return an error"),
-        }
+        let Poll::Ready(Err(err)) = poll_write else {
+            panic!("expected concurrent write to return an error");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 }

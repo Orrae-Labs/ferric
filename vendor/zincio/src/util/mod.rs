@@ -28,22 +28,25 @@ pub fn supports_completion() -> bool {
 ///
 /// This function performs a runtime probe to verify that `io_uring` is available
 /// and supports the operations needed by the library (accept, connect, poll,
-/// timeout, read, write, etc.). On non-Linux platforms, this always returns `false`.
+/// timeout, read, write, etc.).
 ///
 /// The result is cached for the lifetime of the program.
 #[inline]
 #[must_use]
+#[cfg(target_os = "linux")]
 pub fn supports_io_uring() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(detect_io_uring_support)
-    }
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(detect_io_uring_support)
+}
 
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+/// Check if the system supports `io_uring` with required operations.
+///
+/// This is always `false`, because only Linux has it.
+#[inline]
+#[must_use]
+#[cfg(not(target_os = "linux"))]
+pub const fn supports_io_uring() -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -104,8 +107,5 @@ fn build_probe_ring() -> std::io::Result<io_uring::IoUring> {
         .setup_taskrun_flag()
         .setup_submit_all();
 
-    match builder.build(2) {
-        Ok(ring) => Ok(ring),
-        Err(_) => io_uring::IoUring::new(2),
-    }
+    builder.build(2).or_else(|_| io_uring::IoUring::new(2))
 }

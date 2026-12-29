@@ -28,6 +28,9 @@ pub enum ZeroBehavior {
 /// ```ignore
 /// Sleep::new(Duration::from_millis(100)).await;
 /// ```
+///
+/// # Panics
+/// It panics if it is polled outside a runtime, or in one without a timer.
 pub struct Sleep {
     /// The timer handle returned by the timer driver when the timer was scheduled.
     /// `None` means we haven't scheduled yet.
@@ -114,7 +117,7 @@ impl Sleep {
     }
 
     /// Handles a deadline that is over before the timer was submitted.
-    fn handle_immediate_wakeup(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn handle_immediate_wakeup(&self, cx: &Context<'_>) -> Poll<()> {
         match self.zero_behavior {
             ZeroBehavior::Immediate => {
                 self.fired.set(true);
@@ -139,6 +142,10 @@ impl Sleep {
 impl Future for Sleep {
     type Output = ();
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a documented panic: a future of `()` cannot return an error"
+    )]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
 
@@ -146,9 +153,9 @@ impl Future for Sleep {
             return Poll::Ready(());
         }
 
-        let timer_rc = this
-            .timer
-            .get_or_insert_with(|| current_timer().expect("Sleep::poll called outside of runtime"));
+        let timer_rc = this.timer.get_or_insert_with(|| {
+            current_timer().expect("a `Sleep` needs a runtime with a timer")
+        });
 
         if this.handle.is_none() {
             // First poll: schedule the timer. The timer driver expects a task
