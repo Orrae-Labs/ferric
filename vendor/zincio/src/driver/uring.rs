@@ -55,17 +55,36 @@ impl Interruptor for UringInterruptor {
     }
 }
 
+/// One direction of a handle that is polled for readiness.
+enum PollSide {
+    Idle,
+    /// The kernel polls the descriptor, and wakes this when it is ready.
+    Armed(Waker),
+}
+
 struct PollRegistration {
     fd: RawFd,
-    waiter_read: Option<Waker>,
-    poll_read_armed: bool,
-    waiter_write: Option<Waker>,
-    poll_write_armed: bool,
+    read: PollSide,
+    write: PollSide,
+}
+
+impl PollRegistration {
+    #[inline]
+    fn side(&mut self, is_write: bool) -> &mut PollSide {
+        if is_write {
+            &mut self.write
+        } else {
+            &mut self.read
+        }
+    }
 }
 
 enum HandleRegistration {
     Completion,
     Poll(PollRegistration),
+    /// The handle is gone, but this many canceled polls have not ended yet. Their keys have its
+    /// token, so no other handle can have it until then.
+    Closing(usize),
 }
 
 /// An operation that the kernel has accepted.
@@ -127,7 +146,8 @@ pub struct UringDriver {
 impl Drop for UringDriver {
     /// Waits until the kernel uses none of the memory that the driver owns.
     ///
-    /// Each operation holds the driver, so only abandoned ones are left.
+    /// Each operation and each handle holds the driver, so only abandoned operations and canceled
+    /// polls are left.
     fn drop(&mut self) {
         self.is_closing.set(true);
         let deadline = Instant::now() + TEARDOWN_LIMIT;
@@ -257,7 +277,7 @@ impl UringDriver {
             .map_err(|_| io::Error::other("io_uring submission queue is full"))
     }
 
-    /// Cancels the operation with `key`, before anything that it uses goes away.
+    /// Cancels the operation or poll with `key`, before anything that it uses goes away.
     fn cancel(&self, key: u64) -> Result<(), io::Error> {
         let entry = opcode::AsyncCancel::new(key).build().user_data(CANCEL_KEY);
         self.push_entry(&entry)?;
@@ -390,16 +410,18 @@ impl DriverState {
         if kind != COMPLETION_KEY_KIND {
             // Wake the side whose poll this was: the registration's other
             // poll, if armed, is still in flight.
-            if let Some(HandleRegistration::Poll(registration)) = self.registrations.get_mut(token)
-            {
-                let waiter = if kind == POLL_WRITE_KEY_KIND {
-                    registration.poll_write_armed = false;
-                    registration.waiter_write.take()
-                } else {
-                    registration.poll_read_armed = false;
-                    registration.waiter_read.take()
-                };
-                finished.wakers.extend(waiter);
+            match self.registrations.get_mut(token) {
+                Some(HandleRegistration::Poll(registration)) => {
+                    let side = registration.side(kind == POLL_WRITE_KEY_KIND);
+                    if let PollSide::Armed(waker) = std::mem::replace(side, PollSide::Idle) {
+                        finished.wakers.push(waker);
+                    }
+                }
+                Some(HandleRegistration::Closing(polls @ 2..)) => *polls -= 1,
+                Some(HandleRegistration::Closing(_)) => {
+                    self.registrations.remove(token);
+                }
+                Some(HandleRegistration::Completion) | None => {}
             }
             return;
         }
@@ -470,10 +492,8 @@ impl Driver for UringDriver {
             RegistrationMode::Poll => {
                 entry.insert(HandleRegistration::Poll(PollRegistration {
                     fd: handle.handle,
-                    waiter_read: None,
-                    poll_read_armed: false,
-                    waiter_write: None,
-                    poll_write_armed: false,
+                    read: PollSide::Idle,
+                    write: PollSide::Idle,
                 }));
             }
         }
@@ -491,26 +511,41 @@ impl Driver for UringDriver {
         match state.registrations.get_mut(handle.token.0) {
             // A poll says what it waits for with each submission (`submit_poll`).
             Some(HandleRegistration::Completion | HandleRegistration::Poll(_)) => Ok(()),
-            None => Err(unregistered(handle.token)),
+            Some(HandleRegistration::Closing(_)) | None => Err(unregistered(handle.token)),
         }
     }
 
     #[inline]
     fn deregister_handle(&self, handle: &InnerRawHandle) -> Result<(), io::Error> {
-        {
-            // Cancel any pending io_uring operations for this handle
-            let ring = self.ring.borrow_mut();
-            let _ = ring.submitter().register_sync_cancel(
-                Some(Timespec::new().nsec(0).sec(0)),
-                types::CancelBuilder::fd(types::Fd(handle.handle)),
-            );
-        }
+        let token = handle.token;
+        let removed = {
+            let mut state = self.state.borrow_mut();
+            let Some(registration) = state.registrations.get_mut(token.0) else {
+                return Err(unregistered(token));
+            };
+            let armed = match registration {
+                HandleRegistration::Poll(registration) => [&registration.read, &registration.write]
+                    .into_iter()
+                    .filter(|side| matches!(side, PollSide::Armed(_)))
+                    .count(),
+                // Every operation holds the handle, so they have all ended or are abandoned.
+                HandleRegistration::Completion | HandleRegistration::Closing(_) => 0,
+            };
+            if armed == 0 {
+                state.registrations.remove(token.0)
+            } else {
+                std::mem::replace(registration, HandleRegistration::Closing(armed))
+            }
+        };
 
-        let mut state = self.state.borrow_mut();
-        if state.registrations.try_remove(handle.token.0).is_none() {
-            return Err(unregistered(handle.token));
+        // A poll holds the file, and with it the connection, open.
+        if let HandleRegistration::Poll(PollRegistration { read, write, .. }) = removed {
+            for (side, is_write) in [(read, false), (write, true)] {
+                if let PollSide::Armed(_waker) = side {
+                    self.cancel(Self::encode_poll_key(token, is_write))?;
+                }
+            }
         }
-
         Ok(())
     }
 
@@ -527,8 +562,9 @@ impl Driver for UringDriver {
         interest: Interest,
     ) -> Result<(), io::Error> {
         let token = handle.token();
-        let write = interest.is_writable();
-        let poll_spec = {
+        let is_write = interest.is_writable();
+        let _replaced;
+        let fd = {
             let mut state = self.state.borrow_mut();
             let registration = match state.registrations.get_mut(token.0) {
                 Some(HandleRegistration::Poll(registration)) => registration,
@@ -541,52 +577,24 @@ impl Driver for UringDriver {
                         ),
                     ));
                 }
-                None => {
-                    return Err(unregistered(token));
-                }
+                Some(HandleRegistration::Closing(_)) | None => return Err(unregistered(token)),
             };
-
-            if write {
-                registration.waiter_write = Some(waker);
-            } else {
-                registration.waiter_read = Some(waker);
+            if let PollSide::Armed(armed) = registration.side(is_write) {
+                _replaced = replace_waker(armed, &waker);
+                return Ok(());
             }
-            let desired_mask = Self::interest_to_poll_mask(interest);
-
-            if (write && registration.poll_write_armed) || (!write && registration.poll_read_armed)
-            {
-                None
-            } else {
-                if write {
-                    registration.poll_write_armed = true;
-                } else {
-                    registration.poll_read_armed = true;
-                }
-                Some((registration.fd, desired_mask))
-            }
+            registration.fd
         };
 
-        if let Some((fd, poll_mask)) = poll_spec {
-            let entry = opcode::PollAdd::new(types::Fd(fd), poll_mask)
-                .build()
-                .user_data(Self::encode_poll_key(token, write));
-            if let Err(submit_err) = self.push_entry(&entry) {
-                let mut state = self.state.borrow_mut();
-                if let Some(HandleRegistration::Poll(registration)) =
-                    state.registrations.get_mut(token.0)
-                {
-                    if write {
-                        registration.poll_write_armed = false;
-                        registration.waiter_write = None;
-                    } else {
-                        registration.poll_read_armed = false;
-                        registration.waiter_read = None;
-                    }
-                }
-                return Err(submit_err);
-            }
+        let entry = opcode::PollAdd::new(types::Fd(fd), Self::interest_to_poll_mask(interest))
+            .build()
+            .user_data(Self::encode_poll_key(token, is_write));
+        self.push_entry(&entry)?;
+        if let Some(HandleRegistration::Poll(registration)) =
+            self.state.borrow_mut().registrations.get_mut(token.0)
+        {
+            *registration.side(is_write) = PollSide::Armed(waker);
         }
-
         Ok(())
     }
 

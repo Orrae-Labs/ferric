@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use zincio::io::{AsyncRead, AsyncWrite, IoBuf, IoBufMut};
-use zincio::net::{TcpListener, TcpStream};
+use zincio::io::{AsyncRead, AsyncReadPoll, AsyncWrite, AsyncWritePoll, IoBuf, IoBufMut};
+use zincio::net::{PollUnixStream, TcpListener, TcpStream};
 use zincio::time::{sleep, timeout};
 use zincio::{DriverKind, Runtime, RuntimeBuilder};
 
@@ -276,4 +276,30 @@ fn a_runtime_that_ends_leaves_nothing_in_flight() {
     drop(last);
     assert_eq!(buffer.strong_count(), 0);
     assert!(begun.elapsed() < Duration::from_millis(500));
+}
+
+// Requirement: a client learns at once that its connection was closed, even if a task has waited
+// for both directions.
+#[test]
+fn a_closed_stream_with_two_waits_is_closed_for_the_peer() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let (server, mut client) = std::os::unix::net::UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        while (&server).write(&[0; 4096]).is_ok() {}
+        let server = PollUnixStream::from_std(server).unwrap();
+        poll_fn(|cx| {
+            assert!(server.poll_readable(cx).is_pending());
+            assert!(server.poll_writable(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        sleep(SOON).await;
+        drop(server);
+        sleep(SOON).await;
+        assert_eq!(
+            client.write(b"text").unwrap_err().kind(),
+            ErrorKind::BrokenPipe
+        );
+    });
 }
