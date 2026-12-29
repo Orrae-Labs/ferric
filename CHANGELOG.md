@@ -637,6 +637,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OCSP responses are fetched as soon as a certificate is loaded**: only the `manual` provider did this. With `acme`, `http` and `local`, the first handshake after a start or a renewal started the fetch and got no OCSP response. Now every provider fetches the response when it loads or obtains a certificate. The server start does not wait for it.
 - **A warning for Must-Staple certificates without stapling**: clients can refuse a certificate with the OCSP Must-Staple extension (RFC 7633) when `ocsp false` is set. Ferric now logs a warning when it loads such a certificate.
 - **A slow OCSP responder no longer stops all refreshes**: Ferric fetched one OCSP response after the other and waited without a limit, so a responder that did not answer kept every certificate from getting a new response. A fetch now ends after 15 seconds or when the response is longer than 64 KiB, and responders no longer wait for each other. Ferric repeats a failed fetch after a few minutes, as before.
+- **Expired certificates are forgotten**: Ferric went on to fetch OCSP responses for every certificate that it had ever used, until a restart. It now stops when a certificate expires, and frees the memory.
 
 #### Automatic TLS
 

@@ -103,6 +103,7 @@ pub(crate) async fn background_ocsp_task(
         }
 
         let now = SystemTime::now();
+        forget_expired(now, &mut tracked_certs, &mut responders, &cache, &host_map);
         for (key, tracked_cert) in &mut tracked_certs {
             if tracked_cert.phase.is_due(now) {
                 tracked_cert.phase = Phase::Fetching;
@@ -200,11 +201,44 @@ fn finish_fetch(
     };
 }
 
+/// Forgets expired certificates, which clients refuse with and without a staple.
+/// A renewed certificate stays until then, because it may still be in use.
+fn forget_expired(
+    now: SystemTime,
+    tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
+    responders: &mut HashMap<String, Arc<Semaphore>>,
+    cache: &OcspCache,
+    host_map: &OcspHostMap,
+) {
+    let expired: Vec<_> = tracked_certs
+        .extract_if(|_, tracked_cert| tracked_cert.is_expired_at(now))
+        .collect();
+    if expired.is_empty() {
+        return;
+    }
+    let mut cache = cache.write();
+    let mut host_map = host_map.write();
+    for (key, _) in &expired {
+        cache.remove(key);
+        host_map.remove(key);
+    }
+    drop((cache, host_map, expired));
+    responders.retain(|_, responder| Arc::strong_count(responder) > 1);
+}
+
 struct TrackedCert {
     chain: Vec<CertificateDer<'static>>,
+    /// `None` for a certificate that cannot be parsed.
+    expires_at: Option<SystemTime>,
     /// Limits the fetches from the responder of the certificate, if it names one.
     responder: Option<Arc<Semaphore>>,
     phase: Phase,
+}
+
+impl TrackedCert {
+    fn is_expired_at(&self, now: SystemTime) -> bool {
+        self.expires_at.is_some_and(|expires_at| expires_at < now)
+    }
 }
 
 enum Phase {
@@ -255,6 +289,7 @@ fn register_chain(
     });
     // A time in the past makes the next refresh check fetch it.
     slot.insert(TrackedCert {
+        expires_at: cert::expiry(&chain),
         chain,
         responder,
         phase: Phase::Due(SystemTime::now() - Duration::from_secs(1)),
@@ -458,6 +493,38 @@ mod tests {
         [&pki.leaf, &pki.issuer]
             .map(|certificate| CertificateDer::from(rasn::der::encode(certificate).unwrap()))
             .to_vec()
+    }
+
+    // Requirement: nothing is kept for a certificate after its expiry, and a
+    // certificate that still can be in use stays.
+    #[test]
+    fn an_expired_certificate_is_forgotten() {
+        let event_sink = CompositeEventSink::new(Vec::new());
+        let now = SystemTime::now();
+        let hour = Duration::from_hours(1);
+        let (mut tracked_certs, mut responders) = (HashMap::new(), HashMap::new());
+        let (cache, host_map) = (OcspCache::default(), OcspHostMap::default());
+
+        let pki = TestPki::new();
+        let (_, short_lived) = pki.delegate(now - hour, now + hour);
+        let short_lived = CertificateDer::from(rasn::der::encode(&short_lived).unwrap());
+        let long_lived = leaf_and_issuer(&pki);
+        let long_lived_key = long_lived.first().unwrap().to_vec();
+        for chain in [vec![short_lived], long_lived] {
+            let key = chain.first().unwrap().to_vec();
+            register_chain(&event_sink, chain, &mut tracked_certs, &mut responders);
+            cache.write().insert(key.clone(), None);
+            host_map.write().insert(key, "example.com".to_string());
+        }
+
+        for (now, kept) in [(now, 2), (now + 2 * hour, 1)] {
+            forget_expired(now, &mut tracked_certs, &mut responders, &cache, &host_map);
+            assert_eq!(tracked_certs.len(), kept);
+            assert_eq!(cache.read().len(), kept);
+            assert_eq!(host_map.read().len(), kept);
+        }
+        assert!(tracked_certs.contains_key(&long_lived_key));
+        assert_eq!(responders.len(), 1);
     }
 
     // Requirement: a responder that never answers does not delay the responses

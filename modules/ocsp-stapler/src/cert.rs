@@ -1,4 +1,6 @@
-//! Certificate subject identification and SAN extraction helpers.
+//! Certificate subject identification, SAN extraction and expiry helpers.
+
+use std::time::SystemTime;
 
 use aws_lc_rs::digest::Context;
 use rasn::prelude::*;
@@ -47,6 +49,19 @@ pub(crate) fn cert_identifier(chain: &[CertificateDer<'_>]) -> String {
         return format!("<SPKI {}>", hex::encode(prefix));
     }
     "<unknown>".to_string()
+}
+
+/// When the leaf certificate expires, or `None` when it cannot be parsed.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn expiry(chain: &[CertificateDer<'_>]) -> Option<SystemTime> {
+    let certificate = rasn::der::decode::<Certificate>(chain.first()?).ok()?;
+    Some(match certificate.tbs_certificate.validity.not_after {
+        rasn_pkix::Time::Utc(not_after) => not_after.into(),
+        rasn_pkix::Time::General(not_after) => not_after.into(),
+    })
 }
 
 /// Best-effort extraction of the certificate's primary SAN (DNS name or IP).
