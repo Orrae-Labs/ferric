@@ -366,12 +366,36 @@ mod tests {
 
     #[test]
     fn invalid_records_are_errors() {
-        for output in [
-            &b"HTTP/1.1 400 Bad Request\r\n"[..],
-            &[1, 3, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0],
+        for (output, reason) in [
+            (
+                &b"HTTP/1.1 400 Bad Request\r\n"[..],
+                "the application does not speak FastCGI",
+            ),
+            (
+                &[1, 3, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0],
+                "the application sent an incomplete end of the request",
+            ),
         ] {
-            assert!(decode(output, output.len()).is_err());
+            let error = decode(output, output.len()).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), reason);
         }
-        assert_ne!(ProtocolStatus::from_code(2), ProtocolStatus::Complete);
+    }
+
+    // Requirement: the protocol statuses of section 5.5 of the specification.
+    #[test]
+    fn a_protocol_status_says_why_a_request_is_refused() {
+        for (code, status) in [
+            (0, ProtocolStatus::Complete),
+            (
+                1,
+                ProtocolStatus::Refused("it accepts only one request for each connection"),
+            ),
+            (2, ProtocolStatus::Refused("it is overloaded")),
+            (3, ProtocolStatus::Refused("it is not a responder")),
+            (4, ProtocolStatus::Refused("it gave no known reason")),
+        ] {
+            assert_eq!(ProtocolStatus::from_code(code), status, "{code}");
+        }
     }
 }
