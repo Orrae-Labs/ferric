@@ -435,7 +435,7 @@ fn precondition_reply(
 
     match (&rep.etag, headers.get(header::IF_NONE_MATCH)) {
         (Some(etag), Some(if_none_match)) => delta.map_or_else(
-            || if_none_match_reply(if_none_match, headers, etag, is_get_or_head, rep),
+            || if_none_match_reply(if_none_match, etag, is_get_or_head, rep),
             |delta| delta_if_none_match_reply(headers, etag, delta, is_get_or_head, rep),
         ),
         _ => if_modified_since_reply(headers, rep),
@@ -542,16 +542,14 @@ fn delta_if_none_match_reply(
 /// Evaluates If-None-Match against the file's `ETag`.
 fn if_none_match_reply(
     if_none_match: &HeaderValue,
-    headers: &HeaderMap,
     etag: &str,
     is_get_or_head: bool,
     rep: &Representation,
 ) -> Option<Reply> {
     let full_etag = not_modified_etag(if_none_match.to_str().ok()?, etag)?;
-    let has_range = headers.contains_key(header::RANGE);
-    if !is_get_or_head || has_range {
+    if !is_get_or_head {
         let header_map = build_etag_header_map(
-            (!has_range).then_some(etag),
+            Some(etag),
             Some(rep.vary.clone()),
             None,
             rep.cache_control.as_deref(),
@@ -985,6 +983,9 @@ fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
         reason.as_str().to_owned(),
     );
 }
+
+#[cfg(test)]
+mod response_tests;
 
 #[cfg(test)]
 mod tests {

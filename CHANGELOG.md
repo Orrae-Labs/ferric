@@ -94,6 +94,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Static file serving
 
 - **`HEAD` for a compressed file has no `Content-Length: 0`**: for a file that Ferron compresses on the fly, and for several ranges, a `HEAD` response said that the body of a `GET` is empty. It now has no `Content-Length`, as the `GET` response doesn't have one either (RFC 9110 section 9.3.2).
+- **`If-None-Match` together with `Range`**: a `GET` with `Range` whose `If-None-Match` matched got `412 Precondition Failed`. It now gets `304 Not Modified` (RFC 9110 section 13.1.2).
 
 #### Dynamic compression
 

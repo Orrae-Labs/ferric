@@ -1,0 +1,166 @@
+//! The stage driven with a real file, as the pipeline drives it.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
+use ferric_core::pipeline::{Stage as _, StageOutcome};
+use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
+use ferric_http::{HttpFileContext, HttpResponse};
+use http::HeaderMap;
+use http::header::{self, HeaderName};
+use http_body_util::BodyExt as _;
+
+use super::StaticFileStage;
+use crate::stages::reply::empty_body;
+
+/// The modification time of the page in whole seconds.
+const MODIFIED_SECS: u64 = 1_700_000_000;
+
+/// A served page.
+struct Site {
+    /// One for every request, because the thread keeps the file handles of a
+    /// runtime for the next request.
+    runtime: zincio::Runtime,
+    dir: tempfile::TempDir,
+    settings: Vec<(&'static str, bool)>,
+}
+
+struct Served {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Served {
+    fn header(&self, name: HeaderName) -> Option<&str> {
+        self.headers.get(name).map(|value| value.to_str().unwrap())
+    }
+}
+
+/// 1000 bytes that compress well.
+fn page() -> Vec<u8> {
+    b"<p>text</p>".iter().copied().cycle().take(1000).collect()
+}
+
+impl Site {
+    /// `page.html`, whose entity tag is `W/"abc"`, served with `settings`.
+    fn new(settings: &[(&'static str, bool)]) -> Self {
+        let site = Self {
+            runtime: zincio::RuntimeBuilder::new().build().unwrap(),
+            dir: tempfile::tempdir().unwrap(),
+            settings: settings.to_vec(),
+        };
+        std::fs::write(site.path(), page()).unwrap();
+        site.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(MODIFIED_SECS));
+        site
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("page.html")
+    }
+
+    fn set_modified(&self, modified: SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(self.path())
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    fn configuration(&self) -> LayeredConfiguration {
+        let entry = |value| {
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children: None,
+                span: None,
+            }]
+        };
+        let root = self.dir.path().to_str().unwrap().to_owned();
+        let directives = self
+            .settings
+            .iter()
+            .map(|&(name, value)| {
+                (
+                    name.to_owned(),
+                    entry(ServerConfigurationValue::Boolean(value, None)),
+                )
+            })
+            .chain([(
+                "root".to_owned(),
+                entry(ServerConfigurationValue::String(root, None)),
+            )])
+            .collect();
+        let mut configuration = LayeredConfiguration::new();
+        configuration.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            ..ServerConfigurationBlock::default()
+        }));
+        configuration
+    }
+
+    fn request(&self, method: &str, headers: &[(&str, &str)]) -> Served {
+        let mut request = http::Request::builder().method(method).uri("/page.html");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut ctx = HttpFileContext::default();
+        ctx.http.req = Some(request.body(empty_body()).unwrap());
+        ctx.http.configuration = self.configuration();
+        ctx.file_path = self.path();
+        ctx.file_root = self.dir.path().to_path_buf();
+        ctx.etag = "abc".to_owned();
+
+        self.runtime.block_on(async move {
+            ctx.file = Some(
+                ReusedFile::open_with_symlink_mode(
+                    &ctx.file_path,
+                    &ctx.file_root,
+                    SymlinkMode::Off,
+                )
+                .await
+                .unwrap(),
+            );
+            assert_eq!(
+                StaticFileStage.run(&mut ctx).await.unwrap(),
+                StageOutcome::Stop
+            );
+            match ctx.http.res.take() {
+                Some(HttpResponse::Custom(response)) => {
+                    let (parts, body) = response.into_parts();
+                    Served {
+                        status: parts.status.as_u16(),
+                        headers: parts.headers,
+                        body: body.collect().await.unwrap().to_bytes().to_vec(),
+                    }
+                }
+                Some(HttpResponse::BuiltinError(status, headers)) => Served {
+                    status,
+                    headers: headers.unwrap_or_default(),
+                    body: Vec::new(),
+                },
+                Some(HttpResponse::Abort) | None => panic!("no response"),
+            }
+        })
+    }
+}
+
+// Requirement: a GET whose `If-None-Match` matches gets 304 whether it has a
+// `Range` or not (RFC 9110 sections 13.1.2 and 14.2). The control has a tag
+// that does not match and gets the range.
+#[test]
+fn a_matching_if_none_match_wins_over_a_range() {
+    let site = Site::new(&[]);
+    let range = ("range", "bytes=0-9");
+    let served = site.request("GET", &[range, ("if-none-match", "W/\"abc\"")]);
+    assert_eq!((served.status, served.body.len()), (304, 0));
+    assert_eq!(served.header(header::ETAG), Some("W/\"abc\""));
+
+    let served = site.request("GET", &[range, ("if-none-match", "W/\"old\"")]);
+    assert_eq!(served.status, 206);
+    assert_eq!(served.body, &page()[..10]);
+}
