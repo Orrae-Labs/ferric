@@ -1,5 +1,7 @@
 //! Sends HTTP requests to a `FastCGI` application.
 
+mod record;
+
 use std::{
     io::{Error, ErrorKind},
     pin::Pin,
@@ -24,7 +26,7 @@ use tokio_util::{
     codec::FramedRead,
 };
 
-use crate::record::{
+use record::{
     ProtocolStatus, Received, RecordDecoder, RequestId, Sent, append_empty_record, append_records,
     append_variable,
 };

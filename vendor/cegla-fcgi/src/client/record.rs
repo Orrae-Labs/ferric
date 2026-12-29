@@ -15,11 +15,7 @@ const MAX_CONTENT_LENGTH: u16 = u16::MAX - 7;
 /// applications, PHP-FPM included, do not support more. Two IDs in turn are enough to tell
 /// output for the previous request, which comes too late, from output for the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum RequestId {
+pub(super) enum RequestId {
     Odd,
     Even,
 }
@@ -33,7 +29,7 @@ impl RequestId {
     }
 
     /// The ID of the next request on the connection.
-    pub(crate) const fn next(self) -> Self {
+    pub(super) const fn next(self) -> Self {
         match self {
             Self::Odd => Self::Even,
             Self::Even => Self::Odd,
@@ -43,11 +39,7 @@ impl RequestId {
 
 /// The records that a client sends.
 #[derive(Clone, Copy)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum Sent {
+pub(super) enum Sent {
     BeginRequest,
     AbortRequest,
     Params,
@@ -66,11 +58,7 @@ impl Sent {
 }
 
 /// Appends as many records as `content` needs, which is none for empty content.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn append_records(
+pub(super) fn append_records(
     buffer: &mut BytesMut,
     request_id: RequestId,
     kind: Sent,
@@ -82,11 +70,7 @@ pub(crate) fn append_records(
 }
 
 /// Appends a record without content, which ends a stream or aborts the request.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn append_empty_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent) {
+pub(super) fn append_empty_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent) {
     append_record(buffer, request_id, kind, &[]);
 }
 
@@ -106,11 +90,7 @@ fn append_record(buffer: &mut BytesMut, request_id: RequestId, kind: Sent, conte
 
 /// The records that an application sends.
 #[derive(Debug, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum Received {
+pub(super) enum Received {
     Stdout(Bytes),
     Stderr(Bytes),
     EndRequest(ProtocolStatus),
@@ -122,11 +102,7 @@ pub(crate) enum Received {
 
 /// What an application did with a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum ProtocolStatus {
+pub(super) enum ProtocolStatus {
     Complete,
     /// The application has the given reason to refuse the request.
     Refused(&'static str),
@@ -145,13 +121,9 @@ impl ProtocolStatus {
 }
 
 /// Splits the output of an application into records.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct RecordDecoder {
+pub(super) struct RecordDecoder {
     /// The only request whose records count.
-    pub(crate) request_id: RequestId,
+    pub(super) request_id: RequestId,
 }
 
 impl Decoder for RecordDecoder {
@@ -211,11 +183,7 @@ impl Decoder for RecordDecoder {
 /// # Errors
 ///
 /// Returns an error when the name or the value has 2 GiB or more.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn append_variable(buffer: &mut BytesMut, name: &str, value: &str) -> Result<(), Error> {
+pub(super) fn append_variable(buffer: &mut BytesMut, name: &str, value: &str) -> Result<(), Error> {
     const LONG: u32 = 1 << 31;
     for text in [name, value] {
         match u8::try_from(text.len()) {

@@ -3,4 +3,3 @@
 //! A `FastCGI` client.
 
 pub mod client;
-mod record;
