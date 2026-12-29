@@ -374,7 +374,7 @@ pub(crate) fn parse_request(
                     content_length = Some(value);
                 }
             }
-            if name.iter().any(|byte| byte.is_ascii_uppercase()) {
+            if name.iter().any(u8::is_ascii_uppercase) {
                 // Field names must be lowercase (Section 8.1.2.1);
                 // `HeaderName::from_bytes` would quietly normalize.
                 return Err(MalformedRequest);
@@ -500,8 +500,7 @@ fn parse_authority(value: &[u8]) -> Result<http::uri::Authority, MalformedReques
 #[inline]
 fn te_is_trailers(value: &[u8]) -> bool {
     std::str::from_utf8(value)
-        .ok()
-        .is_some_and(|value| value.split(',').all(|part| part.trim() == "trailers"))
+        .is_ok_and(|value| value.split(',').all(|part| part.trim() == "trailers"))
 }
 
 /// Parses a content-length header value into a `u64`; anything but
@@ -544,7 +543,7 @@ pub(crate) fn parse_trailers(headers: &[Header]) -> Result<HeaderMap, MalformedR
         if name.first() == Some(&b':') || is_connection_specific(name, header.value_bytes()) {
             return Err(MalformedRequest);
         }
-        if name.iter().any(|byte| byte.is_ascii_uppercase()) {
+        if name.iter().any(u8::is_ascii_uppercase) {
             return Err(MalformedRequest);
         }
         let name = http::header::HeaderName::from_bytes(name).map_err(|_| MalformedRequest)?;

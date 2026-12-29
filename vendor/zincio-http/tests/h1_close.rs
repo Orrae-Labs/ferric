@@ -141,7 +141,9 @@ async fn read_in_another_task(parts: &[&str]) -> (String, io::Result<Bytes>) {
                 async move {
                     tokio::task::spawn_local(async move {
                         let body = request.into_body().collect().await;
-                        body_tx.send(body.map(|body| body.to_bytes())).unwrap();
+                        body_tx
+                            .send(body.map(http_body_util::Collected::to_bytes))
+                            .unwrap();
                     });
                     Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
                 }

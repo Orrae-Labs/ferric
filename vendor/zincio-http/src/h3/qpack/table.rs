@@ -200,7 +200,7 @@ impl DynamicTable {
     pub(crate) fn evict_for_capacity(&self, target: u64) -> u64 {
         let mut size = 0u64;
         let mut survivors = 0u64;
-        for (name, value) in self.entries.iter() {
+        for (name, value) in &self.entries {
             let entry_size = Self::entry_size(name, value);
             if size + entry_size > target {
                 break;
@@ -280,8 +280,7 @@ impl DynamicTable {
         self.size += entry_size;
         self.inserted += 1;
         if self.maintain_maps {
-            self.exact
-                .insert(NameValue(name.clone(), value.clone()), abs);
+            self.exact.insert(NameValue(name.clone(), value), abs);
             self.name.insert(name, abs);
         }
         Ok(())

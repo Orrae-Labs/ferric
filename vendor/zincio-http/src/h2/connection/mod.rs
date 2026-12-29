@@ -547,11 +547,7 @@ where
                 },
                 Setting {
                     id: 0x08,
-                    value: if self.opts.enable_connect_protocol {
-                        1
-                    } else {
-                        0
-                    },
+                    value: u32::from(self.opts.enable_connect_protocol),
                 },
             ],
         );
@@ -645,7 +641,7 @@ where
             let mut block_timed_out = block_unfuse.fuse();
 
             futures_util::select! {
-                _ = block_timed_out => {
+                () = block_timed_out => {
                     self.goaway(Reason::CompressionError, b"field block timeout");
                     close = true;
                     self.drain_outbound();
@@ -684,14 +680,14 @@ where
                     self.drain_outbound();
                     self.flush().await?;
                 }
-                _ = shutdown_fut => {
+                () = shutdown_fut => {
                     self.begin_graceful_shutdown();
                     // A wake may have arrived together with the signal. Its
                     // receiver is dropped with this iteration.
                     self.drain_outbound();
                     self.flush().await?;
                 }
-                _ = stall_check_due => {
+                () = stall_check_due => {
                     stall_timer = None;
                     self.reset_stalled_streams();
                     // As for the shutdown below: a wake may be lost with this
@@ -699,7 +695,7 @@ where
                     self.drain_outbound();
                     self.flush().await?;
                 }
-                _ = idle => {
+                () = idle => {
                     self.begin_graceful_shutdown();
                     self.flush().await?;
                     break;

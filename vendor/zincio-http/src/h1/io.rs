@@ -139,7 +139,7 @@ pub(super) async fn write_early_hints(
     for (name, value) in headers {
         if let Some(name) = name {
             current_header_name = Some(name);
-        };
+        }
         if let Some(current_header_name) = &current_header_name {
             head.extend_from_slice(current_header_name.as_str().as_bytes());
             if value.is_empty() {

@@ -118,11 +118,10 @@ where
                 }
             ),
         }
-        let _ = result_tx.send(
-            result
-                .map(|r| r.map_err(|e| e.to_string()))
-                .unwrap_or_else(|_| Err("<panic>".to_string())),
-        );
+        let _ = result_tx.send(result.map_or_else(
+            |_| Err("<panic>".to_string()),
+            |r| r.map_err(|e| e.to_string()),
+        ));
     });
     (thread, result_rx)
 }

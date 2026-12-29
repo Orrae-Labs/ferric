@@ -1,6 +1,13 @@
 use std::time::Instant;
 
-use super::*;
+use super::{
+    Arc, AtomicBool, Body, Bytes, CancellationToken, ClosedStream, ConnBody, Connection,
+    ConnectionOptions, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, EarlyHints,
+    FIELD_BLOCK_ROOM, FieldBlock, Future, FutureExt, H2Body, HpackError, HpackHeader,
+    IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest,
+    Pin, Poll, Reason, Request, Response, STALL_CHECKS, SendQueue, StatusCode, StreamDriver,
+    StreamEntry, StreamMsg, ToConnection, body_channel, e2io, octets, sanitize_response,
+};
 use crate::h2::stream::{StreamKind, is_connection_specific};
 use smallvec::SmallVec;
 
@@ -586,8 +593,7 @@ where
             return;
         };
         let reason_name = Reason::from_code(error_code)
-            .map(|reason| format!("{reason:?}"))
-            .unwrap_or_else(|| "Unknown".to_string());
+            .map_or_else(|| "Unknown".to_string(), |reason| format!("{reason:?}"));
         self.report_stream_error(
             stream_id,
             format!("reset by peer with code {error_code:#x} ({reason_name})"),
@@ -964,13 +970,13 @@ where
         self.announce_credit();
         let mut ids = std::mem::take(&mut self.outbound_ids);
         ids.clear();
-        for (id, entry) in self.streams.iter() {
+        for (id, entry) in &self.streams {
             if !entry.msg_rx.is_empty() {
                 ids.push(*id);
             }
         }
         let mut msgs = std::mem::take(&mut self.outbound_msgs);
-        for stream_id in ids.iter() {
+        for stream_id in &ids {
             // Leave flow-control-blocked streams in their channels so the
             // producer blocks (backpressure) instead of growing
             // `pending` without bound.
@@ -1082,8 +1088,7 @@ where
             }
             StreamMsg::Reset { error_code, .. } => {
                 let reason_name = Reason::from_code(error_code)
-                    .map(|reason| format!("{reason:?}"))
-                    .unwrap_or_else(|| "Unknown".to_string());
+                    .map_or_else(|| "Unknown".to_string(), |reason| format!("{reason:?}"));
                 self.report_stream_error(
                     stream_id,
                     format!("reset with code {error_code:#x} ({reason_name})"),
@@ -1150,7 +1155,7 @@ where
             Bytes::from_static(b":status"),
             status_value,
         ));
-        for (name, value) in headers.iter() {
+        for (name, value) in headers {
             let name_bytes = name.as_str().as_bytes();
             if is_connection_specific(name_bytes, value.as_bytes()) {
                 continue;
@@ -1207,7 +1212,7 @@ where
                     return Poll::Pending;
                 };
                 let timer = stalled.get_or_insert_with(|| zincio::time::sleep(timeout));
-                return Pin::new(timer).poll(cx).map(|_| {
+                return Pin::new(timer).poll(cx).map(|()| {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "the HTTP/2 client does not read",

@@ -489,9 +489,7 @@ impl ControlStreams {
             }
 
             // Advance classification of the pending stream's type varint.
-            if self.pending_uni.is_some()
-                && let Poll::Ready(()) = self.classify_uni(cx)?
-            {
+            if self.pending_uni.is_some() && self.classify_uni(cx)? == Poll::Ready(()) {
                 progressed = true;
             }
 

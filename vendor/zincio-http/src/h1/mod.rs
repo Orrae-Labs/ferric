@@ -576,11 +576,10 @@ where
                 .headers()
                 .get(header::TE)
                 .and_then(|v| v.to_str().ok())
-                .map(|v| {
+                .is_some_and(|v| {
                     v.split(',')
                         .any(|v| v.trim().eq_ignore_ascii_case("trailers"))
-                })
-                .unwrap_or(false);
+                });
 
             // Install HTTP upgrade
             let (upgrade_tx, upgrade_rx) = oneshot::async_channel();

@@ -109,35 +109,30 @@ impl Encoder {
         for header in headers {
             let name = header.name();
             if NEVER_INDEXED.contains(&name) {
-                match self.table.find_name(header.name_bytes()) {
-                    Some(index) => integer::encode(out, index as u64, 4, LITERAL_NEVER_INDEXED),
-                    None => {
-                        out.push(LITERAL_NEVER_INDEXED);
-                        self.encode_string(out, name);
-                    }
+                if let Some(index) = self.table.find_name(header.name_bytes()) {
+                    integer::encode(out, index as u64, 4, LITERAL_NEVER_INDEXED)
+                } else {
+                    out.push(LITERAL_NEVER_INDEXED);
+                    self.encode_string(out, name);
                 }
                 self.encode_string(out, header.value());
                 continue;
             }
 
-            match self.table.find(header.name_bytes(), header.value_bytes()) {
-                Some(index) => {
-                    integer::encode(out, index as u64, 7, INDEXED);
+            if let Some(index) = self.table.find(header.name_bytes(), header.value_bytes()) {
+                integer::encode(out, index as u64, 7, INDEXED);
+            } else {
+                if let Some(index) = self.table.find_name(header.name_bytes()) {
+                    integer::encode(out, index as u64, 6, LITERAL_WITH_INDEXING)
+                } else {
+                    out.push(LITERAL_WITH_INDEXING);
+                    self.encode_string(out, name);
                 }
-                None => {
-                    match self.table.find_name(header.name_bytes()) {
-                        Some(index) => integer::encode(out, index as u64, 6, LITERAL_WITH_INDEXING),
-                        None => {
-                            out.push(LITERAL_WITH_INDEXING);
-                            self.encode_string(out, name);
-                        }
-                    }
-                    self.encode_string(out, header.value());
-                    // Store the header by cloning its already-owned `Bytes`
-                    // (a refcount bump) instead of re-copying the name and
-                    // value into fresh heap allocations.
-                    self.table.add(header.clone());
-                }
+                self.encode_string(out, header.value());
+                // Store the header by cloning its already-owned `Bytes`
+                // (a refcount bump) instead of re-copying the name and
+                // value into fresh heap allocations.
+                self.table.add(header.clone());
             }
         }
     }

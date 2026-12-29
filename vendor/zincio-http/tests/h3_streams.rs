@@ -664,7 +664,7 @@ async fn a_tunnel_echoes_and_closes_each_direction_on_its_own() {
             let _control = pair.settings().await;
             let (mut send, mut reply) = pair.open(connect).await;
             assert_eq!(reply.status().await.unwrap(), "200");
-            let (_, echo) = tokio::join!(
+            let ((), echo) = tokio::join!(
                 async {
                     for _ in 0..LEN / CHUNK.len() {
                         send.write_all(&data(&CHUNK)).await.unwrap();

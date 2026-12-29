@@ -411,7 +411,7 @@ async fn test_chunked_request_trailers() {
                     body.trailers()
                         .unwrap()
                         .get("X-Something")
-                        .map(|v| v.as_bytes()),
+                        .map(http::HeaderValue::as_bytes),
                     Some(&b"value"[..])
                 );
                 assert_eq!(&*body.to_bytes(), b"Hello, World!");

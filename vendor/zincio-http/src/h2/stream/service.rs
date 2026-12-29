@@ -1,6 +1,10 @@
 use std::task::ready;
 
-use super::*;
+use super::{
+    Arc, AtomicBool, Body, BodyEvent, BodyReader, Bytes, Context, EarlyHintsReceiver, Future,
+    Ordering, Pin, Poll, Response, SendSlot, StatusCode, StreamMsg, ToConnection, VecDeque,
+    pin_project,
+};
 
 enum ServicePoll<ResB> {
     /// The stream task is done (response fully handed over).
@@ -404,20 +408,20 @@ where
                     {
                         let mut interim = Response::new(());
                         *interim.status_mut() = StatusCode::CONTINUE;
-                        let (parts, _) = interim.into_parts();
+                        let (parts, ()) = interim.into_parts();
 
                         queue.push_back(StreamMsg::Informational { parts });
                     }
                     *continue_sent = true;
                 }
-                let (response_is_end_stream, mut parts, response_body) = if !is_head {
+                let (response_is_end_stream, mut parts, response_body) = if is_head {
+                    let (parts, _) = response.into_parts();
+                    (true, parts, None)
+                } else {
                     let response_is_end_stream =
                         response.body().is_end_stream() && !extended_connect;
                     let (parts, response_body) = response.into_parts();
                     (response_is_end_stream, parts, Some(response_body))
-                } else {
-                    let (parts, _) = response.into_parts();
-                    (true, parts, None)
                 };
 
                 if extended_connect && parts.status == StatusCode::SWITCHING_PROTOCOLS {
@@ -444,7 +448,7 @@ where
             {
                 let mut interim = Response::new(());
                 *interim.status_mut() = StatusCode::CONTINUE;
-                let (parts, _) = interim.into_parts();
+                let (parts, ()) = interim.into_parts();
                 queue.push_back(StreamMsg::Informational { parts });
                 *continue_sent = true;
                 continue;
@@ -455,7 +459,7 @@ where
                         let mut interim = Response::new(());
                         *interim.status_mut() = StatusCode::EARLY_HINTS;
                         *interim.headers_mut() = headers;
-                        let (parts, _) = interim.into_parts();
+                        let (parts, ()) = interim.into_parts();
                         queue.push_back(StreamMsg::Informational { parts });
                         // The write itself happens later on the
                         // connection task; enqueueing is the failure

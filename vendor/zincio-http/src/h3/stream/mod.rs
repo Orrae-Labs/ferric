@@ -227,8 +227,7 @@ impl SharedCodecs {
         decoder.set_max_field_section_size(
             local
                 .max_field_section_size
-                .map(|v| v as usize)
-                .unwrap_or(usize::MAX),
+                .map_or(usize::MAX, |v| v as usize),
         );
         Self {
             decoder: Mutex::new(decoder),
@@ -950,15 +949,14 @@ impl RequestStream {
                 Ok(None) => {}
                 Err(err) => return Poll::Ready(Err(map_frame_error(err))),
             }
-            match ready!(self.stream.poll_recv(cx))? {
-                Some(chunk) => self.frame_decoder.extend(chunk),
-                None => {
-                    if self.frame_decoder.is_mid_frame() {
-                        return Poll::Ready(Err(StreamError::Frame));
-                    }
-                    self.recv_finished = true;
-                    return Poll::Ready(Ok(None));
+            if let Some(chunk) = ready!(self.stream.poll_recv(cx))? {
+                self.frame_decoder.extend(chunk)
+            } else {
+                if self.frame_decoder.is_mid_frame() {
+                    return Poll::Ready(Err(StreamError::Frame));
                 }
+                self.recv_finished = true;
+                return Poll::Ready(Ok(None));
             }
         }
     }

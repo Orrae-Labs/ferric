@@ -177,7 +177,7 @@ impl<Io: AsyncWrite + Unpin> ResponseWriter<'_, Io> {
                         break;
                     }
                 }
-            };
+            }
         }
         if is_chunked && !trailers_written {
             // Terminating chunk

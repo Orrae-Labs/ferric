@@ -336,12 +336,15 @@ fn a_path_is_absolute_or_the_asterisk_of_options() {
         assert_eq!(parse("GET", "*", authority), None);
         let all = parse("OPTIONS", "*", authority).expect("OPTIONS *");
         assert_eq!(all.path(), "*");
-        assert_eq!(all.authority().map(|a| a.as_str()), authority);
+        assert_eq!(all.authority().map(http::uri::Authority::as_str), authority);
         let uri = parse("GET", "/a/../b?q=1", authority).expect("an absolute path");
         assert_eq!(uri.path_and_query().unwrap(), "/a/../b?q=1");
         let slashes = parse("GET", "//other.example/x", authority).expect("a path");
         assert_eq!(slashes.path(), "//other.example/x");
-        assert_eq!(slashes.authority().map(|a| a.as_str()), authority);
+        assert_eq!(
+            slashes.authority().map(http::uri::Authority::as_str),
+            authority
+        );
     }
 }
 

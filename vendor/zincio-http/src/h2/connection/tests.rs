@@ -75,7 +75,7 @@ fn run_connection_with(
                 )
                 .await;
                 match read {
-                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(0) | Err(_)) | Err(_) => break,
                     Ok(Ok(n)) => reply.extend_from_slice(&buf[..n]),
                 }
             }
@@ -630,7 +630,7 @@ fn stream_error_callback_reports_malformed_request() {
                 )
                 .await;
                 match read {
-                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(0) | Err(_)) | Err(_) => break,
                     Ok(Ok(n)) => reply.extend_from_slice(&buf[..n]),
                 }
             }
@@ -1865,7 +1865,7 @@ fn trailers_leave_out_connection_specific_fields() {
             trailers.insert(name, http::HeaderValue::from_static(value));
         }
         respond(&mut conn, StreamMsg::Trailers { trailers });
-        conn.out.to_vec()
+        conn.out.clone()
     };
     let plain = written(None);
     assert!(!plain.is_empty());

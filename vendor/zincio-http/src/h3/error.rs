@@ -152,7 +152,11 @@ impl H3Error {
     /// The RFC 9114 Section 8.1 error code for this error.
     #[must_use]
     pub const fn code(self) -> u64 {
-        use H3Error::*;
+        use H3Error::{
+            ClosedCriticalStream, Connect, ExcessiveLoad, FrameError, FrameUnexpected,
+            GeneralProtocol, Id, Internal, Message, MissingSettings, NoError, RequestCancelled,
+            RequestIncomplete, RequestRejected, Settings, StreamCreation, VersionFallback,
+        };
         match self {
             NoError => 0x0100,
             GeneralProtocol => 0x0101,
@@ -181,7 +185,11 @@ impl H3Error {
     /// treated as equivalent to [`H3Error::NoError`] by the wire protocol.
     #[must_use]
     pub const fn from_code(code: u64) -> Option<Self> {
-        use H3Error::*;
+        use H3Error::{
+            ClosedCriticalStream, Connect, ExcessiveLoad, FrameError, FrameUnexpected,
+            GeneralProtocol, Id, Internal, Message, MissingSettings, NoError, RequestCancelled,
+            RequestIncomplete, RequestRejected, Settings, StreamCreation, VersionFallback,
+        };
         Some(match code {
             0x0100 => NoError,
             0x0101 => GeneralProtocol,

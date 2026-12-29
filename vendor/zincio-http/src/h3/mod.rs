@@ -515,21 +515,19 @@ async fn handle_request<F, Fut, ResB, ResBE, ResE>(
             headers
         });
         if let Some(timeout) = header_timeout {
-            match zincio::time::timeout(timeout, poll_headers).await {
-                Ok(result) => result,
-                Err(_) => {
-                    report(
-                        stream_error_callback.as_ref(),
-                        stream_id,
-                        format_args!("stream header read timeout"),
-                    );
-                    let code = H3Error::RequestCancelled.code();
-                    let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
-                    let _ =
-                        std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
-                    conn_state.lock().count_local_reset();
-                    return;
-                }
+            if let Ok(result) = zincio::time::timeout(timeout, poll_headers).await {
+                result
+            } else {
+                report(
+                    stream_error_callback.as_ref(),
+                    stream_id,
+                    format_args!("stream header read timeout"),
+                );
+                let code = H3Error::RequestCancelled.code();
+                let _ = std::future::poll_fn(|cx| stream.lock().poll_reset(cx, code)).await;
+                let _ = std::future::poll_fn(|cx| stream.lock().poll_stop_sending(cx, code)).await;
+                conn_state.lock().count_local_reset();
+                return;
             }
         } else {
             poll_headers.await
@@ -682,7 +680,7 @@ where
             .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"));
 
     let send_continue_body = is_100_continue.then(|| Arc::new(AtomicBool::new(false)));
-    let (request_parts, _) = request.into_parts();
+    let (request_parts, ()) = request.into_parts();
     let (request_body, upgrade) = if request_parts.method == http::Method::CONNECT {
         (Incoming::Empty, Some(stream.clone()))
     } else {
@@ -853,48 +851,42 @@ where
             match chunk {
                 Ok(frame) => {
                     if frame.is_data() {
-                        match frame.into_data() {
-                            Ok(data) => {
-                                if data.is_empty() {
-                                    // Don't waste bandwidth using empty frames...
-                                    continue;
-                                }
-                                if let Err(error) = send_data(stream, data).await {
-                                    report(stream_error_callback, stream_id, &error);
-                                    abort(stream).await;
-                                    return Served::Aborted;
-                                }
+                        if let Ok(data) = frame.into_data() {
+                            if data.is_empty() {
+                                // Don't waste bandwidth using empty frames...
+                                continue;
                             }
-                            Err(_) => {
-                                report(
-                                    stream_error_callback,
-                                    stream_id,
-                                    "response body data frame error",
-                                );
+                            if let Err(error) = send_data(stream, data).await {
+                                report(stream_error_callback, stream_id, &error);
                                 abort(stream).await;
                                 return Served::Aborted;
                             }
+                        } else {
+                            report(
+                                stream_error_callback,
+                                stream_id,
+                                "response body data frame error",
+                            );
+                            abort(stream).await;
+                            return Served::Aborted;
                         }
                     } else if frame.is_trailers() {
-                        match frame.into_trailers() {
-                            Ok(mut trailers) => {
-                                remove_invalid_http3_headers(&mut trailers);
-                                if let Err(error) = send_trailers(stream, &trailers).await {
-                                    report(stream_error_callback, stream_id, &error);
-                                    abort(stream).await;
-                                    return Served::Aborted;
-                                }
-                                break;
-                            }
-                            Err(_) => {
-                                report(
-                                    stream_error_callback,
-                                    stream_id,
-                                    "response body trailers frame error",
-                                );
+                        if let Ok(mut trailers) = frame.into_trailers() {
+                            remove_invalid_http3_headers(&mut trailers);
+                            if let Err(error) = send_trailers(stream, &trailers).await {
+                                report(stream_error_callback, stream_id, &error);
                                 abort(stream).await;
                                 return Served::Aborted;
                             }
+                            break;
+                        } else {
+                            report(
+                                stream_error_callback,
+                                stream_id,
+                                "response body trailers frame error",
+                            );
+                            abort(stream).await;
+                            return Served::Aborted;
                         }
                     }
                 }
@@ -1129,7 +1121,7 @@ where
                     if !ongoing.is_empty() {
                         accept_sleep = None;
                     } else if let Some(sleep) = accept_sleep.as_mut() {
-                        if let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx) {
+                        if Pin::new(&mut *sleep).poll(cx) == Poll::Ready(()) {
                             accept_sleep = None;
                             timeout_fired = true;
                         }
@@ -1142,7 +1134,7 @@ where
                     // in-flight requests, re-poll periodically so the close
                     // with `H3_NO_ERROR` cannot be starved by a lost wake-up.
                     if let Some(sleep) = shutdown_sleep.as_mut()
-                        && let Poll::Ready(()) = Pin::new(&mut *sleep).poll(cx)
+                        && Pin::new(&mut *sleep).poll(cx) == Poll::Ready(())
                     {
                         sleep.reset(Instant::now() + std::time::Duration::from_millis(10));
                         // Re-register the wake-up for the new deadline.
@@ -1152,7 +1144,7 @@ where
                     // Graceful shutdown trigger.
                     let mut cancel_fired = false;
                     if let Some(fut) = cancel_fut.as_mut()
-                        && let Poll::Ready(()) = fut.as_mut().poll(cx)
+                        && fut.as_mut().poll(cx) == Poll::Ready(())
                     {
                         cancel_fired = true;
                     }

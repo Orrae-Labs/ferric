@@ -190,7 +190,7 @@ fn full_request_exchange() {
     let mut stream = MockBidi::new(11);
     stream.feed(&wire);
     stream.finish();
-    let mut request = RequestStream::new(Box::new(stream), shared.clone(), false);
+    let mut request = RequestStream::new(Box::new(stream), shared, false);
 
     let mut cx = cx();
     let req = match request.poll_headers(&mut cx) {
@@ -201,7 +201,7 @@ fn full_request_exchange() {
     assert_eq!(req.uri().path(), "/submit");
     assert_eq!(req.uri().scheme_str(), Some("https"));
     assert_eq!(
-        req.uri().authority().map(|a| a.as_str()),
+        req.uri().authority().map(http::uri::Authority::as_str),
         Some("example.com")
     );
     assert_eq!(req.version(), Version::HTTP_3);
@@ -285,7 +285,7 @@ fn control_frames_on_request_stream_are_frame_unexpected() {
         frame.encode(&mut wire);
         let mut stream = MockBidi::new(17);
         stream.feed(&wire);
-        let mut request = RequestStream::new(Box::new(stream), shared.clone(), false);
+        let mut request = RequestStream::new(Box::new(stream), shared, false);
         let mut cx = cx();
         let result = request.poll_headers(&mut cx);
         assert!(
@@ -563,7 +563,7 @@ fn send_data_writes_data_frame() {
 fn send_trailers_after_response() {
     let shared = shared_with_encoder();
     let stream = MockBidi::new(45);
-    let mut request = RequestStream::new(Box::new(stream), shared.clone(), false);
+    let mut request = RequestStream::new(Box::new(stream), shared, false);
     let mut cx = cx();
 
     let mut headers = HeaderMap::new();
@@ -799,7 +799,7 @@ fn connect_request_shape() {
     };
     assert_eq!(req.method(), Method::CONNECT);
     assert_eq!(
-        req.uri().authority().map(|a| a.as_str()),
+        req.uri().authority().map(http::uri::Authority::as_str),
         Some("example.com:443")
     );
 
@@ -834,7 +834,7 @@ fn connect_request_shape() {
     Frame::Headers(section.block).encode(&mut wire);
     let mut stream = MockBidi::new(61);
     stream.feed(&wire);
-    let mut request = RequestStream::new(Box::new(stream), shared.clone(), true);
+    let mut request = RequestStream::new(Box::new(stream), shared, true);
     let mut cx2 = cx();
     let req2 = match request.poll_headers(&mut cx2) {
         Poll::Ready(Ok(Some(request))) => request,

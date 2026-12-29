@@ -244,7 +244,7 @@ fn a_body_that_the_client_cuts_off_is_an_error() {
                 let (ended, done) = (ended.clone(), done.clone());
                 zincio::spawn_detached(async move {
                     let result = request.into_body().collect().await;
-                    *ended.borrow_mut() = Some(result.map(|body| body.to_bytes()));
+                    *ended.borrow_mut() = Some(result.map(http_body_util::Collected::to_bytes));
                     done.cancel();
                 });
                 std::future::pending::<Result<Response<Full<Bytes>>, io::Error>>()
