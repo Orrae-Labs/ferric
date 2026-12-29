@@ -656,6 +656,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Reloads with several `unix` sockets**: Ferric refused a reload that changed two sockets whose paths differ only in the last character.
 - **PROXY protocol v2**: for the `LOCAL` command, which load balancers send with health checks, Ferric used the addresses of the header or refused the connection. It now uses those of the connection. An invalid v2 header is no longer logged as an invalid v1 header.
 - **HTTP/3 packet loss**: with several connections from one client address and port, Ferric could lose packets that arrived together.
+- **Large transfers**: a WebSocket or CONNECT tunnel that uses all of a thread is a little faster, because it gives way to other connections less often.
 
 #### HTTP basic authentication
 

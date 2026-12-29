@@ -15,8 +15,9 @@ use tokio_rustls::server::TlsStream;
 use zincio::io::{AsyncReadPoll as _, AsyncWritePoll as _};
 
 /// How many reads and writes a connection may do without waiting. HTTP/1 does
-/// at least one for each request.
-const TURN: u8 = 16;
+/// at least one for each request. Each wait costs the runtime a round, so fewer
+/// slow down a large transfer, and more did not make one faster in a test.
+const TURN: u8 = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
