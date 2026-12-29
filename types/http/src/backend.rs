@@ -5,6 +5,7 @@ use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use ferric_core::cast::u32_to_usize;
 use http::{HeaderMap, StatusCode};
 use hyper::client::conn::http2;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, Take};
@@ -23,11 +24,12 @@ const STREAM_WINDOW: u32 = 512 * 1024;
 /// This holds even if the backend allows more. All of them together can then not
 /// use up the window of the connection, so that clients which read nothing never
 /// stop another response.
-pub const MAX_STREAMS: usize = 1024;
+pub const MAX_STREAMS: usize = u32_to_usize(STREAM_COUNT);
+
+const STREAM_COUNT: u32 = 1024;
 
 /// The windows of all streams together.
-const CONNECTION_WINDOW: u32 = 1024 * STREAM_WINDOW;
-const _: () = assert!(MAX_STREAMS == 1024, "the window has room for all streams");
+const CONNECTION_WINDOW: u32 = STREAM_COUNT * STREAM_WINDOW;
 
 /// `hyper` doubles its buffer of 64 KiB when a read fills it, so this is one
 /// octet less.

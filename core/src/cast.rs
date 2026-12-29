@@ -47,6 +47,15 @@ pub const fn usize_to_u64(value: usize) -> u64 {
     value as u64
 }
 
+/// Converts without loss. A target whose `usize` has fewer than 32 bits does
+/// not compile.
+#[inline]
+#[must_use]
+pub const fn u32_to_usize(value: u32) -> usize {
+    const { assert!(usize::BITS >= u32::BITS) };
+    value as usize
+}
+
 /// Converts to `u64`, truncating toward zero. NaN and negatives become 0;
 /// values above `u64::MAX` become `u64::MAX`.
 #[inline]
@@ -118,6 +127,12 @@ mod tests {
     fn usize_to_u64_keeps_the_value() {
         assert_eq!(usize_to_u64(0), 0);
         assert_eq!(usize::try_from(usize_to_u64(usize::MAX)), Ok(usize::MAX));
+    }
+
+    #[test]
+    fn u32_to_usize_keeps_the_value() {
+        assert_eq!(u32_to_usize(0), 0);
+        assert_eq!(u32::try_from(u32_to_usize(u32::MAX)), Ok(u32::MAX));
     }
 
     #[test]
