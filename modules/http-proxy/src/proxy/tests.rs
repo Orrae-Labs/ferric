@@ -274,3 +274,27 @@ fn an_http2_backend_gets_the_authority_and_the_scheme_of_its_connection() {
         });
     }
 }
+
+// Requirement: an upgrade that a backend offers for its own connection does not reach the client
+// (RFC 9110 section 7.6.1). A 426 is about the request, and keeps it (section 15.5.22).
+#[test]
+fn only_a_426_keeps_the_upgrade_of_a_backend() {
+    for (status, forwarded) in [(200, None), (404, None), (426, Some("websocket"))] {
+        let address = backend(move |mut stream| {
+            while read_until(&mut stream, "\r\n\r\n").is_some() {
+                let response = format!(
+                    "HTTP/1.1 {status} Status\r\nupgrade: websocket\r\ncontent-length: 0\r\n\r\n"
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let proxy = Proxy::new(&format!("http://{address}"), &[]);
+        run(async move {
+            let ctx = proxy.context(Request::new(""));
+            let (received, headers, _) = proxy.send(ctx).await;
+            assert_eq!(received, status);
+            let upgrade = headers.get("upgrade").map(|value| value.to_str().unwrap());
+            assert_eq!(upgrade, forwarded, "{status}");
+        });
+    }
+}

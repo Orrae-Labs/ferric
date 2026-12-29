@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferric_http::HttpContext;
+use ferric_http::connection::remove_response_connection_fields;
 use ferric_http::trace_context::current_event_trace_context;
 use http_body_util::BodyExt;
 use hyper::body::Body;
@@ -726,7 +727,7 @@ fn build_tracked_response(
         return_after_body,
     );
 
-    crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
+    remove_response_connection_fields(parts.status, &mut parts.headers);
 
     let mut response = http::Response::from_parts(parts, tracked_body.boxed_unsync());
     *response.version_mut() = http::Version::default();
@@ -865,7 +866,7 @@ async fn send_via_wrapper(
         TunnelLimits::new(target.config.tunnel_timeout),
     );
 
-    crate::proxy::response::remove_hop_by_hop_headers(&mut parts.headers);
+    remove_response_connection_fields(parts.status, &mut parts.headers);
 
     Ok(ferric_http::HttpResponse::Custom(
         http::Response::from_parts(parts, empty_body()),

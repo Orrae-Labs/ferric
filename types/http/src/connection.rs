@@ -1,5 +1,6 @@
 //! The fields that belong to one connection only (RFC 9110 section 7.6.1).
 
+use http::StatusCode;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 
 use crate::client_ip::CLIENT_ADDRESS_HEADERS;
@@ -61,6 +62,29 @@ pub fn remove_connection_headers(headers: &mut HeaderMap) {
         header::UPGRADE,
     ] {
         headers.remove(name);
+    }
+}
+
+/// Removes the header fields of a received response that are only for the
+/// connection that it came on. Call it before the response is passed on.
+///
+/// `Upgrade` stays where it says what became of the request: in a 101, and in a
+/// 426, which has to have it (RFC 9110 section 15.5.22). In any other response,
+/// it offers what the sender can do on its own connection. The HTTP server adds
+/// the `Connection` for it.
+///
+/// `Transfer-Encoding` stays, because its removal depends on who reads the body.
+pub fn remove_response_connection_fields(status: StatusCode, headers: &mut HeaderMap) {
+    remove_connection_fields(headers);
+    headers.remove(header::CONNECTION);
+    headers.remove("keep-alive");
+    headers.remove("proxy-connection");
+    headers.remove(header::TE);
+    if !matches!(
+        status,
+        StatusCode::SWITCHING_PROTOCOLS | StatusCode::UPGRADE_REQUIRED
+    ) {
+        headers.remove(header::UPGRADE);
     }
 }
 
@@ -192,6 +216,35 @@ mod tests {
         remove_connection_fields(&mut protected);
         for name in names {
             assert!(protected.contains_key(&name), "{name}");
+        }
+    }
+
+    // Requirement: a proxy removes the fields that are only for the connection to the backend (RFC
+    // 9110 section 7.6.1), whether or not `Connection` names them.
+    #[test]
+    fn a_response_keeps_nothing_of_its_connection() {
+        for (status, has_upgrade) in [(200, false), (503, false), (101, true), (426, true)] {
+            let mut headers = headers(&[
+                ("connection", b"x-one, content-length"),
+                ("connection", b"caf\xe9, X-Two, Upgrade"),
+                ("keep-alive", b"timeout=5"),
+                ("proxy-connection", b"keep-alive"),
+                ("te", b"trailers"),
+                ("x-one", b"1"),
+                ("x-two", b"2"),
+                ("upgrade", b"h2c"),
+                ("content-length", b"5"),
+                ("x-three", b"3"),
+            ]);
+            let status = StatusCode::from_u16(status).unwrap();
+            remove_response_connection_fields(status, &mut headers);
+            let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+            names.sort_unstable();
+            let expected = ["content-length", "upgrade", "x-three"];
+            let expected = expected
+                .iter()
+                .filter(|&&name| has_upgrade || name != "upgrade");
+            assert_eq!(names, expected.copied().collect::<Vec<_>>(), "{status}");
         }
     }
 
