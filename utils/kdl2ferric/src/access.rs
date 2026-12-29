@@ -444,7 +444,7 @@ fn access_settings(nodes: &[Node<'static>]) -> Settings {
 
 /// The directives in `nodes`, and in the blocks for some of the requests, that are
 /// `wanted`.
-fn settings(nodes: &[Node<'static>], wanted: &dyn Fn(&Node<'static>) -> bool) -> Settings {
+fn settings(nodes: &[Node<'static>], wanted: &impl Fn(&Node<'static>) -> bool) -> Settings {
     let mut found = Settings::new();
     for node in nodes {
         if wanted(node) {
