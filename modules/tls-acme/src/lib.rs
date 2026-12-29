@@ -991,10 +991,11 @@ async fn provision_and_report(
             | ProvisionOutcome::Delayed,
         ) => {}
         Err(e) => {
-            let next_order =
-                config.renewal.orders.delay().map_or_default(|delay| {
-                    format!(" (next order in {} seconds)", delay.as_secs())
-                });
+            let next_order = config
+                .renewal
+                .orders
+                .delay_after_failure()
+                .map_or_default(|delay| format!(" (next order in {} seconds)", delay.as_secs()));
             *config.error_message.write() = Some(format!(
                 "ACME certificate provisioning error for {domains}: {e}"
             ));

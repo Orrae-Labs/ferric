@@ -39,54 +39,105 @@ const REPEATED_ORDER_TOLERANCE: Duration = Duration::from_mins(1);
 /// the clock is wrong or because the ACME server says so.
 #[derive(Default)]
 pub struct OrderBackoff {
-    /// The delay after the last order, and when it ends.
-    delay: Option<(Duration, Instant)>,
-    has_failed: bool,
+    last_order: LastOrder,
+}
+
+#[derive(Default)]
+enum LastOrder {
+    #[default]
+    None,
+    Succeeded(OrderDelay),
+    Failed(OrderDelay),
+}
+
+/// The delay after an order.
+#[derive(Clone, Copy)]
+struct OrderDelay {
+    length: Duration,
+    end: Instant,
+}
+
+impl OrderDelay {
+    fn first(now: Instant) -> Self {
+        Self::new(FIRST_ORDER_DELAY, now)
+    }
+
+    /// A longer delay than `self`, up to [`MAX_ORDER_DELAY`].
+    fn increased(self, now: Instant) -> Self {
+        let length = self.length.saturating_mul(ORDER_DELAY_FACTOR);
+        Self::new(length.min(MAX_ORDER_DELAY), now)
+    }
+
+    fn new(length: Duration, now: Instant) -> Self {
+        Self {
+            length,
+            end: now + length,
+        }
+    }
 }
 
 impl OrderBackoff {
     pub(super) fn is_order_allowed(&self, now: Instant) -> bool {
-        self.delay.is_none_or(|(_, end)| end <= now)
+        match &self.last_order {
+            LastOrder::None => true,
+            LastOrder::Succeeded(delay) | LastOrder::Failed(delay) => delay.end <= now,
+        }
     }
 
     /// Increases the delay after the last failure, up to [`MAX_ORDER_DELAY`].
     pub(super) fn record_failure(&mut self, now: Instant) {
-        let last = self.delay.filter(|_| self.has_failed);
-        self.delay_next(last.map(|(last, _)| last), now);
-        self.has_failed = true;
+        self.last_order = LastOrder::Failed(match self.last_order {
+            LastOrder::Failed(last) => last.increased(now),
+            LastOrder::None | LastOrder::Succeeded(_) => OrderDelay::first(now),
+        });
     }
 
     /// Increases the delay after the last success if this order came right after
     /// that delay.
     pub(super) fn record_success(&mut self, now: Instant) {
-        let last = self.delay.filter(|&(last, end)| {
-            !self.has_failed && now <= end + last + REPEATED_ORDER_TOLERANCE
+        self.last_order = LastOrder::Succeeded(match self.last_order {
+            LastOrder::Succeeded(last)
+                if now <= last.end + last.length + REPEATED_ORDER_TOLERANCE =>
+            {
+                last.increased(now)
+            }
+            LastOrder::None | LastOrder::Succeeded(_) | LastOrder::Failed(_) => {
+                OrderDelay::first(now)
+            }
         });
-        self.delay_next(last.map(|(last, _)| last), now);
-        self.has_failed = false;
     }
 
-    fn delay_next(&mut self, last: Option<Duration>, now: Instant) {
-        let delay = last.map_or(FIRST_ORDER_DELAY, |last| {
-            last.saturating_mul(ORDER_DELAY_FACTOR).min(MAX_ORDER_DELAY)
-        });
-        self.delay = Some((delay, now + delay));
-    }
-
-    /// The delay after the last order, if it failed.
-    pub(crate) fn delay(&self) -> Option<Duration> {
-        self.delay
-            .filter(|_| self.has_failed)
-            .map(|(delay, _)| delay)
+    pub(crate) const fn delay_after_failure(&self) -> Option<Duration> {
+        match &self.last_order {
+            LastOrder::Failed(delay) => Some(delay.length),
+            LastOrder::None | LastOrder::Succeeded(_) => None,
+        }
     }
 }
 
 /// What the ACME server last said about the renewal of a certificate.
 struct RenewalSchedule {
-    /// When to renew, or `None` when the server has not said it.
-    renew_at: Option<SystemTime>,
+    last_check: LastCheck,
     next_check: Instant,
-    has_failed: bool,
+}
+
+enum LastCheck {
+    Answered {
+        renew_at: SystemTime,
+    },
+    Failed {
+        /// From the last check with an answer, if there was one.
+        earlier_renew_at: Option<SystemTime>,
+    },
+}
+
+impl LastCheck {
+    const fn renew_at(&self) -> Option<SystemTime> {
+        match self {
+            Self::Answered { renew_at } => Some(*renew_at),
+            Self::Failed { earlier_renew_at } => *earlier_renew_at,
+        }
+    }
 }
 
 impl RenewalState {
@@ -112,17 +163,17 @@ impl RenewalState {
         });
         let schedule = match answer {
             Some((renew_at, retry_after)) => RenewalSchedule {
-                renew_at: Some(renew_at),
+                last_check: LastCheck::Answered { renew_at },
                 next_check: now + retry_after.clamp(MIN_CHECK_INTERVAL, MAX_CHECK_INTERVAL),
-                has_failed: false,
             },
             None => RenewalSchedule {
-                renew_at: self
-                    .schedules
-                    .get(certificate)
-                    .and_then(|schedule| schedule.renew_at),
+                last_check: LastCheck::Failed {
+                    earlier_renew_at: self
+                        .schedules
+                        .get(certificate)
+                        .and_then(|schedule| schedule.last_check.renew_at()),
+                },
                 next_check: now + CHECK_INTERVAL_AFTER_ERROR,
-                has_failed: true,
             },
         };
         self.schedules.insert(certificate.to_vec(), schedule);
@@ -138,9 +189,11 @@ impl RenewalState {
     ) -> bool {
         self.schedules
             .get(certificate)
-            .map_or(is_due_by_lifetime, |schedule| {
-                schedule.renew_at.is_some_and(|renew_at| renew_at <= now)
-                    || (schedule.has_failed && is_due_by_lifetime)
+            .map_or(is_due_by_lifetime, |schedule| match schedule.last_check {
+                LastCheck::Answered { renew_at } => renew_at <= now,
+                LastCheck::Failed { earlier_renew_at } => {
+                    is_due_by_lifetime || earlier_renew_at.is_some_and(|renew_at| renew_at <= now)
+                }
             })
     }
 
@@ -238,14 +291,14 @@ mod tests {
         for seconds in [30, 120, 480, 1920, 7680, 14400, 14400] {
             orders.record_failure(now);
             let delay = Duration::from_secs(seconds);
-            assert_eq!(orders.delay(), Some(delay));
+            assert_eq!(orders.delay_after_failure(), Some(delay));
             assert!(!orders.is_order_allowed(now + delay.saturating_sub(Duration::from_secs(1))));
             now += delay;
             assert!(orders.is_order_allowed(now));
         }
 
         orders.record_success(now);
-        assert_eq!(orders.delay(), None);
+        assert_eq!(orders.delay_after_failure(), None);
         now += FIRST_ORDER_DELAY;
         assert!(orders.is_order_allowed(now));
     }
