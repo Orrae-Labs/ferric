@@ -1,9 +1,9 @@
 ---
 title: "Configuration: HTTP response body replacement"
-description: "Replace strings in HTTP response bodies before the response reaches the client or the cache."
+description: "Replace strings in HTTP response bodies before the response reaches the client."
 ---
 
-`replace` rewrites strings in HTTP response bodies. Ferric applies replacements after content generation, from static files or a proxy, and before caching. Clients receive the modified body, and the cache stores it.
+`replace` rewrites strings in HTTP response bodies. Ferric applies replacements to content from static files, a proxy or the cache. Clients receive the modified body. The cache stores the original one.
 
 ## `replace`
 
@@ -81,26 +81,29 @@ If a backend sends `206 Partial Content` although no range was requested, Ferric
 
 Replacement needs uncompressed data. When a response has a `Content-Encoding` header, the body is already compressed. Ferric skips the replacement to avoid corrupting the data.
 
-To replace strings in responses that would be compressed, turn compression off:
+The client chooses with `Accept-Encoding` whether it gets such a response. If `replace` has to hide text, make sure that nothing compresses the response before the replacement:
 
 ```ferric
 example.com {
-    # Disable static file compression
+    # No compression by the static file module, also not from `precompressed` files
     compressed false
 
-    # Disable dynamic content compression
-    dynamic_compressed false
-
-    # Now replacement can work safely
     replace "old" "new"
+
+    proxy http://localhost:3000 {
+        # The backend sends uncompressed responses
+        request_header -Accept-Encoding
+    }
 }
 ```
 
-If compression remains on and compresses a response, Ferric skips the replacement and increments `ferric.replace.skipped_compressed`.
+`dynamic_compressed` can stay on, because it compresses the response after the replacement.
+
+If a response is compressed before the replacement, Ferric skips the replacement and increments `ferric.replace.skipped_compressed`.
 
 ## Pipeline position
 
-The replace stage runs after dynamic compression, so the body is not compressed, and before the HTTP cache, so the cache stores the modified body. Replacement therefore operates on raw response bodies, and clients and the cache see the same modified content.
+Ferric replaces strings after it gets the response from static files, the proxy or the HTTP cache, and before dynamic compression. The cache stores the original body, and Ferric replaces the strings each time it serves the response. Changed `replace` rules therefore also apply to responses that are already in the cache.
 
 ## Observability
 
