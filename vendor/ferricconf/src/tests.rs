@@ -575,7 +575,7 @@ fn test_top_level_ambiguity() {
         inside true
     }
     "#;
-    let config = Config::from_str(input_quoted).expect("dir_quoted should parse successfully now");
+    let config = Config::from_str(input_quoted).expect("dir_quoted should parse");
     if let Statement::Directive(d) = &config.statements[0].statement {
         assert_eq!(d.name, "dir_quoted");
         assert_eq!(d.args[0].as_str(), Some("arg"));
@@ -592,12 +592,6 @@ fn test_top_level_ambiguity() {
     let config = Config::from_str(input_bare).expect("dir_bare failed");
     if let Statement::HostBlock(hb) = &config.statements[0].statement {
         assert_eq!(hb.hosts[0].protocol.as_deref(), Some("dir_bare"));
-        // "arg" is parsed as part of the host label sequence.
-        // wait, parse_host_pattern consumes "dir_bare" then "arg".
-        // labels=["dir_bare", "arg"].
-        // then it sees protocol is None.
-        // "dir_bare" becomes protocol. "arg" stays in labels.
-        // Correct.
         assert_eq!(hb.hosts[0].to_host_and_port(), "arg");
     } else {
         panic!("dir_bare did not parse as HostBlock");
@@ -660,7 +654,6 @@ fn test_error_empty_input() {
 fn test_error_only_comments() {
     let input = "# just a comment\n# another comment\n";
     let config = Config::from_str(input).expect("only-comments should parse");
-    // Comments are now preserved as Statement::Comment nodes
     assert_eq!(config.statements.len(), 2);
     assert!(
         config
@@ -1272,7 +1265,6 @@ fn test_edge_comment_without_trailing_newline() {
 fn test_edge_multiple_consecutive_comments() {
     let input = "# a\n# b\n# c\n";
     let config = Config::from_str(input).expect("consecutive comments should parse");
-    // Comments are now preserved as Statement::Comment nodes
     assert_eq!(config.statements.len(), 3);
     assert!(
         config
@@ -1499,7 +1491,7 @@ fn test_number_trailing_dot_is_error() {
 
 #[test]
 fn test_comments_inside_match_block_are_ignored() {
-    // Comments inside match blocks are currently skipped by the lexer; ensure parsing still succeeds
+    // Requirement: a match block has only expressions. A comment in it is kept before the block.
     let input = r#"
 match curl_client {
     # comment here
@@ -1507,6 +1499,10 @@ match curl_client {
 }
 "#;
     let config = Config::from_str(input).expect("Failed to parse match block with comment inside");
+    let Statement::Comment(comment, _) = &config.statements[0].statement else {
+        panic!("Expected Comment");
+    };
+    assert_eq!(comment, "# comment here");
     let match_blocks = config.find_match_blocks();
     assert_eq!(match_blocks.len(), 1);
     let expr = &match_blocks[0].expr[0];
@@ -1627,9 +1623,9 @@ fn test_host_block_protocol_ipv6_no_port() {
 }
 
 #[test]
-fn test_existing_ipv6_host_block_still_works() {
+fn test_ipv6_host_block() {
     let input = "[::1] {}";
-    let config = Config::from_str(input).expect("standalone IPv6 host block should still parse");
+    let config = Config::from_str(input).expect("standalone IPv6 host block should parse");
     let hb = config.find_host_blocks()[0];
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
         assert_eq!(addr, Ipv6Addr::LOCALHOST);
@@ -1639,9 +1635,9 @@ fn test_existing_ipv6_host_block_still_works() {
 }
 
 #[test]
-fn test_existing_ipv6_with_port_still_works() {
+fn test_ipv6_with_port_host_block() {
     let input = "[2001:db8::1]:8080 {}";
-    let config = Config::from_str(input).expect("IPv6 with port should still parse");
+    let config = Config::from_str(input).expect("IPv6 with port should parse");
     let hb = config.find_host_blocks()[0];
     assert_eq!(hb.hosts[0].port, Some(8080));
     if let HostLabels::IpAddr(IpAddr::V6(addr)) = hb.hosts[0].labels {
@@ -1852,7 +1848,6 @@ fn test_raw_string_not_interpolated() {
 
 #[test]
 fn test_escaped_dollar_in_quoted_string() {
-    // `\z` is now invalid, but `\\` is valid. Check `\$` errors.
     let input = r#"directive "\$""#;
     assert_eq!(
         error_kind(input),
@@ -2304,7 +2299,6 @@ fn errors_at_different_positions_are_not_equal() {
     assert_ne!(first, second);
 }
 
-// Requirement: blank lines are counted for the statement after them, with each kind of line end.
 #[test]
 fn a_comment_ends_before_all_carriage_returns() {
     let config = Config::from_str("# a\r\r\nb # c \r\r").unwrap();
@@ -2316,6 +2310,7 @@ fn blank_lines_of(statements: &[ListedStatement]) -> Vec<usize> {
     blank_lines.collect()
 }
 
+// Requirement: blank lines are counted for the statement after them, with each kind of line end.
 #[test]
 fn blank_lines_are_counted() {
     for (text, expected) in [
