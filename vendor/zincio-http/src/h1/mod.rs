@@ -339,7 +339,7 @@ where
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
         if self.options.send_date_header {
-            self.date.insert(response.headers_mut());
+            self.date.insert_missing(response.headers_mut());
         }
         let Ok(framing) = set_framing(&mut response, Version::HTTP_11, false, false) else {
             return;
@@ -679,7 +679,7 @@ where
             && !has_connection_option(response.headers(), "close");
         set_connection(&mut response, version, is_upgrade, keep_alive);
         if self.options.send_date_header {
-            self.date.insert(response.headers_mut());
+            self.date.insert_missing(response.headers_mut());
         }
 
         let writer = ResponseWriter {
@@ -815,8 +815,13 @@ struct DateCache {
 }
 
 impl DateCache {
+    /// Sets the date of a response that has none. One from a backend or a cache tells when that made
+    /// the response (RFC 9110 section 6.6.1).
     #[inline]
-    fn insert(&mut self, headers: &mut HeaderMap) {
+    fn insert_missing(&mut self, headers: &mut HeaderMap) {
+        if headers.contains_key(header::DATE) {
+            return;
+        }
         let now = SystemTime::now();
         let second = now
             .duration_since(UNIX_EPOCH)

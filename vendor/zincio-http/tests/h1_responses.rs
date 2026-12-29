@@ -336,3 +336,24 @@ async fn a_status_without_a_reason_phrase_keeps_its_space() {
         );
     }
 }
+
+// Requirement: RFC 9110 section 6.6.1. `Date` tells when the message was originated, so the server
+// adds one only where there is none.
+#[tokio::test]
+async fn a_response_keeps_its_date() {
+    const DATE: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+    for (fields, is_kept) in [(&[("date", DATE)][..], true), (&[], false)] {
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let options = Http1Options::new().without_timeouts();
+        let connection = Http1::new(server, options).handle(move |_request| {
+            let response = response(200, fields, full(""));
+            async { Ok::<_, Infallible>(response) }
+        });
+        client.write_all(REQUEST.as_bytes()).await.unwrap();
+        connection.await.unwrap();
+        let mut text = String::new();
+        client.read_to_string(&mut text).await.unwrap();
+        assert_eq!(text.matches("\r\ndate: ").count(), 1, "{text}");
+        assert_eq!(text.contains(DATE), is_kept, "{text}");
+    }
+}
