@@ -991,3 +991,61 @@ fn revalidated_dictionary_delta_keeps_its_coding() {
         Some(Bytes::from_static(b"delta-against-first"))
     );
 }
+
+/// A response with `body`, `date` seconds after the epoch and `age` seconds old.
+fn dated_entry(body: &str, date: Option<u64>, age: u64, vary: VaryRule) -> StoredEntry {
+    let mut entry = stored_entry("https://example.com/p", CacheScope::Public, body, vary);
+    if let Some(date) = date {
+        let date = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH + Duration::from_secs(date));
+        Arc::make_mut(&mut entry.headers)
+            .insert(header::DATE, HeaderValue::from_str(&date).unwrap());
+    }
+    entry.created_at -= Duration::from_secs(age);
+    entry
+}
+
+// Requirement: RFC 9111 section 4: "When more than one suitable response is
+// stored, a cache MUST use the most recent one (as determined by the Date header
+// field)."
+#[test]
+fn the_most_recent_of_several_matching_responses_is_used() {
+    let on_language = || vary_on(&["accept-language"]);
+    let request = request_headers(&[(&header::ACCEPT_LANGUAGE, "en")]);
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    for (first, second, expected) in [
+        ((Some(100), 0), (Some(200), 0), "second"),
+        ((Some(200), 0), (Some(100), 0), "first"),
+        // The same second, and no `Date`.
+        ((Some(100), 5), (Some(100), 1), "second"),
+        ((None, 5), (None, 1), "second"),
+        ((None, 1), (None, 5), "first"),
+        // A fresh response goes before a newer stale one.
+        ((Some(100), 0), (Some(200), 90), "first"),
+    ] {
+        let store = CacheStore::new(4);
+        for ((date, age), body, vary) in [
+            (first, "first", VaryRule::default()),
+            (second, "second", on_language()),
+        ] {
+            let mut entry = dated_entry(body, date, age, vary);
+            entry.stale_while_revalidate = Some(Duration::from_secs(300));
+            store.insert_with_request(entry, None, &request, &cookies, &variables);
+        }
+        let (found, _, _) = store
+            .lookup(
+                "https://example.com/p",
+                &request,
+                &cookies,
+                None,
+                &variables,
+            )
+            .entry
+            .unwrap();
+        assert_eq!(
+            found.body,
+            Some(Bytes::from(expected)),
+            "{first:?} {second:?}"
+        );
+    }
+}

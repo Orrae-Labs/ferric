@@ -11,7 +11,7 @@ mod validators;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ahash::{AHashMap, AHashSet, RandomState};
 use dashmap::Entry;
@@ -146,6 +146,37 @@ pub(crate) struct CacheStore {
     expired_count: Arc<AtomicUsize>,
     cleanup_task_active: AtomicBool,
     cached_len: AtomicUsize,
+}
+
+/// Which of several entries that can answer a request does, by the first field
+/// that differs.
+///
+/// A fresh entry goes before a stale one, and the client's own entry before a
+/// public one. Of the others the most recent by `Date` is used (RFC 9111 section
+/// 4), and `created_at` orders those of the same second.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    is_fresh: bool,
+    is_private: bool,
+    date: SystemTime,
+    created_at: Instant,
+}
+
+impl Rank {
+    fn of(entry: &StoredEntry, hit: &LookupHit, age: Duration) -> Self {
+        let date = entry
+            .headers
+            .get(header::DATE)
+            .and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
+        Self {
+            is_fresh: matches!(hit, LookupHit::Fresh),
+            is_private: entry.scope == CacheScope::Private,
+            date: date
+                .or_else(|| SystemTime::now().checked_sub(age))
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+            created_at: entry.created_at,
+        }
+    }
 }
 
 /// The part a request plays in the upstream fetch for a cache key.
@@ -432,7 +463,7 @@ impl CacheStore {
 
         let now = Instant::now();
         let has_authorization = headers.contains_key(header::AUTHORIZATION);
-        let mut first_stale: Option<(LookupEntry, String, LookupHit)> = None;
+        let mut best: Option<(Rank, (LookupEntry, String, LookupHit))> = None;
         for key in candidate_keys {
             let Some(entry) = self.entries.get(&key) else {
                 continue;
@@ -444,25 +475,25 @@ impl CacheStore {
                 continue;
             }
             let age = now.saturating_duration_since(entry.created_at);
-            if age <= entry.ttl {
-                return LookupOutcome {
-                    entry: Ok((LookupEntry::from_stored(entry, age), key, LookupHit::Fresh)),
-                    stats,
-                    items: self.cached_len.load(Ordering::Relaxed),
-                };
-            }
-            let swr_window = entry.stale_while_revalidate.unwrap_or_default();
-            if first_stale.is_none() && age <= entry.ttl + swr_window && !entry.must_revalidate {
-                first_stale = Some((
-                    LookupEntry::from_stored(entry, age),
-                    key,
-                    LookupHit::StaleWhileRevalidate,
-                ));
+            let hit = if age <= entry.ttl {
+                LookupHit::Fresh
+            } else {
+                let swr_window = entry.stale_while_revalidate.unwrap_or_default();
+                if age > entry.ttl + swr_window || entry.must_revalidate {
+                    continue;
+                }
+                LookupHit::StaleWhileRevalidate
+            };
+            let rank = Rank::of(&entry, &hit, age);
+            if best.as_ref().is_none_or(|(other, _)| rank > *other) {
+                best = Some((rank, (LookupEntry::from_stored(entry, age), key, hit)));
             }
         }
 
         LookupOutcome {
-            entry: first_stale.ok_or(LookupMiss::NothingServable),
+            entry: best
+                .map(|(_, found)| found)
+                .ok_or(LookupMiss::NothingServable),
             stats,
             items: self.cached_len.load(Ordering::Relaxed),
         }
