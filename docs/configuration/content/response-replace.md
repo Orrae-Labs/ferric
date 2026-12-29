@@ -53,7 +53,7 @@ example.com {
 }
 ```
 
-If replacements do not appear, check that compression is off for those responses. For JSON, add `application/json` to `replace_filter_types`.
+If replacements do not appear, check that the backend does not send compressed responses. For JSON, add `application/json` to `replace_filter_types`.
 
 ## `replace_last_modified`
 
@@ -85,27 +85,28 @@ If a backend sends `206 Partial Content` although no range was requested, Ferric
 
 ## HTTP compression interaction
 
-Replacement needs uncompressed data. When a response has a `Content-Encoding` header, the body is already compressed. Ferric skips the replacement to avoid corrupting the data.
+Replacement needs uncompressed data. Where `replace` applies, no `Accept-Encoding` of a client can get it content that is compressed before the replacement:
 
-The client chooses with `Accept-Encoding` whether it gets such a response. If `replace` has to hide text, make sure that nothing compresses the response before the replacement:
+- Ferric serves static files without `compressed`, pre-compressed sidecar files and dictionary deltas.
+- A proxied, FastCGI, SCGI or CGI backend gets `Accept-Encoding: identity` instead of the client's value, and no `Available-Dictionary` or `A-IM` header.
+- The cache keeps one uncompressed response for all clients, also when the backend sends `Vary: Accept-Encoding`.
+
+This covers every response in the scope of `replace`, also those that `replace_filter_types` leaves unchanged. Clients therefore get these responses uncompressed, unless you compress them after the replacement:
 
 ```ferric
 example.com {
-    # No compression by the static file module, also not from `precompressed` files
-    compressed false
-
     replace "old" "new"
 
-    proxy http://localhost:3000 {
-        # The backend sends uncompressed responses
-        request_header -Accept-Encoding
-    }
+    # Compresses the replaced content
+    dynamic_compressed
 }
 ```
 
-`dynamic_compressed` can stay on, because it compresses the response after the replacement.
+`dynamic_compressed` uses the `Accept-Encoding` and `Available-Dictionary` that the client sent, and works for static files, backends and cached responses.
 
-If a response is compressed before the replacement, Ferric skips the replacement and increments `ferric.replace.skipped_compressed`.
+If a backend compresses a response although Ferric asked for `identity`, Ferric passes it on without replacement. It logs a warning, at most once a minute for each port, and increments `ferric.replace.skipped_compressed`. The same applies to a compressed response that was in the cache before you added `replace`. Turn off compression in the backend, or purge the cache.
+
+A sidecar file such as `page.html.gz` in the document root has a URL of its own, and `replace` does not change what it contains. If `replace` has to hide text, remove such files.
 
 ## Pipeline position
 

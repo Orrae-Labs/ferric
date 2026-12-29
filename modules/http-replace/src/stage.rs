@@ -4,6 +4,7 @@
 //! directives for modifying response bodies on the fly.
 
 use std::io;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -14,14 +15,18 @@ use ferric_http::entity_tag::EntityTag;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
 use ferric_http::{HttpContext, HttpResponse};
-use ferric_observability::{Event, Measurement, MetricEvent, TraceAttributeValue, UnsignedOrFloat};
+use ferric_observability::{
+    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricEvent, TraceAttributeValue,
+    UnsignedOrFloat,
+};
 use http::header::{
-    ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue,
-    IF_RANGE, LAST_MODIFIED, RANGE,
+    ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
+    HeaderMap, HeaderName, HeaderValue, IF_RANGE, LAST_MODIFIED, RANGE,
 };
 use http::{Response, StatusCode};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
+use parking_lot::Mutex;
 use typemap_rev::TypeMapKey;
 
 use crate::body_replacer::ReplaceBody;
@@ -29,6 +34,18 @@ use crate::config::{MimeFilter, ReplaceConfig, ReplaceRules};
 
 /// Metric unit for counters that count responses (a UCUM annotation, not a format argument).
 const RESPONSE_UNIT: &str = "{response}";
+
+/// The request fields with which a client asks for encoded content, which
+/// cannot be replaced: a content coding, a dictionary that a delta is made
+/// against (RFC 9842 section 2.2), and the instance manipulations of RFC 3229.
+const ENCODING_REQUEST_FIELDS: [HeaderName; 3] = [
+    ACCEPT_ENCODING,
+    HeaderName::from_static("available-dictionary"),
+    HeaderName::from_static("a-im"),
+];
+
+/// Least time between two warnings about encoded content.
+const ENCODED_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 /// `TypeMap` key for passing replace configuration from `run()` to `run_inverse()`.
 struct ReplaceStateKey;
@@ -40,6 +57,8 @@ impl TypeMapKey for ReplaceStateKey {
 /// State passed between `run()` and `run_inverse()` for replacement.
 struct ReplaceState {
     config: ReplaceConfig,
+    /// The [`ENCODING_REQUEST_FIELDS`] that the client sent.
+    client_fields: HeaderMap,
 }
 
 #[derive(Clone, Copy)]
@@ -107,12 +126,47 @@ impl ReplaceOutcome {
 }
 
 #[derive(Default)]
-pub struct HttpReplaceStage;
+pub struct HttpReplaceStage {
+    /// When the last warning about encoded content was logged.
+    encoded_warning_at: Mutex<Option<Instant>>,
+}
 
 impl HttpReplaceStage {
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            encoded_warning_at: Mutex::new(None),
+        }
+    }
+
+    /// Whether a warning about encoded content may be logged at `now`, which
+    /// then counts as logged.
+    fn may_warn_about_encoded(&self, now: Instant) -> bool {
+        let mut warned_at = self.encoded_warning_at.lock();
+        if warned_at.is_some_and(|last| now.duration_since(last) < ENCODED_WARNING_INTERVAL) {
+            return false;
+        }
+        *warned_at = Some(now);
+        true
+    }
+
+    /// Warns that content was sent without replacement.
+    fn warn_about_encoded(&self, ctx: &HttpContext) {
+        if !self.may_warn_about_encoded(Instant::now()) {
+            return;
+        }
+        let host = ctx.hostname.clone().unwrap_or_default();
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: format!(
+                "`replace` did not change a response of host {host:?}, because the backend or the cache sent it with a Content-Encoding that was not requested (further warnings suppressed for {}s)",
+                ENCODED_WARNING_INTERVAL.as_secs()
+            ),
+            summary: "Encoded response not replaced".into(),
+            target: "ferric-http-replace",
+            attributes: vec![("server.address", LogAttributeValue::String(host))],
+            trace_context: current_event_trace_context(ctx),
+        }));
     }
 
     fn apply_replacement(
@@ -136,7 +190,7 @@ impl HttpReplaceStage {
         Response::from_parts(parts, wrapped_body)
     }
 
-    fn replace_response(ctx: &mut HttpContext, config: ReplaceConfig) -> ReplaceOutcome {
+    fn replace_response(&self, ctx: &mut HttpContext, config: ReplaceConfig) -> ReplaceOutcome {
         let mut response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
             Some(other @ (HttpResponse::BuiltinError(..) | HttpResponse::Abort)) => {
@@ -166,13 +220,18 @@ impl HttpReplaceStage {
             describe_replaced_content(response.headers_mut());
         }
 
+        let content_type = response.headers().get(CONTENT_TYPE);
+        let has_replaced_type = Self::matches_mime_type(content_type, &config.mime_filter);
+
         if response.headers().contains_key(CONTENT_ENCODING) {
             ctx.res = Some(HttpResponse::Custom(response));
+            if has_replaced_type {
+                self.warn_about_encoded(ctx);
+            }
             return ReplaceOutcome::Skipped(SkipReason::Compressed);
         }
 
-        let content_type = response.headers().get(CONTENT_TYPE);
-        if !Self::matches_mime_type(content_type, &config.mime_filter) {
+        if !has_replaced_type {
             ctx.res = Some(HttpResponse::Custom(response));
             return ReplaceOutcome::Skipped(SkipReason::MimeType);
         }
@@ -249,6 +308,36 @@ fn describe_replaced_content(headers: &mut HeaderMap) {
     }
 }
 
+/// Asks for content without any encoding, and returns the fields that the
+/// client sent instead.
+///
+/// `identity` is sent rather than no `Accept-Encoding`, which would allow any
+/// coding (RFC 9110 section 12.5.3). It is the same for every client, so a
+/// `Vary: Accept-Encoding` gives the cache one entry.
+fn request_unencoded(headers: &mut HeaderMap) -> HeaderMap {
+    let mut client_fields = HeaderMap::new();
+    for name in ENCODING_REQUEST_FIELDS {
+        for value in headers.get_all(&name) {
+            client_fields.append(name.clone(), value.clone());
+        }
+        headers.remove(name);
+    }
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    client_fields
+}
+
+/// Puts back what [`request_unencoded`] took. If this response is an error,
+/// `handle_error` runs every stage again with the same request, also dynamic
+/// compression.
+fn restore_client_fields(headers: &mut HeaderMap, client_fields: &HeaderMap) {
+    for name in ENCODING_REQUEST_FIELDS {
+        headers.remove(name);
+    }
+    for (name, value) in client_fields {
+        headers.append(name, value.clone());
+    }
+}
+
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpReplaceStage {
     fn name(&self) -> &'static str {
@@ -257,10 +346,11 @@ impl Stage<HttpContext> for HttpReplaceStage {
 
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![
-            // Run after compression to avoid corrupting compressed data
+            // Compression then gets the replaced content. It also reads what the client accepts
+            // before this stage hides it from the later stages.
             StageConstraint::After("dynamic_compression".to_string()),
-            // Run before every stage that produces content, because each of them serves ranges
-            // from the request that this stage takes them out of. `scgi`, `fcgi_pass` and
+            // Run before every stage that produces content, because each of them serves ranges and
+            // codings from the request that this stage takes them out of. `scgi`, `fcgi_pass` and
             // `cgi_inject` run after `forward_proxy`.
             StageConstraint::Before("cache".to_string()),
             StageConstraint::Before("forward_proxy".to_string()),
@@ -287,13 +377,17 @@ impl Stage<HttpContext> for HttpReplaceStage {
         // strings that would be replaced. The later stages (cache, static
         // files, proxy) get a request for the whole content (RFC 9110 section
         // 14.2 lets a server ignore `Range`).
-        if let Some(request) = ctx.req.as_mut() {
-            request.headers_mut().remove(RANGE);
-            request.headers_mut().remove(IF_RANGE);
-        }
+        let client_fields = ctx.req.as_mut().map_or_else(HeaderMap::new, |request| {
+            let headers = request.headers_mut();
+            headers.remove(RANGE);
+            headers.remove(IF_RANGE);
+            request_unencoded(headers)
+        });
 
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields,
+        });
 
         Ok(StageOutcome::Continue)
     }
@@ -303,7 +397,11 @@ impl Stage<HttpContext> for HttpReplaceStage {
             return Ok(());
         };
 
-        let outcome = Self::replace_response(ctx, state.config);
+        if let Some(request) = ctx.req.as_mut() {
+            restore_client_fields(request.headers_mut(), &state.client_fields);
+        }
+
+        let outcome = self.replace_response(ctx, state.config);
         Self::record_outcome(ctx, outcome);
 
         Ok(())
@@ -409,8 +507,10 @@ mod tests {
 
         // Simulate run() storing state
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -445,8 +545,10 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -482,8 +584,10 @@ mod tests {
 
         let mut config = ReplaceConfig::from_config(&make_layered_config(directives)).unwrap();
         config.mime_filter = MimeFilter::Only(MimeTypes::new("text/html".to_string(), Vec::new()));
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -522,8 +626,10 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -567,8 +673,10 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -610,8 +718,10 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
 
         let stage = HttpReplaceStage::new();
         let result = stage.run_inverse(&mut ctx).await;
@@ -645,8 +755,10 @@ mod tests {
     fn context_with_state(res: Option<HttpResponse>) -> HttpContext {
         let mut ctx = make_context(res, replace_directives());
         let config = ReplaceConfig::from_http_context(&ctx).unwrap();
-        ctx.extensions
-            .insert::<ReplaceStateKey>(ReplaceState { config });
+        ctx.extensions.insert::<ReplaceStateKey>(ReplaceState {
+            config,
+            client_fields: HeaderMap::new(),
+        });
         ctx
     }
 
@@ -736,6 +848,53 @@ mod tests {
         let headers = unconfigured.req.as_ref().unwrap().headers();
         assert_eq!(headers.get_all(RANGE).iter().count(), 2);
         assert!(headers.contains_key(IF_RANGE));
+    }
+
+    // Requirement: content that a backend encodes although it was asked not to is passed on, and
+    // the administrator is told, at most once a minute. Content that `replace_filter_types`
+    // excludes would not be replaced anyway, so it gives no warning.
+    #[tokio::test]
+    async fn encoded_content_that_nobody_asked_for_is_logged() {
+        let stage = HttpReplaceStage::new();
+        let recorder = Arc::new(WarningRecorder::default());
+        for (content_type, warnings) in [("image/svg+xml", 0), ("text/html", 1), ("text/html", 1)] {
+            let response = make_response_with_body("old", Some(content_type), Some("gzip"));
+            let mut ctx = context_with_state(Some(HttpResponse::Custom(response)));
+            ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
+            stage.run_inverse(&mut ctx).await.unwrap();
+            let Some(HttpResponse::Custom(response)) = ctx.res else {
+                panic!("no custom response");
+            };
+            assert_eq!(response.headers()[CONTENT_ENCODING], "gzip");
+            assert_eq!(recorder.0.lock().len(), warnings, "{content_type}");
+        }
+
+        let stage = HttpReplaceStage::new();
+        let start = Instant::now();
+        for (seconds, may_warn) in [(0, true), (59, false), (60, true), (61, false)] {
+            assert_eq!(
+                stage.may_warn_about_encoded(start + Duration::from_secs(seconds)),
+                may_warn,
+                "{seconds}"
+            );
+        }
+    }
+
+    /// The messages of the warnings that a stage logs.
+    #[derive(Default)]
+    struct WarningRecorder(Mutex<Vec<String>>);
+
+    impl ferric_observability::EventSink for WarningRecorder {
+        fn emit(&self, event: Event) {
+            if let Event::Log(LogEvent {
+                level: LogLevel::Warn,
+                message,
+                ..
+            }) = event
+            {
+                self.0.lock().push(message);
+            }
+        }
     }
 
     // Requirement: a 206 that a backend sends although no range was requested is not passed on. A

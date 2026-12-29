@@ -30,6 +30,8 @@ Static files and dynamic responses use separate directives. Do not mix them up.
 
 `compressed [bool]` (`http-static`) enables on-the-fly compression for files served from `root`. Ferric compresses files larger than 256 bytes that have a compressible extension. Their responses have no `Content-Length`, also for `HEAD`. Default: `compressed true`.
 
+Where [`replace`](/docs/v3/configuration/content/response-replace#http-compression-interaction) applies, Ferric does not use `compressed`, pre-compressed files or dictionary deltas for static files, because compressed content cannot be replaced. `dynamic_compressed` compresses such files after the replacement.
+
 A named host does not inherit `compressed` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits from its host.
 
 ### Dynamic response compression

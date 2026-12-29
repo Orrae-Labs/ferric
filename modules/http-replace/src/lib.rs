@@ -13,6 +13,8 @@
 
 mod body_replacer;
 mod config;
+#[cfg(test)]
+mod pipeline_tests;
 mod stage;
 mod validator;
 

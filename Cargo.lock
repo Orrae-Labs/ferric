@@ -1652,19 +1652,28 @@ name = "ferric-http-replace"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
+ "ferric-compression-dictionary",
  "ferric-core",
  "ferric-http",
+ "ferric-http-cache",
+ "ferric-http-compression",
+ "ferric-http-static",
  "ferric-observability",
+ "flate2",
  "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "memchr",
+ "parking_lot",
  "pin-project-lite",
  "rustc-hash",
+ "tempfile",
  "tokio",
  "typemap_rev",
+ "zincio",
 ]
 
 [[package]]
