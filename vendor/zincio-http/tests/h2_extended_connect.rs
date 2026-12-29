@@ -511,7 +511,9 @@ async fn take_tunnel_and_answer(status: StatusCode) -> (StatusCode, Vec<u8>) {
             });
             let page = if status.is_success() { "" } else { "page" };
             let body = http_body_util::Full::new(Bytes::from_static(page.as_bytes()));
-            std::future::ready(Response::builder().status(status).body(body))
+            let length = page.len();
+            let response = Response::builder().header("content-length", length);
+            std::future::ready(response.status(status).body(body))
         },
     ));
     let (client, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -527,6 +529,9 @@ async fn take_tunnel_and_answer(status: StatusCode) -> (StatusCode, Vec<u8>) {
     let (response, _up) = client.send_request(request, false).unwrap();
     let response = response.await.unwrap();
     let status = response.status();
+    let has_length = response.headers().contains_key("content-length");
+    // RFC 9110 section 9.3.6.
+    assert_eq!(has_length, !status.is_success(), "{status}");
     let mut down = response.into_body();
     let mut content = Vec::new();
     while let Some(chunk) = down.data().await {

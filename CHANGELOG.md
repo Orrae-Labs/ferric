@@ -694,6 +694,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **PROXY protocol v2**: for the `LOCAL` command, which load balancers send with health checks, Ferric used the addresses of the header or refused the connection. It now uses those of the connection. An invalid v2 header is no longer logged as an invalid v1 header.
 - **HTTP/3 packet loss**: with several connections from one client address and port, Ferric could lose packets that arrived together.
 - **Large transfers**: a WebSocket or CONNECT tunnel that uses all of a thread is a little faster, because it gives way to other connections less often.
+- **An open tunnel has no `Content-Length`**: over HTTP/2 and HTTP/3, a 2xx answer to a `CONNECT`, such as for a WebSocket, could carry the `Content-Length` of a backend. HTTP does not allow that, and a client could take the tunnel for a response with content of that length.
 
 #### HTTP basic authentication
 

@@ -707,7 +707,7 @@ impl<F> Exchange<F> {
 
     /// Completes the head of the response with the headers that this endpoint
     /// is responsible for.
-    fn complete_head<B: Body>(&self, response: &mut Response<B>) {
+    fn complete_head<B: Body>(&self, response: &mut Response<B>, is_connect: bool) {
         let headers = response.headers_mut();
         if self.context.send_date_header
             && let Some(http_date) = self.context.date_cache.get_date_header_value()
@@ -715,7 +715,7 @@ impl<F> Exchange<F> {
             headers.entry(http::header::DATE).or_insert(http_date);
         }
         remove_invalid_http3_headers(headers);
-        complete_content_length(response);
+        complete_content_length(response, is_connect);
     }
 
     /// Writes the content of the response, and its trailers.
@@ -847,7 +847,7 @@ where
         let mut response = self
             .run_handler(request, &mut interim, &mut continue_response)
             .await?;
-        self.complete_head(&mut response);
+        self.complete_head(&mut response, tunnel_offer.is_some());
 
         let status = response.status();
         if continue_response.is_outstanding()

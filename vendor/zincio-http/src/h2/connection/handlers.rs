@@ -306,6 +306,7 @@ where
         });
         self.streams.insert(stream_id, entry);
 
+        let is_connect = parsed.is_connect;
         let (request, exchange) =
             prepare_request(parsed, body_rx, self.opts.send_continue_response);
 
@@ -315,7 +316,7 @@ where
         let response_fut = Box::pin(async move {
             let mut response = request_fn(request).await.map_err(e2io)?;
             sanitize_response(&mut response, send_date_header, &date_cache);
-            complete_content_length(&mut response);
+            complete_content_length(&mut response, is_connect);
             Ok::<Response<ConnBody>, std::io::Error>(response.map(ConnBody::new))
         });
 

@@ -272,12 +272,17 @@ impl Reply {
 
     /// The status of the next response head.
     async fn status(&mut self) -> Result<String, u64> {
+        let fields = self.head().await?;
+        assert_eq!(fields[0].name(), b":status");
+        Ok(String::from_utf8(fields[0].value().to_vec()).unwrap())
+    }
+
+    /// Reads the head of a response.
+    async fn head(&mut self) -> Result<Vec<Header>, u64> {
         let Some(Frame::Headers(block)) = self.frame().await? else {
             panic!("expected a response head");
         };
-        let fields = Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap();
-        assert_eq!(fields[0].name(), b":status");
-        Ok(String::from_utf8(fields[0].value().to_vec()).unwrap())
+        Ok(Decoder::new(0, 0).decode_block(&block, 0).unwrap().unwrap())
     }
 
     /// Reads a response to its end.
@@ -753,7 +758,14 @@ where
 {
     let upgrade = prepare_upgrade(&mut request).expect("a CONNECT can be upgraded");
     zincio::spawn(async move { tunnel(upgrade.await.expect("the upgrade")).await });
-    Box::pin(async { respond("") })
+    let mut response = respond("");
+    if let Ok(response) = &mut response {
+        let length = http::HeaderValue::from_static("0");
+        response
+            .headers_mut()
+            .insert(http::header::CONTENT_LENGTH, length);
+    }
+    Box::pin(std::future::ready(response))
 }
 
 impl Reply {
@@ -799,7 +811,10 @@ async fn a_tunnel_echoes_and_closes_each_direction_on_its_own() {
             .await;
             let _control = pair.settings().await;
             let (mut send, mut reply) = pair.open(connect).await;
-            assert_eq!(reply.status().await.unwrap(), "200");
+            let head = reply.head().await.unwrap();
+            assert_eq!(head[0].value(), b"200");
+            // RFC 9110 Section 9.3.6.
+            assert!(head.iter().all(|field| field.name() != b"content-length"));
             let ((), echo) = tokio::join!(
                 async {
                     for _ in 0..LEN / CHUNK.len() {
