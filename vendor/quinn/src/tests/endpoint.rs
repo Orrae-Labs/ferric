@@ -312,7 +312,7 @@ async fn an_endpoint_wakes_the_last_task_that_polled() {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let handle = EndpointRef::new(
         TokioRuntime.wrap_udp_socket(socket).unwrap(),
-        proto::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None),
+        proto::Endpoint::new(Arc::new(EndpointConfig::default()), None, true),
         false,
         Arc::new(TokioRuntime),
     );

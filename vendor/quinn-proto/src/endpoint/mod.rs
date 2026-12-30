@@ -67,11 +67,6 @@ impl Endpoint {
     /// better performance. This requires that outgoing packets are never fragmented, which can be
     /// achieved via e.g. the `IPV6_DONTFRAG` socket option.
     ///
-    /// If `rng_seed` is provided, it will be used to initialize the endpoint's rng (having priority
-    /// over the rng seed configured in [`EndpointConfig`]). Note that the `rng_seed` parameter will
-    /// be removed in a future release, so prefer setting it to `None` and configuring rng seeds
-    /// using [`EndpointConfig::rng_seed`].
-    ///
     /// # Panics
     ///
     /// If the operating system gives no random numbers and there is no seed.
@@ -83,9 +78,8 @@ impl Endpoint {
         config: Arc<EndpointConfig>,
         server_config: Option<Arc<ServerConfig>>,
         allow_mtud: bool,
-        rng_seed: Option<[u8; 32]>,
     ) -> Self {
-        let rng = rng_seed.or(config.rng_seed).map_or_else(
+        let rng = config.rng_seed.map_or_else(
             || {
                 StdRng::try_from_rng(&mut SysRng)
                     .expect("failed to seed random number generator from system")

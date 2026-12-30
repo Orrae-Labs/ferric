@@ -66,13 +66,12 @@ fn migrate_detects_new_mtu_and_respects_original_peer_max_udp_payload_size() {
         Arc::new(server_endpoint_config),
         Some(Arc::new(server_config())),
         true,
-        None,
     );
     let client_endpoint_config = EndpointConfig {
         max_udp_payload_size: VarInt::from(client_max_udp_payload_size),
         ..EndpointConfig::default()
     };
-    let client = Endpoint::new(Arc::new(client_endpoint_config), None, true, None);
+    let client = Endpoint::new(Arc::new(client_endpoint_config), None, true);
     let mut pair = Pair::new_from_endpoint(client, server);
     pair.mtu = 1300;
 
@@ -501,10 +500,10 @@ fn min_mtu_respects_peer_max_udp_payload_size() {
     transport.min_mtu(1452).mtu_discovery_config(None);
     let mut config = server_config();
     config.transport_config(Arc::new(transport));
-    let server = Endpoint::new(Arc::default(), Some(Arc::new(config)), true, None);
+    let server = Endpoint::new(Arc::default(), Some(Arc::new(config)), true);
     let mut endpoint_config = EndpointConfig::default();
     endpoint_config.max_udp_payload_size(PEER_MAX).unwrap();
-    let client = Endpoint::new(Arc::new(endpoint_config), None, true, None);
+    let client = Endpoint::new(Arc::new(endpoint_config), None, true);
     let mut pair = Pair::new_from_endpoint(client, server);
     let client_ch = pair.begin_connect(client_config());
     pair.drive_client();

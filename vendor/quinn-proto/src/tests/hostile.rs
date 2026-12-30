@@ -498,7 +498,7 @@ fn stateless_reset_after_failed_migration() {
     assert_eq!(pair.server_conn_mut(server_ch).remote_address(), client);
 
     // The client forgets the connection
-    pair.client.endpoint = Endpoint::new(endpoint_config, None, true, None);
+    pair.client.endpoint = Endpoint::new(endpoint_config, None, true);
     pair.client.connections.clear();
     pair.server_conn_mut(server_ch).ping();
     pair.drive();

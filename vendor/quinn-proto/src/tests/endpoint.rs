@@ -71,7 +71,7 @@ fn pending_incoming_can_retry_after_disabling_server() {
 fn version_negotiate_server() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true);
     let now = Instant::now();
     let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     // Long-header packet with reserved version number
@@ -111,7 +111,6 @@ fn version_negotiate_client() {
         }),
         None,
         true,
-        None,
     );
     let (_, mut client_ch) = client
         .connect(Instant::now(), client_config(), server_addr, "localhost")
@@ -199,7 +198,7 @@ fn zero_length_cid() {
 fn malformed_token_len() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true);
     let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     server.handle(
         Instant::now(),
@@ -305,7 +304,7 @@ fn endpoint_and_connection_impl_send_sync() {
 fn reject_short_idcid() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true);
     let now = Instant::now();
     let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     // Initial header that has an empty DCID but is otherwise well-formed

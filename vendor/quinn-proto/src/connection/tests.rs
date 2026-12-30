@@ -28,7 +28,7 @@ fn large_initial_token_leaves_room_for_close() {
         config
             .token_store
             .insert("localhost", vec![0; token_len].into());
-        let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
+        let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true);
         let now = Instant::now();
         let (_, mut conn) = endpoint
             .connect(
@@ -97,7 +97,7 @@ fn large_initial_token_leaves_room_for_close() {
 #[test]
 fn client_discards_initial_with_token() {
     let config = crate::tests::util::client_config();
-    let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
+    let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true);
     let remote = "[::1]:4433".parse().unwrap();
     let (_, mut conn) = endpoint
         .connect(Instant::now(), config, remote, "localhost")
@@ -115,7 +115,7 @@ fn client_discards_initial_with_token() {
 }
 
 fn client(now: Instant) -> Connection {
-    let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
+    let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, true);
     let config = crate::tests::util::client_config();
     let remote = "[::1]:4433".parse().unwrap();
     endpoint
