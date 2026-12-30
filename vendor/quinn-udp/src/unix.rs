@@ -11,6 +11,8 @@ use std::{
 use parking_lot::Mutex;
 use socket2::{SockAddr, SockAddrStorage, SockRef};
 
+#[cfg(target_os = "linux")]
+use super::gso_segment_size;
 use super::{
     EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
     num::{from_usize, to_usize},
@@ -209,19 +211,6 @@ fn source_address(io: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Option
     let bound = io.local_addr()?.as_socket_ipv4();
     let may_ask = bound.is_none_or(|bound| bound.ip().is_unspecified());
     Ok(src_ip.filter(|ip| may_ask || ip.is_ipv6()))
-}
-
-/// The size of the datagrams in `transmit`, if the system must split it into several.
-///
-/// Some network drivers don't like being told to do GSO even if there is effectively only a single
-/// segment. This case is actually quite common when splitting up a prepared GSO batch again after
-/// GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the
-/// segment size.
-#[cfg(target_os = "linux")]
-fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
-    transmit
-        .segment_size
-        .filter(|segment_size| (1..transmit.contents.len()).contains(segment_size))
 }
 
 fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {

@@ -14,7 +14,8 @@ use socket2::{SockAddr, SockAddrStorage};
 use windows_sys::Win32::{Networking::WinSock, System::IO::OVERLAPPED};
 
 use crate::{
-    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
+    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, gso_segment_size,
+    log_sendmsg_error,
     num::{from_usize, to_usize},
 };
 
@@ -360,7 +361,7 @@ fn encode_cmsgs(
     }
 
     // Segment size is a u32 https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-wsasetudpsendmessagesize
-    if let Some(segment_size) = transmit.segment_size {
+    if let Some(segment_size) = gso_segment_size(transmit) {
         encoder.push(
             WinSock::IPPROTO_UDP,
             WinSock::UDP_SEND_MSG_SIZE,

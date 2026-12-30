@@ -127,6 +127,19 @@ pub struct Transmit<'a> {
     pub src_ip: Option<IpAddr>,
 }
 
+/// The size of the datagrams in `transmit`, if the system must split it into several.
+///
+/// Some network drivers don't like being told to do GSO even if there is effectively only a single
+/// segment. This case is actually quite common when splitting up a prepared GSO batch again after
+/// GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the
+/// segment size.
+#[cfg(any(target_os = "linux", windows))]
+fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
+    transmit
+        .segment_size
+        .filter(|segment_size| (1..transmit.contents.len()).contains(segment_size))
+}
+
 /// Log at most 1 IO error per minute
 const IO_ERROR_LOG_INTERVAL: Duration = Duration::from_mins(1);
 
@@ -204,6 +217,32 @@ impl EcnCodepoint {
             0b01 => Some(Self::Ect1),
             0b11 => Some(Self::Ce),
             _ => None,
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+
+    // Requirement: the system is asked to split only what holds more than one datagram.
+    #[test]
+    fn one_datagram_is_not_split() {
+        for (segment_size, expected) in [
+            (None, None),
+            (Some(0), None),
+            (Some(7), Some(7)),
+            (Some(8), None),
+            (Some(9), None),
+        ] {
+            let transmit = Transmit {
+                destination: (Ipv6Addr::LOCALHOST, 1).into(),
+                ecn: None,
+                contents: b"datagram",
+                segment_size,
+                src_ip: None,
+            };
+            assert_eq!(gso_segment_size(&transmit), expected);
         }
     }
 }
