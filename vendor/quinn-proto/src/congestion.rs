@@ -80,6 +80,11 @@ pub trait Controller: Send + Sync {
     /// Number of ack-eliciting bytes that may be in flight
     fn window(&self) -> u64;
 
+    /// The bytes per second to send with, or `None` to spread the window over a round trip
+    fn pacing_rate(&self) -> Option<u64> {
+        None
+    }
+
     /// Duplicate the controller's state
     fn clone_box(&self) -> Box<dyn Controller>;
 

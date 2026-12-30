@@ -483,6 +483,10 @@ impl Controller for Bbr {
         self.cwnd
     }
 
+    fn pacing_rate(&self) -> Option<u64> {
+        (self.pacing_rate > 0).then_some(self.pacing_rate)
+    }
+
     fn clone_box(&self) -> Box<dyn Controller> {
         Box::new(self.clone())
     }
@@ -642,6 +646,7 @@ const MIN_RTT_EXPIRY: Duration = Duration::from_secs(10);
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::ops::RangeInclusive;
 
     use super::*;
 
@@ -660,8 +665,12 @@ mod tests {
         packets_per_ack: usize,
         /// When the bottleneck is done with the last packet
         free_at: Instant,
+        /// When pacing allows the next packet
+        next_send: Instant,
         in_flight: VecDeque<SentPacket>,
         next_number: u64,
+        /// The lowest and the highest number of packets in flight since the last look
+        occupancy: RangeInclusive<usize>,
     }
 
     struct SentPacket {
@@ -682,12 +691,15 @@ mod tests {
                 round_trip_time: Duration::from_millis(50),
                 packets_per_ack: 2,
                 free_at: now,
+                next_send: now,
                 in_flight: VecDeque::new(),
                 next_number: 0,
+                occupancy: 0..=0,
             }
         }
 
         fn send(&mut self, bbr: &mut Bbr) {
+            self.now = self.now.max(self.next_send);
             let send_state = bbr.on_sent(self.now, self.next_number, self.bytes_in_flight());
             self.free_at = self.free_at.max(self.now) + self.packet_time;
             self.in_flight.push_back(SentPacket {
@@ -697,6 +709,10 @@ mod tests {
                 acknowledged: self.free_at + self.round_trip_time,
             });
             self.next_number += 1;
+            self.next_send = self.now
+                + bbr.pacing_rate().map_or(Duration::ZERO, |rate| {
+                    Duration::from_secs(PACKET).div_f64(to_f64(rate))
+                });
         }
 
         /// The peer acknowledges some packets when the last of them arrives
@@ -726,6 +742,7 @@ mod tests {
         fn run(&mut self, bbr: &mut Bbr, time: Duration) {
             assert!(self.now < self.deadline, "still {:?}", bbr.mode);
             let end = self.now + time;
+            self.occupancy = self.in_flight.len()..=self.in_flight.len();
             while self.now < end {
                 let next_ack = self
                     .in_flight
@@ -736,11 +753,14 @@ mod tests {
                     )
                     .map(|packet| packet.acknowledged);
                 let has_room = self.bytes_in_flight() + PACKET <= bbr.window();
-                if has_room && next_ack.is_none_or(|next_ack| self.now <= next_ack) {
+                if has_room && next_ack.is_none_or(|next_ack| self.next_send <= next_ack) {
                     self.send(bbr);
                 } else {
                     self.acknowledge(bbr);
                 }
+                let count = self.in_flight.len();
+                self.occupancy =
+                    count.min(*self.occupancy.start())..=count.max(*self.occupancy.end());
             }
         }
     }
@@ -803,6 +823,21 @@ mod tests {
             path.acknowledge(&mut bbr);
         }
         assert_eq!(bbr.max_bandwidth.get_estimate(), before);
+    }
+
+    /// Section 4.3.4.1: the queue of the probe for more bandwidth is gone in the next phase, and in
+    /// the others the path is just full.
+    #[test]
+    fn probe_bandwidth_keeps_the_queue_short() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        path.run(&mut bbr, Duration::from_secs(5));
+        assert_eq!(bbr.mode, Mode::ProbeBw);
+        let (lowest, highest) = path.occupancy.clone().into_inner();
+        // 500 packets fill the path
+        assert!((450..=510).contains(&lowest), "{lowest}");
+        assert!((600..=650).contains(&highest), "{highest}");
     }
 
     /// A peer that acknowledges very fast and then does nothing for a day, on a path that seems to

@@ -363,14 +363,12 @@ impl Connection {
         }
 
         // Check whether the next datagram is blocked by pacing
-        let smoothed_rtt = self.path.rtt.get();
-        if let Some(delay) = self.path.pacing.delay(
-            smoothed_rtt,
-            bytes_to_send,
-            self.path.current_mtu(),
-            self.path.congestion.window(),
-            now,
-        ) {
+        let (window, period) = self.path.paced_window();
+        if let Some(delay) =
+            self.path
+                .pacing
+                .delay(period, bytes_to_send, self.path.current_mtu(), window, now)
+        {
             self.timers.set(Timer::Pacing, delay);
             batch.is_congestion_blocked = true;
             // Loss probes should be subject to pacing, even though

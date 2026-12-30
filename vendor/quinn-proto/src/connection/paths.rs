@@ -170,6 +170,14 @@ impl PathData {
             .saturating_sub(self.total_sent)
     }
 
+    /// The window and the time for [`Pacer::delay`], which lets 5/4 of the window through in that time
+    pub(super) fn paced_window(&self) -> (u64, Duration) {
+        self.congestion.pacing_rate().map_or_else(
+            || (self.congestion.window(), self.rtt.get()),
+            |rate| ((rate / 5).saturating_mul(4).max(1), Duration::from_secs(1)),
+        )
+    }
+
     /// Whether a packet should be sent to validate this path
     pub(super) fn is_challenge_pending(&self) -> bool {
         self.challenge.is_some_and(|challenge| challenge.is_pending)
@@ -387,6 +395,8 @@ impl InFlight {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -426,5 +436,42 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Section 4.2.1 of the draft about BBR: it controls the rate, and the window is only a limit.
+    #[test]
+    fn the_pacer_uses_the_rate_of_the_controller() {
+        let mut now = Instant::now();
+        let mut config = TransportConfig::default();
+        config.congestion_controller_factory(Arc::new(congestion::BbrConfig::default()));
+        let remote = "203.0.113.1:4433".parse().unwrap();
+        let mut path = PathData::new(remote, true, None, 0, now, &config);
+        assert_eq!(
+            path.paced_window(),
+            (path.congestion.window(), path.rtt.get()),
+            "no rate yet"
+        );
+
+        let round_trip_time = Duration::from_millis(100);
+        let send_state = path.congestion.on_sent(now, 1, 0);
+        let sent = now;
+        now += round_trip_time;
+        path.congestion
+            .on_ack(now, sent, 1200, false, &path.rtt, send_state);
+        path.congestion.on_end_acks(now, 0, Some(1));
+        let rate = path.congestion.pacing_rate().unwrap();
+
+        let mut total = 0u64;
+        let end = now + Duration::from_secs(10);
+        while now < end {
+            let (window, period) = path.paced_window();
+            if let Some(next) = path.pacing.delay(period, 1200, 1200, window, now) {
+                now = next;
+            } else {
+                path.pacing.on_transmit(1200);
+                total += 1200;
+            }
+        }
+        assert!((total / 10).abs_diff(rate) < rate / 50, "{total} at {rate}");
     }
 }
