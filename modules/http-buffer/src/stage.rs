@@ -47,27 +47,24 @@ impl HttpBufferStage {
         Self
     }
 
-    async fn buffer_request_body(
-        ctx: &mut HttpContext,
-        max_size: usize,
-    ) -> Result<(), PipelineError> {
-        let Some(req) = ctx.req.take() else {
+    /// Reads the start of the request body into the memory. The request keeps its head all the
+    /// time, also when this fails or is given up.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the body ends too early.
+    async fn buffer_request_body(ctx: &mut HttpContext, max_size: usize) -> io::Result<()> {
+        let Some(request) = &mut ctx.req else {
             return Ok(());
         };
-
-        let (parts, body) = req.into_parts();
-        let new_body = buffer_body(body, max_size).await?;
-        ctx.req = Some(http::Request::from_parts(parts, new_body));
+        let body = std::mem::replace(request.body_mut(), unread_body());
+        let (body, size) = buffer_body(body, max_size).await?;
+        *request.body_mut() = body;
+        ctx.get_span_attributes().insert(
+            "ferric.buffer.size",
+            TraceAttributeValue::I64(i64::try_from(size).unwrap_or(i64::MAX)),
+        );
         Ok(())
-    }
-
-    async fn buffer_response_body(
-        response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
-        max_size: usize,
-    ) -> Result<http::Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
-        let (parts, body) = response.into_parts();
-        let new_body = buffer_body(body, max_size).await?;
-        Ok(http::Response::from_parts(parts, new_body))
     }
 
     /// Checks if the request or response headers are configured to explicitly disable buffering.
@@ -78,28 +75,60 @@ impl HttpBufferStage {
             BodyDirection::Response => headers.get("x-accel-buffering").is_some_and(|v| v == "no"),
         };
 
-        // Incremental (see RFC 10036)
-        accel_buffering_off || headers.get("incremental").is_some_and(|v| v == "?1")
+        accel_buffering_off || headers.get("incremental").is_some_and(is_true)
+    }
+}
+
+/// Whether a header is the boolean true of a structured field, with or without parameters (RFC
+/// 9651 sections 3.1.2 and 3.3.6), as in `Incremental` (RFC 10036).
+fn is_true(value: &http::HeaderValue) -> bool {
+    value
+        .as_bytes()
+        .split(|&byte| byte == b';')
+        .next()
+        .is_some_and(|item| item.trim_ascii() == b"?1")
+}
+
+/// The body of a message while another place reads the real one. It is never taken for a complete
+/// body.
+fn unread_body() -> UnsyncBoxBody<Bytes, io::Error> {
+    let error = io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "the body was not read to its end",
+    );
+    StreamBody::new(stream::iter([Err(error)])).boxed_unsync()
+}
+
+/// The status for a request whose body ends too early (RFC 9110 section 15.5).
+fn status_of_broken_body(error: &io::Error) -> u16 {
+    if error.kind() == io::ErrorKind::TimedOut {
+        408
+    } else {
+        400
     }
 }
 
 /// Reads frames from `body` and returns a body that yields the read frames
-/// followed by the rest of the stream.
+/// followed by the rest of the stream, and the size of the read data.
 ///
 /// Reading stops when:
 /// - The data read so far exceeds `max_size` bytes. The frame that crosses
 ///   the limit is kept, so up to one frame more than `max_size` is held.
 /// - The body is fully consumed
 /// - A non-data frame (trailers) is encountered
+///
+/// # Errors
+///
+/// Returns an error when the body fails before that.
 async fn buffer_body(
     mut body: UnsyncBoxBody<Bytes, io::Error>,
     max_size: usize,
-) -> Result<UnsyncBoxBody<Bytes, io::Error>, PipelineError> {
+) -> io::Result<(UnsyncBoxBody<Bytes, io::Error>, usize)> {
     let mut buffered_frames = Vec::new();
     let mut collected_size = 0usize;
 
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| PipelineError::custom(e.to_string()))?;
+        let frame = frame?;
 
         let within_limit = frame.data_ref().is_some_and(|data| {
             collected_size = collected_size.saturating_add(data.len());
@@ -113,7 +142,7 @@ async fn buffer_body(
 
     let prefix_stream = stream::iter(buffered_frames.into_iter().map(Ok));
     let chained = prefix_stream.chain(BodyStream::new(body));
-    Ok(StreamBody::new(chained).boxed_unsync())
+    Ok((StreamBody::new(chained).boxed_unsync(), collected_size))
 }
 
 /// Converts a directive value to a buffer size, where 0 means disabled.
@@ -196,7 +225,21 @@ impl Stage<HttpContext> for HttpBufferStage {
                 return Ok(StageOutcome::Stop);
             }
 
-            Self::buffer_request_body(ctx, max_size.get()).await?;
+            if let Err(error) = Self::buffer_request_body(ctx, max_size.get()).await {
+                // The client broke the request off, so this is no error of the server.
+                let status = status_of_broken_body(&error);
+                ctx.res = Some(HttpResponse::BuiltinError(status, None));
+                let attributes = ctx.get_span_attributes();
+                attributes.insert(
+                    "error.type",
+                    TraceAttributeValue::StaticStr("request_body_error"),
+                );
+                attributes.insert(
+                    "http.response.status_code",
+                    TraceAttributeValue::I64(i64::from(status)),
+                );
+                return Ok(StageOutcome::Stop);
+            }
         }
 
         if let Some(response_buffer_size) = response_buffer_size {
@@ -215,22 +258,16 @@ impl Stage<HttpContext> for HttpBufferStage {
 
         let max_size = state.response_buffer_size.get();
 
-        let response = match ctx.res.take() {
-            Some(HttpResponse::Custom(resp)) => resp,
-            Some(res) => {
-                ctx.res = Some(res);
-                return Ok(());
-            }
-            None => return Ok(()),
+        let Some(HttpResponse::Custom(response)) = &mut ctx.res else {
+            return Ok(());
         };
-
-        if Self::is_buffering_disabled(response.headers(), BodyDirection::Response) {
-            ctx.res = Some(HttpResponse::Custom(response));
-        } else {
-            let buffered_response = Self::buffer_response_body(response, max_size).await?;
-            ctx.res = Some(HttpResponse::Custom(buffered_response));
+        if !Self::is_buffering_disabled(response.headers(), BodyDirection::Response) {
+            let body = std::mem::replace(response.body_mut(), unread_body());
+            let (body, _size) = buffer_body(body, max_size)
+                .await
+                .map_err(|error| PipelineError::custom(error.to_string()))?;
+            *response.body_mut() = body;
         }
-
         Ok(())
     }
 }
@@ -445,31 +482,73 @@ mod tests {
         assert!(body.frame().await.unwrap().is_err());
     }
 
+    // Requirement: RFC 9110 section 15.5. A client that breaks its request off or is too slow is
+    // at fault, not the server. Later readers, such as an error page, still see the request, but
+    // never a complete body.
     #[tokio::test]
-    async fn request_body_error_while_buffering_fails_the_stage() {
-        let req = make_request_with_frames(vec![Ok(data_frame("aaa")), error_frame()], &[]);
-        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+    async fn a_broken_request_body_is_an_error_of_the_client() {
+        for (kind, expected) in [
+            (io::ErrorKind::ConnectionReset, 400),
+            (io::ErrorKind::TimedOut, 408),
+        ] {
+            let frames = vec![Ok(data_frame("aaa")), Err(kind.into())];
+            let req = make_request_with_frames(frames, &[]);
+            let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
-        let result = HttpBufferStage::new().run(&mut ctx).await;
-        std::assert_matches!(
-            result,
-            Err(PipelineError::Custom(ref message)) if message == "body read failed"
-        );
+            let result = HttpBufferStage::new().run(&mut ctx).await;
+            assert_eq!(result, Ok(StageOutcome::Stop));
+            let status = match ctx.res {
+                Some(HttpResponse::BuiltinError(status, None)) => Some(status),
+                _ => None,
+            };
+            assert_eq!(status, Some(expected));
+            let req = ctx.req.take().unwrap();
+            assert_eq!(req.uri(), "/test");
+            assert!(req.into_body().collect().await.is_err());
+        }
+    }
+
+    // Requirement: the request stays there when the time limit of the pipeline ends the stage.
+    #[tokio::test]
+    async fn a_request_that_is_given_up_keeps_its_head() {
+        let body = StreamBody::new(stream::pending::<Result<Frame<Bytes>, io::Error>>());
+        let req = Request::builder().uri("/test");
+        let req = req.body(body.boxed_unsync()).unwrap();
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+        {
+            let stage = HttpBufferStage::new();
+            let mut run = stage.run(&mut ctx);
+            assert!(futures_util::poll!(&mut run).is_pending());
+        }
+        assert_eq!(ctx.req.unwrap().uri(), "/test");
+    }
+
+    #[tokio::test]
+    async fn the_span_has_the_buffered_size() {
+        let req = make_request_with_body(Bytes::from_static(b"Hello"));
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+        HttpBufferStage::new().run(&mut ctx).await.unwrap();
+        let size = ctx.get_span_attributes().get("ferric.buffer.size").cloned();
+        std::assert_matches!(size, Some(TraceAttributeValue::I64(5)));
     }
 
     #[tokio::test]
     async fn incremental_request_is_refused_with_501() {
         // Requirement (buffering.md): if the request has an `Incremental: ?1`
         // header, Ferric returns `501 Not Implemented`.
-        let req = make_request_with_frames(vec![Ok(data_frame("body"))], &[("incremental", "?1")]);
-        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+        // The value can have parameters (RFC 9651 section 3.1.2).
+        for value in ["?1", "?1;foo", "?1 ;foo=\"a\""] {
+            let req =
+                make_request_with_frames(vec![Ok(data_frame("body"))], &[("incremental", value)]);
+            let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
-        let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(StageOutcome::Stop));
-        assert!(matches!(
-            ctx.res,
-            Some(HttpResponse::BuiltinError(501, None))
-        ));
+            let result = HttpBufferStage::new().run(&mut ctx).await;
+            assert_eq!(result, Ok(StageOutcome::Stop), "{value}");
+            assert!(matches!(
+                ctx.res,
+                Some(HttpResponse::BuiltinError(501, None))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -494,7 +573,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        std::assert_matches!(result, Err(PipelineError::Custom(_)));
+        assert_eq!(result, Ok(StageOutcome::Stop));
     }
 
     #[tokio::test]

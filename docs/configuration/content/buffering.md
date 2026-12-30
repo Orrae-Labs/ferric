@@ -30,6 +30,7 @@ To disable inherited buffering at one scope, set the directive to `0`. Remove th
 - If the body is larger, downstream stages get a chained stream: the buffered frames, then the remaining body.
 - If the request has an `Incremental: ?1` header, Ferric returns `501 Not Implemented`.
 - Ferric keeps non-data frames such as trailing headers and stops further collection.
+- If the client breaks the request off during the collection, Ferric answers with `400 Bad Request`, or `408 Request Timeout` if the body took too long. It logs no error.
 
 > [!important]
 > Request buffering is one layer of Slowloris defense. Also set the `timeout` directive to enforce connection timeouts. See [Core directives](../server/core-directives.md).
@@ -50,9 +51,9 @@ The buffer stage runs early. It runs after URL rewriting and before rate limitin
 
 ### Trace spans
 
-The request buffer stage sets these attributes on its `ferric.stage.http_buffer` span.
+The request buffer stage sets these attributes on its `ferric.stage.buffer` span.
 
 | Attribute                | Type | Description                                 |
 | ------------------------ | ---- | ------------------------------------------- |
 | `ferric.buffer.capacity` | int  | Configured buffer capacity in bytes.        |
-| `ferric.buffer.size`     | int  | Actual buffered request body size in bytes. |
+| `ferric.buffer.size`     | int  | Size of the request body that Ferric collected, in bytes. Not set without `buffer_request`. |
