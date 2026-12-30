@@ -1001,6 +1001,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The Windows service reports its failures**: when the server failed, for example because of an error in the configuration, the service counted as stopped without an error, so Windows did not run the recovery actions. It now ends with the service-specific error 1 and an entry in the event log, and it counts as running only once it serves clients.
 - **The server ends with `ferric-serve`**: `SIGTERM` or `SIGKILL` for `ferric-serve` left the server running, with its port in use, and its temporary configuration behind. On Unix, Ferric now replaces the `ferric-serve` process, and the file is always removed.
 
+#### Trace ID header
+
+- **An invalid `header_name` is an error**: with a name that no header can have, such as `"x trace"`, Ferric sent the trace ID in `X-Ferric-Trace-Id` without a word.
+- **`ferric.traceid.injected` is right for aborted requests**: the span attribute was set although Ferric sent no response.
+
 #### Response body replacement
 
 - **No ranges of content that `replace` changes**: a `Range` request got a part of the original content, so a range that cut through a search string showed the text that `replace` hides, and `Content-Range` did not describe the body. Ferric now ignores `Range` where `replace` applies and sends the whole replaced content. If a backend sends `206 Partial Content` anyway, the client gets `502 Bad Gateway`. To keep ranges for large files, set `replace` in a `location` without them.

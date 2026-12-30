@@ -12,5 +12,8 @@ ferric-core = { path = "../../core" }
 ferric-http = { path = "../../types/http" }
 ferric-observability = { path = "../../types/observability" }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
 [lints]
 workspace = true

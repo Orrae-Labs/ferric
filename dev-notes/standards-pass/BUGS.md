@@ -22,7 +22,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-traceid/src/stage.rs:101`: ferron.traceid.injected = true is recorded even for HttpResponse::Abort, when no header is injected. Fixing it changes trace output, so it is left as is with a FIXME at the code.
 
 ### ferron-config-ferronconf
 
@@ -49,9 +48,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 
 
-### ferron-http-traceid
 
-- `modules/http-traceid/src/config.rs:50` (high confidence): An invalid header_name (for example 'x trace' or a non-token character) is silently replaced by the default x-ferron-trace-id. The validator only checks that the value is a String (validator.rs:27), so the bad config is accepted with no diagnostic.
 
 
 ### ferron-metrics-process

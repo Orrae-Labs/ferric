@@ -91,14 +91,42 @@ impl Stage<HttpContext> for HttpTraceIdStage {
                     .get_or_insert(HeaderMap::default())
                     .insert(config.header_name, trace_id);
             }
-            Some(HttpResponse::Abort) | None => {}
+            // Nothing is sent.
+            Some(HttpResponse::Abort) | None => return Ok(()),
         }
 
-        // FIXME: the attribute is recorded even when the response is an abort
-        // and no header was injected.
         ctx.get_span_attributes()
             .insert("ferric.traceid.injected", TraceAttributeValue::Bool(true));
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_http::trace_context::{TraceContextKey, generate_traceparent};
+    use ferric_observability::sampler::TraceSamplingMode;
+
+    // Requirement (docs): the span says that the header was injected only if it was.
+    #[tokio::test]
+    async fn an_aborted_response_has_no_header() {
+        for (response, is_injected) in [
+            (HttpResponse::BuiltinError(404, None), true),
+            (HttpResponse::Abort, false),
+        ] {
+            let mut ctx = HttpContext::default();
+            let trace_context = generate_traceparent(&TraceSamplingMode::AlwaysOn);
+            ctx.extensions.insert::<TraceContextKey>(trace_context);
+            ctx.extensions
+                .insert::<TraceIdConfig>(TraceIdConfig::default());
+            ctx.res = Some(response);
+            HttpTraceIdStage::new().run_inverse(&mut ctx).await.unwrap();
+            let attributes = ctx.get_span_attributes();
+            assert_eq!(
+                attributes.contains_key("ferric.traceid.injected"),
+                is_injected
+            );
+        }
     }
 }
