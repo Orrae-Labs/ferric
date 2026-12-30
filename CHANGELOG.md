@@ -915,6 +915,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Each `limit` counts**: if two directives had the same backend URL, the `limit` that was used first applied to both, also if one of them had none.
 - **Several `fcgi` blocks each add their index file**: with one block for `.php` and one for `.cgi` and no `index` directive, only the index file of the first one was tried. Now `index.php` and `index.cgi` both come before the usual index files.
 - **`cgi` and `fcgi` together each add their index file**: with `cgi` for `.cgi` and `fcgi_php` for `.php` in one scope and no `index` directive, only the module that ran first added its index file.
+- **Tasks get their I/O while the main task is busy**: in the runtime (`zincio`), a main task that always had something to do kept the other tasks of its thread from noticing new data or the end of a process.
 
 #### SCGI
 

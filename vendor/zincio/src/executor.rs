@@ -632,6 +632,10 @@ impl Runtime {
 
             if batch.is_empty() {
                 if root_notify.is_ready() {
+                    // A future that is always ready does not keep the tasks from their I/O.
+                    if inner.driver.should_flush() {
+                        inner.driver.flush();
+                    }
                     continue;
                 }
 
@@ -690,8 +694,9 @@ impl Runtime {
             // Previously gated on batch.len()>64, which added up to 256 polls
             // of latency to first write in the batch (p99 regression for H1/H2).
             //
-            // Also, has_ready avoids executing two wait operations.
-            if inner.driver.should_flush() && scheduler.has_ready(local) {
+            // Also, the readiness checks avoid executing two wait operations.
+            if inner.driver.should_flush() && (scheduler.has_ready(local) || root_notify.is_ready())
+            {
                 inner.driver.flush();
             }
         }
