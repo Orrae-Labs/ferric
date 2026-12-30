@@ -1149,6 +1149,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`status` rules ban nobody**: the answer of a `status` rule with a `body`, such as a maintenance page with `status 503`, counted for `error_rate_threshold`, so clients that asked for it got banned. Ferron no longer counts the answer of a `status` rule.
 - **`handle_error` does not count an event twice**: with a `handle_error` block, Ferron handles a failed request again and counted its error response or `abuse_event` a second time. With `error_rate_threshold { events 4 }`, a client was banned from its third `404` on instead of its fifth request. A request now counts once for each threshold. A threshold that is only in the `handle_error` block still counts.
 - **IPv4-mapped ranges work in `allowlist`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron could ban clients that it should exempt. It now counts as the IPv4 range.
+- **Every expired ban is reported**: the `Ban expired` log, `ferric.abuseban.expired` and `ferric.abuseban.active_bans` missed bans of clients that never came back, and bans whose expiry was first noticed by an event such as a failed login. Ferric now reports each expired ban once, with the next request to a host with abuse protection.
+- **One ban at a time**: concurrent requests of one client could trigger a ban several times, each with a log and a metric. Only the first one now does.
 
 #### Rate limiting
 

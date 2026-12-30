@@ -162,7 +162,7 @@ A request counts at most once for each kind of event and each list of `status_co
 Bans have these properties:
 
 - Fixed duration, set by `ban_duration`. The ban duration is independent from the event counting window.
-- Expiry by TTL. No background eviction task is needed. Ferric removes the expired bans of clients that never return when it adds new bans, without an expiry log or metric.
+- Expiry by TTL. No background eviction task is needed. Ferric removes and reports an expired ban, also of a client that never returns, with the next request to a host with abuse protection. One request reports up to 32 bans, and later requests report the rest.
 - Per-IP and per-event-type tracking. One IP can have separate counts and bans for each event type.
 - Memory only. Bans do not survive a server restart.
 

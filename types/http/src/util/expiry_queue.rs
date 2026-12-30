@@ -32,6 +32,12 @@ impl<K, T: Ord> ExpiryQueue<K, T> {
         self.heap.pop().map(|queued| queued.key)
     }
 
+    /// The earliest deadline of all keys.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<&T> {
+        self.heap.peek().map(|queued| &queued.deadline)
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.heap.len()
@@ -87,6 +93,7 @@ mod tests {
         for (deadline, key) in [(5, "e"), (1, "a"), (3, "c")] {
             queue.push(deadline, key);
         }
+        assert_eq!(queue.next_deadline(), Some(&1));
         assert_eq!(queue.pop_due(&0), None);
         assert_eq!(queue.pop_due(&3), Some("a"));
         assert_eq!(queue.pop_due(&3), Some("c"));

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use typemap_rev::Entry;
 
 use crate::config::{AbuseProtection, parse_abuse_protection_config};
-use crate::registry::{AbuseRegistry, BanCheck, RequestCounts};
+use crate::registry::{AbuseRegistry, RequestCounts};
 
 /// HTTP pipeline stage that checks for IP bans and rejects banned clients.
 #[expect(
@@ -32,6 +32,9 @@ impl AbuseProtectionStage {
         let Some(parsed) = parse_abuse_protection_config(&context.configuration) else {
             return StageOutcome::Continue;
         };
+        if matches!(parsed, AbuseProtection::Enabled { .. }) {
+            self.registry.report_expired_bans(context);
+        }
 
         let has_caused_ban = context
             .extensions
@@ -63,28 +66,15 @@ impl AbuseProtectionStage {
                 log_rejections,
             } => {
                 let log_rejections = *log_rejections;
-                match self.registry.check_ban(client_ip, registry_config) {
-                    BanCheck::Banned { reason, remaining } => {
-                        reject_banned(
-                            context,
-                            client_ip,
-                            reason,
-                            remaining.as_secs(),
-                            log_rejections,
-                        );
-                        return StageOutcome::Stop;
-                    }
-                    BanCheck::Expired { reason } => {
-                        // Only the first observer of an expiry sees this variant, so
-                        // the transition is logged exactly once per ban lifecycle.
-                        crate::registry::emit_ban_expired(
-                            context,
-                            client_ip,
-                            &reason,
-                            self.registry.active_ban_count(),
-                        );
-                    }
-                    BanCheck::Clean => {}
+                if let Some(ban) = self.registry.active_ban(client_ip, registry_config) {
+                    reject_banned(
+                        context,
+                        client_ip,
+                        ban.reason,
+                        ban.remaining.as_secs(),
+                        log_rejections,
+                    );
+                    return StageOutcome::Stop;
                 }
             }
         }
@@ -326,7 +316,7 @@ mod tests {
     use http::Request;
     use http_body_util::{BodyExt, Empty};
 
-    use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck, EventThreshold};
+    use crate::registry::{AbuseRegistry, AbuseRegistryConfig, EventThreshold};
     use ferric_http::abuse::{AbuseEvent, AbuseEventType};
     use ferric_observability::{Event, EventSink};
 
@@ -335,10 +325,7 @@ mod tests {
         ip: std::net::IpAddr,
         config: &AbuseRegistryConfig,
     ) -> bool {
-        match registry.check_ban(ip, config) {
-            BanCheck::Banned { .. } => true,
-            BanCheck::Expired { .. } | BanCheck::Clean => false,
-        }
+        registry.active_ban(ip, config).is_some()
     }
 
     fn make_context(remote_addr: SocketAddr, config: LayeredConfiguration) -> HttpContext {
@@ -745,6 +732,31 @@ mod tests {
             1,
             "a second observation must not re-log the expiry"
         );
+    }
+
+    // Requirement: an expired ban is reported once by whatever comes first
+    // after it: an event of the client, or a request of another client.
+    #[tokio::test]
+    async fn the_first_observer_of_an_expiry_reports_it() {
+        for is_event in [true, false] {
+            let registry = Arc::new(AbuseRegistry::new());
+            let stage = AbuseProtectionStage::new(registry.clone());
+            let addr = ban_test_addr(&registry, 0);
+            let recorder = Arc::new(RecordingSink::default());
+            let mut ctx = make_context("203.0.113.9:1".parse().unwrap(), make_config_with_abuse());
+            ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
+            if is_event {
+                let protection = parse_abuse_protection_config(&ctx.configuration).unwrap();
+                ctx.extensions.insert::<AbuseProtection>(protection);
+                let event =
+                    AbuseEvent::new(AbuseEventType::BruteForceFailure, addr.ip(), "x".into(), 1);
+                registry.record_event(&event, &ctx);
+            } else {
+                stage.run(&mut ctx).await.unwrap();
+            }
+            stage.run(&mut ctx).await.unwrap();
+            assert_eq!(log_summaries(&recorder), ["Ban expired"], "{is_event}");
+        }
     }
 
     fn entry(

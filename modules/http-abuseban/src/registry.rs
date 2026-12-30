@@ -8,7 +8,7 @@ use ferric_http::util::expiry_queue::ExpiryQueue;
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use typemap_rev::TypeMapKey;
 
@@ -101,7 +101,7 @@ impl AbuseRegistryConfig {
 }
 
 /// Metadata for a single ban entry.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct BanEntry {
     /// Reason for the ban.
     reason: String,
@@ -227,50 +227,51 @@ impl TypeMapKey for RequestCounts {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct AbuseRegistry {
-    /// Active bans by IP address.
+    /// Bans by IP address. An expired one stays until it is reported.
     bans: DashMap<IpAddr, BanEntry, FxBuildHasher>,
     event_trackers: DashMap<TrackerKey, EventTracker, FxBuildHasher>,
     /// Every key of `event_trackers` once, with the time at which its tracker
     /// could be stale. While a thread has this lock, it takes no guard of
     /// `event_trackers`.
     tracker_expiry: Mutex<ExpiryQueue<TrackerKey, Instant>>,
-    /// Current number of active (unexpired) bans. Maintained on every
-    /// insert and every lazy eviction so transition logs and gauges stay
-    /// exact without scanning the map.
-    active_bans: AtomicU64,
-    /// Size of `bans` at which the next ban first removes the expired ones.
-    sweep_bans_at: AtomicUsize,
+    /// Every ban once, with the time at which it expires, until its expiry is
+    /// reported. A new ban of the same client is an entry of its own.
+    ban_expiry: Mutex<ExpiryQueue<ExpiredBan, Instant>>,
+    /// The earliest deadline in `ban_expiry`, in milliseconds after `started`,
+    /// so that a request takes the lock only when a ban is due.
+    next_ban_expiry: AtomicU64,
+    started: Instant,
 }
 
-/// Fewest bans for which a sweep of expired bans is worth its cost.
-const MIN_BANS_TO_SWEEP: usize = 1024;
+/// `next_ban_expiry` without a ban.
+const NO_BAN: u64 = u64::MAX;
+
+/// Most expired bans that one request reports, so that a wave of bans that
+/// ends does not hold up a request. Later requests report the rest.
+const MAX_REPORTS_PER_REQUEST: usize = 32;
 
 /// Most trackers that one event looks at to remove stale ones. With more than
 /// one, stale trackers go faster than new ones come.
 const MAX_EVICTIONS_PER_EVENT: usize = 32;
 
-/// Outcome of checking an IP against the ban list.
+/// The current ban of a client.
 #[derive(Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) enum BanCheck {
-    /// The IP is currently banned.
-    Banned {
-        /// Reason recorded when the ban was triggered.
-        reason: String,
-        /// Remaining ban duration.
-        remaining: Duration,
-    },
-    /// The IP had a ban that has just expired. The entry was evicted by
-    /// this call; only the first observer sees this variant.
-    Expired {
-        /// Reason recorded when the ban was triggered.
-        reason: String,
-    },
-    /// The IP is not (and was not) banned.
-    Clean,
+pub(crate) struct ActiveBan {
+    /// Reason recorded when the ban was triggered.
+    pub reason: String,
+    /// Remaining ban duration.
+    pub remaining: Duration,
+}
+
+/// A ban whose time is over, or will be when the queue gives it out.
+#[derive(Debug, PartialEq, Eq)]
+struct ExpiredBan {
+    ip: IpAddr,
+    reason: String,
 }
 
 impl Default for AbuseRegistry {
@@ -285,8 +286,9 @@ impl AbuseRegistry {
             bans: DashMap::with_hasher(FxBuildHasher),
             event_trackers: DashMap::with_hasher(FxBuildHasher),
             tracker_expiry: Mutex::default(),
-            active_bans: AtomicU64::new(0),
-            sweep_bans_at: AtomicUsize::new(MIN_BANS_TO_SWEEP),
+            ban_expiry: Mutex::default(),
+            next_ban_expiry: AtomicU64::new(NO_BAN),
+            started: Instant::now(),
         }
     }
 
@@ -294,91 +296,91 @@ impl AbuseRegistry {
         config.allowlist.iter().any(|cidr| cidr.contains(&ip))
     }
 
-    /// Check an IP against the ban list, evicting expired bans.
-    ///
-    /// Uses the entry API so observing an expiry and evicting it is atomic:
-    /// concurrent observers either see the active ban or a clean map, and
-    /// only the first observer of an expiry sees [`BanCheck::Expired`].
-    pub(crate) fn check_ban(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> BanCheck {
+    /// The ban that the client has now, if there is one.
+    pub(crate) fn active_ban(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> Option<ActiveBan> {
         let ip = ip.to_canonical();
-
         if Self::is_allowlisted(ip, config) {
-            return BanCheck::Clean;
+            return None;
         }
-
-        match self.bans.get(&ip) {
-            Some(entry) => {
-                if entry.is_active() {
-                    return BanCheck::Banned {
-                        reason: entry.reason.clone(),
-                        remaining: entry.time_remaining(),
-                    };
-                }
-            }
-            _ => {
-                return BanCheck::Clean;
-            }
-        }
-
-        match self.bans.entry(ip) {
-            Entry::Occupied(slot) => {
-                if slot.get().is_active() {
-                    BanCheck::Banned {
-                        reason: slot.get().reason.clone(),
-                        remaining: slot.get().time_remaining(),
-                    }
-                } else {
-                    let entry = slot.remove();
-                    self.active_bans.fetch_sub(1, Ordering::Relaxed);
-                    BanCheck::Expired {
-                        reason: entry.reason,
-                    }
-                }
-            }
-            Entry::Vacant(_) => BanCheck::Clean,
-        }
+        let ban = self.bans.get(&ip).filter(|ban| ban.is_active())?;
+        Some(ActiveBan {
+            reason: ban.reason.clone(),
+            remaining: ban.time_remaining(),
+        })
     }
 
-    pub(crate) fn active_ban_count(&self) -> u64 {
-        self.active_bans.load(Ordering::Relaxed)
+    /// The number of bans whose expiry is not reported yet.
+    fn ban_count(&self) -> u64 {
+        u64::try_from(self.ban_expiry.lock().len()).unwrap_or(u64::MAX)
     }
 
-    /// Removes expired bans of clients that never came back, once the map has
-    /// doubled since the last sweep. That keeps the cost per ban constant.
-    fn sweep_expired_bans(&self) {
-        if self.bans.len() < self.sweep_bans_at.load(Ordering::Relaxed) {
+    /// `time` in the unit of `next_ban_expiry`.
+    fn millis_since_start(&self, time: Instant) -> u64 {
+        u64::try_from(time.saturating_duration_since(self.started).as_millis()).unwrap_or(NO_BAN)
+    }
+
+    fn update_next_ban_expiry(&self, queue: &ExpiryQueue<ExpiredBan, Instant>) {
+        let next = queue
+            .next_deadline()
+            .map_or(NO_BAN, |&deadline| self.millis_since_start(deadline));
+        self.next_ban_expiry.store(next, Ordering::Relaxed);
+    }
+
+    /// Removes the bans that are over at `now`, whether their clients come back
+    /// or not. Each ban comes out once.
+    fn take_expired_bans(&self, now: Instant) -> Vec<ExpiredBan> {
+        if self.millis_since_start(now) < self.next_ban_expiry.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let expired: Vec<_> = {
+            let mut queue = self.ban_expiry.lock();
+            let expired = std::iter::from_fn(|| queue.pop_due(&now))
+                .take(MAX_REPORTS_PER_REQUEST)
+                .collect();
+            self.update_next_ban_expiry(&queue);
+            expired
+        };
+        for ban in &expired {
+            // The client can have a new ban by now.
+            self.bans.remove_if(&ban.ip, |_, entry| !entry.is_active());
+        }
+        expired
+    }
+
+    /// Reports the bans that have expired since the last call. A server without
+    /// requests reports nothing, because the reports go to the sinks of `ctx`.
+    pub(crate) fn report_expired_bans(&self, ctx: &HttpContext) {
+        let expired = self.take_expired_bans(Instant::now());
+        if expired.is_empty() {
             return;
         }
-        self.bans.retain(|_, ban| {
-            let is_active = ban.is_active();
-            if !is_active {
-                self.active_bans.fetch_sub(1, Ordering::Relaxed);
-            }
-            is_active
-        });
-        let next = self.bans.len().saturating_mul(2).max(MIN_BANS_TO_SWEEP);
-        self.sweep_bans_at.store(next, Ordering::Relaxed);
+        for ban in &expired {
+            emit_ban_expired(ctx, ban);
+        }
+        emit_active_bans_gauge(ctx, self.ban_count());
     }
 
-    /// Insert or refresh a ban, maintaining the active-ban count.
-    ///
-    /// Refreshing an already-active ban keeps the counter exact by only
-    /// counting transitions from inactive to active.
-    fn insert_ban(&self, ip: IpAddr, entry: BanEntry) {
-        self.sweep_expired_bans();
+    /// Bans the client, unless it is banned already. Returns whether it did.
+    fn insert_ban(&self, ip: IpAddr, ban: BanEntry) -> bool {
+        let expires_at = ban.expires_at;
+        let expiry = ExpiredBan {
+            ip,
+            reason: ban.reason.clone(),
+        };
         match self.bans.entry(ip) {
+            Entry::Occupied(slot) if slot.get().is_active() => return false,
             Entry::Occupied(mut slot) => {
-                let was_active = slot.get().is_active();
-                slot.insert(entry);
-                if !was_active {
-                    self.active_bans.fetch_add(1, Ordering::Relaxed);
-                }
+                slot.insert(ban);
             }
             Entry::Vacant(slot) => {
-                slot.insert(entry);
-                self.active_bans.fetch_add(1, Ordering::Relaxed);
+                slot.insert(ban);
             }
         }
+        let mut queue = self.ban_expiry.lock();
+        queue.push(expires_at, expiry);
+        self.update_next_ban_expiry(&queue);
+        drop(queue);
+        true
     }
 
     /// Records the only event of a request.
@@ -407,12 +409,8 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         }
 
-        match self.check_ban(event.ip.to_canonical(), config) {
-            BanCheck::Banned { .. } => return EventResult::Recorded,
-            // FIXME: this call evicts the expired ban, so the expiry log,
-            // counter and gauge that `check_ban` reserves for its first
-            // observer are never emitted when an event arrives first.
-            BanCheck::Expired { .. } | BanCheck::Clean => {}
+        if self.active_ban(event.ip, config).is_some() {
+            return EventResult::Recorded;
         }
 
         // Handle error rate events separately since they need status code matching
@@ -492,10 +490,14 @@ impl AbuseRegistry {
             reason: event.reason.clone(),
             expires_at: Instant::now() + ban_duration,
         };
-        self.insert_ban(event.ip.to_canonical(), ban_entry);
+        let is_new_ban = self.insert_ban(event.ip.to_canonical(), ban_entry);
         // The empty tracker stays until its key in the queue is due. Without it, the
         // next event would queue the key a second time.
         tracker.get_mut().events = Vec::new();
+        if !is_new_ban {
+            // Another request banned the client since the check for a ban.
+            return EventResult::Recorded;
+        }
         counts.has_caused_ban.store(true, Ordering::Relaxed);
 
         EventResult::BanTriggered
@@ -581,6 +583,7 @@ impl AbuseRecorder for AbuseRegistry {
             Some(AbuseProtection::Enabled {
                 registry_config, ..
             }) => {
+                self.report_expired_bans(ctx);
                 // The stage adds the counts together with the protection.
                 let without_stage = RequestCounts::default();
                 let counts = ctx.get::<RequestCounts>().unwrap_or(&without_stage);
@@ -628,7 +631,7 @@ impl AbuseRecorder for AbuseRegistry {
                 },
             ));
 
-            emit_active_bans_gauge(ctx, self.active_ban_count());
+            emit_active_bans_gauge(ctx, self.ban_count());
         }
 
         result
@@ -641,28 +644,14 @@ impl AbuseRecorder for AbuseRegistry {
             }) => registry_config,
             Some(AbuseProtection::Disabled) | None => return false,
         };
-        match self.check_ban(ip, registry_config) {
-            BanCheck::Banned { .. } => true,
-            // Only the first observer of an expiry sees this variant, so the
-            // transition is logged exactly once per ban lifecycle.
-            BanCheck::Expired { reason } => {
-                emit_ban_expired(ctx, ip.to_canonical(), &reason, self.active_ban_count());
-                false
-            }
-            BanCheck::Clean => false,
-        }
+        self.report_expired_bans(ctx);
+        self.active_ban(ip, registry_config).is_some()
     }
 }
 
-/// Emit the ban-expired transition log, expiry counter, and active-ban gauge.
-///
-/// Callers must only invoke this for bans they evicted themselves (see
-/// [`AbuseRegistry::check_ban`]) so each expiry is reported exactly once.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, active_bans: u64) {
+/// Emits the log and the counter of an expired ban. The request in `ctx` only
+/// comes after it, so they do not belong to its trace.
+fn emit_ban_expired(ctx: &HttpContext, ExpiredBan { ip, reason }: &ExpiredBan) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
             level: ferric_observability::LogLevel::Info,
@@ -676,10 +665,10 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
                 ),
                 (
                     "ferric.abuseban.reason",
-                    ferric_observability::LogAttributeValue::String(reason.to_string()),
+                    ferric_observability::LogAttributeValue::String(reason.clone()),
                 ),
             ],
-            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
+            trace_context: None,
         },
     ));
 
@@ -688,18 +677,16 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
             name: "ferric.abuseban.expired",
             attributes: vec![(
                 "ferric.abuseban.reason",
-                ferric_observability::MetricAttributeValue::String(reason.to_string()),
+                ferric_observability::MetricAttributeValue::String(reason.clone()),
             )],
             measurement: ferric_observability::Measurement::Counter(
                 ferric_observability::UnsignedOrFloat::U64(1),
             ),
             unit: Some("{ban}"),
             description: Some("IP bans that expired."),
-            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
+            trace_context: None,
         },
     ));
-
-    emit_active_bans_gauge(ctx, active_bans);
 }
 
 fn emit_active_bans_gauge(ctx: &HttpContext, active_bans: u64) {
@@ -740,10 +727,7 @@ mod tests {
     }
 
     fn is_banned(registry: &AbuseRegistry, ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
-        match registry.check_ban(ip, config) {
-            BanCheck::Banned { .. } => true,
-            BanCheck::Expired { .. } | BanCheck::Clean => false,
-        }
+        registry.active_ban(ip, config).is_some()
     }
 
     fn enabled_protection(registry_config: AbuseRegistryConfig) -> AbuseProtection {
@@ -767,10 +751,6 @@ mod tests {
     fn empty_registry_has_no_bans() {
         let registry = AbuseRegistry::new();
         assert!(!is_banned(&registry, test_ip(), &make_test_config()));
-        assert_eq!(
-            registry.check_ban(test_ip(), &make_test_config()),
-            BanCheck::Clean
-        );
     }
 
     #[test]
@@ -817,13 +797,8 @@ mod tests {
                 EventResult::BanTriggered
             ]
         );
-        assert!(is_banned(&registry, test_ip(), &make_test_config()));
-        match registry.check_ban(test_ip(), &make_test_config()) {
-            BanCheck::Banned { reason, .. } => assert_eq!(reason, "Too fast"),
-            other @ (BanCheck::Expired { .. } | BanCheck::Clean) => {
-                panic!("expected Banned, got {other:?}")
-            }
-        }
+        let ban = registry.active_ban(test_ip(), &make_test_config()).unwrap();
+        assert_eq!(ban.reason, "Too fast");
     }
 
     #[test]
@@ -1184,50 +1159,48 @@ mod tests {
         assert_eq!(result, EventResult::Recorded);
     }
 
+    // Requirement: a client is banned once, however many of its requests reach
+    // the threshold together.
     #[test]
-    fn concurrent_same_ip_race_prevents_double_ban() {
-        // Multiple threads racing on the same IP should still result in a ban,
-        // but the number of BanTriggered results should not be inflated by
-        // more than a small margin.
-        let registry = Arc::new(AbuseRegistry::new());
-        let config = make_test_config();
-        let mut handles = Vec::new();
+    fn concurrent_events_ban_a_client_once() {
+        const THREADS: usize = 20;
 
-        // Launch 20 threads all hitting the same IP simultaneously.
-        // Threshold is 3 events. Each thread records 3 events.
-        for _ in 0..20 {
-            let reg = registry.clone();
-            let cfg = config.clone();
-            handles.push(thread::spawn(move || {
-                let ip = test_ip();
-                let event = AbuseEvent::new(
-                    AbuseEventType::RateLimitExceeded,
-                    ip,
-                    "Concurrent race".into(),
-                    50,
-                );
-                (0..3)
-                    .filter(|_| {
-                        reg.record_event_with_config(&event, &cfg) == EventResult::BanTriggered
+        let config = AbuseRegistryConfig {
+            // Every event reaches it, so that all threads want to ban.
+            thresholds: vec![EventThreshold::new(
+                AbuseEventType::RateLimitExceeded,
+                1,
+                10,
+            )],
+            ..make_test_config()
+        };
+        for _ in 0..50 {
+            let registry = AbuseRegistry::new();
+            let barrier = std::sync::Barrier::new(THREADS);
+            let triggered: usize = thread::scope(|scope| {
+                let threads: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let event = AbuseEvent::new(
+                                AbuseEventType::RateLimitExceeded,
+                                test_ip(),
+                                "Concurrent race".into(),
+                                50,
+                            );
+                            barrier.wait();
+                            registry.record_event_with_config(&event, &config)
+                        })
                     })
+                    .collect();
+                threads
+                    .into_iter()
+                    .filter_map(|thread| thread.join().ok())
+                    .filter(|result| *result == EventResult::BanTriggered)
                     .count()
-            }));
+            });
+            assert_eq!(triggered, 1);
+            assert_eq!(registry.ban_count(), 1);
         }
-
-        let triggered: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
-
-        // The IP must be banned
-        assert!(
-            is_banned(&registry, test_ip(), &config),
-            "IP should be banned after concurrent events"
-        );
-        // The ban count should be close to 1. Threads that passed the ban
-        // check before the ban landed may trigger a few more, but far fewer
-        // than 20.
-        assert!(
-            (1..=5).contains(&triggered),
-            "BanTriggered count should be 1-5, got {triggered}"
-        );
     }
 
     #[test]
@@ -1495,58 +1468,50 @@ mod tests {
         assert!(is_banned(registry, test_ip(), config));
     }
 
+    // Requirement: a ban has its reason and the time that is left, and looking
+    // at it does not end it.
     #[test]
-    fn check_ban_reports_active_ban() {
-        let config = AbuseRegistryConfig {
-            ban_duration_secs: 60,
-            ..make_test_config()
-        };
+    fn an_active_ban_has_its_reason_and_time() {
+        let config = make_test_config();
         let registry = AbuseRegistry::new();
         ban_test_ip(&registry, &config);
 
-        match registry.check_ban(test_ip(), &config) {
-            BanCheck::Banned { reason, remaining } => {
-                assert_eq!(reason, "Too fast");
-                assert!(remaining.as_secs() <= 60);
-            }
-            other @ (BanCheck::Expired { .. } | BanCheck::Clean) => {
-                panic!("expected Banned, got {other:?}")
-            }
-        }
-        // Observing an active ban must not evict it.
+        let ban = registry.active_ban(test_ip(), &config).unwrap();
+        assert_eq!(ban.reason, "Too fast");
+        assert!(ban.remaining <= Duration::from_mins(1));
+        assert_eq!(registry.take_expired_bans(Instant::now()), []);
         assert!(is_banned(&registry, test_ip(), &config));
-        assert_eq!(registry.active_ban_count(), 1);
+        assert_eq!(registry.ban_count(), 1);
     }
 
-    #[test]
-    fn check_ban_reports_expiry_exactly_once() {
-        let config = AbuseRegistryConfig {
-            ban_duration_secs: 0,
-            ..make_test_config()
+    /// Bans the client with this number for `duration`.
+    fn ban_client(registry: &AbuseRegistry, client: u32, duration: Duration) {
+        let entry = BanEntry {
+            reason: "Too fast".into(),
+            expires_at: Instant::now() + duration,
         };
-        let registry = AbuseRegistry::new();
-        let event = AbuseEvent::new(
-            AbuseEventType::RateLimitExceeded,
-            test_ip(),
-            "Too fast".into(),
-            50,
-        );
-        for _ in 0..3 {
-            registry.record_event_with_config(&event, &config);
-        }
+        assert!(registry.insert_ban(IpAddr::from(client.to_be_bytes()), entry));
+    }
 
-        // Zero-duration bans are already expired on first observation.
-        match registry.check_ban(test_ip(), &config) {
-            BanCheck::Expired { reason } => assert_eq!(reason, "Too fast"),
-            other @ (BanCheck::Banned { .. } | BanCheck::Clean) => {
-                panic!("expected Expired, got {other:?}")
-            }
-        }
-        // The entry was evicted: later observers see a clean map, so an
-        // expiry transition can only ever be reported once.
-        assert_eq!(registry.check_ban(test_ip(), &config), BanCheck::Clean);
-        assert!(!is_banned(&registry, test_ip(), &config));
-        assert_eq!(registry.active_ban_count(), 0);
+    // Requirement: each expired ban is taken once, also when the client is
+    // banned again before that, and the new ban stays.
+    #[test]
+    fn an_expired_ban_is_taken_once() {
+        let registry = AbuseRegistry::new();
+        ban_client(&registry, 1, Duration::ZERO);
+        ban_client(&registry, 1, Duration::from_hours(1));
+        assert_eq!(registry.ban_count(), 2);
+
+        let expired = registry.take_expired_bans(Instant::now());
+        assert_eq!(
+            expired,
+            [ExpiredBan {
+                ip: IpAddr::from(1_u32.to_be_bytes()),
+                reason: "Too fast".into()
+            }]
+        );
+        assert_eq!(registry.take_expired_bans(Instant::now()), []);
+        assert_eq!((registry.ban_count(), registry.bans.len()), (1, 1));
     }
 
     #[test]
@@ -1559,42 +1524,31 @@ mod tests {
     }
 
     // Requirement: expired bans of clients that never return do not pile up,
-    // and active bans are never removed.
+    // active bans stay, and one request does not pay for all of them.
     #[test]
-    fn expired_bans_are_removed_as_new_bans_arrive() {
+    fn expired_bans_are_removed_without_their_clients() {
         let registry = AbuseRegistry::new();
-        let ban = |index: u32, duration| {
-            registry.insert_ban(
-                IpAddr::from(index.to_be_bytes()),
-                BanEntry {
-                    reason: "Too fast".into(),
-                    expires_at: Instant::now() + duration,
-                },
-            );
-        };
-        for index in 0..10 {
-            ban(index, Duration::from_hours(1));
+        for client in 0..10 {
+            ban_client(&registry, client, Duration::from_hours(1));
         }
-        for index in 10..20_000 {
-            ban(index, Duration::ZERO);
-            assert!(registry.bans.len() <= MIN_BANS_TO_SWEEP);
+        for client in 10..110 {
+            ban_client(&registry, client, Duration::ZERO);
         }
-        assert_eq!(
-            registry.bans.iter().filter(|ban| ban.is_active()).count(),
-            10
-        );
-        let stored = u64::try_from(registry.bans.len()).unwrap();
-        assert!(registry.active_ban_count() <= stored);
+        let taken: Vec<_> = (0..5)
+            .map(|_| registry.take_expired_bans(Instant::now()).len())
+            .collect();
+        assert_eq!(taken, [32, 32, 32, 4, 0]);
+        assert_eq!((registry.ban_count(), registry.bans.len()), (10, 10));
     }
 
     #[test]
-    fn active_ban_count_tracks_lifecycle() {
+    fn ban_count_tracks_lifecycle() {
         let config = make_test_config();
         let registry = AbuseRegistry::new();
-        assert_eq!(registry.active_ban_count(), 0);
+        assert_eq!(registry.ban_count(), 0);
 
         ban_test_ip(&registry, &config);
-        assert_eq!(registry.active_ban_count(), 1);
+        assert_eq!(registry.ban_count(), 1);
 
         // Recording further events while banned is a no-op for the ban
         // set, so the counter must stay exact.
@@ -1605,11 +1559,11 @@ mod tests {
             50,
         );
         registry.record_event_with_config(&event, &config);
-        assert_eq!(registry.active_ban_count(), 1);
+        assert_eq!(registry.ban_count(), 1);
     }
 
     #[test]
-    fn check_ban_respects_disabled_and_allowlist() {
+    fn allowlisted_and_unprotected_clients_have_no_ban() {
         let registry = AbuseRegistry::new();
         ban_test_ip(&registry, &make_test_config());
 
@@ -1620,8 +1574,8 @@ mod tests {
             allowlist: vec!["192.168.1.0/24".parse().unwrap()],
             ..make_test_config()
         };
-        assert_eq!(registry.check_ban(test_ip(), &allowlisted), BanCheck::Clean);
+        assert_eq!(registry.active_ban(test_ip(), &allowlisted), None);
         // Neither path may evict or report the still-active ban.
-        assert_eq!(registry.active_ban_count(), 1);
+        assert_eq!(registry.ban_count(), 1);
     }
 }

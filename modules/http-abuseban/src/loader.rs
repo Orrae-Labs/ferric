@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
@@ -8,6 +8,10 @@ use ferric_http::abuse;
 use crate::registry::AbuseRegistry;
 use crate::stage::AbuseProtectionStage;
 use crate::validator::AbuseProtectionValidator;
+
+/// The registry of the process. The global recorder is set once, so the stages
+/// have to check the bans of that one.
+static REGISTRY: LazyLock<Arc<AbuseRegistry>> = LazyLock::new(Arc::default);
 
 #[derive(Default)]
 pub struct HttpAbuseProtectionModuleLoader;
@@ -62,17 +66,15 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        let abuse_registry = Arc::new(AbuseRegistry::new());
-
         // Share the registry globally so rate limit and basic auth modules
-        // can emit abuse events without depending on this crate.
-        // Only the first registry becomes the global recorder; a later call keeps the existing one.
+        // can emit abuse events without depending on this crate. A later call
+        // changes nothing, because the recorder is this registry already.
         let _already_set = abuse::set_global_abuse_recorder(
-            abuse_registry.clone() as Arc<dyn abuse::AbuseRecorder>
+            Arc::clone(&REGISTRY) as Arc<dyn abuse::AbuseRecorder>
         );
 
-        registry.with_stage::<ferric_http::HttpContext, _>(move || {
-            Arc::new(AbuseProtectionStage::new(abuse_registry.clone()))
+        registry.with_stage::<ferric_http::HttpContext, _>(|| {
+            Arc::new(AbuseProtectionStage::new(Arc::clone(&REGISTRY)))
         })
     }
 }
