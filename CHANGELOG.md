@@ -837,6 +837,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 uploads to backends don't jump after a pause**: when a connection to a backend had nothing to send for a while, its congestion window grew afterwards as if it had been busy all the time. The window now grows as in RFC 9438, which leaves pauses out and limits the growth for each round trip.
 - **HTTP/3 fills the congestion window**: the last packet of a full window waited for an acknowledgment, although it fitted (RFC 9002 section 7).
 - **HTTP/3 connections recover faster from an outage**: after a long period in which all packets were lost, Cubic aimed for half of the earlier rate instead of 70 % of it, as RFC 9438 section 4.8 says.
+- **HTTP/3 connections grow to the rate that RFC 9438 describes**: Cubic lost a part of each increase of its congestion window by rounding, and followed the window of Reno only roughly on short links.
 
 #### HTTP basic authentication
 

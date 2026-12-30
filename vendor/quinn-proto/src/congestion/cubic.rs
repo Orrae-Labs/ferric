@@ -163,30 +163,19 @@ impl Controller for Cubic {
                 .update_w_est(bytes, self.window, self.current_mtu);
             let w_est = self.state.w_est;
 
-            let mut cubic_cwnd = self.window;
-
             if w_cubic < w_est {
-                // TCP friendly region.
-                cubic_cwnd = cmp::max(cubic_cwnd, from_f64(w_est));
-            } else if cubic_cwnd < from_f64(w_cubic) {
-                // Concave region or convex region use same increment.
-                let cubic_inc =
-                    (w_cubic - to_f64(cubic_cwnd)) / to_f64(cubic_cwnd) * to_f64(self.current_mtu);
-
-                // w_cubic grows cubically with the time since the last congestion
-                // event and can exceed `u64::MAX` after a long lossless period.
-                cubic_cwnd = cubic_cwnd.saturating_add(from_f64(cubic_inc));
+                // Reno-friendly region (RFC 9438 section 4.3)
+                self.window = cmp::max(self.window, from_f64(w_est));
+                return;
             }
 
-            // Update the increment and increase cwnd by MSS.
-            self.state.cwnd_inc += cubic_cwnd - self.window;
-
-            // cwnd_inc can be more than 1 MSS in the late stage of max probing.
-            // however RFC9002 §7.3.3 (Congestion Avoidance) limits
-            // the increase of cwnd to 1 max_datagram_size per cwnd acknowledged.
+            // The concave and the convex region have the same increment, at most half a datagram
+            let window = to_f64(self.window);
+            let increment = (w_cubic - window).max(0.0) / window * to_f64(self.current_mtu);
+            self.state.cwnd_inc += from_f64(increment);
             if self.state.cwnd_inc >= self.current_mtu {
                 self.window += self.current_mtu;
-                self.state.cwnd_inc = 0;
+                self.state.cwnd_inc -= self.current_mtu;
             }
         }
     }
@@ -359,6 +348,37 @@ mod tests {
         }
         assert!(cubic.window > window);
         assert!(cubic.window <= window * 3 / 2);
+    }
+
+    /// RFC 9438 section 4.3: where Reno would be faster, the window is that of Reno, and only as
+    /// much of it as was acknowledged counts.
+    #[test]
+    fn window_follows_reno() {
+        let start = Instant::now();
+        let rtt = RttEstimator::new(Duration::from_millis(10));
+        let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), start, MTU);
+        cubic.on_congestion_event(start, start, false, 0);
+        for number in 1..200 {
+            let now = start + number * Duration::from_millis(1);
+            cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+            assert_eq!(cubic.window, from_f64(cubic.state.w_est));
+        }
+    }
+
+    /// RFC 9438 section 4.4: what an acknowledgment allows beyond a datagram counts for the next.
+    #[test]
+    fn rest_of_increment_is_kept() {
+        let start = Instant::now();
+        let rtt = RttEstimator::new(Duration::from_millis(100));
+        let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), start, MTU);
+        cubic.window = 100 * BASE_DATAGRAM_SIZE;
+        cubic.on_congestion_event(start, start, false, 0);
+        cubic.state.cwnd_inc = BASE_DATAGRAM_SIZE - 1;
+        let window = cubic.window;
+        let now = start + Duration::from_millis(1);
+        cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+        assert_eq!(cubic.window, window + BASE_DATAGRAM_SIZE);
+        assert_ne!(cubic.state.cwnd_inc, 0);
     }
 
     #[test]
