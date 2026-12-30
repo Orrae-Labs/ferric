@@ -2,8 +2,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
-use rustls::ClientConfig;
-use rustls::client::Resumption;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{Resumption, WantsClientCert};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, ConfigBuilder, DigitallySignedStruct, SignatureScheme};
+
+use crate::builder::client_config_builder;
 
 /// How long sessions are resumed after the first of them began.
 ///
@@ -72,16 +76,88 @@ impl Generation {
     }
 }
 
+/// A TLS client builder that accepts every certificate of a server.
+///
+/// Anyone on the network path can pose as the server, so call this only for a
+/// destination that the administrator marked with `no_verification`. The rules
+/// of [`client_config_builder`] for key exchange and versions stay in force.
+///
+/// # Errors
+///
+/// Returns the errors of [`client_config_builder`].
+pub fn unverified_client_config_builder()
+-> Result<ConfigBuilder<ClientConfig, WantsClientCert>, rustls::Error> {
+    let builder = client_config_builder()?;
+    let schemes = builder
+        .crypto_provider()
+        .signature_verification_algorithms
+        .supported_schemes();
+    Ok(builder
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier { schemes })))
+}
+
+/// Accepts every certificate and signature.
+#[derive(Debug)]
+struct NoServerVerifier {
+    /// The signature schemes that the client offers. A server whose key needs
+    /// another one ends the handshake.
+    schemes: Vec<SignatureScheme>,
+}
+
+impl ServerCertVerifier for NoServerVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rustls::HandshakeKind;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
     use super::*;
-    use crate::builder::{client_config_builder, server_config_builder};
+    use crate::builder::{POST_QUANTUM_KX_GROUPS, PROTOCOL_VERSIONS, server_config_builder};
 
     fn client_and_server() -> (ResumingClient, Arc<rustls::ServerConfig>) {
-        let key = rcgen::KeyPair::generate().unwrap();
+        client_and_server_with(&rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    /// A server with a self-signed certificate for a key of `algorithm`, and a
+    /// client that trusts it.
+    fn client_and_server_with(
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> (ResumingClient, Arc<rustls::ServerConfig>) {
+        let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
             .unwrap()
             .self_signed(&key)
@@ -161,5 +237,40 @@ mod tests {
         let after = client.config_at(Instant::now() + Duration::from_mins(61));
         assert_eq!(connect(before, &server), HandshakeKind::Full);
         assert_eq!(connect(after, &server), HandshakeKind::Full);
+    }
+
+    // Requirement: `no_verification` connects to a server with any kind of key
+    // that Ferric can use for a certificate of its own.
+    #[test]
+    fn without_verification_every_kind_of_key_is_accepted() {
+        for algorithm in [
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_ED25519,
+            &rcgen::PKCS_ML_DSA_44,
+            &rcgen::PKCS_ML_DSA_65,
+            &rcgen::PKCS_ML_DSA_87,
+        ] {
+            let (_, server) = client_and_server_with(algorithm);
+            let client = unverified_client_config_builder()
+                .unwrap()
+                .with_no_client_auth();
+            assert_eq!(connect(Arc::new(client), &server), HandshakeKind::Full);
+        }
+    }
+
+    // Requirement: `no_verification` is about certificates only. The connection
+    // still needs TLS 1.3 with a post-quantum key exchange.
+    #[test]
+    fn without_verification_the_key_exchange_stays_post_quantum() {
+        let builder = unverified_client_config_builder().unwrap();
+        let groups = |groups: &[&'static dyn rustls::crypto::SupportedKxGroup]| {
+            groups.iter().map(|group| group.name()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            groups(&builder.crypto_provider().kx_groups),
+            groups(POST_QUANTUM_KX_GROUPS)
+        );
+        assert_eq!(PROTOCOL_VERSIONS, [&rustls::version::TLS13]);
     }
 }

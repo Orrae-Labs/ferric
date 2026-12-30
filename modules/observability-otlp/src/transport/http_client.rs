@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -8,62 +7,6 @@ use http_body_util::Full;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-
-/// Certificate verifier for `no_verify`: accepts every server certificate
-/// and handshake signature.
-#[derive(Debug)]
-struct NoServerVerifier;
-
-impl ServerCertVerifier for NoServerVerifier {
-    #[inline]
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    #[inline]
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    #[inline]
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    #[inline]
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-        ]
-    }
-}
 
 /// HTTPS-or-HTTP connector (HTTP/1.1 and HTTP/2) shared by the HTTP and gRPC
 /// transports. `no_verify` skips server certificate verification; otherwise
@@ -78,10 +21,8 @@ fn build_https_connector(
     no_verify: bool,
 ) -> Result<HttpsConnector<HttpConnector>, Box<dyn Error + Send + Sync>> {
     let tls_config = if no_verify {
-        ferric_tls::builder::client_config_builder()
+        ferric_tls::client::unverified_client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth()
     } else {
         let root_store = ferric_tls::config::default_server_roots()?;

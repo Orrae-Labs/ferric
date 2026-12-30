@@ -609,52 +609,7 @@ pub fn build_rustls_client_config(
     no_verification: bool,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
     if no_verification {
-        #[derive(Debug)]
-        struct NoVerifier;
-
-        impl rustls::client::danger::ServerCertVerifier for NoVerifier {
-            fn verify_server_cert(
-                &self,
-                _end_entity: &rustls_pki_types::CertificateDer<'_>,
-                _intermediates: &[rustls_pki_types::CertificateDer<'_>],
-                _server_name: &rustls_pki_types::ServerName<'_>,
-                _ocsp_response: &[u8],
-                _now: rustls_pki_types::UnixTime,
-            ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-                Ok(rustls::client::danger::ServerCertVerified::assertion())
-            }
-
-            fn verify_tls12_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn verify_tls13_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                rustls::crypto::aws_lc_rs::default_provider()
-                    .signature_verification_algorithms
-                    .supported_schemes()
-            }
-        }
-
-        Ok(ferric_tls::builder::client_config_builder()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerifier))
-            .with_no_client_auth())
+        Ok(ferric_tls::client::unverified_client_config_builder()?.with_no_client_auth())
     } else {
         let root_store = ferric_tls::config::default_server_roots()?;
 
