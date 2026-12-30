@@ -845,6 +845,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **An empty write on an HTTP/3 stream sends no packet**: it was sent as a frame without data.
 - **HTTP/3 clients learn at once that a busy connection closes**: when the server closed a connection whose congestion window was full, the message about it was never sent, and the client waited for its idle timeout.
 - **HTTP/3 connections with a second ClientHello work**: when the server asked a client for another key exchange, it continued before the protocol of the connection was known.
+- **A QUIC connection that its first packet closes is freed soon**: the server kept it until the idle timeout, although the client had already closed it.
 
 #### HTTP basic authentication
 

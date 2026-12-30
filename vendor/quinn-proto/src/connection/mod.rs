@@ -2139,6 +2139,7 @@ impl Connection {
 
         let dst_cid = packet.header.dst_cid;
         self.process_decrypted_packet(now, remote, Some(packet_number), packet.into())?;
+        self.finish_packet(now, remote, Ok(()), StateBefore::Open);
         if let Some(data) = remaining {
             self.handle_coalesced(arrival, dst_cid, data);
         }
@@ -2386,8 +2387,7 @@ impl Connection {
             return;
         }
 
-        let was_closed = self.state.is_closed();
-        let was_drained = self.state.is_drained();
+        let before = StateBefore::of(&self.state);
 
         let decrypted = packet.ok_or(None::<TransportError>).and_then(|mut packet| {
             let number = self.decrypt_packet(now, &mut packet)?;
@@ -2444,20 +2444,30 @@ impl Connection {
                 self.process_decrypted_packet(now, remote, number, packet)
             }
         };
+        self.finish_packet(now, remote, result, before);
+    }
 
+    /// Changes the state of the connection according to the `result` of a packet
+    fn finish_packet(
+        &mut self,
+        now: Instant,
+        remote: SocketAddr,
+        result: Result<(), ConnectionError>,
+        before: StateBefore,
+    ) {
         // State transitions for error cases
         if let Err(conn_err) = result {
             self.error = Some(conn_err.clone());
             self.state = State::after_error(conn_err);
         }
 
-        if !was_closed && self.state.is_closed() {
+        if before == StateBefore::Open && self.state.is_closed() {
             self.close_common();
             if !self.state.is_drained() {
                 self.set_close_timer(now);
             }
         }
-        if !was_drained && self.state.is_drained() {
+        if before != StateBefore::Drained && self.state.is_drained() {
             self.endpoint_events.push_back(EndpointEventInner::Drained);
             // Close timer may have been started previously, e.g. if we sent a close and got a
             // stateless reset in response
@@ -4322,6 +4332,24 @@ impl State {
 
     const fn is_drained(&self) -> bool {
         matches!(*self, Self::Drained)
+    }
+}
+
+/// How far a connection was closed before it got a packet
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateBefore {
+    Open,
+    Closed,
+    Drained,
+}
+
+impl StateBefore {
+    const fn of(state: &State) -> Self {
+        match state {
+            State::Handshake(_) | State::Established => Self::Open,
+            State::Closed(_) | State::Draining => Self::Closed,
+            State::Drained => Self::Drained,
+        }
     }
 }
 
