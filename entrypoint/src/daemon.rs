@@ -6,18 +6,22 @@
 
 #![cfg(unix)]
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, IntoRawFd};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use ferric_core::{log_debug, log_info};
+use ferric_core::{log_debug, log_info, log_warn};
+use nix::errno::Errno;
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
 
 /// Detaches the process from its terminal: fork, `setsid`, then fork again so
 /// the daemon is not a session leader and cannot reacquire a controlling
-/// terminal. The daemon's umask is 0 and its standard streams point at
+/// terminal. The daemon keeps the umask, and its standard streams point at
 /// `/dev/null`.
 ///
 /// Returns which of the three processes the caller now is. Only
@@ -28,7 +32,6 @@ use ferric_core::{log_debug, log_info};
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn daemonize() -> Result<ForkRole> {
-    use nix::sys::stat::Mode;
     use nix::unistd;
 
     match fork_process()? {
@@ -57,8 +60,6 @@ pub(crate) fn daemonize() -> Result<ForkRole> {
         }
         unistd::ForkResult::Child => {}
     }
-
-    nix::sys::stat::umask(Mode::from_bits_truncate(0));
 
     redirect_standard_fds_to_dev_null()?;
 
@@ -117,77 +118,74 @@ fn redirect_standard_fds_to_dev_null() -> Result<()> {
     Ok(())
 }
 
+/// The PID file of this process. It is removed when this is dropped.
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn write_pid_file(path: &str) -> Result<()> {
-    use nix::unistd::getpid;
+pub(crate) struct PidFile {
+    path: PathBuf,
+}
 
-    let pid = getpid().as_raw();
-    let pid_path = Path::new(path);
-
-    if let Some(parent) = pid_path.parent() {
-        fs::create_dir_all(parent)
-            .context(format!("Failed to create PID file directory: {path}"))?;
+impl PidFile {
+    /// # Errors
+    ///
+    /// Returns an error if the file or its directory cannot be created or written.
+    pub(crate) fn create(path: &str) -> Result<Self> {
+        let pid = nix::unistd::getpid();
+        let pid_file = Self {
+            path: PathBuf::from(path),
+        };
+        if let Some(parent) = pid_file.path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create PID file directory: {path}"))?;
+        }
+        fs::write(&pid_file.path, format!("{pid}\n"))
+            .with_context(|| format!("Failed to write PID file: {path}"))?;
+        log_info!("PID file written: {} (PID: {})", path, pid);
+        Ok(pid_file)
     }
-
-    let mut file = File::create(pid_path).context(format!("Failed to create PID file: {path}"))?;
-
-    writeln!(file, "{pid}").context(format!("Failed to write PID to file: {path}"))?;
-
-    file.flush()
-        .context(format!("Failed to flush PID file: {path}"))?;
-
-    log_info!("PID file written: {} (PID: {})", path, pid);
-
-    Ok(())
 }
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn remove_pid_file(path: &str) -> Result<()> {
-    fs::remove_file(path).context(format!("Failed to remove PID file: {path}"))?;
-
-    log_debug!("PID file removed: {}", path);
-
-    Ok(())
+impl Drop for PidFile {
+    fn drop(&mut self) {
+        let path = self.path.display();
+        match fs::remove_file(&self.path) {
+            Ok(()) => log_debug!("PID file removed: {}", path),
+            Err(error) => log_warn!("Failed to remove PID file: {path}: {error}"),
+        }
+    }
 }
 
-/// Check if a PID file exists and contains a valid PID of a running process
+/// Whether the PID file at `path` is there and names a running process.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or holds no PID.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn check_pid_file(path: &str) -> Result<bool> {
-    use nix::sys::signal::kill;
-    use nix::unistd::Pid;
-
-    let pid_path = Path::new(path);
-
-    if !pid_path.exists() {
-        return Ok(false);
-    }
-
-    let content =
-        fs::read_to_string(pid_path).context(format!("Failed to read PID file: {path}"))?;
-
-    let pid: i32 = content
+    let content = match fs::read_to_string(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        content => content.with_context(|| format!("Failed to read PID file: {path}"))?,
+    };
+    // `kill` would take 0 and negative numbers for groups of processes.
+    let pid: NonZeroU32 = content
         .trim()
         .parse()
-        .context(format!("Invalid PID in file: {path}"))?;
-
-    // FIXME: `kill` treats 0 as the caller's process group, -1 as every
-    // process it can signal, and the negation of an existing process group ID
-    // as that group. For those values it succeeds, so the file is reported as
-    // a running daemon.
-    // Check if the process is running by sending signal 0
+        .with_context(|| format!("Invalid PID in file: {path}"))?;
+    let Ok(pid) = i32::try_from(pid.get()) else {
+        return Ok(false);
+    };
+    // The signal 0 only tells whether there is such a process.
     match kill(Pid::from_raw(pid), None) {
-        Ok(()) => Ok(true),
-        Err(nix::errno::Errno::ESRCH) => Ok(false), // Process doesn't exist
-        Err(e) => Err(anyhow::anyhow!("Failed to check process: {e}")),
+        // `EPERM`: it belongs to another user.
+        Ok(()) | Err(Errno::EPERM) => Ok(true),
+        Err(Errno::ESRCH) => Ok(false),
+        Err(error) => Err(anyhow::anyhow!("Failed to check process {pid}: {error}")),
     }
 }
 
@@ -242,12 +240,12 @@ pub(crate) fn setup_signal_handlers() -> Result<()> {
 mod tests {
     use super::*;
 
-    struct PidFile {
+    struct TestFile {
         path: String,
         _dir: tempfile::TempDir,
     }
 
-    impl PidFile {
+    impl TestFile {
         fn in_fresh_dir() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("ferric.pid").to_str().unwrap().to_owned();
@@ -261,49 +259,50 @@ mod tests {
         }
     }
 
+    // Requirement: the PID file is there exactly as long as the server runs.
     #[test]
-    fn test_pid_file_operations() {
-        let pid_file = PidFile::in_fresh_dir();
-
-        write_pid_file(&pid_file.path).unwrap();
+    fn a_pid_file_lives_as_long_as_its_owner() {
+        let file = TestFile::in_fresh_dir();
+        let pid_file = PidFile::create(&file.path).unwrap();
         assert_eq!(
-            fs::read_to_string(&pid_file.path).unwrap(),
+            fs::read_to_string(&file.path).unwrap(),
             format!("{}\n", std::process::id())
         );
-
-        assert!(check_pid_file(&pid_file.path).unwrap());
-
-        remove_pid_file(&pid_file.path).unwrap();
-        assert!(!Path::new(&pid_file.path).exists());
+        assert!(check_pid_file(&file.path).unwrap());
+        drop(pid_file);
+        assert!(!std::path::Path::new(&file.path).exists());
     }
 
     #[test]
     fn missing_pid_file_is_not_a_running_daemon() {
-        let pid_file = PidFile::in_fresh_dir();
+        let pid_file = TestFile::in_fresh_dir();
         assert!(!check_pid_file(&pid_file.path).unwrap());
     }
 
     #[test]
     fn pid_of_no_process_is_not_a_running_daemon() {
-        let running = PidFile::containing(&std::process::id().to_string());
+        let running = TestFile::containing(&std::process::id().to_string());
         assert!(check_pid_file(&running.path).unwrap());
 
         // No process can have this PID: Linux caps pid_max at 2^22
         // (PID_MAX_LIMIT), and macOS and FreeBSD stop at 99999.
-        let no_process = PidFile::containing(&i32::MAX.to_string());
+        let no_process = TestFile::containing(&i32::MAX.to_string());
         assert!(!check_pid_file(&no_process.path).unwrap());
     }
 
     #[test]
     fn malformed_pid_is_refused() {
-        let valid = PidFile::containing(&format!(" {}\n", std::process::id()));
+        let valid = TestFile::containing(&format!(" {}\n", std::process::id()));
         assert!(check_pid_file(&valid.path).unwrap());
 
-        let malformed = PidFile::containing("ferric\n");
-        let error = check_pid_file(&malformed.path).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!("Invalid PID in file: {}", malformed.path)
-        );
+        // `kill` accepts the numbers, but they name groups of processes.
+        for content in ["ferric\n", "0", "-1", ""] {
+            let malformed = TestFile::containing(content);
+            let error = check_pid_file(&malformed.path).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid PID in file: {}", malformed.path)
+            );
+        }
     }
 }

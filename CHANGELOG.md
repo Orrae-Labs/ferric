@@ -486,6 +486,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Standard streams stay open in daemon mode**: when Ferron detached into the background, it pointed stdin, stdout and stderr at `/dev/null` and then closed them by mistake, so the daemon ran with no standard streams and a file it opened later could take descriptor 0, 1 or 2. They now stay open on `/dev/null`.
 - **One reload for each `SIGHUP`**: `ferron daemon` handled each signal twice, so one `SIGHUP` could reload the configuration two times in a row. It now reloads once, like `ferron run`.
+- **The PID file is always removed**: `ferric daemon` could leave it behind when it ended, and always did when the server failed to start.
+- **A PID file with `0` or a negative number is an error**: Ferric took it for a running daemon. If the process in the PID file belongs to another user, Ferric now says that the daemon is running, not that it cannot check it.
+- **`ferric daemon` keeps the umask**: it set it to 0, so every user could write to its new log files, its PID file and its Unix sockets without a `mode`. New files now have the permissions that they have with `ferric run`.
 
 #### HTTP server
 

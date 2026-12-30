@@ -361,23 +361,7 @@ fn run_daemon(
         daemon::ForkRole::Daemon => {}
     }
 
-    if let Some(pid_path) = pid_file {
-        daemon::write_pid_file(pid_path)?;
-
-        let pid_path = pid_path.to_owned();
-        std::thread::spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() else {
-                return;
-            };
-            rt.block_on(async {
-                let shutdown_token = SHUTDOWN_TOKEN.load();
-                shutdown_token.cancelled().await;
-                if let Err(e) = daemon::remove_pid_file(&pid_path) {
-                    ferric_core::log_warn!("{e:#}");
-                }
-            });
-        });
-    }
+    let _pid_file = pid_file.map(daemon::PidFile::create).transpose()?;
 
     log_info!("Starting web server as daemon...");
     run(config, verbose, loaders)?;
