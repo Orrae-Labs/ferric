@@ -645,18 +645,9 @@ pub fn build_rustls_client_config(
             }
 
             fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme as Scheme;
-                vec![
-                    Scheme::ECDSA_NISTP384_SHA384,
-                    Scheme::ECDSA_NISTP256_SHA256,
-                    Scheme::ED25519,
-                    Scheme::RSA_PSS_SHA512,
-                    Scheme::RSA_PSS_SHA384,
-                    Scheme::RSA_PSS_SHA256,
-                    Scheme::RSA_PKCS1_SHA512,
-                    Scheme::RSA_PKCS1_SHA384,
-                    Scheme::RSA_PKCS1_SHA256,
-                ]
+                rustls::crypto::aws_lc_rs::default_provider()
+                    .signature_verification_algorithms
+                    .supported_schemes()
             }
         }
 

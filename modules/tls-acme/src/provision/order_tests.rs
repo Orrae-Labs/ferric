@@ -82,9 +82,10 @@ impl AcmeServer {
         Self { url, received }
     }
 
-    /// Like [`Self::start`], over TLS with a certificate that no one trusts.
+    /// Like [`Self::start`], over TLS with a certificate that no one trusts. It is
+    /// an ML-DSA one, like those of the `local` provider.
     async fn start_tls(respond: Box<Respond>) -> Self {
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
             .unwrap()
             .self_signed(&key)
