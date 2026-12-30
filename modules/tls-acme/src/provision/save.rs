@@ -64,6 +64,13 @@ impl<'a> Replacement<'a> {
 
 /// Writes `pem` to a temporary file that can replace `path`. Returns `None` when
 /// `path` is not a file that a rename can replace.
+#[cfg_attr(
+    not(unix),
+    expect(
+        unused_variables,
+        reason = "`content` decides the mode; elsewhere the directory decides the access"
+    )
+)]
 fn new_file(
     path: &Path,
     content: Content,
@@ -132,6 +139,13 @@ const fn allowed_mode(content: Content) -> u32 {
     }
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        unused_variables,
+        reason = "`content` decides the mode; elsewhere the directory decides the access"
+    )
+)]
 fn open_in_place(path: &Path, content: Content) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     // `write_in_place` truncates, so the old content stays if the permissions

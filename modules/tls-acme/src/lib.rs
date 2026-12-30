@@ -326,7 +326,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                 }
 
                 // Add to configs list
-                generation.configs.blocking_write().push(acme_config);
+                generation.configs.blocking_write().push(*acme_config);
 
                 let tls_alpn_resolvers = match challenge_type {
                     ConfiguredChallenge::TlsAlpn01 => {

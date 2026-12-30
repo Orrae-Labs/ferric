@@ -149,21 +149,29 @@ enum Access {
     Everyone,
 }
 
+#[cfg(unix)]
+fn create_file(directory: &Path, access: Access) -> std::io::Result<NamedTempFile> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(match access {
+            Access::Owner => 0o600,
+            Access::Everyone => 0o644,
+        }))
+        .tempfile_in(directory)
+}
+
+/// The access follows the access control list of the directory here.
+#[cfg(not(unix))]
+fn create_file(directory: &Path, _access: Access) -> std::io::Result<NamedTempFile> {
+    NamedTempFile::new_in(directory)
+}
+
 /// Writes a complete temporary file to replace an old one with, so a file left
 /// with wider permissions does not pass them on, and a failed write does not
 /// damage the old one.
 fn new_file(directory: &Path, access: Access, content: &str) -> std::io::Result<NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        builder.permissions(fs::Permissions::from_mode(match access {
-            Access::Owner => 0o600,
-            Access::Everyone => 0o644,
-        }));
-    }
-    let mut file = builder.tempfile_in(directory)?;
+    let mut file = create_file(directory, access)?;
     file.write_all(content.as_bytes())?;
     file.as_file().sync_all()?;
     Ok(file)

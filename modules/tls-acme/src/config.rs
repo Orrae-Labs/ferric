@@ -801,22 +801,24 @@ pub fn parse_acme_config(
             })
             .transpose()?;
 
-        Ok(AcmeConfigOrOnDemand::OnDemand(AcmeOnDemandConfig {
-            rustls_client_config: client_config,
-            challenge_type,
-            contact,
-            provider_list: Arc::new(RwLock::new(provider_list)),
-            cache_path,
-            sni_resolver_lock: Arc::default(),
-            tls_alpn_01_resolver_lock: tls_alpn_01_resolvers,
-            http_01_resolver_lock: http_01_resolvers,
-            dns_client,
-            block: OnDemandBlock::new(domain.to_string(), ip, port),
-            on_demand_ask,
-            profile: None,
-            cert_key,
-            ocsp_handle,
-        }))
+        Ok(AcmeConfigOrOnDemand::OnDemand(Box::new(
+            AcmeOnDemandConfig {
+                rustls_client_config: client_config,
+                challenge_type,
+                contact,
+                provider_list: Arc::new(RwLock::new(provider_list)),
+                cache_path,
+                sni_resolver_lock: Arc::default(),
+                tls_alpn_01_resolver_lock: tls_alpn_01_resolvers,
+                http_01_resolver_lock: http_01_resolvers,
+                dns_client,
+                block: OnDemandBlock::new(domain.to_string(), ip, port),
+                on_demand_ask,
+                profile: None,
+                cert_key,
+                ocsp_handle,
+            },
+        )))
     } else {
         let tls_alpn_01_data_lock = TlsAlpn01DataLock::default();
         let http_01_data_lock = Http01DataLock::default();
@@ -847,7 +849,7 @@ pub fn parse_acme_config(
             |path| AcmeCache::File(path.clone()),
         );
 
-        Ok(AcmeConfigOrOnDemand::Eager(AcmeConfig {
+        Ok(AcmeConfigOrOnDemand::Eager(Box::new(AcmeConfig {
             rustls_client_config: client_config,
             domains: vec![domain.to_string()],
             port,
@@ -870,14 +872,14 @@ pub fn parse_acme_config(
             cert_key,
             ocsp_handle,
             renewal: RenewalState::default(),
-        }))
+        })))
     }
 }
 
 /// Represents either an eager or on-demand ACME config.
 pub enum AcmeConfigOrOnDemand {
-    Eager(AcmeConfig),
-    OnDemand(AcmeOnDemandConfig),
+    Eager(Box<AcmeConfig>),
+    OnDemand(Box<AcmeOnDemandConfig>),
 }
 
 #[cfg(test)]
