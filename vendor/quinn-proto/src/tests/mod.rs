@@ -4447,3 +4447,15 @@ fn repeated_reset_stream_flow_control() {
     assert!(!pair.server_conn_mut(server_ch).is_closed());
     assert!(!pair.client_conn_mut(client_ch).is_closed());
 }
+
+#[test]
+fn empty_write_not_observed() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+
+    let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    pair.client_send(client_ch, s).write(b"").unwrap();
+    pair.drive();
+    assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
+}
