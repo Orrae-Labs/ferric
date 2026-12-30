@@ -20,7 +20,6 @@ pub trait Runtime: Send + Sync + Debug + 'static {
     #[track_caller]
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>);
     /// Convert `t` into the socket type used by this runtime
-    #[cfg(not(wasm_browser))]
     fn wrap_udp_socket(&self, t: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>>;
     /// Look up the current time
     ///
@@ -119,7 +118,7 @@ impl<MakeFut, Fut> UdpPollHelper<MakeFut, Fut> {
     #[cfg(any(
         feature = "runtime-async-std",
         feature = "runtime-smol",
-        feature = "runtime-tokio",
+        feature = "runtime-tokio"
     ))]
     fn new(make_fut: MakeFut) -> Self {
         Self {

@@ -52,10 +52,7 @@ mod runtime;
 mod send_stream;
 mod work_limiter;
 
-#[cfg(not(wasm_browser))]
 pub(crate) use std::time::{Duration, Instant};
-#[cfg(wasm_browser)]
-pub(crate) use web_time::{Duration, Instant};
 
 #[cfg(feature = "bloom")]
 pub use proto::BloomTokenLog;
