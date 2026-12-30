@@ -305,14 +305,15 @@ mod tests {
 
     /// Runs `test` with each driver that the system has
     fn with_each_driver<F: Future<Output = ()> + 'static>(test: impl Fn() -> F) {
-        for driver in [
+        let drivers: Vec<zincio::DriverKind> = vec![
             #[cfg(unix)]
             zincio::DriverKind::Mio,
             #[cfg(windows)]
             zincio::DriverKind::Iocp,
             #[cfg(target_os = "linux")]
             zincio::DriverKind::IoUring,
-        ] {
+        ];
+        for driver in drivers {
             if let Ok(runtime) = zincio::RuntimeBuilder::new()
                 .driver(driver)
                 .enable_timer(true)
