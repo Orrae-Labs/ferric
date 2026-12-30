@@ -74,7 +74,7 @@ fn oversized_retry_token() {
             .connect(now, client_config(), address, "localhost")
             .unwrap();
         let mut buf = Vec::new();
-        let _ = conn.poll_transmit(now, 1, &mut buf).unwrap();
+        assert!(conn.poll_transmit(now, 1, &mut buf).is_some());
         let mut bytes = BytesMut::new();
         bytes.extend_from_slice(&buf);
         let ProtectedHeader::Initial(initial) = ProtectedHeader::decode(
@@ -384,7 +384,7 @@ fn use_token_expired() {
         .time_source(Arc::clone(&fake_time) as _)
         .validation_token
         .lifetime(lifetime);
-    let mut pair = Pair::new(Default::default(), server_config);
+    let mut pair = Pair::new(Arc::default(), server_config);
     let client_config = client_config();
     let (client_ch, _server_ch) = pair.connect_with(client_config.clone());
     pair.client

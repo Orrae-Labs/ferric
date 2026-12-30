@@ -21,11 +21,16 @@ use tracing::info;
 use super::*;
 use crate::{
     Duration, Instant,
+    cast::to_usize,
     cid_generator::{ConnectionIdGenerator, RandomConnectionIdGenerator},
     crypto::rustls::QuicServerConfig,
     frame::FrameStruct,
     transport_parameters::TransportParameters,
 };
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the unit tests; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) mod util;
 use util::*;
 
@@ -76,7 +81,7 @@ fn pending_incoming_survives_server_config_change() {
 fn pending_incoming_can_retry_after_disabling_server() {
     let _guard = subscribe();
     let config = server_config();
-    let mut pair = Pair::new(Default::default(), config.clone());
+    let mut pair = Pair::new(Arc::default(), config.clone());
     pair.server.handle_incoming = Box::new(|_| IncomingConnectionBehavior::Wait);
     let client_ch = pair.begin_connect(client_config());
     pair.drive_client();
@@ -102,14 +107,9 @@ fn pending_incoming_can_retry_after_disabling_server() {
 fn version_negotiate_server() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(
-        Default::default(),
-        Some(Arc::new(server_config())),
-        true,
-        None,
-    );
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
     let now = Instant::now();
-    let mut buf = Vec::with_capacity(server.config().get_max_udp_payload_size() as usize);
+    let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     // Long-header packet with reserved version number
     let header = hex!("80 0a1a2a3a 04 00000000 04 00000000 00");
 
@@ -153,7 +153,7 @@ fn version_negotiate_client() {
         .connect(Instant::now(), client_config(), server_addr, "localhost")
         .unwrap();
     let now = Instant::now();
-    let mut buf = Vec::with_capacity(client.config().get_max_udp_payload_size() as usize);
+    let mut buf = Vec::with_capacity(to_usize(client.config().get_max_udp_payload_size()));
     let opt_event = client.handle(
         now,
         server_addr,
@@ -180,6 +180,8 @@ fn version_negotiate_client() {
 
 #[test]
 fn lifecycle() {
+    const REASON: &[u8] = b"whee";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -187,7 +189,6 @@ fn lifecycle() {
     assert!(pair.client_conn_mut(client_ch).using_ecn());
     assert!(pair.server_conn_mut(server_ch).using_ecn());
 
-    const REASON: &[u8] = b"whee";
     info!("closing");
     pair.client.connections.get_mut(&client_ch).unwrap().close(
         pair.time,
@@ -313,12 +314,12 @@ fn stateless_reset_limit() {
 
 #[test]
 fn export_keying_material() {
+    const LABEL: &[u8] = b"test_label";
+    const CONTEXT: &[u8] = b"test_context";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
-
-    const LABEL: &[u8] = b"test_label";
-    const CONTEXT: &[u8] = b"test_context";
 
     // client keying material
     let mut client_buf = [0u8; 64];
@@ -339,13 +340,14 @@ fn export_keying_material() {
 
 #[test]
 fn finish_stream_simple() {
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
 
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     assert_eq!(pair.client_streams(client_ch).send_streams(), 1);
     pair.client_send(client_ch, s).finish().unwrap();
@@ -374,23 +376,24 @@ fn finish_stream_simple() {
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
     assert_matches!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 #[test]
 fn reset_stream() {
+    const MSG: &[u8] = b"hello";
+    const ERROR: VarInt = VarInt(42);
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
 
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive();
 
     info!("resetting stream");
-    const ERROR: VarInt = VarInt(42);
     pair.client_send(client_ch, s).reset(ERROR).unwrap();
     pair.drive();
 
@@ -402,23 +405,24 @@ fn reset_stream() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Reset(ERROR)));
-    let _ = chunks.finalize();
+    drop(chunks);
     assert_matches!(pair.client_conn_mut(client_ch).poll(), None);
 }
 
 #[test]
 fn stop_stream() {
+    const MSG: &[u8] = b"hello";
+    const ERROR: VarInt = VarInt(42);
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive();
 
     info!("stopping stream");
-    const ERROR: VarInt = VarInt(42);
     pair.server_recv(server_ch, s).stop(ERROR).unwrap();
     pair.drive();
 
@@ -491,10 +495,7 @@ fn reject_missing_client_cert() {
         .unwrap();
     let config = QuicServerConfig::try_from(config).unwrap();
 
-    let mut pair = Pair::new(
-        Default::default(),
-        ServerConfig::with_crypto(Arc::new(config)),
-    );
+    let mut pair = Pair::new(Arc::default(), ServerConfig::with_crypto(Arc::new(config)));
 
     info!("connecting");
     let client_ch = pair.begin_connect(client_config());
@@ -526,11 +527,12 @@ fn reject_missing_client_cert() {
 
 #[test]
 fn congestion() {
+    const TARGET: u64 = 2048;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, _) = pair.connect();
 
-    const TARGET: u64 = 2048;
     assert!(pair.client_conn_mut(client_ch).congestion_window() > TARGET);
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
     // Send data without receiving ACKs until the congestion state falls below target
@@ -559,6 +561,8 @@ fn high_latency_handshake() {
 
 #[test]
 fn zero_rtt_happypath() {
+    const MSG: &[u8] = b"Hello, 0-RTT!";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     pair.server.handle_incoming = Box::new(validate_incoming);
@@ -583,7 +587,6 @@ fn zero_rtt_happypath() {
     let client_ch = pair.begin_connect(config);
     assert!(pair.client_conn_mut(client_ch).has_0rtt());
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"Hello, 0-RTT!";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive();
 
@@ -619,12 +622,14 @@ fn zero_rtt_happypath() {
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
-    let _ = chunks.finalize();
+    drop(chunks);
     assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
 }
 
 #[test]
 fn zero_rtt_rejection() {
+    const MSG: &[u8] = b"Hello, 0-RTT!";
+
     let _guard = subscribe();
     let server_config = ServerConfig::with_crypto(Arc::new(server_crypto_with_alpn(vec![
         "foo".into(),
@@ -674,7 +679,6 @@ fn zero_rtt_rejection() {
     let client_ch = pair.begin_connect(client_config);
     assert!(pair.client_conn_mut(client_ch).has_0rtt());
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"Hello, 0-RTT!";
     pair.client_conn_mut(client_ch)
         .set_send_window(MSG.len() as u64);
     pair.client_send(client_ch, s).write(MSG).unwrap();
@@ -696,7 +700,7 @@ fn zero_rtt_rejection() {
     let mut recv = pair.server_recv(server_ch, s2);
     let mut chunks = recv.read(false).unwrap();
     assert_eq!(chunks.next(usize::MAX), Err(ReadError::Blocked));
-    let _ = chunks.finalize();
+    drop(chunks);
     assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
 
     // Rejecting early data must release the entire send window for 1-RTT traffic.
@@ -710,7 +714,7 @@ fn zero_rtt_rejection() {
     let mut chunks = recv.read(false).unwrap();
     assert_eq!(chunks.next(usize::MAX).unwrap().unwrap().bytes, MSG);
     assert_eq!(chunks.next(usize::MAX).unwrap(), None);
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: F) {
@@ -755,7 +759,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
     pair.drive();
     let incoming = pair.server.waiting_incoming.pop().unwrap();
     assert!(pair.server.waiting_incoming.is_empty());
-    let _ = pair.server.try_accept(incoming, pair.time);
+    drop(pair.server.try_accept(incoming, pair.time));
     pair.drive();
 
     assert_matches!(
@@ -790,7 +794,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
     loop {
         match chunks.next(usize::MAX) {
             Ok(Some(chunk)) => {
-                assert_eq!(chunk.offset as usize, offset);
+                assert_eq!(to_usize(chunk.offset), offset);
                 offset += chunk.bytes.len();
             }
             Err(ReadError::Blocked) => break,
@@ -799,7 +803,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
         }
     }
     assert_eq!(offset, CLIENT_WRITES);
-    let _ = chunks.finalize();
+    drop(chunks);
     assert_eq!(
         pair.client_conn_mut(client_ch).stats().path.lost_packets,
         EXPECTED_DROPPED
@@ -915,6 +919,9 @@ fn alpn_mismatch() {
 
 #[test]
 fn stream_id_limit() {
+    // Generate some activity to allow the server to see the stream
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let server = ServerConfig {
         transport: Arc::new(TransportConfig {
@@ -923,7 +930,7 @@ fn stream_id_limit() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair
@@ -939,8 +946,6 @@ fn stream_id_limit() {
         None,
         "only one stream is permitted at a time"
     );
-    // Generate some activity to allow the server to see the stream
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.client_send(client_ch, s).finish().unwrap();
     pair.drive();
@@ -966,7 +971,7 @@ fn stream_id_limit() {
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
     assert_eq!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 
     // Server will only send MAX_STREAM_ID now that the application's been notified
     pair.drive();
@@ -998,7 +1003,7 @@ fn stream_id_limit() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 #[test]
@@ -1011,7 +1016,7 @@ fn data_blocked() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
 
     // Fill the connection-level window, then run into the limit
@@ -1061,7 +1066,7 @@ fn data_blocked() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(true).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(Some(chunk)) if chunk.bytes.len() == 10);
-    let _ = chunks.finalize();
+    drop(chunks);
     pair.drive();
     assert_eq!(
         pair.client_send(client_ch, s)
@@ -1089,7 +1094,7 @@ fn stream_data_blocked() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
 
     // Fill the stream-level window, then run into the limit
@@ -1139,7 +1144,7 @@ fn stream_data_blocked() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(true).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(Some(chunk)) if chunk.bytes.len() == 10);
-    let _ = chunks.finalize();
+    drop(chunks);
     pair.drive();
     assert_eq!(
         pair.client_send(client_ch, s)
@@ -1211,7 +1216,7 @@ fn data_blocked_dropped_when_limit_raised() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
@@ -1251,7 +1256,7 @@ fn stream_data_blocked_not_sent_after_reset() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, _server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
@@ -1285,7 +1290,7 @@ fn data_blocked_retransmit() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
@@ -1323,6 +1328,9 @@ fn data_blocked_retransmit() {
 
 #[test]
 fn key_update_simple() {
+    const MSG1: &[u8] = b"hello1";
+    const MSG2: &[u8] = b"hello2";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -1335,7 +1343,6 @@ fn key_update_simple() {
         .open(Dir::Bi)
         .expect("couldn't open first stream");
 
-    const MSG1: &[u8] = b"hello1";
     pair.client_send(client_ch, s).write(MSG1).unwrap();
     pair.drive();
 
@@ -1351,12 +1358,11 @@ fn key_update_simple() {
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG1
     );
-    let _ = chunks.finalize();
+    drop(chunks);
 
     info!("initiating key update");
     pair.client_conn_mut(client_ch).force_key_update();
 
-    const MSG2: &[u8] = b"hello2";
     pair.client_send(client_ch, s).write(MSG2).unwrap();
     pair.drive();
 
@@ -1368,7 +1374,7 @@ fn key_update_simple() {
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 6 && chunk.bytes == MSG2
     );
-    let _ = chunks.finalize();
+    drop(chunks);
 
     assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
     assert_eq!(pair.server_conn_mut(server_ch).stats().path.lost_packets, 0);
@@ -1376,6 +1382,9 @@ fn key_update_simple() {
 
 #[test]
 fn key_update_reordered() {
+    const MSG1: &[u8] = b"1";
+    const MSG2: &[u8] = b"two";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -1388,7 +1397,6 @@ fn key_update_reordered() {
         .open(Dir::Bi)
         .expect("couldn't open first stream");
 
-    const MSG1: &[u8] = b"1";
     pair.client_send(client_ch, s).write(MSG1).unwrap();
     pair.client.drive(pair.time, pair.server.addr);
     assert!(!pair.client.outbound.is_empty());
@@ -1397,7 +1405,6 @@ fn key_update_reordered() {
     pair.client_conn_mut(client_ch).force_key_update();
     info!("updated keys");
 
-    const MSG2: &[u8] = b"two";
     pair.client_send(client_ch, s).write(MSG2).unwrap();
     pair.client.drive(pair.time, pair.server.addr);
     pair.client.finish_delay();
@@ -1416,7 +1423,7 @@ fn key_update_reordered() {
     assert_matches!(&*buf1.bytes, MSG1);
     let buf2 = chunks.next(usize::MAX).unwrap().unwrap();
     assert_eq!(buf2.bytes, MSG2);
-    let _ = chunks.finalize();
+    drop(chunks);
 
     assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
     assert_eq!(pair.server_conn_mut(server_ch).stats().path.lost_packets, 0);
@@ -1525,8 +1532,9 @@ fn instant_server_close() {
 
 #[test]
 fn idle_timeout() {
-    let _guard = subscribe();
     const IDLE_TIMEOUT: u64 = 100;
+
+    let _guard = subscribe();
     let server = ServerConfig {
         transport: Arc::new(TransportConfig {
             max_idle_timeout: Some(VarInt(IDLE_TIMEOUT)),
@@ -1534,7 +1542,7 @@ fn idle_timeout() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
     pair.client_conn_mut(client_ch).ping();
     let start = pair.time;
@@ -1653,7 +1661,7 @@ fn migration() {
 fn test_flow_control(config: TransportConfig, window_size: usize) {
     let _guard = subscribe();
     let mut pair = Pair::new(
-        Default::default(),
+        Arc::default(),
         ServerConfig {
             transport: Arc::new(config),
             ..server_config()
@@ -1681,7 +1689,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
         chunks.next(usize::MAX).err(),
         Some(ReadError::Reset(VarInt(42)))
     );
-    let _ = chunks.finalize();
+    drop(chunks);
 
     // Happy path
     info!("writing");
@@ -1712,7 +1720,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
             }
         }
     }
-    let _ = chunks.finalize();
+    drop(chunks);
 
     info!("finished reading");
     assert_eq!(cursor, window_size);
@@ -1745,7 +1753,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
         }
     }
     assert_eq!(cursor, window_size);
-    let _ = chunks.finalize();
+    drop(chunks);
     info!("finished reading");
 }
 
@@ -1773,13 +1781,14 @@ fn conn_flow_control() {
 
 #[test]
 fn stop_opens_bidi() {
+    const ERROR: VarInt = VarInt(42);
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
     assert_eq!(pair.client_streams(client_ch).send_streams(), 0);
     let s = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
     assert_eq!(pair.client_streams(client_ch).send_streams(), 1);
-    const ERROR: VarInt = VarInt(42);
     pair.client
         .connections
         .get_mut(&server_ch)
@@ -1800,7 +1809,7 @@ fn stop_opens_bidi() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Blocked));
-    let _ = chunks.finalize();
+    drop(chunks);
 
     assert_matches!(
         pair.server_send(server_ch, s).write(b"foo"),
@@ -1865,8 +1874,9 @@ fn zero_length_cid() {
 
 #[test]
 fn keep_alive() {
-    let _guard = subscribe();
     const IDLE_TIMEOUT: u64 = 10;
+
+    let _guard = subscribe();
     let server = ServerConfig {
         transport: Arc::new(TransportConfig {
             keep_alive_interval: Some(Duration::from_millis(IDLE_TIMEOUT / 2)),
@@ -1875,7 +1885,7 @@ fn keep_alive() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
     // Run a good while longer than the idle timeout
     let end = pair.time + Duration::from_millis(20 * IDLE_TIMEOUT);
@@ -1892,8 +1902,11 @@ fn keep_alive() {
 
 #[test]
 fn cid_rotation() {
-    let _guard = subscribe();
     const CID_TIMEOUT: Duration = Duration::from_secs(2);
+    use crate::LOC_CID_COUNT;
+    use crate::cid_queue::CidQueue;
+
+    let _guard = subscribe();
 
     let cid_generator_factory: fn() -> Box<dyn ConnectionIdGenerator> =
         || Box::new(*RandomConnectionIdGenerator::new(8).set_lifetime(CID_TIMEOUT));
@@ -1917,9 +1930,7 @@ fn cid_rotation() {
     let mut stop = pair.time;
     let end = pair.time + 5 * CID_TIMEOUT;
 
-    use crate::LOC_CID_COUNT;
-    use crate::cid_queue::CidQueue;
-    let mut active_cid_num = CidQueue::LEN as u64 + 1;
+    let mut active_cid_num = CidQueue::LEN as u64;
     active_cid_num = active_cid_num.min(LOC_CID_COUNT);
     let mut left_bound = 0;
     let mut right_bound = active_cid_num - 1;
@@ -1938,10 +1949,9 @@ fn cid_rotation() {
             "Checking active cid sequence range before {:?} seconds",
             round * CID_TIMEOUT.as_secs()
         );
-        let _bound = (left_bound, right_bound);
-        assert_matches!(
+        assert_eq!(
             pair.server_conn_mut(server_ch).active_local_cid_seq(),
-            _bound
+            (left_bound, right_bound)
         );
         round += 1;
         left_bound += active_cid_num;
@@ -1952,6 +1962,9 @@ fn cid_rotation() {
 
 #[test]
 fn cid_retirement() {
+    use crate::LOC_CID_COUNT;
+    use crate::cid_queue::CidQueue;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -1965,8 +1978,6 @@ fn cid_retirement() {
     assert!(!pair.server_conn_mut(server_ch).is_closed());
     assert_matches!(pair.client_conn_mut(client_ch).active_rem_cid_seq(), 1);
 
-    use crate::LOC_CID_COUNT;
-    use crate::cid_queue::CidQueue;
     let mut active_cid_num = CidQueue::LEN as u64;
     active_cid_num = active_cid_num.min(LOC_CID_COUNT);
 
@@ -1987,13 +1998,14 @@ fn cid_retirement() {
 
 #[test]
 fn finish_stream_flow_control_reordered() {
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
 
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive_client(); // Send stream data
     pair.server.drive(pair.time, pair.client.addr); // Receive
@@ -2005,7 +2017,7 @@ fn finish_stream_flow_control_reordered() {
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
-    let _ = chunks.finalize();
+    drop(chunks);
 
     pair.server.drive(pair.time, pair.client.addr);
     pair.server.delay_outbound(); // Delay it
@@ -2030,11 +2042,13 @@ fn finish_stream_flow_control_reordered() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 #[test]
 fn handshake_1rtt_handling() {
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let client_ch = pair.begin_connect(client_config());
@@ -2048,7 +2062,6 @@ fn handshake_1rtt_handling() {
 
     // Send some 1-RTT data which will be received first.
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.client_send(client_ch, s).finish().unwrap();
     pair.client.drive(pair.time, pair.server.addr);
@@ -2065,22 +2078,23 @@ fn handshake_1rtt_handling() {
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 #[test]
 fn stop_before_finish() {
+    const MSG: &[u8] = b"hello";
+    const ERROR: VarInt = VarInt(42);
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive();
 
     info!("stopping stream");
-    const ERROR: VarInt = VarInt(42);
     pair.server_recv(server_ch, s).stop(ERROR).unwrap();
     pair.drive();
 
@@ -2092,18 +2106,19 @@ fn stop_before_finish() {
 
 #[test]
 fn stop_during_finish() {
+    const MSG: &[u8] = b"hello";
+    const ERROR: VarInt = VarInt(42);
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive();
 
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
     info!("stopping and finishing stream");
-    const ERROR: VarInt = VarInt(42);
     pair.server_recv(server_ch, s).stop(ERROR).unwrap();
     pair.drive_server();
     pair.client_send(client_ch, s).finish().unwrap();
@@ -2117,11 +2132,12 @@ fn stop_during_finish() {
 // Ensure we can recover from loss of tail packets when the congestion window is full
 #[test]
 fn congested_tail_loss() {
+    const TARGET: u64 = 2048;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, _) = pair.connect();
 
-    const TARGET: u64 = 2048;
     assert!(pair.client_conn_mut(client_ch).congestion_window() > TARGET);
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
     // Send data without receiving ACKs until the congestion state falls below target
@@ -2142,6 +2158,11 @@ fn congested_tail_loss() {
 // Send a tail-loss probe when GSO segment_size is less than INITIAL_MTU
 #[test]
 fn tail_loss_small_segment_size() {
+    const DGRAM_LEN: usize = 1000; // Below INITIAL_MTU after packet overhead.
+    const DGRAM_NUM: u64 = 5; // Enough to build a GSO batch.
+
+    info!("Sending an ack-eliciting datagram");
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -2150,10 +2171,6 @@ fn tail_loss_small_segment_size() {
     let server_stats = pair.server_conn_mut(server_ch).stats();
     assert_eq!(server_stats.frame_rx.datagram, 0);
 
-    const DGRAM_LEN: usize = 1000; // Below INITIAL_MTU after packet overhead.
-    const DGRAM_NUM: u64 = 5; // Enough to build a GSO batch.
-
-    info!("Sending an ack-eliciting datagram");
     pair.client_conn_mut(client_ch).ping();
     pair.drive_client();
 
@@ -2191,6 +2208,11 @@ fn tail_loss_small_segment_size() {
 // Respect max_datagrams when TLP happens
 #[test]
 fn tail_loss_respect_max_datagrams() {
+    const DGRAM_LEN: usize = 1000; // High enough so GSO batch could be built
+    const DGRAM_NUM: u64 = 5; // Enough to build a GSO batch.
+
+    info!("Sending an ack-eliciting datagram");
+
     let _guard = subscribe();
     let client_config = {
         let mut c_config = client_config();
@@ -2203,10 +2225,6 @@ fn tail_loss_respect_max_datagrams() {
     let mut pair = Pair::default();
     let (client_ch, _) = pair.connect_with(client_config);
 
-    const DGRAM_LEN: usize = 1000; // High enough so GSO batch could be built
-    const DGRAM_NUM: u64 = 5; // Enough to build a GSO batch.
-
-    info!("Sending an ack-eliciting datagram");
     pair.client_conn_mut(client_ch).ping();
     pair.drive_client();
 
@@ -2235,13 +2253,14 @@ fn tail_loss_respect_max_datagrams() {
 
 #[test]
 fn datagram_send_recv() {
+    const DATA: &[u8] = b"whee";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     assert_matches!(pair.client_datagrams(client_ch).max_size(), Some(x) if x > 0);
 
-    const DATA: &[u8] = b"whee";
     pair.client_datagrams(client_ch)
         .send(DATA.into(), true)
         .unwrap();
@@ -2256,10 +2275,14 @@ fn datagram_send_recv() {
 
 #[test]
 fn datagram_recv_buffer_overflow() {
-    let _guard = subscribe();
     const PAYLOAD_WINDOW: usize = 100;
     const METADATA_WINDOW: usize = 2 * size_of::<Datagram>();
     const WINDOW: usize = PAYLOAD_WINDOW + METADATA_WINDOW;
+    const DATA1: &[u8] = &[0xAB; (PAYLOAD_WINDOW / 3) + 1];
+    const DATA2: &[u8] = &[0xBC; (PAYLOAD_WINDOW / 3) + 1];
+    const DATA3: &[u8] = &[0xCD; (PAYLOAD_WINDOW / 3) + 1];
+
+    let _guard = subscribe();
     let server = ServerConfig {
         transport: Arc::new(TransportConfig {
             // Account for exactly two datagrams of metadata space
@@ -2268,7 +2291,7 @@ fn datagram_recv_buffer_overflow() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     assert_eq!(
@@ -2276,9 +2299,6 @@ fn datagram_recv_buffer_overflow() {
         Some(WINDOW - Datagram::SIZE_BOUND)
     );
 
-    const DATA1: &[u8] = &[0xAB; (PAYLOAD_WINDOW / 3) + 1];
-    const DATA2: &[u8] = &[0xBC; (PAYLOAD_WINDOW / 3) + 1];
-    const DATA3: &[u8] = &[0xCD; (PAYLOAD_WINDOW / 3) + 1];
     pair.client_datagrams(client_ch)
         .send(DATA1.into(), true)
         .unwrap();
@@ -2307,10 +2327,14 @@ fn datagram_recv_buffer_overflow() {
 
 #[test]
 fn datagram_send_buffer_overflow() {
-    let _guard = subscribe();
     const PAYLOAD_WINDOW: usize = 100;
     const METADATA_WINDOW: usize = 2 * size_of::<Datagram>();
     const WINDOW: usize = PAYLOAD_WINDOW + METADATA_WINDOW;
+    // Keep the send buffer full so most sends evict the oldest queued datagram;
+    // `payload_bytes` bookkeeping must survive sustained eviction
+    const LEN: usize = (PAYLOAD_WINDOW / 3) + 1;
+
+    let _guard = subscribe();
     let client_config = {
         let mut config = client_config();
         let mut transport = TransportConfig::default();
@@ -2322,9 +2346,6 @@ fn datagram_send_buffer_overflow() {
     let (client_ch, server_ch) = pair.connect_with(client_config);
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
 
-    // Keep the send buffer full so most sends evict the oldest queued datagram;
-    // `payload_bytes` bookkeeping must survive sustained eviction
-    const LEN: usize = (PAYLOAD_WINDOW / 3) + 1;
     for i in 0..10u8 {
         pair.client_datagrams(client_ch)
             .send(vec![i; LEN].into(), true)
@@ -2443,8 +2464,9 @@ fn datagram_send_buffer_metadata_boundaries() {
 
 #[test]
 fn datagram_send_buffer_blocks_until_drained() {
-    let _guard = subscribe();
     const LEN: usize = 4;
+
+    let _guard = subscribe();
     let mut pair = Pair::default();
     let mut client_config = client_config();
     let mut transport_config = TransportConfig::default();
@@ -2489,7 +2511,7 @@ fn datagram_unsupported() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     assert_matches!(pair.client_datagrams(client_ch).max_size(), None);
@@ -2536,13 +2558,14 @@ fn large_initial() {
 /// Ensure that we don't yield a finish event before the actual FIN is acked so the peer isn't left
 /// hanging
 fn finish_acked() {
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
 
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     info!("client sends data to server");
     pair.drive_client(); // send data to server
@@ -2565,7 +2588,7 @@ fn finish_acked() {
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Blocked));
-    let _ = chunks.finalize();
+    drop(chunks);
 
     // Finish before receiving data ack
     pair.client_send(client_ch, s).finish().unwrap();
@@ -2585,19 +2608,20 @@ fn finish_acked() {
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read(false).unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 #[test]
 /// Ensure that we don't yield a finish event while there's still unacknowledged data
 fn finish_retransmit() {
+    const MSG: &[u8] = b"hello";
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
 
     let s = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
 
-    const MSG: &[u8] = b"hello";
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.drive_client(); // send data to server
     pair.server.inbound.clear(); // Lose it
@@ -2632,13 +2656,16 @@ fn finish_retransmit() {
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
     );
     assert_matches!(chunks.next(usize::MAX), Ok(None));
-    let _ = chunks.finalize();
+    drop(chunks);
 }
 
 /// Ensures that exchanging data on a client-initiated bidirectional stream works past the initial
 /// stream window.
 #[test]
 fn repeated_request_response() {
+    const REQUEST: &[u8] = b"hello";
+    const RESPONSE: &[u8] = b"world";
+
     let _guard = subscribe();
     let server = ServerConfig {
         transport: Arc::new(TransportConfig {
@@ -2647,10 +2674,8 @@ fn repeated_request_response() {
         }),
         ..server_config()
     };
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
     let (client_ch, server_ch) = pair.connect();
-    const REQUEST: &[u8] = b"hello";
-    const RESPONSE: &[u8] = b"world";
     for _ in 0..3 {
         let s = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
 
@@ -2668,7 +2693,7 @@ fn repeated_request_response() {
         );
 
         assert_matches!(chunks.next(usize::MAX), Ok(None));
-        let _ = chunks.finalize();
+        drop(chunks);
         pair.server_send(server_ch, s).write(RESPONSE).unwrap();
         pair.server_send(server_ch, s).finish().unwrap();
 
@@ -2681,7 +2706,7 @@ fn repeated_request_response() {
             Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == RESPONSE
         );
         assert_matches!(chunks.next(usize::MAX), Ok(None));
-        let _ = chunks.finalize();
+        drop(chunks);
     }
 }
 
@@ -2693,7 +2718,7 @@ fn handshake_anti_deadlock_probe() {
     let (cert, key) = big_cert_and_key();
     let server = server_config_with_cert(cert.clone(), key);
     let client = client_config_with_certs(vec![cert]);
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
 
     let client_ch = pair.begin_connect(client);
     // Client sends initial
@@ -2725,7 +2750,7 @@ fn server_can_send_3_inital_packets() {
     let (cert, key) = big_cert_and_key();
     let server = server_config_with_cert(cert.clone(), key);
     let client = client_config_with_small_hello(Some(cert));
-    let mut pair = Pair::new(Default::default(), server);
+    let mut pair = Pair::new(Arc::default(), server);
 
     let client_ch = pair.begin_connect(client);
     // Client sends initial
@@ -2749,8 +2774,7 @@ fn server_can_send_3_inital_packets() {
 /// Generate a big fat certificate that can't fit inside the initial anti-amplification limit
 fn big_cert_and_key() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     let cert = rcgen::generate_simple_self_signed(
-        Some("localhost".into())
-            .into_iter()
+        iter::once("localhost".into())
             .chain((0..1000).map(|x| format!("foo_{x}")))
             .collect::<Vec<_>>(),
     )
@@ -2766,13 +2790,8 @@ fn big_cert_and_key() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
 fn malformed_token_len() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(
-        Default::default(),
-        Some(Arc::new(server_config())),
-        true,
-        None,
-    );
-    let mut buf = Vec::with_capacity(server.config().get_max_udp_payload_size() as usize);
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
+    let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     server.handle(
         Instant::now(),
         client_addr,
@@ -2935,7 +2954,7 @@ fn connect_runs_mtud_again_after_600_seconds() {
         .unwrap()
         .max_idle_timeout(None);
 
-    let mut pair = Pair::new(Default::default(), server_config);
+    let mut pair = Pair::new(Arc::default(), server_config);
     pair.mtu = 1400;
     let (client_ch, server_ch) = pair.connect_with(client_config);
     pair.drive();
@@ -3572,7 +3591,7 @@ fn stream_chunks(mut recv: RecvStream) -> Vec<u8> {
         buf.extend(chunk.bytes);
     }
 
-    let _ = chunks.finalize();
+    drop(chunks);
 
     buf
 }
@@ -3715,6 +3734,9 @@ fn stream_gso() {
 
 #[test]
 fn datagram_gso() {
+    const DATAGRAM_LEN: usize = 1024;
+    const DATAGRAMS: usize = 10;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -3732,8 +3754,6 @@ fn datagram_gso() {
     // Send 10 datagrams above half the MTU, which fits inside a `tests::util::MAX_DATAGRAMS`
     // datagram batch
     info!("sending");
-    const DATAGRAM_LEN: usize = 1024;
-    const DATAGRAMS: usize = 10;
     for _ in 0..DATAGRAMS {
         pair.client_datagrams(client_ch)
             .send(Bytes::from_static(&[0; DATAGRAM_LEN]), false)
@@ -3752,6 +3772,8 @@ fn datagram_gso() {
 
 #[test]
 fn gso_truncation() {
+    const SIZES: [usize; 3] = [1024, 768, 768];
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, server_ch) = pair.connect();
@@ -3762,7 +3784,6 @@ fn gso_truncation() {
     // single MTU, and the second datagram would require an unreasonably large amount of padding to
     // produce a QUIC packet of the same length as the first.
     info!("sending");
-    const SIZES: [usize; 3] = [1024, 768, 768];
     for len in SIZES {
         pair.client_datagrams(client_ch)
             .send(vec![0; len].into(), false)
@@ -3819,8 +3840,9 @@ fn pad_initial_to_min_mtu() {
 
 #[test]
 fn min_mtu_does_not_pad_application_data() {
-    let _guard = subscribe();
     const MTU: u16 = 1333;
+
+    let _guard = subscribe();
     let mut transport = TransportConfig::default();
     transport.min_mtu(MTU).mtu_discovery_config(None);
     let mut config = client_config();
@@ -3842,8 +3864,9 @@ fn min_mtu_does_not_pad_application_data() {
 
 #[test]
 fn min_mtu_does_not_pad_zero_rtt_batch_tail() {
-    let _guard = subscribe();
     const MTU: u16 = 1333;
+
+    let _guard = subscribe();
     for pad_to_mtu in [false, true] {
         let mut transport = TransportConfig::default();
         transport
@@ -3898,16 +3921,17 @@ fn min_mtu_does_not_pad_zero_rtt_batch_tail() {
         while let Some(chunk) = chunks.next(usize::MAX).unwrap() {
             received.extend_from_slice(&chunk.bytes);
         }
-        let _ = chunks.finalize();
+        drop(chunks);
         assert_eq!(received, data);
     }
 }
 
 #[test]
 fn min_mtu_limits_application_loss_probes() {
-    let _guard = subscribe();
     const MIN_MTU: u16 = 1280;
     const MTU: u16 = 1452;
+
+    let _guard = subscribe();
     let mut transport = TransportConfig::default();
     transport
         .initial_mtu(MTU)
@@ -3941,8 +3965,9 @@ fn min_mtu_limits_application_loss_probes() {
 
 #[test]
 fn pad_server_initial_to_min_mtu() {
-    let _guard = subscribe();
     const MIN_MTU: u16 = 1333;
+
+    let _guard = subscribe();
     let mut transport = TransportConfig::default();
     transport
         .initial_mtu(1452)
@@ -3950,7 +3975,7 @@ fn pad_server_initial_to_min_mtu() {
         .mtu_discovery_config(None);
     let mut config = server_config();
     config.transport_config(Arc::new(transport));
-    let mut pair = Pair::new(Default::default(), config);
+    let mut pair = Pair::new(Arc::default(), config);
     let client_ch = pair.begin_connect(client_config_with_small_hello(None));
     pair.drive_client();
     pair.server.drive(pair.time, pair.client.addr);
@@ -3965,13 +3990,14 @@ fn pad_server_initial_to_min_mtu() {
 
 #[test]
 fn min_mtu_respects_peer_max_udp_payload_size() {
-    let _guard = subscribe();
     const PEER_MAX: u16 = 1280;
+
+    let _guard = subscribe();
     let mut transport = TransportConfig::default();
     transport.min_mtu(1452).mtu_discovery_config(None);
     let mut config = server_config();
     config.transport_config(Arc::new(transport));
-    let server = Endpoint::new(Default::default(), Some(Arc::new(config)), true, None);
+    let server = Endpoint::new(Arc::default(), Some(Arc::new(config)), true, None);
     let mut endpoint_config = EndpointConfig::default();
     endpoint_config.max_udp_payload_size(PEER_MAX).unwrap();
     let client = Endpoint::new(Arc::new(endpoint_config), None, true, None);
@@ -3991,8 +4017,12 @@ fn min_mtu_respects_peer_max_udp_payload_size() {
 /// Verify that UDP datagrams are padded to MTU if specified in the transport config.
 #[test]
 fn pad_to_mtu() {
-    let _guard = subscribe();
     const MTU: u16 = 1333;
+    // Send two datagrams significantly smaller than MTU, but large enough to require two UDP datagrams.
+    const LEN_1: usize = 800;
+    const LEN_2: usize = 600;
+
+    let _guard = subscribe();
     let client_config = {
         let mut c_config = client_config();
         let t_config = TransportConfig {
@@ -4011,9 +4041,6 @@ fn pad_to_mtu() {
     pair.server.capture_inbound_packets = true;
 
     info!("sending");
-    // Send two datagrams significantly smaller than MTU, but large enough to require two UDP datagrams.
-    const LEN_1: usize = 800;
-    const LEN_2: usize = 600;
     pair.client_datagrams(client_ch)
         .send(vec![0; LEN_1].into(), false)
         .unwrap();
@@ -4087,15 +4114,16 @@ fn large_datagram_with_acks() {
 /// outgoing application datagrams too large to coexist in the same packet with it.
 #[test]
 fn voluntary_ack_with_large_datagrams() {
+    // Send enough packets that we're confident some packet numbers will be skipped, ensuring that
+    // larger ACKs occur
+    const COUNT: usize = 256;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
     let (client_ch, _) = pair.connect();
 
     // Prompt many large ACKs from the server
     let initial_datagrams = pair.client_conn_mut(client_ch).stats().udp_tx.datagrams;
-    // Send enough packets that we're confident some packet numbers will be skipped, ensuring that
-    // larger ACKs occur
-    const COUNT: usize = 256;
     for _ in 0..COUNT {
         let max_size = pair.client_datagrams(client_ch).max_size().unwrap();
         pair.client_datagrams(client_ch)
@@ -4184,16 +4212,17 @@ fn path_changes_unblock_oversized_datagrams() {
 /// Verify that dropping oversized datagrams will trigger a `DatagramsUnblocked` event.
 #[test]
 fn oversized_datagrams_trigger_unblock() {
+    // Start the connection with a large MTU.
+    const INITIAL_MTU: u16 = 1300;
+
     let _guard = subscribe();
     let mut pair = Pair::default();
-    // Start the connection with a large MTU.
-    const INITIAL_MTU: usize = 1300;
-    pair.mtu = INITIAL_MTU;
+    pair.mtu = INITIAL_MTU.into();
 
     let mut client_config = client_config();
     let mut transport_config = TransportConfig::default();
     let send_buffer_size = transport_config.datagram_send_buffer_size;
-    transport_config.initial_mtu(INITIAL_MTU as u16);
+    transport_config.initial_mtu(INITIAL_MTU);
     client_config.transport_config(transport_config.into());
 
     let (client_ch, _) = pair.connect_with(client_config);
@@ -4238,7 +4267,9 @@ fn oversized_datagrams_trigger_unblock() {
                 // mtu adjusted, break the loop
                 break;
             }
-            _ => panic!("unexpected error: {err}"),
+            SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled => {
+                panic!("unexpected error: {err}")
+            }
         }
     }
 
@@ -4311,14 +4342,9 @@ fn ack_bundled_with_datagrams() {
 fn reject_short_idcid() {
     let _guard = subscribe();
     let client_addr = "[::2]:7890".parse().unwrap();
-    let mut server = Endpoint::new(
-        Default::default(),
-        Some(Arc::new(server_config())),
-        true,
-        None,
-    );
+    let mut server = Endpoint::new(Arc::default(), Some(Arc::new(server_config())), true, None);
     let now = Instant::now();
-    let mut buf = Vec::with_capacity(server.config().get_max_udp_payload_size() as usize);
+    let mut buf = Vec::with_capacity(to_usize(server.config().get_max_udp_payload_size()));
     // Initial header that has an empty DCID but is otherwise well-formed
     let mut initial = BytesMut::from(hex!("c4 00000001 00 00 00 3f").as_ref());
     initial.resize(MIN_INITIAL_SIZE.into(), 0);

@@ -22,7 +22,7 @@ use tracing::{info_span, trace};
 
 use super::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use super::*;
-use crate::{Duration, Instant};
+use crate::{Duration, Instant, cast::to_usize};
 
 pub(super) const DEFAULT_MTU: usize = 1452;
 
@@ -50,7 +50,7 @@ impl Pair {
         let mut transport = TransportConfig::default();
         transport.deterministic_packet_numbers(true);
         cfg.transport = Arc::new(transport);
-        Self::new(Default::default(), cfg)
+        Self::new(Arc::default(), cfg)
     }
 
     pub(super) fn new(endpoint_config: Arc<EndpointConfig>, server_config: ServerConfig) -> Self {
@@ -106,14 +106,13 @@ impl Pair {
                 }
                 true
             }
-            Some(t) if Some(t) == server_t => {
+            Some(t) => {
                 if t != self.time {
                     self.time = self.time.max(t);
                     trace!("advancing to {:?} for server", self.time - self.epoch);
                 }
                 true
             }
-            Some(_) => unreachable!(),
             None => false,
         }
     }
@@ -148,15 +147,17 @@ impl Pair {
                 continue;
             }
             if buffer[0] & packet::LONG_HEADER_FORM == 0 {
-                let spin = buffer[0] & packet::SPIN_BIT != 0;
-                self.spins += u64::from(spin == self.last_spin);
-                self.last_spin = spin;
+                let spin_bit = buffer[0] & packet::SPIN_BIT != 0;
+                self.spins += u64::from(spin_bit == self.last_spin);
+                self.last_spin = spin_bit;
             }
             if let Some(ref socket) = self.client.socket {
                 socket.send_to(&buffer, packet.destination).unwrap();
             }
             if self.server.addr == packet.destination {
-                let ecn = set_congestion_experienced(packet.ecn, self.congestion_experienced);
+                let ecn = packet.ecn.map(|codepoint| {
+                    set_congestion_experienced(codepoint, self.congestion_experienced)
+                });
                 self.server.inbound.push_back((
                     self.time + self.latency,
                     ecn,
@@ -180,7 +181,9 @@ impl Pair {
                 socket.send_to(&buffer, packet.destination).unwrap();
             }
             if self.client.addr == packet.destination {
-                let ecn = set_congestion_experienced(packet.ecn, self.congestion_experienced);
+                let ecn = packet.ecn.map(|codepoint| {
+                    set_congestion_experienced(codepoint, self.congestion_experienced)
+                });
                 self.client.inbound.push_back((
                     self.time + self.latency,
                     ecn,
@@ -284,7 +287,7 @@ impl Pair {
 
 impl Default for Pair {
     fn default() -> Self {
-        Self::new(Default::default(), server_config())
+        Self::new(Arc::default(), server_config())
     }
 }
 
@@ -364,7 +367,7 @@ impl TestEndpoint {
                 }
             }
         }
-        let buffer_size = self.endpoint.config().get_max_udp_payload_size() as usize;
+        let buffer_size = to_usize(self.endpoint.config().get_max_udp_payload_size());
         let mut buf = Vec::with_capacity(buffer_size);
 
         while self.inbound.front().is_some_and(|x| x.0 <= now) {
@@ -377,7 +380,8 @@ impl TestEndpoint {
                     DatagramEvent::NewConnection(incoming) => {
                         match (self.handle_incoming)(&incoming) {
                             IncomingConnectionBehavior::Accept => {
-                                let _ = self.try_accept(incoming, now);
+                                // The caller sees a failure when the connection is missing
+                                drop(self.try_accept(incoming, now));
                             }
                             IncomingConnectionBehavior::Reject => {
                                 self.reject(incoming);
@@ -409,7 +413,7 @@ impl TestEndpoint {
     }
 
     pub(super) fn drive_outgoing(&mut self, now: Instant) {
-        let buffer_size = self.endpoint.config().get_max_udp_payload_size() as usize;
+        let buffer_size = to_usize(self.endpoint.config().get_max_udp_payload_size());
         let mut buf = Vec::with_capacity(buffer_size);
 
         loop {
@@ -420,8 +424,8 @@ impl TestEndpoint {
                     conn.handle_timeout(now);
                 }
 
-                for (_, mut events) in self.conn_events.drain() {
-                    for event in events.drain(..) {
+                for (_, events) in self.conn_events.drain() {
+                    for event in events {
                         conn.handle_event(event);
                     }
                 }
@@ -706,9 +710,8 @@ const MAX_DATAGRAMS: usize = 10;
 
 fn split_transmit(transmit: Transmit, buffer: &[u8]) -> Vec<(Transmit, Bytes)> {
     let mut buffer = Bytes::copy_from_slice(buffer);
-    let segment_size = match transmit.segment_size {
-        Some(segment_size) => segment_size,
-        _ => return vec![(transmit, buffer)],
+    let Some(segment_size) = transmit.segment_size else {
+        return vec![(transmit, buffer)];
     };
 
     let mut transmits = Vec::new();
@@ -740,21 +743,19 @@ fn packet_size(transmit: &Transmit, buffer: &Bytes) -> usize {
     buffer.len()
 }
 
-fn set_congestion_experienced(
-    x: Option<EcnCodepoint>,
+const fn set_congestion_experienced(
+    codepoint: EcnCodepoint,
     congestion_experienced: bool,
-) -> Option<EcnCodepoint> {
-    x.map(|codepoint| {
-        if congestion_experienced {
-            EcnCodepoint::Ce
-        } else {
-            codepoint
-        }
-    })
+) -> EcnCodepoint {
+    if congestion_experienced {
+        EcnCodepoint::Ce
+    } else {
+        codepoint
+    }
 }
 
-pub static SERVER_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(4433..);
-pub static CLIENT_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(44433..);
+pub(crate) static SERVER_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(4433..);
+pub(crate) static CLIENT_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(44433..);
 pub(crate) static CERTIFIED_KEY: LazyLock<rcgen::CertifiedKey<rcgen::KeyPair>> =
     LazyLock::new(|| rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap());
 
