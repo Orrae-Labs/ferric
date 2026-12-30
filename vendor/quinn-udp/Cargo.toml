@@ -19,17 +19,8 @@ categories = [
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
 
-[package.metadata.docs.rs]
-all-features = true
-
 [features]
-default = [
-    "tracing",
-    "log",
-]
-direct-log = ["dep:log"]
 fast-apple-datapath = []
-log = ["tracing/log"]
 
 [lib]
 name = "quinn_udp"
@@ -43,14 +34,9 @@ path = "tests/tests.rs"
 [dependencies.libc]
 version = "0.2.158"
 
-[dependencies.log]
-version = "0.4"
-optional = true
-
 [dependencies.tracing]
 version = "0.1.10"
 features = ["std"]
-optional = true
 default-features = false
 
 [dev-dependencies.tokio]

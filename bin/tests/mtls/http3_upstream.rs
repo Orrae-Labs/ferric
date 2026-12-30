@@ -4,7 +4,6 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use h3_quinn::quinn;
 use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65};
 use zincio_http::Frame;
 

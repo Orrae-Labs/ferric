@@ -116,7 +116,7 @@ impl UdpSocketState {
             if let Err(_err) =
                 set_socket_option(&*io, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
             {
-                crate::log::debug!("Ignoring error setting IP_RECVTOS on socket: {_err:?}");
+                tracing::debug!("Ignoring error setting IP_RECVTOS on socket: {_err:?}");
             }
         }
 
@@ -348,7 +348,7 @@ fn send(
                     // Prevent new transmits from being scheduled using GSO. Existing GSO transmits
                     // may already be in the pipeline, so we need to tolerate additional failures.
                     if state.max_gso_segments() > 1 {
-                        crate::log::info!(
+                        tracing::info!(
                             "`libc::sendmsg` failed with {e}; halting segmentation offload"
                         );
                         state
@@ -845,7 +845,7 @@ mod gso {
         match set_socket_option(&socket, libc::SOL_UDP, UDP_SEGMENT, GSO_SIZE) {
             Ok(()) => 64,
             Err(_e) => {
-                crate::log::debug!(
+                tracing::debug!(
                     "failed to set `UDP_SEGMENT` socket option ({_e}); setting `max_gso_segments = 1`"
                 );
 
@@ -865,20 +865,20 @@ mod gso {
         let kernel_version_string = match kernel_version_string() {
             Ok(kernel_version_string) => kernel_version_string,
             Err(_e) => {
-                crate::log::warn!("GSO disabled: uname returned {_e}");
+                tracing::warn!("GSO disabled: uname returned {_e}");
                 return false;
             }
         };
 
         let Some(kernel_version) = KernelVersion::from_str(&kernel_version_string) else {
-            crate::log::warn!(
+            tracing::warn!(
                 "GSO disabled: failed to parse kernel version ({kernel_version_string})"
             );
             return false;
         };
 
         if kernel_version < SUPPORTED_SINCE {
-            crate::log::info!("GSO disabled: kernel too old ({kernel_version_string}); need 4.18+",);
+            tracing::info!("GSO disabled: kernel too old ({kernel_version_string}); need 4.18+",);
             return false;
         }
 

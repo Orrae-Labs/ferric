@@ -20,16 +20,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
 
 [features]
-default = [
-    "log",
-]
 # The validated module of AWS-LC
 fips = [
     "aws-lc-rs/fips",
     "rustls/fips",
 ]
-log = ["tracing/log"]
-rustls-log = ["rustls/logging"]
 
 [lib]
 name = "quinn_proto"

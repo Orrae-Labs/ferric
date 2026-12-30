@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use h3_quinn::quinn;
 use zincio_http::hpack::Header;
 use zincio_http::qpack::{Decoder, Encoder};
 use zincio_http::{Frame, FrameDecoder, Settings};

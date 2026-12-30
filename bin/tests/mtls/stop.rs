@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use h3_quinn::quinn;
 use http::Request;
 
 use crate::http3_tunnel::{Client as Http3, forward_proxy, host, http1_backend, target};

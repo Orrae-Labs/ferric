@@ -35,10 +35,8 @@ rustc-hash = "2"
 typemap_rev = "0.4"
 rand = "0.10"
 cidr = "0.3"
-quinn = { path = "../../vendor/quinn", default-features = false, features = [
-    "runtime-tokio",
-] }
-quinn-proto = { path = "../../vendor/quinn-proto", default-features = false }
+quinn = { path = "../../vendor/quinn", default-features = false }
+quinn-proto = { path = "../../vendor/quinn-proto" }
 smallvec = "1.15.2"
 hex = "0.4.3"
 
@@ -48,6 +46,7 @@ ferric-http = { path = "../../types/http", features = ["util", "mtls"] }
 ferric-tls = { path = "../../types/tls", features = ["observability"] }
 
 [dev-dependencies]
+quinn = { path = "../../vendor/quinn" }
 ferric-config-ferricconf = { path = "../config-ferricconf" }
 rcgen = { version = "0.14.1", default-features = false, features = [
     "crypto",

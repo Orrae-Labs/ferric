@@ -755,8 +755,6 @@ pub type Http3Client = h3::client::SendRequest<h3_quinn::OpenStreams, bytes::Byt
 
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub async fn http3_client(roots: Arc<RootCertStore>, port: u16) -> Http3Client {
-    use h3_quinn::quinn;
-
     let mut tls = ferric_tls::builder::client_config_builder()
         .unwrap()
         .with_root_certificates(roots)

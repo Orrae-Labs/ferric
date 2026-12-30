@@ -16,9 +16,7 @@ zincio-http = { path = "../../vendor/zincio-http", default-features = false, fea
     "h3-quinn",
 ] }
 zincio-quinn = { path = "../../vendor/zincio-quinn" }
-quinn = { path = "../../vendor/quinn", default-features = false, features = [
-    "runtime-tokio",
-] }
+quinn = { path = "../../vendor/quinn" }
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 h2 = "0.4"
 http = "1"

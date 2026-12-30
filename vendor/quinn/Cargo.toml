@@ -19,23 +19,14 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
 
 [features]
-default = [
-    "log",
-    "runtime-tokio",
-]
+default = ["runtime-tokio"]
 # The validated module of AWS-LC
 fips = ["proto/fips"]
-log = [
-    "tracing/log",
-    "proto/log",
-    "udp/log",
-]
 runtime-tokio = [
     "tokio/time",
     "tokio/rt",
     "tokio/net",
 ]
-rustls-log = ["rustls/logging"]
 
 [lib]
 name = "quinn"
@@ -61,7 +52,6 @@ version = "0.2"
 
 [dependencies.proto]
 path = "../quinn-proto"
-default-features = false
 package = "quinn-proto"
 
 [dependencies.rustc-hash]
@@ -89,8 +79,6 @@ default-features = false
 
 [dependencies.udp]
 path = "../quinn-udp"
-features = ["tracing"]
-default-features = false
 package = "quinn-udp"
 
 [dev-dependencies.anyhow]
