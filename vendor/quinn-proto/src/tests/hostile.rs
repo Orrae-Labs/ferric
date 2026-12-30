@@ -551,20 +551,17 @@ fn failed_migration_keeps_loss_detection() {
     let (mut pair, client_ch, server_ch) = connected_with_data();
     let (client, victim, now) = (pair.client.addr, some_address(1), pair.time);
     pair.server.drive(now, client);
-    assert!(bytes_to(client, &drain(&mut pair.server)) > 1200);
     let packet = pair
         .client_conn_mut(client_ch)
         .encode_packet(now, SpaceId::Data, PING, SMALL);
     deliver(&mut pair.server, now, victim, packet);
-    while pair.server_conn_mut(server_ch).remote_address() == victim {
-        let time = pair.server.next_wakeup().unwrap();
-        pair.server.drive(time, victim);
-        pair.time = time;
+    let conn = pair.server_conn_mut(server_ch);
+    while conn.remote_address() == victim {
+        let time = conn.poll_timeout().unwrap();
+        conn.handle_timeout(time);
     }
-    drain(&mut pair.server);
-    pair.server
-        .drive(pair.time + Duration::from_secs(1), client);
-    assert!(bytes_to(client, &drain(&mut pair.server)) > 0);
+    assert_ne!(conn.bytes_in_flight(), 0);
+    assert!(conn.has_loss_detection_timer());
 }
 
 /// RFC 9002 section 6.2.1: with the end of the handshake, the packets that a server sent before
@@ -572,24 +569,29 @@ fn failed_migration_keeps_loss_detection() {
 #[test]
 fn server_repeats_data_from_before_end_of_handshake() {
     let _guard = subscribe();
-    let mut pair = Pair::default();
+    let mut endpoint = EndpointConfig::default();
+    // The server has nothing of its own to send in 1-RTT packets then
+    endpoint.cid_generator(|| Box::new(RandomConnectionIdGenerator::new(0)));
+    let mut pair = Pair::new(Arc::new(endpoint), server_config());
     pair.begin_connect(client_config());
     pair.drive_client();
     let (now, client) = (pair.time, pair.client.addr);
     pair.drive_server();
     let server_ch = pair.server.assert_accept();
     let stream = pair.server_streams(server_ch).open(Dir::Uni).unwrap();
-    pair.server_send(server_ch, stream)
-        .write(&vec![0; 100_000])
-        .unwrap();
+    pair.server_send(server_ch, stream).write(b"data").unwrap();
     pair.server.drive(now, client);
     drain(&mut pair.server);
     pair.drive_client();
-    pair.server.drive(now, client);
-    assert!(!pair.server_conn_mut(server_ch).is_handshaking());
-    drain(&mut pair.server);
-    pair.server.drive(now + Duration::from_secs(5), client);
-    assert!(bytes_to(client, &drain(&mut pair.server)) > 0);
+    pair.server.drive_incoming(now, client);
+    let events = pair.server.conn_events.remove(&server_ch).unwrap();
+    let conn = pair.server_conn_mut(server_ch);
+    for event in events {
+        conn.handle_event(event);
+    }
+    assert!(!conn.is_handshaking());
+    assert_ne!(conn.bytes_in_flight(), 0);
+    assert!(conn.has_loss_detection_timer());
 }
 
 /// RFC 9002 section 6.2.4: a probe also has data from the other packet number spaces, because the
@@ -598,7 +600,12 @@ fn server_repeats_data_from_before_end_of_handshake() {
 fn client_probes_with_all_keys() {
     let _guard = subscribe();
     let mut pair = Pair::default();
-    let client_ch = pair.begin_connect(client_config());
+    let mut transport = TransportConfig::default();
+    // Its probes would look like those for lost packets
+    transport.mtu_discovery_config(None);
+    let mut config = client_config();
+    config.transport_config(Arc::new(transport));
+    let client_ch = pair.begin_connect(config);
     pair.drive_client();
     pair.drive_server();
     pair.drive_client();

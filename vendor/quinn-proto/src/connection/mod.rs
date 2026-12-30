@@ -3909,6 +3909,11 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_loss_detection_timer(&self) -> bool {
+        self.timers.get(Timer::LossDetection).is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) const fn queued_connection_ids(&self) -> usize {
         self.spaces.data.pending.new_cids.len()
     }
