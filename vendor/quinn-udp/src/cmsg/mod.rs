@@ -233,3 +233,43 @@ pub(crate) trait CMsgHdr: Copy {
 
     fn len(&self) -> usize;
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn header(buffer: &mut [u8]) -> libc::msghdr {
+        // SAFETY: zeros are valid for a header, whose fields are integers and pointers.
+        #[expect(unsafe_code, reason = "a header has private fields on some systems")]
+        let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+        header.msg_control = buffer.as_mut_ptr().cast();
+        header.set_control_len(buffer.len());
+        header
+    }
+
+    // Requirement: what is written to a buffer comes out again, also if the types have different
+    // sizes, and a message that does not fit is refused and leaves the others alone.
+    #[test]
+    #[expect(unsafe_code, reason = "the header points to the buffer")]
+    fn written_messages_can_be_read() {
+        let mut buffer = Aligned([0; 64]);
+        let mut header = header(&mut buffer.0);
+        // SAFETY: the header points to `buffer`, which is initialized, aligned and outlives both.
+        let mut encoder = unsafe { Encoder::new(&mut header) };
+        encoder.push(1, 2, 3u8).unwrap();
+        encoder.push(4, 5, 6_000_000u32).unwrap();
+        while encoder.push(7, 8, 9u16).is_ok() {}
+        drop(encoder);
+
+        // SAFETY: as above; the encoder wrote the messages.
+        let mut messages = unsafe { Iter::new(&header) };
+        let first = messages.next().unwrap();
+        assert_eq!((first.header.cmsg_level, first.header.cmsg_type), (1, 2));
+        assert_eq!(first.decode::<u8>(), Some(3));
+        assert_eq!(first.decode::<u32>(), None);
+        assert_eq!(messages.next().unwrap().decode::<u32>(), Some(6_000_000));
+        for message in messages {
+            assert_eq!(message.decode::<u16>(), Some(9));
+        }
+    }
+}
