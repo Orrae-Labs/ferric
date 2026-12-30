@@ -16,6 +16,7 @@ mod http2;
 mod http3_reload;
 mod http3_tunnel;
 mod intercept;
+mod log_files;
 mod multiplex;
 mod reload;
 mod reuse;

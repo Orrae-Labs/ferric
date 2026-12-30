@@ -1,4 +1,4 @@
-//! The Unix signals that stop the server and reload its configuration.
+//! The Unix signals that stop the server, reload its configuration and reopen its log files.
 
 #![cfg(unix)]
 
@@ -9,16 +9,17 @@ use anyhow::{Context as _, Result};
 use ferric_core::log_info;
 use ferric_core::shutdown::{ShutdownRequest, StopTime, request_reload, request_shutdown};
 use nix::sys::signal::{SigSet, Signal};
-use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1};
 use signal_hook::iterator::Signals;
 
 use crate::daemon::PidFile;
 
-const HANDLED_SIGNALS: [Signal; 4] = [
+const HANDLED_SIGNALS: [Signal; 5] = [
     Signal::SIGTERM,
     Signal::SIGINT,
     Signal::SIGQUIT,
     Signal::SIGHUP,
+    Signal::SIGUSR1,
 ];
 
 /// How long the server has to end after a second signal, before the process exits anyway.
@@ -92,6 +93,10 @@ fn act_on(signal: i32, pid_file: Option<&PidFile>) {
         SIGHUP => {
             request_reload();
             log_info!("Received {name}, reloading the configuration");
+        }
+        SIGUSR1 => {
+            ferric_core::log_files::request_reopen();
+            log_info!("Received {name}, reopening the log files");
         }
         _ => {}
     }

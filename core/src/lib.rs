@@ -41,6 +41,7 @@ pub mod config;
 pub mod directives;
 pub mod listeners;
 pub mod loader;
+pub mod log_files;
 pub mod logging;
 pub mod pipeline;
 pub mod providers;

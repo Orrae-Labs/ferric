@@ -37,6 +37,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP cache
 
 - **HTTP cache revalidation**: when a stored response has expired, Ferric asks the upstream with its `ETag` and `Last-Modified` whether it changed, and on `304 Not Modified` uses it for another lifetime. It fetched the whole response again before. Expired responses with one of these headers stay stored for up to an hour, and a full zone removes them before others.
+#### Observability
+
+- **`SIGUSR1` reopens the log files**: after logrotate or another program has moved the log files, Ferric goes on in new files at the configured paths, without a lost line. Before, it wrote to the moved files until its next start, and `SIGUSR1` ended the process.
 
 ### Changed
 

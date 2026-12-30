@@ -138,6 +138,8 @@ With `shutdown_timeout 0`, Ferric aborts everything at once. There is no value f
 
 The admin API and the Prometheus endpoint stay available until step 5. `/health` answers `503 Service Unavailable` from step 1 on. A load balancer that looks at it only from time to time still sends requests in between, and gets no connection. If it does not try another server then, take the server out of the load balancer first, for example with a `preStop` hook in Kubernetes that waits for a few seconds.
 
+`SIGUSR1` makes Ferric open its log files again, see [Rotate log files with logrotate](/docs/use-cases/operations/logging-observability#rotate-log-files-with-logrotate).
+
 `SIGHUP` reloads the configuration. Several of them in a short time count as one, and Ferric always ends up with the last version of the configuration. While Ferric stops, it does not reload.
 
 ## Network and listeners
@@ -498,6 +500,8 @@ example.com {
 > With rotation on, Ferric renames the current log file to `<filename>.1`, shifts the rotated files up, and creates a new log file. If a file cannot be rotated, Ferric reports it, writes on to the same file and tries again a minute later.
 >
 > The rotation size must be at least 1. A rotation size without its log, and a number of files to keep without a rotation size, are errors.
+>
+> If another program moves the log files, send `SIGUSR1` to Ferric after that. See [Rotate log files with logrotate](/docs/use-cases/operations/logging-observability#rotate-log-files-with-logrotate).
 >
 > With `access_log_rotate_keep` or `error_log_rotate_keep` set to `0`, Ferric deletes the log file on rotation instead of renaming it.
 

@@ -120,6 +120,15 @@ struct FileWriter {
 }
 
 impl FileHandle {
+    /// Opens the file, in a directory that does not have to exist.
+    async fn create(path: &str) -> Result<Self, FileError> {
+        if let Some(parent) = Path::new(path).parent() {
+            // If this fails, opening the file below fails and reports why.
+            let _open_reports_the_error = tokio::fs::create_dir_all(parent).await;
+        }
+        Self::open(path).await
+    }
+
     async fn open(path: &str) -> Result<Self, FileError> {
         let file = OpenOptions::new()
             .create(true)
@@ -184,11 +193,25 @@ impl FileWriter {
             return Ok(handle);
         }
         self.make_room().await;
-        if let Some(parent) = Path::new(path).parent() {
-            // If this fails, opening the file below fails and reports why.
-            let _open_reports_the_error = tokio::fs::create_dir_all(parent).await;
+        FileHandle::create(path).await
+    }
+
+    /// Opens the files at the paths of the open ones, because another program can have moved
+    /// these. A file whose path cannot be opened stays in use, so that no line is lost.
+    async fn reopen_all(&mut self) {
+        for (path, mut handle) in std::mem::take(&mut self.handles) {
+            self.flush(&path, &mut handle).await;
+            match FileHandle::create(&path).await {
+                Ok(new) => {
+                    handle = FileHandle {
+                        last_used: handle.last_used,
+                        ..new
+                    }
+                }
+                Err(error) => self.failures.report(&error),
+            }
+            self.handles.insert(path, handle);
         }
-        FileHandle::open(path).await
     }
 
     /// Rotates the file. If that fails, the lines still go to it.
@@ -305,6 +328,7 @@ async fn write_events(
     registry: Arc<Registry>,
 ) {
     let mut file_writer = FileWriter::new();
+    let mut reopen_requests = ferric_core::log_files::reopen_requests();
     let mut flush_timer = interval(FLUSH_INTERVAL);
     flush_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -314,6 +338,8 @@ async fn write_events(
             biased;
 
             () = cancel_token.cancelled() => break,
+            // The sender is never dropped.
+            Ok(()) = reopen_requests.changed() => file_writer.reopen_all().await,
             _ = flush_timer.tick() => file_writer.flush_all().await,
             event = events.recv() => {
                 let Ok(event) = event else {
@@ -686,6 +712,32 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(written.lines().count(), 1000);
         assert_eq!(written.lines().last(), Some("999"));
+    }
+
+    // Requirement: if a log cannot be opened at its path again, the lines still go to the file that
+    // was moved, and to a new one as soon as that is possible.
+    #[tokio::test]
+    async fn a_log_that_cannot_be_reopened_stays_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let moved = dir.path().join("moved");
+        let path = logs.join("access.log").display().to_string();
+        let mut writer = FileWriter::new();
+        writer.write_to_file(&path, b"first\n", None).await.unwrap();
+        std::fs::rename(&logs, &moved).unwrap();
+        std::fs::write(&logs, "not a directory").unwrap();
+        writer.reopen_all().await;
+        writer
+            .write_to_file(&path, b"second\n", None)
+            .await
+            .unwrap();
+        std::fs::remove_file(&logs).unwrap();
+        writer.reopen_all().await;
+        writer.write_to_file(&path, b"third\n", None).await.unwrap();
+        writer.flush_all().await;
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(moved.join("access.log")), "first\nsecond\n");
+        assert_eq!(read(path.into()), "third\n");
     }
 
     // Requirement: a full disk is an error that the log of Ferric shows.
