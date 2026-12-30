@@ -1,21 +1,21 @@
 use std::{
+    ffi::c_int,
     io::{self, IoSliceMut},
-    mem,
+    mem::MaybeUninit,
     net::{IpAddr, Ipv4Addr},
     os::windows::io::AsRawSocket,
     ptr,
+    sync::LazyLock,
     time::Instant,
 };
 
-use libc::{c_int, c_uint};
 use parking_lot::Mutex;
-use std::sync::LazyLock;
+use socket2::{SockAddr, SockAddrStorage};
 use windows_sys::Win32::Networking::WinSock;
 
 use crate::{
-    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef,
-    cmsg::{self, CMsgHdr},
-    log_sendmsg_error,
+    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
+    num::{from_usize, to_usize},
 };
 
 /// QUIC-friendly UDP socket for Windows
@@ -27,89 +27,41 @@ pub struct UdpSocketState {
 }
 
 impl UdpSocketState {
-    pub fn new(socket: UdpSockRef<'_>) -> io::Result<Self> {
-        assert!(
-            CMSG_LEN
-                >= WinSock::CMSGHDR::cmsg_space(mem::size_of::<WinSock::IN6_PKTINFO>())
-                    + WinSock::CMSGHDR::cmsg_space(mem::size_of::<c_int>())
-                    + WinSock::CMSGHDR::cmsg_space(mem::size_of::<u32>())
-        );
-        assert!(
-            mem::align_of::<WinSock::CMSGHDR>() <= mem::align_of::<cmsg::Aligned<[u8; 0]>>(),
-            "control message buffers will be misaligned"
-        );
-
-        socket.0.set_nonblocking(true)?;
-        let addr = socket.0.local_addr()?;
-        let is_ipv6 = addr.as_socket_ipv6().is_some();
-        let v6only = unsafe {
-            let mut result: u32 = 0;
-            let mut len = mem::size_of_val(&result) as i32;
-            let rc = WinSock::getsockopt(
-                socket.0.as_raw_socket() as _,
-                WinSock::IPPROTO_IPV6,
-                WinSock::IPV6_V6ONLY as _,
-                &mut result as *mut _ as _,
-                &mut len,
-            );
-            if rc == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            result != 0
-        };
-        let is_ipv4 = addr.as_socket_ipv4().is_some() || !v6only;
+    /// Makes the socket non-blocking and turns on what it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the socket does not support a required option.
+    pub fn new(socket: &UdpSockRef<'_>) -> io::Result<Self> {
+        let socket = &socket.0;
+        socket.set_nonblocking(true)?;
+        let addr = socket.local_addr()?;
+        let is_ipv6 = addr.is_ipv6();
+        let is_ipv4 = addr.is_ipv4() || !socket.only_v6()?;
 
         // We don't support old versions of Windows that do not enable access to `WSARecvMsg()`
         if WSARECVMSG_PTR.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "network stack does not support WSARecvMsg function",
-            ));
+            return Err(no_recvmsg());
         }
 
         if is_ipv4 {
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IP,
+            for option in [
                 WinSock::IP_DONTFRAGMENT,
-                OPTION_ON,
-            )?;
-
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IP,
                 WinSock::IP_PKTINFO,
-                OPTION_ON,
-            )?;
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IP,
                 WinSock::IP_RECVECN,
-                OPTION_ON,
-            )?;
+            ] {
+                set_socket_option(&**socket, WinSock::IPPROTO_IP, option, OPTION_ON)?;
+            }
         }
 
         if is_ipv6 {
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IPV6,
+            for option in [
                 WinSock::IPV6_DONTFRAG,
-                OPTION_ON,
-            )?;
-
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IPV6,
                 WinSock::IPV6_PKTINFO,
-                OPTION_ON,
-            )?;
-
-            set_socket_option(
-                &*socket.0,
-                WinSock::IPPROTO_IPV6,
                 WinSock::IPV6_RECVECN,
-                OPTION_ON,
-            )?;
+            ] {
+                set_socket_option(&**socket, WinSock::IPPROTO_IPV6, option, OPTION_ON)?;
+            }
         }
 
         let now = Instant::now();
@@ -120,130 +72,138 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket.
     ///
-    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
-    /// All other errors will be logged and converted to `Ok`.
-    ///
     /// UDP transmission errors are considered non-fatal because higher-level protocols must
     /// employ retransmits and timeouts anyway in order to deal with UDP's unreliable nature.
     /// Thus, logging is most likely the only thing you can do with these errors.
     ///
     /// If you would like to handle these errors yourself, use [`UdpSocketState::try_send`]
     /// instead.
-    pub fn send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
+    /// All other errors will be logged and converted to `Ok`.
+    pub fn send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         match send(socket, transmit) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
-            Err(e) => {
-                log_sendmsg_error(&self.last_send_error, e, transmit);
-
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
+                log_sendmsg_error(&self.last_send_error, &error, transmit);
                 Ok(())
             }
+            result => result,
         }
     }
 
     /// Sends a [`Transmit`] on the given socket without any additional error handling.
-    pub fn try_send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system call.
+    pub fn try_send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         send(socket, transmit)
     }
 
+    /// Receives datagrams, and returns how many of `bufs` and `meta` it filled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system call.
+    #[expect(
+        unsafe_code,
+        reason = "system call through windows-sys, which has no safe wrapper"
+    )]
     pub fn recv(
         &self,
-        socket: UdpSockRef<'_>,
+        socket: &UdpSockRef<'_>,
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> io::Result<usize> {
-        let wsa_recvmsg_ptr = WSARECVMSG_PTR.expect("valid function pointer for WSARecvMsg");
+        let (Some(buf), Some(meta)) = (bufs.first_mut(), meta.first_mut()) else {
+            return Ok(0);
+        };
+        let Some(recv_msg) = *WSARECVMSG_PTR else {
+            return Err(no_recvmsg());
+        };
 
         // we cannot use [`socket2::MsgHdrMut`] as we do not have access to inner field which holds the WSAMSG
-        let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
-        let mut source: WinSock::SOCKADDR_INET = unsafe { mem::zeroed() };
+        let mut ctrl_buf = cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit());
+        let mut source = SockAddrStorage::zeroed();
         let mut data = WinSock::WSABUF {
-            buf: bufs[0].as_mut_ptr(),
-            len: bufs[0].len() as _,
+            buf: buf.as_mut_ptr(),
+            len: from_usize(buf.len()),
         };
-
-        let ctrl = WinSock::WSABUF {
-            buf: ctrl_buf.0.as_mut_ptr(),
-            len: ctrl_buf.0.len() as _,
-        };
-
         let mut wsa_msg = WinSock::WSAMSG {
-            name: &mut source as *mut _ as *mut _,
-            namelen: mem::size_of_val(&source) as _,
-            lpBuffers: &mut data,
-            Control: ctrl,
+            name: (&raw mut source).cast(),
+            namelen: source.size_of(),
+            lpBuffers: &raw mut data,
+            Control: WinSock::WSABUF {
+                buf: ctrl_buf.0.as_mut_ptr().cast(),
+                len: from_usize(CMSG_LEN),
+            },
             dwBufferCount: 1,
             dwFlags: 0,
         };
 
         let mut len = 0;
-        unsafe {
-            let rc = (wsa_recvmsg_ptr)(
-                socket.0.as_raw_socket() as usize,
-                &mut wsa_msg,
-                &mut len,
+        // SAFETY: the message has only pointers to the address, the buffer and the control
+        // messages, which outlive the call, each with its length. The last two may be null.
+        let result = unsafe {
+            recv_msg(
+                raw_socket(&*socket.0),
+                &raw mut wsa_msg,
+                &raw mut len,
                 ptr::null_mut(),
                 None,
-            );
-            if rc == -1 {
-                return Err(io::Error::last_os_error());
-            }
+            )
+        };
+        if result == WinSock::SOCKET_ERROR {
+            return Err(io::Error::last_os_error());
         }
 
-        let addr = unsafe {
-            let (_, addr) = socket2::SockAddr::try_init(|addr_storage, len| {
-                *len = mem::size_of_val(&source) as _;
-                ptr::copy_nonoverlapping(&source, addr_storage as _, 1);
-                Ok(())
-            })?;
-            addr.as_socket()
-        };
+        // SAFETY: the system wrote an address of `namelen` bytes to the storage.
+        let addr = unsafe { SockAddr::new(source, wsa_msg.namelen) };
 
         // Decode control messages (PKTINFO and ECN)
         let mut ecn_bits = 0;
         let mut dst_ip = None;
         let mut stride = len;
 
-        let cmsg_iter = unsafe { cmsg::Iter::new(&wsa_msg) };
-        for cmsg in cmsg_iter {
-            const UDP_COALESCED_INFO: i32 = WinSock::UDP_COALESCED_INFO as i32;
+        // SAFETY: the system wrote the control messages to `ctrl_buf`, which still exists.
+        for message in unsafe { cmsg::Iter::new(&wsa_msg) } {
+            const UDP_COALESCED_INFO: i32 = WinSock::UDP_COALESCED_INFO.cast_signed();
             // [header (len)][data][padding(len + sizeof(data))] -> [header][data][padding]
-            match (cmsg.cmsg_level, cmsg.cmsg_type) {
+            match (message.header.cmsg_level, message.header.cmsg_type) {
                 (WinSock::IPPROTO_IP, WinSock::IP_PKTINFO) => {
-                    let pktinfo =
-                        unsafe { cmsg::decode::<WinSock::IN_PKTINFO, WinSock::CMSGHDR>(cmsg) };
-                    // Addr is stored in big endian format
-                    let ip4 = Ipv4Addr::from(u32::from_be(unsafe { pktinfo.ipi_addr.S_un.S_addr }));
-                    dst_ip = Some(ip4.into());
+                    dst_ip = message.decode::<WinSock::IN_PKTINFO>().map(|info| {
+                        // SAFETY: every pattern of bits is valid for each field of the union.
+                        let address = unsafe { info.ipi_addr.S_un.S_addr };
+                        Ipv4Addr::from(address.to_ne_bytes()).into()
+                    });
                 }
                 (WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO) => {
-                    let pktinfo =
-                        unsafe { cmsg::decode::<WinSock::IN6_PKTINFO, WinSock::CMSGHDR>(cmsg) };
-                    // Addr is stored in big endian format
-                    dst_ip = Some(IpAddr::from(unsafe { pktinfo.ipi6_addr.u.Byte }));
+                    dst_ip = message.decode::<WinSock::IN6_PKTINFO>().map(|info| {
+                        // SAFETY: as above.
+                        IpAddr::from(unsafe { info.ipi6_addr.u.Byte })
+                    });
                 }
-                (WinSock::IPPROTO_IP, WinSock::IP_ECN) => {
+                (WinSock::IPPROTO_IP, WinSock::IP_ECN)
+                | (WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN) => {
                     // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
-                    ecn_bits = unsafe { cmsg::decode::<c_int, WinSock::CMSGHDR>(cmsg) };
-                }
-                (WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN) => {
-                    // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
-                    ecn_bits = unsafe { cmsg::decode::<c_int, WinSock::CMSGHDR>(cmsg) };
+                    [_, .., ecn_bits] = message.decode::<c_int>().unwrap_or(0).to_be_bytes();
                 }
                 (WinSock::IPPROTO_UDP, UDP_COALESCED_INFO) => {
                     // Has type u32 (aka DWORD) per
                     // https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-udp-socket-options
-                    stride = unsafe { cmsg::decode::<u32, WinSock::CMSGHDR>(cmsg) };
+                    stride = message.decode::<u32>().unwrap_or(len);
                 }
                 _ => {}
             }
         }
 
-        meta[0] = RecvMeta {
-            len: len as usize,
-            stride: stride as usize,
-            addr: addr.unwrap(),
-            ecn: EcnCodepoint::from_bits(ecn_bits as u8),
+        *meta = RecvMeta {
+            len: to_usize(len),
+            stride: to_usize(stride),
+            addr: addr.as_socket().ok_or(io::ErrorKind::InvalidData)?,
+            ecn: EcnCodepoint::from_bits(ecn_bits),
             dst_ip,
         };
         Ok(1)
@@ -255,6 +215,7 @@ impl UdpSocketState {
     /// This is 1 if the platform doesn't support GSO. Subject to change if errors are detected
     /// while using GSO.
     #[inline]
+    #[must_use]
     pub fn max_gso_segments(&self) -> usize {
         *MAX_GSO_SEGMENTS
     }
@@ -262,106 +223,131 @@ impl UdpSocketState {
     /// The number of segments to read when GRO is enabled. Used as a factor to
     /// compute the receive buffer size.
     ///
-    /// Returns 1 if the platform doesn't support GRO.
+    /// Windows coalesces no datagrams unless it is asked to, but it fails to receive a datagram
+    /// that is longer than the buffer. So the buffer must have room for the longest one.
     #[inline]
-    pub fn gro_segments(&self) -> usize {
+    #[must_use]
+    pub const fn gro_segments(&self) -> usize {
         // Arbitrary reasonable value inspired by Linux and msquic
         64
     }
 
-    /// Resize the send buffer of `socket` to `bytes`
+    /// Whether transmitted datagrams might get fragmented by the IP layer
     #[inline]
-    pub fn set_send_buffer_size(&self, socket: UdpSockRef<'_>, bytes: usize) -> io::Result<()> {
-        socket.0.set_send_buffer_size(bytes)
-    }
-
-    /// Resize the receive buffer of `socket` to `bytes`
-    #[inline]
-    pub fn set_recv_buffer_size(&self, socket: UdpSockRef<'_>, bytes: usize) -> io::Result<()> {
-        socket.0.set_recv_buffer_size(bytes)
-    }
-
-    /// Get the size of the `socket` send buffer
-    #[inline]
-    pub fn send_buffer_size(&self, socket: UdpSockRef<'_>) -> io::Result<usize> {
-        socket.0.send_buffer_size()
-    }
-
-    /// Get the size of the `socket` receive buffer
-    #[inline]
-    pub fn recv_buffer_size(&self, socket: UdpSockRef<'_>) -> io::Result<usize> {
-        socket.0.recv_buffer_size()
-    }
-
-    #[inline]
-    pub fn may_fragment(&self) -> bool {
+    #[must_use]
+    pub const fn may_fragment(&self) -> bool {
         false
     }
 }
 
-fn send(socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+fn no_recvmsg() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "network stack does not support WSARecvMsg function",
+    )
+}
+
+/// The handle of a socket, in the type that Windows calls take it in.
+fn raw_socket(socket: &impl AsRawSocket) -> WinSock::SOCKET {
+    to_usize(socket.as_raw_socket())
+}
+
+#[expect(
+    unsafe_code,
+    reason = "system call through windows-sys, which has no safe wrapper"
+)]
+fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     // we cannot use [`socket2::sendmsg()`] and [`socket2::MsgHdr`] as we do not have access
     // to the inner field which holds the WSAMSG
     let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
-    let daddr = socket2::SockAddr::from(transmit.destination);
+    let daddr = SockAddr::from(transmit.destination);
 
+    // `WSASendMsg` only reads the buffer and the address, but shares the types with `WSARecvMsg`.
     let mut data = WinSock::WSABUF {
-        buf: transmit.contents.as_ptr() as *mut _,
-        len: transmit.contents.len() as _,
+        buf: transmit.contents.as_ptr().cast_mut(),
+        len: from_usize(transmit.contents.len()),
     };
-
-    let ctrl = WinSock::WSABUF {
-        buf: ctrl_buf.0.as_mut_ptr(),
-        len: ctrl_buf.0.len() as _,
-    };
-
     let mut wsa_msg = WinSock::WSAMSG {
-        name: daddr.as_ptr() as *mut _,
+        name: daddr.as_ptr().cast_mut().cast(),
         namelen: daddr.len(),
-        lpBuffers: &mut data,
-        Control: ctrl,
+        lpBuffers: &raw mut data,
+        // `encode_cmsgs` sets it.
+        Control: WinSock::WSABUF::default(),
         dwBufferCount: 1,
         dwFlags: 0,
     };
+    encode_cmsgs(&mut wsa_msg, &mut ctrl_buf, transmit)?;
 
-    // Add control messages (ECN and PKTINFO)
-    let mut encoder = unsafe { cmsg::Encoder::new(&mut wsa_msg) };
+    let mut len = 0;
+    // SAFETY: the message has only pointers to the address, the buffer and the control messages,
+    // which outlive the call, each with its length. The last two may be null.
+    let result = unsafe {
+        WinSock::WSASendMsg(
+            raw_socket(&*socket.0),
+            &raw const wsa_msg,
+            0,
+            &raw mut len,
+            ptr::null_mut(),
+            None,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
 
-    if let Some(ip) = transmit.src_ip {
-        let ip = std::net::SocketAddr::new(ip, 0);
-        let ip = socket2::SockAddr::from(ip);
-        match ip.family() {
-            WinSock::AF_INET => {
-                let src_ip = unsafe { ptr::read(ip.as_ptr() as *const WinSock::SOCKADDR_IN) };
-                let pktinfo = WinSock::IN_PKTINFO {
-                    ipi_addr: src_ip.sin_addr,
-                    ipi_ifindex: 0,
-                };
-                encoder.push(WinSock::IPPROTO_IP, WinSock::IP_PKTINFO, pktinfo);
-            }
-            WinSock::AF_INET6 => {
-                let src_ip = unsafe { ptr::read(ip.as_ptr() as *const WinSock::SOCKADDR_IN6) };
-                let pktinfo = WinSock::IN6_PKTINFO {
-                    ipi6_addr: src_ip.sin6_addr,
-                    ipi6_ifindex: unsafe { src_ip.Anonymous.sin6_scope_id },
-                };
-                encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO, pktinfo);
-            }
-            _ => {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            }
+/// Writes the control messages (ECN and PKTINFO) for `transmit` to `ctrl`, and points `msg` to
+/// them.
+#[expect(
+    unsafe_code,
+    reason = "`cmsg` works on the pointers in a native header"
+)]
+fn encode_cmsgs(
+    msg: &mut WinSock::WSAMSG,
+    ctrl: &mut cmsg::Aligned<[u8; CMSG_LEN]>,
+    transmit: &Transmit<'_>,
+) -> io::Result<()> {
+    msg.Control = WinSock::WSABUF {
+        buf: ctrl.0.as_mut_ptr(),
+        len: from_usize(CMSG_LEN),
+    };
+    // SAFETY: the header points to `ctrl`, which is initialized, aligned and borrowed for longer
+    // than the encoder, which this function drops.
+    let mut encoder = unsafe { cmsg::Encoder::new(msg) };
+
+    match transmit.src_ip {
+        Some(IpAddr::V4(ip)) => {
+            let pktinfo = WinSock::IN_PKTINFO {
+                ipi_addr: WinSock::IN_ADDR {
+                    S_un: WinSock::IN_ADDR_0 {
+                        S_addr: u32::from_ne_bytes(ip.octets()),
+                    },
+                },
+                ipi_ifindex: 0,
+            };
+            encoder.push(WinSock::IPPROTO_IP, WinSock::IP_PKTINFO, pktinfo)?;
         }
+        Some(IpAddr::V6(ip)) => {
+            let pktinfo = WinSock::IN6_PKTINFO {
+                ipi6_addr: WinSock::IN6_ADDR {
+                    u: WinSock::IN6_ADDR_0 { Byte: ip.octets() },
+                },
+                ipi6_ifindex: 0,
+            };
+            encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO, pktinfo)?;
+        }
+        None => {}
     }
 
     // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
-    let ecn = transmit.ecn.map_or(0, |x| x as c_int);
+    let ecn = c_int::from(transmit.ecn.map_or(0, |codepoint| codepoint as u8));
     // True for IPv4 or IPv4-Mapped IPv6
-    let is_ipv4 = transmit.destination.is_ipv4()
-        || matches!(transmit.destination.ip(), IpAddr::V6(addr) if addr.to_ipv4_mapped().is_some());
-    if is_ipv4 {
-        encoder.push(WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn);
+    if transmit.destination.ip().to_canonical().is_ipv4() {
+        encoder.push(WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn)?;
     } else {
-        encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN, ecn);
+        encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN, ecn)?;
     }
 
     // Segment size is a u32 https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-wsasetudpsendmessagesize
@@ -369,49 +355,36 @@ fn send(socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         encoder.push(
             WinSock::IPPROTO_UDP,
             WinSock::UDP_SEND_MSG_SIZE,
-            segment_size as u32,
-        );
+            from_usize::<u32>(segment_size),
+        )?;
     }
-
-    encoder.finish();
-
-    let mut len = 0;
-    let rc = unsafe {
-        WinSock::WSASendMsg(
-            socket.0.as_raw_socket() as usize,
-            &wsa_msg,
-            0,
-            &mut len,
-            ptr::null_mut(),
-            None,
-        )
-    };
-
-    match rc {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+    Ok(())
 }
 
+#[expect(
+    unsafe_code,
+    reason = "system call through windows-sys, which has no safe wrapper"
+)]
 fn set_socket_option(
     socket: &impl AsRawSocket,
     level: i32,
     name: i32,
     value: u32,
 ) -> io::Result<()> {
-    let rc = unsafe {
+    // SAFETY: the pointer is valid for reads of the length given with it.
+    let result = unsafe {
         WinSock::setsockopt(
-            socket.as_raw_socket() as usize,
+            raw_socket(socket),
             level,
             name,
-            &value as *const _ as _,
-            mem::size_of_val(&value) as _,
+            (&raw const value).cast(),
+            from_usize(size_of_val(&value)),
         )
     };
-
-    match rc == 0 {
-        true => Ok(()),
-        false => Err(io::Error::last_os_error()),
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -420,70 +393,68 @@ pub(crate) const BATCH_SIZE: usize = 1;
 const CMSG_LEN: usize = 128;
 const OPTION_ON: u32 = 1;
 
-static WSARECVMSG_PTR: LazyLock<WinSock::LPFN_WSARECVMSG> = LazyLock::new(|| {
-    let s = unsafe { WinSock::socket(WinSock::AF_INET as _, WinSock::SOCK_DGRAM as _, 0) };
-    if s == WinSock::INVALID_SOCKET {
-        tracing::debug!(
-            "ignoring WSARecvMsg function pointer due to socket creation error: {}",
-            io::Error::last_os_error()
-        );
-        return None;
-    }
+const _: () = assert!(
+    CMSG_LEN
+        >= cmsg::space::<WinSock::IN6_PKTINFO>() + cmsg::space::<c_int>() + cmsg::space::<u32>(),
+    "the control messages of a datagram would not fit"
+);
 
-    // Detect if OS expose WSARecvMsg API based on
-    // https://github.com/Azure/mio-uds-windows/blob/a3c97df82018086add96d8821edb4aa85ec1b42b/src/stdnet/ext.rs#L601
+static WSARECVMSG_PTR: LazyLock<WinSock::LPFN_WSARECVMSG> = LazyLock::new(|| {
+    recvmsg_pointer().unwrap_or_else(|error| {
+        tracing::debug!("ignoring WSARecvMsg function pointer due to error: {error}");
+        None
+    })
+});
+
+/// Detect if OS expose `WSARecvMsg` API based on
+/// <https://github.com/Azure/mio-uds-windows/blob/a3c97df82018086add96d8821edb4aa85ec1b42b/src/stdnet/ext.rs#L601>
+#[expect(
+    unsafe_code,
+    reason = "system call through windows-sys, which has no safe wrapper"
+)]
+fn recvmsg_pointer() -> io::Result<WinSock::LPFN_WSARECVMSG> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
     let guid = WinSock::WSAID_WSARECVMSG;
-    let mut wsa_recvmsg_ptr = None;
+    let mut pointer: WinSock::LPFN_WSARECVMSG = None;
     let mut len = 0;
 
-    // Safety: Option handles the NULL pointer with a None value
-    let rc = unsafe {
+    // SAFETY: both pointers are valid for the length given with them. The system writes the
+    // pointer to the function with this identifier, which has the type of `pointer`, or null,
+    // which is `None`.
+    let result = unsafe {
         WinSock::WSAIoctl(
-            s as _,
+            raw_socket(&socket),
             WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
-            &guid as *const _ as *const _,
-            mem::size_of_val(&guid) as u32,
-            &mut wsa_recvmsg_ptr as *mut _ as *mut _,
-            mem::size_of_val(&wsa_recvmsg_ptr) as u32,
-            &mut len,
+            (&raw const guid).cast(),
+            from_usize(size_of_val(&guid)),
+            (&raw mut pointer).cast(),
+            from_usize(size_of_val(&pointer)),
+            &raw mut len,
             ptr::null_mut(),
             None,
         )
     };
-
-    if rc == -1 {
-        tracing::debug!(
-            "ignoring WSARecvMsg function pointer due to ioctl error: {}",
-            io::Error::last_os_error()
-        );
-    } else if len as usize != mem::size_of::<WinSock::LPFN_WSARECVMSG>() {
-        tracing::debug!("ignoring WSARecvMsg function pointer due to pointer size mismatch");
-        wsa_recvmsg_ptr = None;
+    if result == WinSock::SOCKET_ERROR {
+        return Err(io::Error::last_os_error());
     }
-
-    unsafe {
-        WinSock::closesocket(s);
+    if to_usize(len) != size_of_val(&pointer) {
+        return Err(io::Error::other("pointer size mismatch"));
     }
-
-    wsa_recvmsg_ptr
-});
+    Ok(pointer)
+}
 
 static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
-    let socket = match std::net::UdpSocket::bind("[::]:0")
+    const GSO_SIZE: u32 = 1500;
+    let supported = std::net::UdpSocket::bind("[::]:0")
         .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
-    {
-        Ok(socket) => socket,
-        Err(_) => return 1,
-    };
-    const GSO_SIZE: c_uint = 1500;
-    match set_socket_option(
-        &socket,
-        WinSock::IPPROTO_UDP,
-        WinSock::UDP_SEND_MSG_SIZE,
-        GSO_SIZE,
-    ) {
-        // Empirically found on Windows 11 x64
-        Ok(()) => 512,
-        Err(_) => 1,
-    }
+        .and_then(|socket| {
+            set_socket_option(
+                &socket,
+                WinSock::IPPROTO_UDP,
+                WinSock::UDP_SEND_MSG_SIZE,
+                GSO_SIZE,
+            )
+        });
+    // Empirically found on Windows 11 x64
+    if supported.is_ok() { 512 } else { 1 }
 });

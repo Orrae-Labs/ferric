@@ -1,7 +1,6 @@
-use std::{
-    ffi::{c_int, c_uchar},
-    mem, ptr,
-};
+//! Writing and reading the control messages of `sendmsg` and `recvmsg`.
+
+use std::{ffi::c_int, io, marker::PhantomData, ptr};
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -11,62 +10,105 @@ mod imp;
 #[path = "windows.rs"]
 mod imp;
 
-pub(crate) use imp::Aligned;
+/// A buffer with the alignment of a control message header.
+#[derive(Copy, Clone)]
+#[repr(align(8))]
+pub(crate) struct Aligned<T>(pub(crate) T);
 
-/// Helper to encode a series of control messages (native "cmsgs") to a buffer for use in `sendmsg`
-//  like API.
+const _: () = assert!(
+    align_of::<<imp::Header as MsgHdr>::ControlMessage>() <= align_of::<Aligned<[u8; 0]>>(),
+    "a control message buffer would be misaligned"
+);
+
+/// The bytes that a control message with a `T` takes in a buffer, padding included.
+pub(crate) const fn space<T: Payload>() -> usize {
+    imp::space(size_of::<T>())
+}
+
+/// A plain value that a control message can carry.
 ///
-/// The operation must be "finished" for the native msghdr to be usable, either by calling `finish`
-/// explicitly or by dropping the `Encoder`.
+/// # Safety
+///
+/// Every pattern of bits must be a valid value of the type.
+#[expect(
+    unsafe_code,
+    reason = "`Received::decode` relies on the promise of the implementer"
+)]
+pub(crate) unsafe trait Payload: Copy {}
+
+// SAFETY: every pattern of bits is an integer.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for u8 {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for u16 {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for u32 {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for c_int {}
+
+/// Appends control messages to the buffer of a native message header.
+///
+/// The header is ready for a system call once the `Encoder` is dropped, which sets the length of
+/// what was written.
 pub(crate) struct Encoder<'a, M: MsgHdr> {
     hdr: &'a mut M,
-    cmsg: Option<&'a mut M::ControlMessage>,
+    /// Where the next control message goes, or null if there is no more room.
+    next: *mut M::ControlMessage,
     len: usize,
 }
 
 impl<'a, M: MsgHdr> Encoder<'a, M> {
     /// # Safety
-    /// - `hdr` must contain a suitably aligned pointer to a big enough buffer to hold control messages
-    ///   bytes. All bytes of this buffer can be safely written.
-    /// - The `Encoder` must be dropped before `hdr` is passed to a system call, and must not be leaked.
+    /// - `hdr` must point to an initialized buffer for control messages, aligned for their header
+    ///   and as long as `hdr` says. It must stay valid for reads and writes, through this pointer
+    ///   alone, for as long as the `Encoder` lives.
+    /// - The `Encoder` must be dropped before `hdr` is passed to a system call, and must not be
+    ///   leaked.
+    #[expect(
+        unsafe_code,
+        reason = "only the caller knows the buffer behind the pointer in `hdr`"
+    )]
     pub(crate) unsafe fn new(hdr: &'a mut M) -> Self {
         Self {
-            cmsg: hdr.cmsg_first_hdr().as_mut(),
+            next: hdr.first(),
             hdr,
             len: 0,
         }
     }
 
-    /// Append a control message to the buffer.
+    /// Appends a control message to the buffer.
     ///
-    /// # Panics
-    /// - If insufficient buffer space remains.
-    /// - If `T` has stricter alignment requirements than `M::ControlMessage`
-    pub(crate) fn push<T: Copy>(&mut self, level: c_int, ty: c_int, value: T) {
-        assert!(mem::align_of::<T>() <= mem::align_of::<M::ControlMessage>());
-        let space = M::ControlMessage::cmsg_space(mem::size_of_val(&value));
-        assert!(
-            self.hdr.control_len() >= self.len + space,
-            "control message buffer too small. Required: {}, Available: {}",
-            self.len + space,
-            self.hdr.control_len()
-        );
-        let cmsg = self.cmsg.take().expect("no control buffer space remaining");
-        cmsg.set(
-            level,
-            ty,
-            M::ControlMessage::cmsg_len(mem::size_of_val(&value)),
-        );
-        unsafe {
-            ptr::write(cmsg.cmsg_data() as *const T as *mut T, value);
+    /// # Errors
+    ///
+    /// Returns an error if the buffer has no room for it.
+    #[expect(
+        unsafe_code,
+        reason = "control messages have no safe interface for writing"
+    )]
+    pub(crate) fn push<T: Payload>(&mut self, level: c_int, ty: c_int, value: T) -> io::Result<()> {
+        let end = self.len + space::<T>();
+        if self.next.is_null() || end > self.hdr.control_len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the buffer for control messages is too small",
+            ));
         }
-        self.len += space;
-        self.cmsg = unsafe { self.hdr.cmsg_nxt_hdr(cmsg).as_mut() };
-    }
-
-    /// Finishes appending control messages to the buffer
-    pub(crate) fn finish(self) {
-        // Delegates to the `Drop` impl
+        let header = M::ControlMessage::new(level, ty, imp::len(size_of::<T>()));
+        // SAFETY: `next` is `len` bytes into the buffer and aligned for a header. `space` covers
+        // the header, the value after it and the padding, and the buffer has room for that.
+        unsafe {
+            ptr::write(self.next, header);
+            M::ControlMessage::data(self.next)
+                .cast::<T>()
+                .write_unaligned(value);
+        }
+        self.len = end;
+        // SAFETY: `next` points to the control message written above.
+        self.next = unsafe { self.hdr.next(self.next) };
+        Ok(())
     }
 }
 
@@ -74,58 +116,100 @@ impl<'a, M: MsgHdr> Encoder<'a, M> {
 // by `sendmsg` like API.
 impl<M: MsgHdr> Drop for Encoder<'_, M> {
     fn drop(&mut self) {
-        self.hdr.set_control_len(self.len as _);
+        self.hdr.set_control_len(self.len);
     }
 }
 
-/// # Safety
-///
-/// `cmsg` must refer to a native cmsg containing a payload of type `T`
-pub(crate) unsafe fn decode<T: Copy, C: CMsgHdr>(cmsg: &impl CMsgHdr) -> T {
-    assert!(mem::align_of::<T>() <= mem::align_of::<C>());
-    debug_assert_eq!(cmsg.len(), C::cmsg_len(mem::size_of::<T>()));
-    ptr::read(cmsg.cmsg_data() as *const T)
+/// A control message that the system wrote.
+pub(crate) struct Received<'a, C> {
+    pub(crate) header: C,
+    data: *const u8,
+    buffer: PhantomData<&'a [u8]>,
 }
 
+impl<C: CMsgHdr> Received<'_, C> {
+    /// The value of the message, or `None` if the message is too short for a `T`.
+    pub(crate) fn decode<T: Payload>(&self) -> Option<T> {
+        if self.header.len() < imp::len(size_of::<T>()) {
+            return None;
+        }
+        // SAFETY: the system wrote as many bytes after the header as its length says, which is
+        // enough for a `T`, and every pattern of bits is a valid `T`.
+        #[expect(
+            unsafe_code,
+            reason = "the payload is only reachable through a pointer"
+        )]
+        let value = unsafe { self.data.cast::<T>().read_unaligned() };
+        Some(value)
+    }
+}
+
+/// The control messages that a system call wrote to the buffer of a native message header.
 pub(crate) struct Iter<'a, M: MsgHdr> {
     hdr: &'a M,
-    cmsg: Option<&'a M::ControlMessage>,
+    next: *const M::ControlMessage,
 }
 
 impl<'a, M: MsgHdr> Iter<'a, M> {
     /// # Safety
     ///
-    /// `hdr` must hold a pointer to memory outliving `'a` which can be soundly read for the
-    /// lifetime of the constructed `Iter` and contains a buffer of native cmsgs, i.e. is aligned
-    //  for native `cmsghdr`, is fully initialized, and has correct internal links.
+    /// `hdr` must point to a buffer that stays valid for reads for `'a`, to which the system wrote
+    /// as many bytes of control messages as `hdr` says.
+    #[expect(
+        unsafe_code,
+        reason = "only the caller knows the buffer behind the pointer in `hdr`"
+    )]
     pub(crate) unsafe fn new(hdr: &'a M) -> Self {
         Self {
             hdr,
-            cmsg: hdr.cmsg_first_hdr().as_ref(),
+            next: hdr.first(),
         }
     }
 }
 
 impl<'a, M: MsgHdr> Iterator for Iter<'a, M> {
-    type Item = &'a M::ControlMessage;
+    type Item = Received<'a, M::ControlMessage>;
 
+    #[expect(
+        unsafe_code,
+        reason = "control messages have no safe interface for reading"
+    )]
     fn next(&mut self) -> Option<Self::Item> {
-        let current = self.cmsg.take()?;
-        self.cmsg = unsafe { self.hdr.cmsg_nxt_hdr(current).as_ref() };
-
-        Some(current)
+        let current = self.next;
+        if current.is_null() {
+            return None;
+        }
+        // SAFETY: a pointer from `first` or `next` that is not null points to a control message in
+        // the buffer, which `new` asks to be valid and written by the system.
+        let (header, data) = unsafe {
+            self.next = self.hdr.next(current);
+            (*current, M::ControlMessage::data(current))
+        };
+        Some(Received {
+            header,
+            data,
+            buffer: PhantomData,
+        })
     }
 }
 
-// Helper traits for native types for control messages
+/// A native message header, which points to a buffer with control messages.
 pub(crate) trait MsgHdr {
     type ControlMessage: CMsgHdr;
 
-    fn cmsg_first_hdr(&self) -> *mut Self::ControlMessage;
+    /// The place of the first control message, or null if the buffer is too short for one.
+    fn first(&self) -> *mut Self::ControlMessage;
 
-    fn cmsg_nxt_hdr(&self, cmsg: &Self::ControlMessage) -> *mut Self::ControlMessage;
+    /// The place of the control message after `cmsg`, or null if there is no room for one.
+    ///
+    /// # Safety
+    ///
+    /// `cmsg` must come from `first` or `next` and point to an initialized control message in the
+    /// buffer.
+    #[expect(unsafe_code, reason = "the implementations read through `cmsg`")]
+    unsafe fn next(&self, cmsg: *const Self::ControlMessage) -> *mut Self::ControlMessage;
 
-    /// Sets the number of control messages added to this `struct msghdr`.
+    /// Sets the number of bytes of control messages in the buffer.
     ///
     /// Note that this is a destructive operation and should only be done as a finalisation
     /// step.
@@ -134,14 +218,18 @@ pub(crate) trait MsgHdr {
     fn control_len(&self) -> usize;
 }
 
-pub(crate) trait CMsgHdr {
-    fn cmsg_len(length: usize) -> usize;
+/// The native header of a control message.
+pub(crate) trait CMsgHdr: Copy {
+    /// `len` counts the header and the value, without padding at the end.
+    fn new(level: c_int, ty: c_int, len: usize) -> Self;
 
-    fn cmsg_space(length: usize) -> usize;
-
-    fn cmsg_data(&self) -> *mut c_uchar;
-
-    fn set(&mut self, level: c_int, ty: c_int, len: usize);
+    /// The place of the value of the message.
+    ///
+    /// # Safety
+    ///
+    /// `this` must point into a buffer that has room for the header and the padding after it.
+    #[expect(unsafe_code, reason = "the result is an offset from `this`")]
+    unsafe fn data(this: *const Self) -> *mut u8;
 
     fn len(&self) -> usize;
 }

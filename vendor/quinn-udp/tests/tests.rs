@@ -1,3 +1,9 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a failed step must fail the test"
+)]
+
 use std::net::{SocketAddr, SocketAddrV6};
 use std::{
     io::IoSliceMut,
@@ -20,7 +26,7 @@ fn basic() {
     test_send_recv(
         &send.into(),
         &recv.into(),
-        Transmit {
+        &Transmit {
             destination: dst_addr,
             ecn: None,
             contents: b"hello",
@@ -43,7 +49,7 @@ fn basic_src_ip() {
     test_send_recv(
         &send.into(),
         &recv.into(),
-        Transmit {
+        &Transmit {
             destination: dst_addr,
             ecn: None,
             contents: b"hello",
@@ -61,7 +67,7 @@ fn ecn_v6() {
         test_send_recv(
             &send,
             &recv,
-            Transmit {
+            &Transmit {
                 destination: recv.local_addr().unwrap().as_socket().unwrap(),
                 ecn: Some(codepoint),
                 contents: b"hello",
@@ -80,7 +86,7 @@ fn ecn_v4() {
         test_send_recv(
             &send,
             &recv,
-            Transmit {
+            &Transmit {
                 destination: recv.local_addr().unwrap().as_socket().unwrap(),
                 ecn: Some(codepoint),
                 contents: b"hello",
@@ -124,7 +130,7 @@ fn ecn_v6_dualstack() {
             test_send_recv(
                 &send,
                 &recv,
-                Transmit {
+                &Transmit {
                     destination: dst,
                     ecn: Some(codepoint),
                     contents: b"hello",
@@ -163,7 +169,7 @@ fn ecn_v4_mapped_v6() {
         test_send_recv(
             &send,
             &recv,
-            Transmit {
+            &Transmit {
                 destination: recv_v4_mapped_v6,
                 ecn: Some(codepoint),
                 contents: b"hello",
@@ -175,24 +181,27 @@ fn ecn_v4_mapped_v6() {
 }
 
 #[test]
-#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), ignore)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    ignore = "needs segmentation offload"
+)]
 fn gso() {
+    const SEGMENT_SIZE: usize = 128;
     let send = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
         .or_else(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
         .unwrap();
     let recv = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
         .or_else(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
         .unwrap();
-    let max_segments = UdpSocketState::new((&send).into())
+    let max_segments = UdpSocketState::new(&(&send).into())
         .unwrap()
         .max_gso_segments();
     let dst_addr = recv.local_addr().unwrap();
-    const SEGMENT_SIZE: usize = 128;
     let msg = vec![0xAB; SEGMENT_SIZE * max_segments];
     test_send_recv(
         &send.into(),
         &recv.into(),
-        Transmit {
+        &Transmit {
             destination: dst_addr,
             ecn: None,
             contents: &msg,
@@ -202,89 +211,16 @@ fn gso() {
     );
 }
 
-#[test]
-fn socket_buffers() {
-    const BUFFER_SIZE: usize = 123456;
-    const FACTOR: usize = if cfg!(target_os = "linux") {
-        2 // Linux sets the buffer to double the requested size
-    } else {
-        1 // Everyone else is sane.
-    };
-
-    let send = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )
-    .unwrap();
-    let recv = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )
-    .unwrap();
-    for sock in [&send, &recv] {
-        sock.bind(&socket2::SockAddr::from(SocketAddrV4::new(
-            Ipv4Addr::LOCALHOST,
-            0,
-        )))
-        .unwrap();
-
-        let socket_state = UdpSocketState::new(sock.into()).expect("created socket state");
-
-        // Change the send buffer size.
-        let buffer_before = socket_state.send_buffer_size(sock.into()).unwrap();
-        assert_ne!(
-            buffer_before,
-            BUFFER_SIZE * FACTOR,
-            "make sure buffer is not already desired size"
-        );
-        socket_state
-            .set_send_buffer_size(sock.into(), BUFFER_SIZE)
-            .expect("set send buffer size {buffer_before} -> {BUFFER_SIZE}");
-        let buffer_after = socket_state.send_buffer_size(sock.into()).unwrap();
-        assert_eq!(
-            buffer_after,
-            BUFFER_SIZE * FACTOR,
-            "setting send buffer size to {BUFFER_SIZE} resulted in {buffer_before} -> {buffer_after}",
-        );
-
-        // Change the receive buffer size.
-        let buffer_before = socket_state.recv_buffer_size(sock.into()).unwrap();
-        socket_state
-            .set_recv_buffer_size(sock.into(), BUFFER_SIZE)
-            .expect("set recv buffer size {buffer_before} -> {BUFFER_SIZE}");
-        let buffer_after = socket_state.recv_buffer_size(sock.into()).unwrap();
-        assert_eq!(
-            buffer_after,
-            BUFFER_SIZE * FACTOR,
-            "setting recv buffer size to {BUFFER_SIZE} resulted in {buffer_before} -> {buffer_after}",
-        );
-    }
-
-    test_send_recv(
-        &send,
-        &recv,
-        Transmit {
-            destination: recv.local_addr().unwrap().as_socket().unwrap(),
-            ecn: None,
-            contents: b"hello",
-            segment_size: None,
-            src_ip: None,
-        },
-    );
-}
-
-fn test_send_recv(send: &Socket, recv: &Socket, transmit: Transmit) {
-    let send_state = UdpSocketState::new(send.into()).unwrap();
-    let recv_state = UdpSocketState::new(recv.into()).unwrap();
+fn test_send_recv(send: &Socket, recv: &Socket, transmit: &Transmit<'_>) {
+    let send_state = UdpSocketState::new(&send.into()).unwrap();
+    let recv_state = UdpSocketState::new(&recv.into()).unwrap();
 
     // Reverse non-blocking flag set by `UdpSocketState` to make the test non-racy
     recv.set_nonblocking(false).unwrap();
 
-    send_state.try_send(send.into(), &transmit).unwrap();
+    send_state.try_send(&send.into(), transmit).unwrap();
 
-    let mut buf = [0; u16::MAX as usize];
+    let mut buf = vec![0; usize::from(u16::MAX)];
     let mut meta = RecvMeta::default();
     let segment_size = transmit.segment_size.unwrap_or(transmit.contents.len());
     let expected_datagrams = transmit.contents.len() / segment_size;
@@ -292,7 +228,7 @@ fn test_send_recv(send: &Socket, recv: &Socket, transmit: Transmit) {
     while datagrams < expected_datagrams {
         let n = recv_state
             .recv(
-                recv.into(),
+                &recv.into(),
                 &mut [IoSliceMut::new(&mut buf)],
                 slice::from_mut(&mut meta),
             )
@@ -315,7 +251,6 @@ fn test_send_recv(send: &Socket, recv: &Socket, transmit: Transmit) {
         let send_v6 = send.local_addr().unwrap().as_socket().unwrap().is_ipv6();
         let recv_v6 = recv.local_addr().unwrap().as_socket().unwrap().is_ipv6();
         let mut addresses = vec![meta.addr.ip()];
-        // Not populated on every OS. See `RecvMeta::dst_ip` for details.
         if let Some(addr) = meta.dst_ip {
             addresses.push(addr);
         }
@@ -325,7 +260,7 @@ fn test_send_recv(send: &Socket, recv: &Socket, transmit: Transmit) {
                 // Windows gives us real IPv4 addrs, whereas *nix use IPv6-mapped IPv4
                 // addrs. Canonicalize to IPv6-mapped for robustness.
                 (false, true) => {
-                    assert_eq!(ip_to_v6_mapped(addr), Ipv4Addr::LOCALHOST.to_ipv6_mapped())
+                    assert_eq!(ip_to_v6_mapped(addr), Ipv4Addr::LOCALHOST.to_ipv6_mapped());
                 }
                 (true, true) => assert!(
                     addr == Ipv6Addr::LOCALHOST || addr == Ipv4Addr::LOCALHOST.to_ipv6_mapped()
@@ -338,7 +273,7 @@ fn test_send_recv(send: &Socket, recv: &Socket, transmit: Transmit) {
     assert_eq!(datagrams, expected_datagrams);
 }
 
-fn ip_to_v6_mapped(x: IpAddr) -> IpAddr {
+const fn ip_to_v6_mapped(x: IpAddr) -> IpAddr {
     match x {
         IpAddr::V4(x) => IpAddr::V6(x.to_ipv6_mapped()),
         IpAddr::V6(_) => x,

@@ -1,37 +1,29 @@
-#[cfg(not(target_os = "macos"))]
-use std::ptr;
 use std::{
+    ffi::c_int,
     io::{self, IoSliceMut},
-    mem::{self, MaybeUninit},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+    mem::MaybeUninit,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::io::AsRawFd,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
 };
 
 use parking_lot::Mutex;
-use socket2::SockRef;
+use socket2::{SockAddr, SockAddrStorage, SockRef};
 
 use super::{
     EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
+    num::{from_usize, to_usize},
 };
 
-// Adapted from https://github.com/apple-oss-distributions/xnu/blob/8d741a5de7ff4191bf97d57b9f54c2f6d4a15585/bsd/sys/socket_private.h
-
-// Defined in netinet6/in6.h on OpenBSD, this is not yet exported by the libc crate
-// directly.  See https://github.com/rust-lang/libc/issues/3704 for when we might be able to
-// rely on this from the libc crate.
-const IPV6_DONTFRAG: libc::c_int = libc::IPV6_DONTFRAG;
-
 #[cfg(target_os = "freebsd")]
-type IpTosTy = libc::c_uchar;
+type IpTosTy = u8;
 #[cfg(not(target_os = "freebsd"))]
-type IpTosTy = libc::c_int;
+type IpTosTy = c_int;
 
-/// Tokio-compatible UDP socket with some useful specializations.
+/// The state of a UDP socket that sends and receives with ECN and other specializations.
 ///
-/// Unlike a standard tokio UDP socket, this allows ECN bits to be read and written on some
-/// platforms.
+/// Unlike a standard UDP socket, this allows ECN bits to be read and written.
 #[derive(Debug)]
 pub struct UdpSocketState {
     last_send_error: Mutex<Instant>,
@@ -42,63 +34,54 @@ pub struct UdpSocketState {
     /// True if we have received EINVAL error from `sendmsg` system call at least once.
     ///
     /// If enabled, we assume that old kernel is used and switch to fallback mode.
-    /// In particular, we do not use IP_TOS cmsg_type in this case,
+    /// In particular, we do not use `IP_TOS` `cmsg_type` in this case,
     /// which is not supported on Linux <3.13 and results in not sending the UDP packet at all.
     sendmsg_einval: AtomicBool,
 }
 
 impl UdpSocketState {
-    pub fn new(sock: UdpSockRef<'_>) -> io::Result<Self> {
-        let io = sock.0;
-        // SAFETY: the function only computes a length.
-        let cmsg_platform_space =
-            unsafe { libc::CMSG_SPACE(mem::size_of::<libc::in6_pktinfo>() as _) as usize };
-        assert!(
-            CMSG_LEN
-                >= unsafe { libc::CMSG_SPACE(mem::size_of::<libc::c_int>() as _) as usize }
-                    + cmsg_platform_space
-        );
-        assert!(
-            mem::align_of::<libc::cmsghdr>() <= mem::align_of::<cmsg::Aligned<[u8; 0]>>(),
-            "control message buffers will be misaligned"
-        );
-
+    /// Makes the socket non-blocking and turns on what it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the socket does not support a required option.
+    pub fn new(sock: &UdpSockRef<'_>) -> io::Result<Self> {
+        let io = &sock.0;
         io.set_nonblocking(true)?;
 
-        let addr = io.local_addr()?;
-        let is_ipv4 = addr.family() == libc::AF_INET as libc::sa_family_t;
+        let is_ipv4 = io.local_addr()?.is_ipv4();
 
-        // mac and ios do not support IP_RECVTOS on dual-stack sockets :(
+        // macOS does not support IP_RECVTOS on dual-stack sockets :(
         // older macos versions also don't have the flag and will error out if we don't ignore it
-        if is_ipv4 || !io.only_v6()? {
-            if let Err(_err) =
-                set_socket_option(&*io, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
-            {
-                tracing::debug!("Ignoring error setting IP_RECVTOS on socket: {_err:?}");
-            }
+        if (is_ipv4 || !io.only_v6()?)
+            && let Err(error) =
+                set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
+        {
+            tracing::debug!("Ignoring error setting IP_RECVTOS on socket: {error:?}");
         }
 
+        // `true` if an option against fragmentation is not supported on the platform.
         let mut may_fragment = false;
         #[cfg(target_os = "linux")]
         {
             // opportunistically try to enable GRO. See gro::gro_segments().
-            let _ = set_socket_option(&*io, libc::SOL_UDP, gro::UDP_GRO, OPTION_ON);
+            if let Err(error) = set_socket_option(&**io, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON) {
+                tracing::debug!("Ignoring error setting UDP_GRO on socket: {error:?}");
+            }
 
             // Forbid IPv4 fragmentation. Set even for IPv6 to account for IPv6 mapped IPv4 addresses.
-            // Set `may_fragment` to `true` if this option is not supported on the platform.
             may_fragment |= !set_socket_option_supported(
-                &*io,
+                &**io,
                 libc::IPPROTO_IP,
                 libc::IP_MTU_DISCOVER,
                 libc::IP_PMTUDISC_PROBE,
             )?;
 
             if is_ipv4 {
-                set_socket_option(&*io, libc::IPPROTO_IP, libc::IP_PKTINFO, OPTION_ON)?;
+                set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_PKTINFO, OPTION_ON)?;
             } else {
-                // Set `may_fragment` to `true` if this option is not supported on the platform.
                 may_fragment |= !set_socket_option_supported(
-                    &*io,
+                    &**io,
                     libc::IPPROTO_IPV6,
                     libc::IPV6_MTU_DISCOVER,
                     libc::IPV6_PMTUDISC_PROBE,
@@ -106,37 +89,32 @@ impl UdpSocketState {
             }
         }
         #[cfg(any(target_os = "freebsd", target_os = "macos"))]
-        {
-            if is_ipv4 {
-                // Set `may_fragment` to `true` if this option is not supported on the platform.
-                may_fragment |= !set_socket_option_supported(
-                    &*io,
-                    libc::IPPROTO_IP,
-                    libc::IP_DONTFRAG,
-                    OPTION_ON,
-                )?;
-            }
-        }
-        #[cfg(any(target_os = "freebsd", target_os = "macos"))]
-        // IP_RECVDSTADDR == IP_SENDSRCADDR on FreeBSD
-        // macOS uses only IP_RECVDSTADDR, no IP_SENDSRCADDR on macOS (the same on Solaris)
-        // macOS also supports IP_PKTINFO
-        {
-            if is_ipv4 {
-                set_socket_option(&*io, libc::IPPROTO_IP, libc::IP_RECVDSTADDR, OPTION_ON)?;
-            }
+        if is_ipv4 {
+            may_fragment |= !set_socket_option_supported(
+                &**io,
+                libc::IPPROTO_IP,
+                libc::IP_DONTFRAG,
+                OPTION_ON,
+            )?;
+            // IP_RECVDSTADDR == IP_SENDSRCADDR on FreeBSD
+            // macOS uses only IP_RECVDSTADDR, no IP_SENDSRCADDR on macOS
+            // macOS also supports IP_PKTINFO
+            set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_RECVDSTADDR, OPTION_ON)?;
         }
 
         // Options standardized in RFC 3542
         if !is_ipv4 {
-            set_socket_option(&*io, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, OPTION_ON)?;
-            set_socket_option(&*io, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS, OPTION_ON)?;
+            set_socket_option(&**io, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, OPTION_ON)?;
+            set_socket_option(&**io, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS, OPTION_ON)?;
             // Linux's IP_PMTUDISC_PROBE allows us to operate under interface MTU rather than the
             // kernel's path MTU guess, but actually disabling fragmentation requires this too. See
             // __ip6_append_data in ip6_output.c.
-            // Set `may_fragment` to `true` if this option is not supported on the platform.
-            may_fragment |=
-                !set_socket_option_supported(&*io, libc::IPPROTO_IPV6, IPV6_DONTFRAG, OPTION_ON)?;
+            may_fragment |= !set_socket_option_supported(
+                &**io,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_DONTFRAG,
+                OPTION_ON,
+            )?;
         }
 
         let now = Instant::now();
@@ -151,42 +129,51 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket.
     ///
-    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
-    /// All other errors will be logged and converted to `Ok`.
-    ///
     /// UDP transmission errors are considered non-fatal because higher-level protocols must
     /// employ retransmits and timeouts anyway in order to deal with UDP's unreliable nature.
     /// Thus, logging is most likely the only thing you can do with these errors.
     ///
     /// If you would like to handle these errors yourself, use [`UdpSocketState::try_send`]
     /// instead.
-    pub fn send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        match send(self, socket.0, transmit) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+    ///
+    /// # Errors
+    ///
+    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
+    /// All other errors will be logged and converted to `Ok`.
+    pub fn send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+        match send(self, &socket.0, transmit) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
             // - EMSGSIZE is expected for MTU probes. Future work might be able to avoid
             //   these by automatically clamping the MTUD upper bound to the interface MTU.
-            Err(e) if e.raw_os_error() == Some(libc::EMSGSIZE) => Ok(()),
-            Err(e) => {
-                log_sendmsg_error(&self.last_send_error, e, transmit);
-
+            Err(error) if error.raw_os_error() != Some(libc::EMSGSIZE) => {
+                log_sendmsg_error(&self.last_send_error, &error, transmit);
                 Ok(())
             }
+            Ok(()) | Err(_) => Ok(()),
         }
     }
 
     /// Sends a [`Transmit`] on the given socket without any additional error handling.
-    pub fn try_send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        send(self, socket.0, transmit)
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system call.
+    pub fn try_send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+        send(self, &socket.0, transmit)
     }
 
+    /// Receives datagrams, and returns how many of `bufs` and `meta` it filled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the system call.
     pub fn recv(
         &self,
-        socket: UdpSockRef<'_>,
+        socket: &UdpSockRef<'_>,
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> io::Result<usize> {
-        recv(socket.0, bufs, meta)
+        recv(&socket.0, bufs, meta)
     }
 
     /// The maximum amount of segments which can be transmitted if a platform
@@ -204,39 +191,17 @@ impl UdpSocketState {
     ///
     /// Returns 1 if the platform doesn't support GRO.
     #[inline]
-    pub fn gro_segments(&self) -> usize {
+    #[must_use]
+    pub const fn gro_segments(&self) -> usize {
         self.gro_segments
-    }
-
-    /// Resize the send buffer of `socket` to `bytes`
-    #[inline]
-    pub fn set_send_buffer_size(&self, socket: UdpSockRef<'_>, bytes: usize) -> io::Result<()> {
-        socket.0.set_send_buffer_size(bytes)
-    }
-
-    /// Resize the receive buffer of `socket` to `bytes`
-    #[inline]
-    pub fn set_recv_buffer_size(&self, socket: UdpSockRef<'_>, bytes: usize) -> io::Result<()> {
-        socket.0.set_recv_buffer_size(bytes)
-    }
-
-    /// Get the size of the `socket` send buffer
-    #[inline]
-    pub fn send_buffer_size(&self, socket: UdpSockRef<'_>) -> io::Result<usize> {
-        socket.0.send_buffer_size()
-    }
-
-    /// Get the size of the `socket` receive buffer
-    #[inline]
-    pub fn recv_buffer_size(&self, socket: UdpSockRef<'_>) -> io::Result<usize> {
-        socket.0.recv_buffer_size()
     }
 
     /// Whether transmitted datagrams might get fragmented by the IP layer
     ///
     /// Returns `false` on targets which employ e.g. the `IPV6_DONTFRAG` socket option.
     #[inline]
-    pub fn may_fragment(&self) -> bool {
+    #[must_use]
+    pub const fn may_fragment(&self) -> bool {
         self.may_fragment
     }
 
@@ -248,401 +213,367 @@ impl UdpSocketState {
     /// Sets the flag indicating we got EINVAL error from `sendmsg` syscall.
     #[cfg(not(target_os = "macos"))]
     fn set_sendmsg_einval(&self) {
-        self.sendmsg_einval.store(true, Ordering::Relaxed)
+        self.sendmsg_einval.store(true, Ordering::Relaxed);
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn send(
-    #[allow(unused_variables)] // only used on Linux
-    state: &UdpSocketState,
-    io: SockRef<'_>,
-    transmit: &Transmit<'_>,
-) -> io::Result<()> {
-    #[allow(unused_mut)] // only mutable on FreeBSD
-    let mut encode_src_ip = true;
+/// The source address to ask for. FreeBSD refuses one for IPv4 if the socket is bound to an
+/// address.
+#[cfg(target_os = "freebsd")]
+fn source_address(io: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Option<IpAddr>> {
+    let bound = io.local_addr()?.as_socket_ipv4();
+    let may_ask = bound.is_none_or(|bound| bound.ip().is_unspecified());
+    Ok(src_ip.filter(|ip| may_ask || ip.is_ipv6()))
+}
+
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
+fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     #[cfg(target_os = "freebsd")]
-    {
-        let addr = io.local_addr()?;
-        let is_ipv4 = addr.family() == libc::AF_INET as libc::sa_family_t;
-        if is_ipv4 {
-            if let Some(socket) = addr.as_socket_ipv4() {
-                encode_src_ip = socket.ip() == &Ipv4Addr::UNSPECIFIED;
-            }
-        }
-    }
-    let mut msg_hdr: libc::msghdr = unsafe { mem::zeroed() };
-    let mut iovec: libc::iovec = unsafe { mem::zeroed() };
-    let mut cmsgs = cmsg::Aligned([0u8; CMSG_LEN]);
-    let dst_addr = socket2::SockAddr::from(transmit.destination);
-    prepare_msg(
-        transmit,
-        &dst_addr,
-        &mut msg_hdr,
-        &mut iovec,
-        &mut cmsgs,
-        encode_src_ip,
-        state.sendmsg_einval(),
-    );
+    let src_ip = source_address(io, transmit.src_ip)?;
+    #[cfg(not(target_os = "freebsd"))]
+    let src_ip = transmit.src_ip;
+    let dst_addr = SockAddr::from(transmit.destination);
+    let mut iovec = libc::iovec {
+        // `sendmsg` only reads the buffer, but shares the type with `recvmsg`.
+        iov_base: transmit.contents.as_ptr().cast_mut().cast(),
+        iov_len: transmit.contents.len(),
+    };
+    let mut cmsgs = cmsg::Aligned([0; CMSG_LEN]);
 
     loop {
-        let n = unsafe { libc::sendmsg(io.as_raw_fd(), &msg_hdr, 0) };
+        let mut hdr = empty_header();
+        // As above, `sendmsg` only reads the address.
+        hdr.msg_name = dst_addr.as_ptr().cast_mut().cast();
+        hdr.msg_namelen = dst_addr.len();
+        hdr.msg_iov = &raw mut iovec;
+        hdr.msg_iovlen = 1;
+        encode_cmsgs(
+            &mut hdr,
+            &mut cmsgs,
+            transmit,
+            src_ip,
+            state.sendmsg_einval(),
+        )?;
 
-        if n >= 0 {
+        // SAFETY: the header has only pointers to `dst_addr`, `iovec` with the contents of the
+        // datagram, and `cmsgs`, which outlive the call, each with its length.
+        let sent = unsafe { libc::sendmsg(io.as_raw_fd(), &raw const hdr, 0) };
+        if sent >= 0 {
             return Ok(());
         }
 
-        let e = io::Error::last_os_error();
-        match e.kind() {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
             // Retry the transmission
-            io::ErrorKind::Interrupted => continue,
-            io::ErrorKind::WouldBlock => return Err(e),
-            _ => {
-                // Some network adapters and drivers do not support GSO. Unfortunately, Linux
-                // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
-                // when we try to actually send datagrams using it.
-                #[cfg(target_os = "linux")]
-                if let Some(libc::EIO) | Some(libc::EINVAL) = e.raw_os_error() {
-                    // Prevent new transmits from being scheduled using GSO. Existing GSO transmits
-                    // may already be in the pipeline, so we need to tolerate additional failures.
-                    if state.max_gso_segments() > 1 {
-                        tracing::info!(
-                            "`libc::sendmsg` failed with {e}; halting segmentation offload"
-                        );
-                        state
-                            .max_gso_segments
-                            .store(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-
-                // Some arguments to `sendmsg` are not supported. Switch to
-                // fallback mode and retry if we haven't already.
-                if e.raw_os_error() == Some(libc::EINVAL) && !state.sendmsg_einval() {
-                    state.set_sendmsg_einval();
-                    prepare_msg(
-                        transmit,
-                        &dst_addr,
-                        &mut msg_hdr,
-                        &mut iovec,
-                        &mut cmsgs,
-                        encode_src_ip,
-                        state.sendmsg_einval(),
-                    );
-                    continue;
-                }
-
-                return Err(e);
-            }
+            continue;
         }
+
+        // Some network adapters and drivers do not support GSO. Unfortunately, Linux
+        // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
+        // when we try to actually send datagrams using it.
+        //
+        // Prevent new transmits from being scheduled using GSO. Existing GSO transmits
+        // may already be in the pipeline, so we need to tolerate additional failures.
+        #[cfg(target_os = "linux")]
+        if let Some(libc::EIO | libc::EINVAL) = error.raw_os_error()
+            && state.max_gso_segments() > 1
+        {
+            tracing::info!("`libc::sendmsg` failed with {error}; halting segmentation offload");
+            state.max_gso_segments.store(1, Ordering::Relaxed);
+        }
+
+        // Some arguments to `sendmsg` are not supported. Switch to
+        // fallback mode and retry if we haven't already.
+        #[cfg(not(target_os = "macos"))]
+        if error.raw_os_error() == Some(libc::EINVAL) && !state.sendmsg_einval() {
+            state.set_sendmsg_einval();
+            continue;
+        }
+
+        return Err(error);
     }
 }
 
-#[cfg(target_os = "macos")]
-fn send(state: &UdpSocketState, io: SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-    let mut hdr: libc::msghdr = unsafe { mem::zeroed() };
-    let mut iov: libc::iovec = unsafe { mem::zeroed() };
-    let mut ctrl = cmsg::Aligned([0u8; CMSG_LEN]);
-    let addr = socket2::SockAddr::from(transmit.destination);
-    prepare_msg(
-        transmit,
-        &addr,
-        &mut hdr,
-        &mut iov,
-        &mut ctrl,
-        true,
-        state.sendmsg_einval(),
-    );
-    loop {
-        let n = unsafe { libc::sendmsg(io.as_raw_fd(), &hdr, 0) };
-
-        if n >= 0 {
-            return Ok(());
-        }
-
-        let e = io::Error::last_os_error();
-        match e.kind() {
-            // Retry the transmission
-            io::ErrorKind::Interrupted => continue,
-            _ => return Err(e),
-        }
-    }
-}
-
+/// Receives up to `BATCH_SIZE` datagrams with one system call.
 #[cfg(not(target_os = "macos"))]
-fn recv(io: SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
-    let mut names = [MaybeUninit::<libc::sockaddr_storage>::uninit(); BATCH_SIZE];
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
+fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
+    let mut names = [const { MaybeUninit::<SockAddrStorage>::uninit() }; BATCH_SIZE];
     let mut ctrls = [cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit()); BATCH_SIZE];
-    let mut hdrs = unsafe { mem::zeroed::<[libc::mmsghdr; BATCH_SIZE]>() };
-    let max_msg_count = bufs.len().min(BATCH_SIZE);
-    for i in 0..max_msg_count {
+    let mut hdrs = [libc::mmsghdr {
+        msg_hdr: empty_header(),
+        msg_len: 0,
+    }; BATCH_SIZE];
+    let max_msg_count = bufs.len().min(meta.len()).min(BATCH_SIZE);
+    for (((hdr, buf), name), ctrl) in hdrs.iter_mut().zip(bufs).zip(&mut names).zip(&mut ctrls) {
         prepare_recv(
-            &mut bufs[i],
-            &mut names[i],
-            &mut ctrls[i],
-            &mut hdrs[i].msg_hdr,
+            buf,
+            name.write(SockAddrStorage::zeroed()),
+            ctrl,
+            &mut hdr.msg_hdr,
         );
     }
     let msg_count = loop {
-        let n = unsafe {
+        // SAFETY: there are at least `max_msg_count` headers. Each of the first `max_msg_count`
+        // has only pointers to its buffer, address and control messages, which outlive the call,
+        // each with its length. A timeout may be null.
+        let received = unsafe {
             libc::recvmmsg(
                 io.as_raw_fd(),
                 hdrs.as_mut_ptr(),
-                bufs.len().min(BATCH_SIZE) as _,
+                from_usize(max_msg_count),
                 0,
-                ptr::null_mut::<libc::timespec>(),
+                std::ptr::null_mut(),
             )
         };
-
-        if n >= 0 {
-            break n;
+        if received >= 0 {
+            break to_usize(received);
         }
 
-        let e = io::Error::last_os_error();
-        match e.kind() {
-            // Retry receiving
-            io::ErrorKind::Interrupted => continue,
-            _ => return Err(e),
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     };
-    for i in 0..(msg_count as usize) {
-        meta[i] = decode_recv(&names[i], &hdrs[i].msg_hdr, hdrs[i].msg_len as usize);
+    for (meta, hdr) in meta.iter_mut().zip(&hdrs).take(msg_count) {
+        // SAFETY: the system filled the first `msg_count` headers, whose buffers still exist.
+        *meta = unsafe { decode_recv(&hdr.msg_hdr, to_usize(hdr.msg_len)) }?;
     }
-    Ok(msg_count as usize)
+    Ok(msg_count)
 }
 
 #[cfg(target_os = "macos")]
-fn recv(io: SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
+fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
     recv_single(io, bufs, meta)
 }
 
+/// Receives one datagram. It skips datagrams that are longer than their buffer.
 #[cfg(any(test, target_os = "macos"))]
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
 fn recv_single(
-    io: SockRef<'_>,
+    io: &SockRef<'_>,
     bufs: &mut [IoSliceMut<'_>],
     meta: &mut [RecvMeta],
 ) -> io::Result<usize> {
-    let mut name = MaybeUninit::<libc::sockaddr_storage>::uninit();
+    let (Some(buf), Some(meta)) = (bufs.first_mut(), meta.first_mut()) else {
+        return Ok(0);
+    };
+    let mut name = SockAddrStorage::zeroed();
     let mut ctrl = cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit());
-    let mut hdr = unsafe { mem::zeroed::<libc::msghdr>() };
-    let n = loop {
-        prepare_recv(&mut bufs[0], &mut name, &mut ctrl, &mut hdr);
-        let n = unsafe { libc::recvmsg(io.as_raw_fd(), &mut hdr, 0) };
-
-        if n >= 0 {
+    let mut hdr = empty_header();
+    let len = loop {
+        prepare_recv(buf, &mut name, &mut ctrl, &mut hdr);
+        // SAFETY: the header has only pointers to the buffer, the address and the control
+        // messages, which outlive the call, each with its length.
+        let received = unsafe { libc::recvmsg(io.as_raw_fd(), &raw mut hdr, 0) };
+        if received >= 0 {
             if hdr.msg_flags & libc::MSG_TRUNC != 0 {
                 continue;
             }
-            break n;
+            break to_usize(received);
         }
 
-        let e = io::Error::last_os_error();
-        match e.kind() {
-            // Retry receiving
-            io::ErrorKind::Interrupted => continue,
-            _ => return Err(e),
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     };
-    meta[0] = decode_recv(&name, &hdr, n as usize);
+    // SAFETY: the system filled the header, whose buffers still exist.
+    *meta = unsafe { decode_recv(&hdr, len) }?;
     Ok(1)
 }
 
 const CMSG_LEN: usize = 88;
 
-fn prepare_msg(
-    transmit: &Transmit<'_>,
-    dst_addr: &socket2::SockAddr,
+const _: () = assert!(
+    CMSG_LEN >= cmsg::space::<c_int>() + cmsg::space::<libc::in6_pktinfo>() + cmsg::space::<u16>(),
+    "the control messages of a datagram would not fit"
+);
+
+/// A header without address, data and control messages
+#[expect(
+    unsafe_code,
+    reason = "the structure has private padding on some targets"
+)]
+const fn empty_header() -> libc::msghdr {
+    // SAFETY: the structure has only integers and pointers, for which zero is valid.
+    unsafe { std::mem::zeroed() }
+}
+
+/// Writes the control messages for `transmit` to `ctrl`, and points `hdr` to them.
+#[expect(
+    unsafe_code,
+    reason = "`cmsg` works on the pointers in a native header"
+)]
+fn encode_cmsgs(
     hdr: &mut libc::msghdr,
-    iov: &mut libc::iovec,
     ctrl: &mut cmsg::Aligned<[u8; CMSG_LEN]>,
-    #[allow(unused_variables)] // only used on FreeBSD & macOS
-    encode_src_ip: bool,
+    transmit: &Transmit<'_>,
+    src_ip: Option<IpAddr>,
     sendmsg_einval: bool,
-) {
-    iov.iov_base = transmit.contents.as_ptr() as *const _ as *mut _;
-    iov.iov_len = transmit.contents.len();
-
-    // SAFETY: Casting the pointer to a mutable one is legal,
-    // as sendmsg is guaranteed to not alter the mutable pointer
-    // as per the POSIX spec. See the section on the sys/socket.h
-    // header for details. The type is only mutable in the first
-    // place because it is reused by recvmsg as well.
-    let name = dst_addr.as_ptr() as *mut libc::c_void;
-    let namelen = dst_addr.len();
-    hdr.msg_name = name as *mut _;
-    hdr.msg_namelen = namelen;
-    hdr.msg_iov = iov;
-    hdr.msg_iovlen = 1;
-
-    hdr.msg_control = ctrl.0.as_mut_ptr() as _;
-    hdr.msg_controllen = CMSG_LEN as _;
+) -> io::Result<()> {
+    hdr.msg_control = ctrl.0.as_mut_ptr().cast();
+    hdr.msg_controllen = from_usize(CMSG_LEN);
+    // SAFETY: the header points to `ctrl`, which is initialized, aligned and borrowed for longer
+    // than the encoder, which this function drops.
     let mut encoder = unsafe { cmsg::Encoder::new(hdr) };
-    let ecn = transmit.ecn.map_or(0, |x| x as libc::c_int);
+
+    let ecn = transmit.ecn.map_or(0, |codepoint| codepoint as u8);
     // True for IPv4 or IPv4-Mapped IPv6
-    let is_ipv4 = transmit.destination.is_ipv4()
-        || matches!(transmit.destination.ip(), IpAddr::V6(addr) if addr.to_ipv4_mapped().is_some());
-    if is_ipv4 {
+    if transmit.destination.ip().to_canonical().is_ipv4() {
         if !sendmsg_einval {
-            {
-                encoder.push(libc::IPPROTO_IP, libc::IP_TOS, ecn as IpTosTy);
-            }
+            encoder.push(libc::IPPROTO_IP, libc::IP_TOS, IpTosTy::from(ecn))?;
         }
     } else {
-        encoder.push(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, ecn);
+        encoder.push(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, c_int::from(ecn))?;
     }
 
     // Only set the segment size if it is less than the size of the contents.
     // Some network drivers don't like being told to do GSO even if there is effectively only a single segment (i.e. `segment_size == transmit.contents.len()`)
     // Additionally, a `segment_size` that is greater than the content also means there is effectively only a single segment.
     // This case is actually quite common when splitting up a prepared GSO batch again after GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the segment size.
+    #[cfg(target_os = "linux")]
     if let Some(segment_size) = transmit
         .segment_size
         .filter(|segment_size| *segment_size < transmit.contents.len())
     {
-        gso::set_segment_size(&mut encoder, segment_size as u16);
+        let segment_size = u16::try_from(segment_size)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        encoder.push(libc::SOL_UDP, libc::UDP_SEGMENT, segment_size)?;
     }
 
-    if let Some(ip) = &transmit.src_ip {
-        match ip {
-            IpAddr::V4(v4) => {
-                #[cfg(target_os = "linux")]
-                {
-                    let pktinfo = libc::in_pktinfo {
-                        ipi_ifindex: 0,
-                        ipi_spec_dst: libc::in_addr {
-                            s_addr: u32::from_ne_bytes(v4.octets()),
-                        },
-                        ipi_addr: libc::in_addr { s_addr: 0 },
-                    };
-                    encoder.push(libc::IPPROTO_IP, libc::IP_PKTINFO, pktinfo);
-                }
-                #[cfg(any(target_os = "freebsd", target_os = "macos"))]
-                {
-                    if encode_src_ip {
-                        let addr = libc::in_addr {
-                            s_addr: u32::from_ne_bytes(v4.octets()),
-                        };
-                        encoder.push(libc::IPPROTO_IP, libc::IP_RECVDSTADDR, addr);
-                    }
-                }
-            }
-            IpAddr::V6(v6) => {
-                let pktinfo = libc::in6_pktinfo {
-                    ipi6_ifindex: 0,
-                    ipi6_addr: libc::in6_addr {
-                        s6_addr: v6.octets(),
-                    },
-                };
-                encoder.push(libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, pktinfo);
-            }
+    match src_ip {
+        #[cfg(target_os = "linux")]
+        Some(IpAddr::V4(v4)) => {
+            let pktinfo = libc::in_pktinfo {
+                ipi_ifindex: 0,
+                ipi_spec_dst: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(v4.octets()),
+                },
+                ipi_addr: libc::in_addr { s_addr: 0 },
+            };
+            encoder.push(libc::IPPROTO_IP, libc::IP_PKTINFO, pktinfo)?;
         }
+        #[cfg(any(target_os = "freebsd", target_os = "macos"))]
+        Some(IpAddr::V4(v4)) => {
+            let addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(v4.octets()),
+            };
+            encoder.push(libc::IPPROTO_IP, libc::IP_RECVDSTADDR, addr)?;
+        }
+        Some(IpAddr::V6(v6)) => {
+            let pktinfo = libc::in6_pktinfo {
+                ipi6_ifindex: 0,
+                ipi6_addr: libc::in6_addr {
+                    s6_addr: v6.octets(),
+                },
+            };
+            encoder.push(libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, pktinfo)?;
+        }
+        None => {}
     }
-
-    encoder.finish();
+    Ok(())
 }
 
+/// Points `hdr` to the places for a datagram, its sender and its control messages.
 fn prepare_recv(
-    buf: &mut IoSliceMut,
-    name: &mut MaybeUninit<libc::sockaddr_storage>,
+    buf: &mut IoSliceMut<'_>,
+    name: &mut SockAddrStorage,
     ctrl: &mut cmsg::Aligned<MaybeUninit<[u8; CMSG_LEN]>>,
     hdr: &mut libc::msghdr,
 ) {
-    hdr.msg_name = name.as_mut_ptr() as _;
-    hdr.msg_namelen = mem::size_of::<libc::sockaddr_storage>() as _;
-    hdr.msg_iov = buf as *mut IoSliceMut as *mut libc::iovec;
+    hdr.msg_namelen = name.size_of();
+    hdr.msg_name = std::ptr::from_mut(name).cast();
+    // `IoSliceMut` has the layout of `iovec`, as its documentation promises.
+    hdr.msg_iov = std::ptr::from_mut(buf).cast();
     hdr.msg_iovlen = 1;
-    hdr.msg_control = ctrl.0.as_mut_ptr() as _;
-    hdr.msg_controllen = CMSG_LEN as _;
+    hdr.msg_control = ctrl.0.as_mut_ptr().cast();
+    hdr.msg_controllen = from_usize(CMSG_LEN);
     hdr.msg_flags = 0;
 }
 
-fn decode_recv(
-    name: &MaybeUninit<libc::sockaddr_storage>,
-    hdr: &libc::msghdr,
-    len: usize,
-) -> RecvMeta {
-    let name = unsafe { name.assume_init() };
+/// Reads what the system wrote about a datagram of `len` bytes.
+///
+/// # Safety
+///
+/// `hdr` must come from `prepare_recv` with an initialized `name`, and the system must have filled
+/// it since. The address and the control messages behind its pointers must still exist.
+#[expect(
+    unsafe_code,
+    reason = "the results are behind the pointers of a native header"
+)]
+unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> io::Result<RecvMeta> {
     let mut ecn_bits = 0;
     let mut dst_ip = None;
-    #[allow(unused_mut)] // only mutable on Linux
+    #[cfg(target_os = "linux")]
     let mut stride = len;
+    #[cfg(not(target_os = "linux"))]
+    let stride = len;
 
-    let cmsg_iter = unsafe { cmsg::Iter::new(hdr) };
-    for cmsg in cmsg_iter {
-        match (cmsg.cmsg_level, cmsg.cmsg_type) {
-            (libc::IPPROTO_IP, libc::IP_TOS) => unsafe {
-                ecn_bits = cmsg::decode::<u8, libc::cmsghdr>(cmsg);
-            },
+    // SAFETY: the caller promises that the system wrote the control messages.
+    for message in unsafe { cmsg::Iter::new(hdr) } {
+        match (message.header.cmsg_level, message.header.cmsg_type) {
             // FreeBSD uses IP_RECVTOS here, and we can be liberal because cmsgs are opt-in.
-            (libc::IPPROTO_IP, libc::IP_RECVTOS) => unsafe {
-                ecn_bits = cmsg::decode::<u8, libc::cmsghdr>(cmsg);
-            },
-            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => unsafe {
-                // Temporary hack around broken macos ABI. Remove once upstream fixes it.
+            (libc::IPPROTO_IP, libc::IP_TOS | libc::IP_RECVTOS) => {
+                ecn_bits = message.decode::<u8>().unwrap_or(0);
+            }
+            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => {
+                // Some versions of macOS send one byte in place of an integer.
                 // https://bugreport.apple.com/web/?problemID=48761855
-                #[allow(clippy::unnecessary_cast)] // cmsg.cmsg_len defined as size_t
-                if cfg!(target_os = "macos")
-                    && cmsg.cmsg_len as usize == libc::CMSG_LEN(mem::size_of::<u8>() as _) as usize
-                {
-                    ecn_bits = cmsg::decode::<u8, libc::cmsghdr>(cmsg);
-                } else {
-                    ecn_bits = cmsg::decode::<libc::c_int, libc::cmsghdr>(cmsg) as u8;
-                }
-            },
+                let [_, .., low] = message
+                    .decode::<c_int>()
+                    .or_else(|| message.decode::<u8>().map(c_int::from))
+                    .unwrap_or(0)
+                    .to_be_bytes();
+                ecn_bits = low;
+            }
             #[cfg(target_os = "linux")]
             (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
-                let pktinfo = unsafe { cmsg::decode::<libc::in_pktinfo, libc::cmsghdr>(cmsg) };
-                dst_ip = Some(IpAddr::V4(Ipv4Addr::from(
-                    pktinfo.ipi_addr.s_addr.to_ne_bytes(),
-                )));
+                dst_ip = message
+                    .decode::<libc::in_pktinfo>()
+                    .map(|info| Ipv4Addr::from(info.ipi_addr.s_addr.to_ne_bytes()).into());
             }
             #[cfg(any(target_os = "freebsd", target_os = "macos"))]
             (libc::IPPROTO_IP, libc::IP_RECVDSTADDR) => {
-                let in_addr = unsafe { cmsg::decode::<libc::in_addr, libc::cmsghdr>(cmsg) };
-                dst_ip = Some(IpAddr::V4(Ipv4Addr::from(in_addr.s_addr.to_ne_bytes())));
+                dst_ip = message
+                    .decode::<libc::in_addr>()
+                    .map(|addr| Ipv4Addr::from(addr.s_addr.to_ne_bytes()).into());
             }
             (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
-                let pktinfo = unsafe { cmsg::decode::<libc::in6_pktinfo, libc::cmsghdr>(cmsg) };
-                dst_ip = Some(IpAddr::V6(Ipv6Addr::from(pktinfo.ipi6_addr.s6_addr)));
+                dst_ip = message
+                    .decode::<libc::in6_pktinfo>()
+                    .map(|info| Ipv6Addr::from(info.ipi6_addr.s6_addr).into());
             }
             #[cfg(target_os = "linux")]
-            (libc::SOL_UDP, gro::UDP_GRO) => unsafe {
-                stride = cmsg::decode::<libc::c_int, libc::cmsghdr>(cmsg) as usize;
-            },
+            (libc::SOL_UDP, libc::UDP_GRO) => {
+                stride = message.decode::<c_int>().map_or(len, to_usize);
+            }
             _ => {}
         }
     }
 
-    let addr = match libc::c_int::from(name.ss_family) {
-        libc::AF_INET => {
-            // Safety: if the ss_family field is AF_INET then storage must be a sockaddr_in.
-            let addr: &libc::sockaddr_in =
-                unsafe { &*(&name as *const _ as *const libc::sockaddr_in) };
-            SocketAddr::V4(SocketAddrV4::new(
-                Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()),
-                u16::from_be(addr.sin_port),
-            ))
-        }
-        libc::AF_INET6 => {
-            // Safety: if the ss_family field is AF_INET6 then storage must be a sockaddr_in6.
-            let addr: &libc::sockaddr_in6 =
-                unsafe { &*(&name as *const _ as *const libc::sockaddr_in6) };
-            SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::from(addr.sin6_addr.s6_addr),
-                u16::from_be(addr.sin6_port),
-                addr.sin6_flowinfo,
-                addr.sin6_scope_id,
-            ))
-        }
-        _ => unreachable!(),
+    // SAFETY: `msg_name` points to an initialized `SockAddrStorage`, in which the system wrote an
+    // address of `msg_namelen` bytes.
+    let addr = unsafe {
+        let name = hdr.msg_name.cast::<SockAddrStorage>().read();
+        SockAddr::new(name, hdr.msg_namelen)
     };
-
-    RecvMeta {
+    Ok(RecvMeta {
         len,
         stride,
-        addr,
+        addr: addr.as_socket().ok_or(io::ErrorKind::InvalidData)?,
         ecn: EcnCodepoint::from_bits(ecn_bits),
         dst_ip,
-    }
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -652,12 +583,18 @@ pub(crate) const BATCH_SIZE: usize = 32;
 #[cfg(target_os = "macos")]
 pub(crate) const BATCH_SIZE: usize = 1;
 
+/// A socket to try options on
+#[cfg(target_os = "linux")]
+fn probe_socket() -> io::Result<std::net::UdpSocket> {
+    std::net::UdpSocket::bind("[::]:0")
+        .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
+}
+
 #[cfg(target_os = "linux")]
 mod gso {
-    use super::*;
-    use std::{ffi::CStr, mem, str::FromStr, sync::OnceLock};
+    use std::{ffi::CStr, io, str::FromStr as _, sync::LazyLock};
 
-    const UDP_SEGMENT: libc::c_int = libc::UDP_SEGMENT;
+    use super::{probe_socket, set_socket_option};
 
     // Support for UDP GSO has been added to linux kernel in version 4.18
     // https://github.com/torvalds/linux/commit/cb586c63e3fc5b227c51fd8c4cb40b34d3750645
@@ -667,28 +604,25 @@ mod gso {
     };
 
     /// Checks whether GSO support is available by checking the kernel version followed by setting
-    /// the UDP_SEGMENT option on a socket
-    pub(crate) fn max_gso_segments() -> usize {
+    /// the `UDP_SEGMENT` option on a socket
+    pub(super) fn max_gso_segments() -> usize {
         const GSO_SIZE: libc::c_int = 1500;
 
-        if !SUPPORTED_BY_CURRENT_KERNEL.get_or_init(supported_by_current_kernel) {
+        if !*SUPPORTED_BY_CURRENT_KERNEL {
             return 1;
         }
 
-        let socket = match std::net::UdpSocket::bind("[::]:0")
-            .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
-        {
-            Ok(socket) => socket,
-            Err(_) => return 1,
+        let Ok(socket) = probe_socket() else {
+            return 1;
         };
 
         // As defined in linux/udp.h
         // #define UDP_MAX_SEGMENTS        (1 << 6UL)
-        match set_socket_option(&socket, libc::SOL_UDP, UDP_SEGMENT, GSO_SIZE) {
+        match set_socket_option(&socket, libc::SOL_UDP, libc::UDP_SEGMENT, GSO_SIZE) {
             Ok(()) => 64,
-            Err(_e) => {
+            Err(error) => {
                 tracing::debug!(
-                    "failed to set `UDP_SEGMENT` socket option ({_e}); setting `max_gso_segments = 1`"
+                    "failed to set `UDP_SEGMENT` socket option ({error}); setting `max_gso_segments = 1`"
                 );
 
                 1
@@ -696,18 +630,14 @@ mod gso {
         }
     }
 
-    pub(crate) fn set_segment_size(encoder: &mut cmsg::Encoder<libc::msghdr>, segment_size: u16) {
-        encoder.push(libc::SOL_UDP, UDP_SEGMENT, segment_size);
-    }
-
-    // Avoid calling `supported_by_current_kernel` for each socket by using `OnceLock`.
-    static SUPPORTED_BY_CURRENT_KERNEL: OnceLock<bool> = OnceLock::new();
+    // Avoid calling `supported_by_current_kernel` for each socket.
+    static SUPPORTED_BY_CURRENT_KERNEL: LazyLock<bool> = LazyLock::new(supported_by_current_kernel);
 
     fn supported_by_current_kernel() -> bool {
         let kernel_version_string = match kernel_version_string() {
             Ok(kernel_version_string) => kernel_version_string,
-            Err(_e) => {
-                tracing::warn!("GSO disabled: uname returned {_e}");
+            Err(error) => {
+                tracing::warn!("GSO disabled: uname returned {error}");
                 return false;
             }
         };
@@ -727,17 +657,20 @@ mod gso {
         true
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
     fn kernel_version_string() -> io::Result<String> {
-        let mut n = unsafe { mem::zeroed() };
-        let r = unsafe { libc::uname(&mut n) };
-        if r != 0 {
+        // SAFETY: the structure has only arrays of characters, for which zero is valid.
+        let mut names: libc::utsname = unsafe { std::mem::zeroed() };
+        // SAFETY: the pointer is valid for writes of the structure.
+        if unsafe { libc::uname(&raw mut names) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(unsafe {
-            CStr::from_ptr(n.release[..].as_ptr())
-                .to_string_lossy()
-                .into_owned()
-        })
+        // SAFETY: the system ends the name with a zero byte in the array, which outlives the use.
+        let release = unsafe { CStr::from_ptr(names.release.as_ptr()) };
+        Ok(release.to_string_lossy().into_owned())
     }
 
     // https://www.linfo.org/kernel_version_numbering.html
@@ -751,8 +684,7 @@ mod gso {
         fn from_str(release: &str) -> Option<Self> {
             let mut split = release
                 .split_once('-')
-                .map(|pair| pair.0)
-                .unwrap_or(release)
+                .map_or(release, |pair| pair.0)
                 .split('.');
 
             let version = u8::from_str(split.next()?).ok()?;
@@ -771,8 +703,7 @@ mod gso {
 
         #[test]
         fn parse_current_kernel_version_release_string() {
-            let release = kernel_version_string().unwrap();
-            KernelVersion::from_str(&release).unwrap();
+            KernelVersion::from_str(&kernel_version_string().unwrap()).unwrap();
         }
 
         #[test]
@@ -811,35 +742,18 @@ mod gso {
     }
 }
 
-// On Apple platforms using the `sendmsg_x` call, UDP datagram segmentation is not
-// offloaded to the NIC or even the kernel, but instead done here in user space in
-// [`send`]) and then passed to the OS as individual `iovec`s (up to `BATCH_SIZE`).
 #[cfg(not(target_os = "linux"))]
 mod gso {
-    use super::*;
-
-    pub(super) fn max_gso_segments() -> usize {
+    pub(super) const fn max_gso_segments() -> usize {
         1
-    }
-
-    pub(super) fn set_segment_size(_encoder: &mut cmsg::Encoder<libc::msghdr>, _segment_size: u16) {
     }
 }
 
 #[cfg(target_os = "linux")]
 mod gro {
-    use super::*;
+    use super::{OPTION_ON, probe_socket, set_socket_option};
 
-    pub(crate) const UDP_GRO: libc::c_int = libc::UDP_GRO;
-
-    pub(crate) fn gro_segments() -> usize {
-        let socket = match std::net::UdpSocket::bind("[::]:0")
-            .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
-        {
-            Ok(socket) => socket,
-            Err(_) => return 1,
-        };
-
+    pub(super) fn gro_segments() -> usize {
         // As defined in net/ipv4/udp_offload.c
         // #define UDP_GRO_CNT_MAX 64
         //
@@ -847,10 +761,16 @@ mod gro {
         // (get_max_udp_payload_size() * gro_segments()) is large enough to hold the largest GRO
         // list the kernel might potentially produce. See
         // https://github.com/quinn-rs/quinn/pull/1354.
-        match set_socket_option(&socket, libc::SOL_UDP, UDP_GRO, OPTION_ON) {
-            Ok(()) => 64,
-            Err(_) => 1,
-        }
+        let supported = probe_socket()
+            .and_then(|socket| set_socket_option(&socket, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON));
+        if supported.is_ok() { 64 } else { 1 }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod gro {
+    pub(super) const fn gro_segments() -> usize {
+        1
     }
 }
 
@@ -860,48 +780,52 @@ mod gro {
 /// the option raised an `ENOPROTOOPT` or `EOPNOTSUPP` error, and `Err` for any other error.
 fn set_socket_option_supported(
     socket: &impl AsRawFd,
-    level: libc::c_int,
-    name: libc::c_int,
-    value: libc::c_int,
+    level: c_int,
+    name: c_int,
+    value: c_int,
 ) -> io::Result<bool> {
     match set_socket_option(socket, level, name, value) {
         Ok(()) => Ok(true),
-        Err(err) if err.raw_os_error() == Some(libc::ENOPROTOOPT) => Ok(false),
-        Err(err) if err.raw_os_error() == Some(libc::EOPNOTSUPP) => Ok(false),
-        Err(err) => Err(err),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOPROTOOPT | libc::EOPNOTSUPP)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
 fn set_socket_option(
     socket: &impl AsRawFd,
-    level: libc::c_int,
-    name: libc::c_int,
-    value: libc::c_int,
+    level: c_int,
+    name: c_int,
+    value: c_int,
 ) -> io::Result<()> {
-    let rc = unsafe {
+    // SAFETY: the pointer is valid for reads of the length given with it.
+    let result = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),
             level,
             name,
-            &value as *const _ as _,
-            mem::size_of_val(&value) as _,
+            (&raw const value).cast(),
+            from_usize(size_of_val(&value)),
         )
     };
-
-    match rc == 0 {
-        true => Ok(()),
-        false => Err(io::Error::last_os_error()),
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
-const OPTION_ON: libc::c_int = 1;
-
-#[cfg(not(target_os = "linux"))]
-mod gro {
-    pub(super) fn gro_segments() -> usize {
-        1
-    }
-}
+const OPTION_ON: c_int = 1;
 
 #[cfg(test)]
 mod tests {
@@ -921,7 +845,7 @@ mod tests {
         let worker = thread::spawn(move || {
             let mut buffer = [0; 8];
             let result = recv_single(
-                SockRef::from(&receiver),
+                &SockRef::from(&receiver),
                 &mut [IoSliceMut::new(&mut buffer)],
                 &mut [RecvMeta::default()],
             );
@@ -953,7 +877,7 @@ mod tests {
         let mut meta = [RecvMeta::default()];
         assert_eq!(
             recv_single(
-                SockRef::from(&receiver),
+                &SockRef::from(&receiver),
                 &mut [IoSliceMut::new(&mut buffer)],
                 &mut meta,
             )

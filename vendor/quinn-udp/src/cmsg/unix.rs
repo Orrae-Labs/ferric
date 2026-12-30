@@ -1,25 +1,63 @@
-use std::ffi::{c_int, c_uchar};
+use std::ffi::{c_int, c_uint};
 
-use super::{CMsgHdr, MsgHdr};
+use super::{CMsgHdr, MsgHdr, Payload};
+use crate::num::{from_usize, to_usize};
 
-#[derive(Copy, Clone)]
-#[repr(align(8))] // Conservative bound for align_of<libc::cmsghdr>
-pub(crate) struct Aligned<T>(pub(crate) T);
+pub(super) type Header = libc::msghdr;
 
-/// Helpers for [`libc::msghdr`]
+/// The size of a value, in the type that the macros of libc take it in.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the payloads are small structures, and `try_from` is not const"
+)]
+const fn size(payload: usize) -> c_uint {
+    assert!(payload <= u16::MAX as usize);
+    payload as c_uint
+}
+
+#[expect(unsafe_code, reason = "libc declares the macro as unsafe")]
+pub(super) const fn space(payload: usize) -> usize {
+    // SAFETY: the function only computes a length.
+    let space = unsafe { libc::CMSG_SPACE(size(payload)) };
+    space as usize
+}
+
+#[expect(unsafe_code, reason = "libc declares the macro as unsafe")]
+pub(super) const fn len(payload: usize) -> usize {
+    // SAFETY: the function only computes a length.
+    let len = unsafe { libc::CMSG_LEN(size(payload)) };
+    len as usize
+}
+
+// SAFETY: it has only integers, for which every pattern of bits is valid.
+#[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for libc::in_pktinfo {}
+// SAFETY: as above.
+#[cfg(not(target_os = "linux"))]
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for libc::in_addr {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for libc::in6_pktinfo {}
+
 impl MsgHdr for libc::msghdr {
     type ControlMessage = libc::cmsghdr;
 
-    fn cmsg_first_hdr(&self) -> *mut Self::ControlMessage {
+    #[expect(unsafe_code, reason = "libc declares the macro as unsafe")]
+    fn first(&self) -> *mut Self::ControlMessage {
+        // SAFETY: the function reads the length and the pointer from a valid header.
         unsafe { libc::CMSG_FIRSTHDR(self) }
     }
 
-    fn cmsg_nxt_hdr(&self, cmsg: &Self::ControlMessage) -> *mut Self::ControlMessage {
+    #[expect(unsafe_code, reason = "libc declares the macro as unsafe")]
+    unsafe fn next(&self, cmsg: *const Self::ControlMessage) -> *mut Self::ControlMessage {
+        // SAFETY: `self` is a valid header, and the caller gives a valid `cmsg`.
         unsafe { libc::CMSG_NXTHDR(self, cmsg) }
     }
 
     fn set_control_len(&mut self, len: usize) {
-        self.msg_controllen = len as _;
+        self.msg_controllen = from_usize(len);
         if len == 0 {
             // The BSD kernels refuse a pointer to a buffer that is too short
             // for one control message.
@@ -28,31 +66,31 @@ impl MsgHdr for libc::msghdr {
     }
 
     fn control_len(&self) -> usize {
-        self.msg_controllen as _
+        to_usize(self.msg_controllen)
     }
 }
 
-/// Helpers for [`libc::cmsghdr`]
 impl CMsgHdr for libc::cmsghdr {
-    fn cmsg_len(length: usize) -> usize {
-        unsafe { libc::CMSG_LEN(length as _) as usize }
+    #[expect(
+        unsafe_code,
+        reason = "the structure has private padding on some targets"
+    )]
+    fn new(level: c_int, ty: c_int, len: usize) -> Self {
+        // SAFETY: the structure has only integers, for which zero is valid.
+        let mut header: Self = unsafe { std::mem::zeroed() };
+        header.cmsg_level = level;
+        header.cmsg_type = ty;
+        header.cmsg_len = from_usize(len);
+        header
     }
 
-    fn cmsg_space(length: usize) -> usize {
-        unsafe { libc::CMSG_SPACE(length as _) as usize }
-    }
-
-    fn cmsg_data(&self) -> *mut c_uchar {
-        unsafe { libc::CMSG_DATA(self) }
-    }
-
-    fn set(&mut self, level: c_int, ty: c_int, len: usize) {
-        self.cmsg_level = level as _;
-        self.cmsg_type = ty as _;
-        self.cmsg_len = len as _;
+    #[expect(unsafe_code, reason = "libc declares the macro as unsafe")]
+    unsafe fn data(this: *const Self) -> *mut u8 {
+        // SAFETY: the caller promises room for the header and its padding.
+        unsafe { libc::CMSG_DATA(this) }
     }
 
     fn len(&self) -> usize {
-        self.cmsg_len as _
+        to_usize(self.cmsg_len)
     }
 }

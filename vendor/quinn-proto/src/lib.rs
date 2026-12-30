@@ -12,12 +12,9 @@
 //! related `Connection`. `Connection` types contain the bulk of the protocol logic related to
 //! managing a single connection and all the related state (such as streams).
 
-#![warn(missing_docs)]
 // Fixes welcome:
-#![warn(unreachable_pub)]
 #![allow(clippy::cognitive_complexity)]
 #![allow(clippy::too_many_arguments)]
-#![warn(clippy::use_self)]
 
 use std::{
     fmt,

@@ -95,7 +95,7 @@ impl Runtime for ZincioRuntime {
         let io = sock.try_clone()?;
         io.set_nonblocking(true)?;
         let socket = PollUdpSocket::from_std(sock)?;
-        let state = udp::UdpSocketState::new((&io).into())?;
+        let state = udp::UdpSocketState::new(&(&io).into())?;
         Ok(Arc::new(ZincioUdpSocket {
             io: socket,
             state,
@@ -162,7 +162,7 @@ impl AsyncUdpSocket for ZincioUdpSocket {
     #[inline]
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
         self.io
-            .try_io_writable(|| self.state.send((&self.socket).into(), transmit))
+            .try_io_writable(|| self.state.send(&(&self.socket).into(), transmit))
     }
 
     #[inline]
@@ -176,7 +176,7 @@ impl AsyncUdpSocket for ZincioUdpSocket {
             ready!(self.io.poll_readable(cx)?);
             match self
                 .io
-                .try_io_readable(|| self.state.recv((&self.socket).into(), bufs, meta))
+                .try_io_readable(|| self.state.recv(&(&self.socket).into(), bufs, meta))
             {
                 Ok(n) => return Poll::Ready(Ok(n)),
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,

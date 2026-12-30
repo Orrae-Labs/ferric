@@ -1,35 +1,63 @@
-use std::{
-    ffi::{c_int, c_uchar},
-    mem, ptr,
-};
+use std::{ffi::c_int, ptr};
 
 use windows_sys::Win32::Networking::WinSock;
 
-use super::{CMsgHdr, MsgHdr};
+use super::{CMsgHdr, MsgHdr, Payload};
+use crate::num::{from_usize, to_usize};
 
-#[derive(Copy, Clone)]
-#[repr(align(8))] // Conservative bound for align_of<WinSock::CMSGHDR>
-pub(crate) struct Aligned<T>(pub(crate) T);
+pub(super) type Header = WinSock::WSAMSG;
 
-/// Helpers for [`WinSock::WSAMSG`]
+// The functions for `WSAMSG` and `CMSGHDR` are based on C macros from
+// https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/ws2def.h#L741
+pub(super) const fn space(payload: usize) -> usize {
+    align_data(size_of::<WinSock::CMSGHDR>() + align_header(payload))
+}
+
+pub(super) const fn len(payload: usize) -> usize {
+    align_data(size_of::<WinSock::CMSGHDR>()) + payload
+}
+
+const fn align_header(length: usize) -> usize {
+    length.next_multiple_of(align_of::<WinSock::CMSGHDR>())
+}
+
+const fn align_data(length: usize) -> usize {
+    length.next_multiple_of(align_of::<usize>())
+}
+
+// SAFETY: it has only integers, for which every pattern of bits is valid.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for WinSock::IN_PKTINFO {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
+unsafe impl Payload for WinSock::IN6_PKTINFO {}
+
 // https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-wsamsg
 // https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Networking/WinSock/struct.WSAMSG.html
 impl MsgHdr for WinSock::WSAMSG {
     type ControlMessage = WinSock::CMSGHDR;
 
-    fn cmsg_first_hdr(&self) -> *mut Self::ControlMessage {
-        if self.Control.len as usize >= mem::size_of::<WinSock::CMSGHDR>() {
-            self.Control.buf as *mut WinSock::CMSGHDR
+    fn first(&self) -> *mut Self::ControlMessage {
+        if self.control_len() >= size_of::<WinSock::CMSGHDR>() {
+            self.Control.buf.cast()
         } else {
-            ptr::null_mut::<WinSock::CMSGHDR>()
+            ptr::null_mut()
         }
     }
 
-    fn cmsg_nxt_hdr(&self, cmsg: &Self::ControlMessage) -> *mut Self::ControlMessage {
-        let next =
-            (cmsg as *const _ as usize + cmsghdr_align(cmsg.cmsg_len)) as *mut WinSock::CMSGHDR;
-        let max = self.Control.buf as usize + self.Control.len as usize;
-        if unsafe { next.offset(1) } as usize > max {
+    #[expect(
+        unsafe_code,
+        reason = "the length is only reachable through the pointer"
+    )]
+    unsafe fn next(&self, cmsg: *const Self::ControlMessage) -> *mut Self::ControlMessage {
+        // SAFETY: the caller gives a valid `cmsg`.
+        let len = unsafe { (*cmsg).cmsg_len };
+        if len < size_of::<WinSock::CMSGHDR>() {
+            return ptr::null_mut();
+        }
+        let next = cmsg.cast_mut().wrapping_byte_add(align_header(len));
+        let end = self.Control.buf.wrapping_add(self.control_len());
+        if next.wrapping_add(1).addr() > end.addr() {
             ptr::null_mut()
         } else {
             next
@@ -37,47 +65,32 @@ impl MsgHdr for WinSock::WSAMSG {
     }
 
     fn set_control_len(&mut self, len: usize) {
-        self.Control.len = len as _;
+        self.Control.len = from_usize(len);
     }
 
     fn control_len(&self) -> usize {
-        self.Control.len as _
+        to_usize(self.Control.len)
     }
 }
 
-/// Helpers for [`WinSock::CMSGHDR`]
 // https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-wsacmsghdr
 // https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Networking/WinSock/struct.CMSGHDR.html
 impl CMsgHdr for WinSock::CMSGHDR {
-    fn cmsg_len(length: usize) -> usize {
-        cmsgdata_align(mem::size_of::<Self>()) + length
+    fn new(level: c_int, ty: c_int, len: usize) -> Self {
+        Self {
+            cmsg_len: len,
+            cmsg_level: level,
+            cmsg_type: ty,
+        }
     }
 
-    fn cmsg_space(length: usize) -> usize {
-        cmsgdata_align(mem::size_of::<Self>() + cmsghdr_align(length))
-    }
-
-    fn cmsg_data(&self) -> *mut c_uchar {
-        (self as *const _ as usize + cmsgdata_align(mem::size_of::<Self>())) as *mut c_uchar
-    }
-
-    fn set(&mut self, level: c_int, ty: c_int, len: usize) {
-        self.cmsg_level = level as _;
-        self.cmsg_type = ty as _;
-        self.cmsg_len = len as _;
+    #[expect(unsafe_code, reason = "the result is an offset from `this`")]
+    unsafe fn data(this: *const Self) -> *mut u8 {
+        // SAFETY: the caller promises room for the header and its padding.
+        unsafe { this.byte_add(len(0)) }.cast_mut().cast()
     }
 
     fn len(&self) -> usize {
-        self.cmsg_len as _
+        self.cmsg_len
     }
-}
-
-// Helpers functions for `WinSock::WSAMSG` and `WinSock::CMSGHDR` are based on C macros from
-// https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/ws2def.h#L741
-fn cmsghdr_align(length: usize) -> usize {
-    (length + mem::align_of::<WinSock::CMSGHDR>() - 1) & !(mem::align_of::<WinSock::CMSGHDR>() - 1)
-}
-
-fn cmsgdata_align(length: usize) -> usize {
-    (length + mem::align_of::<usize>() - 1) & !(mem::align_of::<usize>() - 1)
 }

@@ -27,7 +27,7 @@ bench = false
 name = "tests"
 path = "tests/tests.rs"
 
-[dependencies.libc]
+[target."cfg(unix)".dependencies.libc]
 version = "0.2.158"
 
 [dependencies.tracing]
@@ -36,10 +36,10 @@ features = ["std"]
 default-features = false
 
 [dependencies.socket2]
-version = ">=0.5, <0.7"
+version = "0.6.5"
 
 [target."cfg(windows)".dependencies.windows-sys]
-version = ">=0.52, <=0.61"
+version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_System_IO",
@@ -48,3 +48,6 @@ features = [
 
 [dependencies.parking_lot]
 version = "0.12"
+
+[lints]
+workspace = true

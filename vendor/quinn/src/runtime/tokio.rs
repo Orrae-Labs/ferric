@@ -29,7 +29,7 @@ impl Runtime for TokioRuntime {
 
     fn wrap_udp_socket(&self, sock: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
         Ok(Arc::new(UdpSocket {
-            inner: udp::UdpSocketState::new((&sock).into())?,
+            inner: udp::UdpSocketState::new(&(&sock).into())?,
             io: tokio::net::UdpSocket::from_std(sock)?,
         }))
     }
@@ -64,7 +64,7 @@ impl AsyncUdpSocket for UdpSocket {
 
     fn try_send(&self, transmit: &udp::Transmit) -> io::Result<()> {
         self.io.try_io(Interest::WRITABLE, || {
-            self.inner.send((&self.io).into(), transmit)
+            self.inner.send(&(&self.io).into(), transmit)
         })
     }
 
@@ -77,7 +77,7 @@ impl AsyncUdpSocket for UdpSocket {
         loop {
             ready!(self.io.poll_recv_ready(cx))?;
             if let Ok(res) = self.io.try_io(Interest::READABLE, || {
-                self.inner.recv((&self.io).into(), bufs, meta)
+                self.inner.recv(&(&self.io).into(), bufs, meta)
             }) {
                 return Poll::Ready(Ok(res));
             }

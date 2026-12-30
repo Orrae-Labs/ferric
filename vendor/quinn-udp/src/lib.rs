@@ -24,8 +24,6 @@
 //!
 //! [RFC 8981]: https://www.rfc-editor.org/rfc/rfc8981.html
 //! [Explicit Congestion Notification]: https://www.rfc-editor.org/rfc/rfc3168.html
-#![warn(unreachable_pub)]
-#![warn(clippy::use_self)]
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 #[cfg(unix)]
@@ -36,12 +34,29 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod cmsg;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
+mod num;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod imp;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod imp;
@@ -76,8 +91,7 @@ pub struct RecvMeta {
     pub ecn: Option<EcnCodepoint>,
     /// The destination IP address which was encoded in this datagram
     ///
-    /// Populated on platforms: Windows, Linux, Android (API level > 25),
-    /// FreeBSD, OpenBSD, NetBSD, macOS, and iOS.
+    /// All supported systems tell it.
     pub dst_ip: Option<IpAddr>,
 }
 
@@ -111,7 +125,7 @@ pub struct Transmit<'a> {
 }
 
 /// Log at most 1 IO error per minute
-const IO_ERROR_LOG_INTERVAL: Duration = std::time::Duration::from_secs(60);
+const IO_ERROR_LOG_INTERVAL: Duration = Duration::from_mins(1);
 
 /// Logs a warning message when sendmsg fails
 ///
@@ -119,13 +133,14 @@ const IO_ERROR_LOG_INTERVAL: Duration = std::time::Duration::from_secs(60);
 /// has elapsed since the last error was logged.
 fn log_sendmsg_error(
     last_send_error: &Mutex<Instant>,
-    err: impl core::fmt::Debug,
-    transmit: &Transmit,
+    err: &std::io::Error,
+    transmit: &Transmit<'_>,
 ) {
     let now = Instant::now();
-    let last_send_error = &mut *last_send_error.lock();
+    let mut last_send_error = last_send_error.lock();
     if now.saturating_duration_since(*last_send_error) > IO_ERROR_LOG_INTERVAL {
         *last_send_error = now;
+        drop(last_send_error);
         tracing::warn!(
             "sendmsg error: {:?}, Transmit: {{ destination: {:?}, src_ip: {:?}, ecn: {:?}, len: {:?}, segment_size: {:?} }}",
             err,
@@ -179,15 +194,13 @@ pub enum EcnCodepoint {
 
 impl EcnCodepoint {
     /// Create new object from the given bits
-    pub fn from_bits(x: u8) -> Option<Self> {
-        use EcnCodepoint::*;
-        Some(match x & 0b11 {
-            0b10 => Ect0,
-            0b01 => Ect1,
-            0b11 => Ce,
-            _ => {
-                return None;
-            }
-        })
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        match bits & 0b11 {
+            0b10 => Some(Self::Ect0),
+            0b01 => Some(Self::Ect1),
+            0b11 => Some(Self::Ce),
+            _ => None,
+        }
     }
 }
