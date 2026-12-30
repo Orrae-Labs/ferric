@@ -1,35 +1,14 @@
-//! Configuration parsing and evaluation for the `map` directive.
-//!
-//! Parses `map <source> <destination> { ... }` entries from layered
-//! configuration into typed `MapRule` structures and evaluates them
-//! at request time to set destination variables.
+//! Evaluation of the `map` directive.
+
+use std::cmp::Reverse;
 
 use ferric_core::config::layer::LayeredConfiguration;
-use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry, Variables};
-use regex::{Regex, RegexBuilder};
-
-/// A compiled mapping rule from configuration.
-#[derive(Debug)]
-struct MapRule<'a> {
-    pub source: SourceString<'a>,
-    /// The destination variable name (e.g., `category`).
-    pub destination: String,
-    /// Ordered mapping entries: evaluated in priority order at runtime.
-    pub entries: Vec<MapEntry>,
-    /// Fallback value when no entry matches.
-    pub default: Option<String>,
-}
-
-/// A single mapping entry within a `map` block.
-#[derive(Debug)]
-enum MapEntry {
-    /// Exact string match (no wildcards).
-    Exact { key: String, value: String },
-    /// Wildcard match: the pattern contains `*` converted to regex.
-    Wildcard { regex: Regex, value: String },
-    /// Regex match: compiled at parse time.
-    Regex { regex: Regex, value: String },
-}
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables,
+};
+use ferric_http::variables::resolve_source;
+use regex::RegexBuilder;
 
 #[derive(Clone, Copy)]
 #[expect(
@@ -72,41 +51,13 @@ impl TryFrom<&str> for MapBlockDirective {
     }
 }
 
-#[derive(Debug)]
-enum SourceString<'a> {
-    // A variable name (e.g., `request.uri.path`)
-    VariableName(&'a str),
-    // An interpolated string (e.g., `"{{request.method}} {{request.uri.path}}"`)
-    Interpolated(&'a ferric_core::config::ServerConfigurationValue),
-}
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const CASE_INSENSITIVE: &str = "case_insensitive";
 
-impl<'a> SourceString<'a> {
-    #[inline]
-    fn from_value(value: &'a ferric_core::config::ServerConfigurationValue) -> Option<Self> {
-        match value {
-            s @ ferric_core::config::ServerConfigurationValue::InterpolatedString(_, _) => {
-                Some(Self::Interpolated(s))
-            }
-            ferric_core::config::ServerConfigurationValue::String(s, _) => {
-                Some(Self::VariableName(s))
-            }
-            ferric_core::config::ServerConfigurationValue::Number(..)
-            | ferric_core::config::ServerConfigurationValue::Float(..)
-            | ferric_core::config::ServerConfigurationValue::Boolean(..) => None,
-        }
-    }
-
-    #[inline]
-    fn resolve(&self, variables: &impl Variables) -> String {
-        match self {
-            Self::VariableName(name) => variables.resolve(name).unwrap_or_default(),
-            Self::Interpolated(value) => value
-                .as_string_with_interpolations(variables)
-                .unwrap_or_default(),
-        }
-    }
-}
-
+/// The destination variables and their values. Of maps with one destination, the last counts.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -115,67 +66,136 @@ pub(crate) fn evaluate_map_directives(
     config: &LayeredConfiguration,
     variables: &impl Variables,
 ) -> Vec<(String, String)> {
-    let rules = parse_map_config(config, variables);
-    if rules.is_empty() {
-        return Vec::new();
-    }
-
-    let mut results = Vec::new();
-
-    for rule in rules {
-        let source_value: String = rule.source.resolve(variables);
-
-        let result_value = evaluate_entries(&source_value, &rule.entries, rule.default.as_deref());
-        results.push((rule.destination, result_value));
-    }
-
-    results
+    config
+        .get_entries_in_application_order("map", true)
+        .into_iter()
+        .filter_map(|entry| evaluate_map(entry, variables))
+        .collect()
 }
 
-/// Evaluate mapping entries against a source value, returning the matched result.
-///
-/// Priority order: exact match -> wildcard match -> regex match -> default.
-fn evaluate_entries(source: &str, entries: &[MapEntry], default: Option<&str>) -> String {
-    for entry in entries {
-        if let MapEntry::Exact { key, value } = entry
-            && source == key
-        {
-            return value.clone();
-        }
-    }
+/// Returns `None` for an entry that the validator refuses.
+fn evaluate_map(
+    entry: &ServerConfigurationDirectiveEntry,
+    variables: &impl Variables,
+) -> Option<(String, String)> {
+    let [source, destination] = entry.args.as_slice() else {
+        return None;
+    };
+    let block = entry.children.as_ref()?;
+    // As in nginx, a header that the request does not have is like an empty one.
+    let source = resolve_source(source, variables).unwrap_or_default();
+    let value = exact_match(block, &source, variables)
+        .or_else(|| wildcard_match(block, &source, variables))
+        .or_else(|| regex_match(block, &source, variables))
+        .or_else(|| {
+            block
+                .get_value(MapBlockDirective::Default.name())
+                .and_then(|value| value.as_string_with_interpolations(variables))
+        })
+        .unwrap_or_default();
+    Some((destination.as_str()?.to_string(), value))
+}
 
-    let mut best_wildcard: Option<&str> = None;
-    let mut best_wildcard_len = 0usize;
-    for entry in entries {
-        if let MapEntry::Wildcard { regex, .. } = entry
-            && regex.is_match(source)
-        {
-            let pattern_str = regex.as_str();
-            // Approximate: use regex pattern length as proxy for specificity
-            // FIXME: the docs say the longest matching wildcard wins, but this compares the
-            // length of the escaped regex, so each `*` and each escaped metacharacter counts twice.
-            if pattern_str.len() > best_wildcard_len {
-                best_wildcard_len = pattern_str.len();
-                if let MapEntry::Wildcard { value, .. } = entry {
-                    best_wildcard = Some(value);
-                }
-            }
-        }
-    }
-    if let Some(value) = best_wildcard {
-        return value.to_string();
-    }
+/// The patterns and results of the `exact` or `regex` entries.
+fn pattern_entries(
+    block: &ServerConfigurationBlock,
+    directive: MapBlockDirective,
+) -> impl Iterator<
+    Item = (
+        &str,
+        &ServerConfigurationValue,
+        &ServerConfigurationDirectiveEntry,
+    ),
+> {
+    block
+        .directives
+        .get(directive.name())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match entry.args.as_slice() {
+            [pattern, result] => Some((pattern.as_str()?, result, entry)),
+            _ => None,
+        })
+}
 
-    for entry in entries {
-        if let MapEntry::Regex { regex, value } = entry
-            && let Some(captures) = regex.captures(source)
-        {
-            let resolved = resolve_captures(value, &captures);
-            return resolved;
-        }
-    }
+fn exact_match(
+    block: &ServerConfigurationBlock,
+    source: &str,
+    variables: &impl Variables,
+) -> Option<String> {
+    pattern_entries(block, MapBlockDirective::Exact)
+        .find(|(pattern, ..)| !pattern.contains('*') && *pattern == source)
+        .and_then(|(_, result, _)| result.as_string_with_interpolations(variables))
+}
 
-    default.map_or_else(String::new, str::to_string)
+/// The result of the matching pattern with the most characters other than `*`, and of
+/// equal ones, of the first.
+fn wildcard_match(
+    block: &ServerConfigurationBlock,
+    source: &str,
+    variables: &impl Variables,
+) -> Option<String> {
+    pattern_entries(block, MapBlockDirective::Exact)
+        .filter(|(pattern, ..)| pattern.contains('*') && matches_wildcard(pattern, source))
+        // `min_by_key` keeps the first of equal ones.
+        .min_by_key(|(pattern, ..)| Reverse(pattern.chars().filter(|&c| c != '*').count()))
+        .and_then(|(_, result, _)| result.as_string_with_interpolations(variables))
+}
+
+/// Whether the whole text matches the pattern, in which `*` stands for any characters.
+fn matches_wildcard(pattern: &str, text: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+    text.strip_prefix(start)
+        .and_then(|text| text.strip_suffix(end))
+        .is_some_and(|text| {
+            middle
+                .split('*')
+                .try_fold(text, |text, part| {
+                    text.split_once(part).map(|(_, after)| after)
+                })
+                .is_some()
+        })
+}
+
+fn regex_match(
+    block: &ServerConfigurationBlock,
+    source: &str,
+    variables: &impl Variables,
+) -> Option<String> {
+    pattern_entries(block, MapBlockDirective::Regex).find_map(|(pattern, result, entry)| {
+        let is_case_insensitive = entry
+            .children
+            .as_ref()
+            .is_some_and(|options| options.get_flag(CASE_INSENSITIVE));
+        let regex = RegexBuilder::new(pattern)
+            .case_insensitive(is_case_insensitive)
+            .build()
+            .ok()?;
+        let captures = regex.captures(source)?;
+        match result {
+            ServerConfigurationValue::String(text, _) => Some(resolve_captures(text, &captures)),
+            ServerConfigurationValue::InterpolatedString(parts, _) => Some(
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        ServerConfigurationInterpolatedStringPart::String(text) => {
+                            resolve_captures(text, &captures)
+                        }
+                        // The value can come from the client, so `$1` in it is text.
+                        ServerConfigurationInterpolatedStringPart::Variable(_) => {
+                            part.resolve(variables).into_owned()
+                        }
+                    })
+                    .collect(),
+            ),
+            ServerConfigurationValue::Number(..)
+            | ServerConfigurationValue::Float(..)
+            | ServerConfigurationValue::Boolean(..) => None,
+        }
+    })
 }
 
 /// Resolve capture group references ($1, $2, etc.) in the result value.
@@ -214,136 +234,34 @@ fn resolve_captures(value: &str, captures: &regex::Captures) -> String {
     result
 }
 
-fn parse_map_config<'a>(
-    config: &'a LayeredConfiguration,
-    ctx: &impl Variables,
-) -> Vec<MapRule<'a>> {
-    let mut rules = Vec::new();
-    let entries = config.get_entries_in_application_order("map", true);
-
-    for entry in entries {
-        if let Some(rule) = parse_map_entry(entry, ctx) {
-            rules.push(rule);
-        }
-    }
-
-    rules
-}
-
-fn parse_map_entry<'a>(
-    entry: &'a ServerConfigurationDirectiveEntry,
-    ctx: &impl Variables,
-) -> Option<MapRule<'a>> {
-    let [source, destination] = entry.args.as_slice() else {
-        return None;
-    };
-
-    let source = SourceString::from_value(source)?;
-    let destination = destination.as_str()?.to_string();
-
-    let block = entry.children.as_ref()?;
-    let (entries, default) = parse_map_block(block, ctx);
-
-    Some(MapRule {
-        source,
-        destination,
-        entries,
-        default,
-    })
-}
-
-fn parse_map_block(
-    block: &ServerConfigurationBlock,
-    ctx: &impl Variables,
-) -> (Vec<MapEntry>, Option<String>) {
-    let mut entries = Vec::new();
-    let default = block
-        .directives
-        .get(MapBlockDirective::Default.name())
-        .and_then(|default_entries| default_entries.last())
-        .and_then(|entry| entry.args.first())
-        .and_then(|v| v.as_string_with_interpolations(ctx));
-
-    // FIXME: the validator accepts interpolated `exact` and `regex` patterns and results, and the
-    // docs say values may be interpolated, but `as_str` returns `None` for them, so such entries
-    // are dropped silently.
-    if let Some(exact_entries) = block.directives.get(MapBlockDirective::Exact.name()) {
-        for entry in exact_entries {
-            if let [key, value] = entry.args.as_slice()
-                && let (Some(key), Some(value)) = (key.as_str(), value.as_str())
-            {
-                if key.contains('*') {
-                    if let Ok(regex) = Regex::new(&wildcard_to_regex(key)) {
-                        entries.push(MapEntry::Wildcard {
-                            regex,
-                            value: value.to_string(),
-                        });
-                    }
-                } else {
-                    entries.push(MapEntry::Exact {
-                        key: key.to_string(),
-                        value: value.to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    if let Some(regex_entries) = block.directives.get(MapBlockDirective::Regex.name()) {
-        for entry in regex_entries {
-            if let [pattern, value, ..] = entry.args.as_slice()
-                && let (Some(pattern), Some(value)) = (pattern.as_str(), value.as_str())
-            {
-                let case_insensitive = entry
-                    .children
-                    .as_ref()
-                    .is_some_and(|children| children.get_flag("case_insensitive"));
-
-                let regex_result = RegexBuilder::new(pattern)
-                    .case_insensitive(case_insensitive)
-                    .build();
-
-                if let Ok(regex) = regex_result {
-                    entries.push(MapEntry::Regex {
-                        regex,
-                        value: value.to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    (entries, default)
-}
-
-/// `*` matches any characters (`.*`), every other character matches itself, and the regex is
-/// anchored to the whole input.
-fn wildcard_to_regex(pattern: &str) -> String {
-    let mut result = String::new();
-    for c in pattern.chars() {
-        match c {
-            '*' => result.push_str(".*"),
-            '\\' | '.' | '+' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
-                result.push('\\');
-                result.push(c);
-            }
-            _ => result.push(c),
-        }
-    }
-
-    format!("^{result}$")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Requirement (map.md): `*` matches any characters, and the rest of the pattern matches
+    // itself. The pattern stands for the whole source.
     #[test]
     fn wildcard_matches_whole_input_with_literal_metacharacters() {
-        let regex = Regex::new(&wildcard_to_regex("/a.b/*")).unwrap();
-        assert!(regex.is_match("/a.b/c/d"));
-        assert!(!regex.is_match("/axb/c"));
-        assert!(!regex.is_match("x/a.b/c"));
+        for (pattern, matching, other) in [
+            (
+                "/a.b/*",
+                &["/a.b/c/d", "/a.b/", "/a.b/c\nd"][..],
+                &["/axb/c", "x/a.b/c"][..],
+            ),
+            ("*.php", &[".php", "/a.php"], &["/a.php5", "php"]),
+            ("a*b*c", &["abc", "a1b2c", "abbc"], &["acb", "ab", "ac"]),
+            ("a*a", &["aa", "aba"], &["a"]),
+            ("*ab*ab*", &["abab", "xab-abx"], &["ab", "aab"]),
+            ("a**b", &["ab", "a*b"], &["a"]),
+            ("*", &["", "x"], &[]),
+        ] {
+            for text in matching {
+                assert!(matches_wildcard(pattern, text), "{pattern} {text}");
+            }
+            for text in other {
+                assert!(!matches_wildcard(pattern, text), "{pattern} {text}");
+            }
+        }
     }
 
     #[test]

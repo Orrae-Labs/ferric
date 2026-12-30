@@ -52,6 +52,39 @@ impl ModuleLoader for HttpMapModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("http_map"),
+            )
+            .register(
+                Directive {
+                    name: "exact",
+                    usage: "exact <pattern> <result>",
+                    description: "This directive sets the result for a source that equals the pattern, in which `*` stands for any characters.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_map"),
+            )
+            .register(
+                Directive {
+                    name: "regex",
+                    usage: "regex <pattern> <result> { ... }",
+                    description: "This directive sets the result for a source that matches the regular expression, with `$1` for its first capture group.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: Some(DirectiveSubblock::custom("http_map_regex")),
+                },
+                DirectiveSubblock::custom("http_map"),
+            )
+            .register(
+                Directive {
+                    name: config::CASE_INSENSITIVE,
+                    usage: "case_insensitive [bool]",
+                    description: "This directive matches the regular expression without regard to upper and lower case.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_map_regex"),
             );
     }
 
@@ -498,6 +531,134 @@ mod tests {
             ctx.variables.get("category").map(String::as_str),
             Some("v2")
         );
+    }
+
+    // Requirement (map.md): what `*` and characters with a meaning in regular expressions
+    // look like inside Ferric does not count for the length.
+    #[tokio::test]
+    async fn only_literal_characters_make_a_wildcard_longer() {
+        for (entries, expected) in [
+            (
+                vec![exact("...*", "dots"), exact("*abcd", "letters")],
+                "letters",
+            ),
+            (
+                vec![exact("*a*b*c*d*", "stars"), exact("...ab*", "text")],
+                "text",
+            ),
+            (
+                vec![exact("...a*", "first"), exact("*abcd", "second")],
+                "first",
+            ),
+        ] {
+            let mut config = LayeredConfiguration::new();
+            config.add_layer(make_map_layer(
+                make_value_string("source"),
+                "category",
+                None,
+                entries,
+                vec![],
+            ));
+            let mut ctx = make_test_context("/", Some(config));
+            ctx.variables
+                .insert("source".to_string(), "...abcd".to_string());
+            MapStage.run(&mut ctx).await.unwrap();
+            assert_eq!(
+                ctx.variables.get("category").map(String::as_str),
+                Some(expected)
+            );
+        }
+    }
+
+    // Requirement (map.md): results can have variables. `$1` in the value of one is text, as
+    // it can come from the client.
+    #[tokio::test]
+    async fn interpolated_results_are_resolved() {
+        let query = ("request.uri.query.q", true);
+        for (path, exact_entries, regex_entries, expected) in [
+            (
+                "/api?q=1",
+                vec![make_map_entry(
+                    vec![
+                        make_value_string("/api"),
+                        make_interpolated(&[("q=", false), query]),
+                    ],
+                    None,
+                )],
+                vec![],
+                "q=1",
+            ),
+            (
+                "/api/2?q=$1",
+                vec![],
+                vec![make_map_entry(
+                    vec![
+                        make_value_string("^/api/(.)"),
+                        make_interpolated(&[("$1:", false), query]),
+                    ],
+                    None,
+                )],
+                "2:$1",
+            ),
+        ] {
+            let config =
+                make_map_config("request.uri.path", "x", None, exact_entries, regex_entries);
+            let mut ctx = make_test_context(path, Some(config));
+            MapStage.run(&mut ctx).await.unwrap();
+            assert_eq!(ctx.variables.get("x").map(String::as_str), Some(expected));
+        }
+    }
+
+    // Requirement: an argument that the map cannot use is a configuration error. Patterns are
+    // constant, as in nginx.
+    #[test]
+    fn validator_refuses_what_a_map_cannot_use() {
+        use ferric_core::config::validator::{
+            ConfigurationValidator, ConfigurationValidatorContext,
+        };
+
+        let validate = |source: ServerConfigurationValue,
+                        destination: &str,
+                        directive: &str,
+                        args: Vec<ServerConfigurationValue>| {
+            let entries = vec![make_map_entry(args, None)];
+            let (exact, regex) = match directive {
+                "exact" => (entries, vec![]),
+                _ => (vec![], entries),
+            };
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            MapValidator
+                .validate_block(
+                    &make_map_layer(source, destination, None, exact, regex),
+                    &mut ctx,
+                )
+                .map_err(|error| error.to_string())
+        };
+        let text = make_value_string;
+        let variable = || make_interpolated(&[("request.host", true)]);
+        for directive in ["exact", "regex"] {
+            let valid = vec![text("a"), variable()];
+            assert_eq!(
+                validate(text("request.host"), "x", directive, valid.clone()),
+                Ok(())
+            );
+            assert_eq!(validate(variable(), "x", directive, valid.clone()), Ok(()));
+            for (source, destination, args) in [
+                (text("request.hots"), "x", valid.clone()),
+                (text("request.host"), "request.host", valid.clone()),
+                (text("request.host"), "", valid),
+                (text("request.host"), "x", vec![variable(), text("a")]),
+            ] {
+                let error = validate(source, destination, directive, args);
+                assert!(error.is_err(), "{directive} {destination}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -47,6 +47,7 @@ pub use secret::SecretError;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -285,13 +286,6 @@ pub enum ServerConfigurationValue {
     ),
 }
 
-/// Appends `{{var}}`, the form an unresolved interpolation keeps.
-fn push_unresolved_variable(result: &mut String, var: &str) {
-    result.push_str("{{");
-    result.push_str(var);
-    result.push_str("}}");
-}
-
 impl ServerConfigurationValue {
     #[inline]
     #[must_use]
@@ -331,22 +325,7 @@ impl ServerConfigurationValue {
             Self::InterpolatedString(parts, _) => {
                 let mut result = String::new();
                 for part in parts {
-                    match part {
-                        ServerConfigurationInterpolatedStringPart::String(s) => result.push_str(s),
-                        ServerConfigurationInterpolatedStringPart::Variable(var) => {
-                            if let Some(env_var) = var.strip_prefix("env.") {
-                                if let Some(env_value) = variables.resolve_env(env_var) {
-                                    result.push_str(&env_value);
-                                } else {
-                                    push_unresolved_variable(&mut result, var);
-                                }
-                            } else if let Some(value) = variables.resolve(var) {
-                                result.push_str(&value);
-                            } else {
-                                push_unresolved_variable(&mut result, var);
-                            }
-                        }
-                    }
+                    result.push_str(&part.resolve(variables));
                 }
                 Some(result)
             }
@@ -411,6 +390,22 @@ pub enum ServerConfigurationInterpolatedStringPart {
     String(String),
     /// Variable reference to be resolved
     Variable(String),
+}
+
+impl ServerConfigurationInterpolatedStringPart {
+    /// The text that this part stands for. A variable without a value is `{{NAME}}`.
+    pub fn resolve(&self, variables: &impl Variables) -> Cow<'_, str> {
+        match self {
+            Self::String(text) => Cow::Borrowed(text),
+            Self::Variable(name) => {
+                let value = name.strip_prefix("env.").map_or_else(
+                    || variables.resolve(name),
+                    |environment_name| variables.resolve_env(environment_name),
+                );
+                Cow::Owned(value.unwrap_or_else(|| format!("{{{{{name}}}}}")))
+            }
+        }
+    }
 }
 
 /// A matcher for conditional configuration directives.

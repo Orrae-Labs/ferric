@@ -1198,6 +1198,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Variable mapping
 
 - **The innermost `map` wins**: when `map` blocks at several levels had the same destination variable, the outermost one set it. The value now comes from the innermost block, as documented.
+- **Results of `exact` and `regex` can have variables**: Ferric ignored an entry whose result has one, such as `exact /a "{{request.host}}"`. A variable in a pattern or in the destination, which was ignored too, is now a configuration error.
+- **The longest wildcard wins**: each `*` and each character with a meaning in regular expressions, such as `.`, counted twice, so a shorter pattern could win. `*` now also matches line breaks.
+- **Typing errors in variable names are configuration errors**: a source such as `request.path` was always empty, and a destination such as `request.host` was never used.
 
 #### JSON errors
 

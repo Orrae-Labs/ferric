@@ -12,7 +12,7 @@ description: "The `map` directive for creating variables whose values depend on 
 
 `map <source: string> <destination: string>` matches a source variable (a plain string) or an interpolated string, and creates the destination variable. The nested block defines the mapping rules. Default: none.
 
-The destination name can be any identifier. Ferric stores it in the request variable map, and you read it with `{{name}}`.
+The destination name starts with a letter and has letters, digits, `_`, `-`, and single dots. Names of built-in variables, and other names that start with `request.`, `server.`, `remote.`, `auth.`, `trace.`, `mtls.`, or `env.`, are configuration errors. Ferric stores it in the request variable map, and you read it with `{{name}}`.
 
 | Sub-directive | Arguments                            | Description                                                                                        | Default      |
 | ------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------- | ------------ |
@@ -20,9 +20,9 @@ The destination name can be any identifier. Ferric stores it in the request vari
 | `exact`       | `<pattern: string> <result: string>` | Exact string match, or wildcard match when the pattern contains `*`.                               | None         |
 | `regex`       | `<pattern: string> <result: string>` | Regular expression match. Capture groups are available in the result as `$1`, `$2`, and so on.    | None         |
 
-If Ferric cannot resolve the source variable, it uses an empty string as the source value and applies `default`. Ferric compiles regex patterns at parse time and rejects invalid patterns during validation. It converts wildcard patterns (`*`) to regex internally.
+If the source variable has no value, for example because the request does not have the header, the source is an empty string, as in NGINX. `exact "" <result>` matches it. A source such as `request.path`, which looks like a built-in variable but is none, is a configuration error.
 
-Values can also contain variable interpolations (`{{name}}`), which Ferric resolves at runtime.
+The results and `default` can contain variable interpolations (`{{name}}`), which Ferric resolves for each request. `$1` in the value of a variable is plain text. Patterns are constant: a pattern with a variable, or a regular expression that is not valid, is a configuration error. Write a regular expression that contains `{{` as a raw string, such as `r"a{{2}}"`.
 
 ### `regex` options
 
@@ -45,7 +45,7 @@ http * {
 Ferric checks entries in this order:
 
 1. Exact match: the source value equals the pattern string.
-2. Wildcard match: the pattern contains `*`, which matches any characters (equivalent to `.*` in regex). The longest matching wildcard wins.
+2. Wildcard match: the pattern contains `*`, which matches any characters, also none. The longest matching pattern wins, without counting `*`. Of patterns with the same length, the first one wins.
 3. Regex match: the first regular expression in declaration order that matches the source value.
 4. Default: the `default` value, or an empty string if it is not set.
 
@@ -157,7 +157,7 @@ example.com {
 
 ## Pipeline position
 
-Map evaluation runs after client IP resolution and before URL rewriting. Mapped variables are available in `rewrite` patterns, proxy configuration, and other downstream directives.
+Map evaluation runs after client IP resolution and before URL rewriting. Mapped variables are available in `rewrite` replacements, proxy configuration, and other downstream directives.
 
 > [!info]
 > For `map` interaction with rewriting, see [URL rewriting](./rewrite.md).

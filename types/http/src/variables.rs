@@ -6,6 +6,11 @@
 //! [`HttpContext`].
 
 use std::borrow::Cow;
+use std::fmt;
+
+use ferric_core::config::{
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables,
+};
 
 use crate::HttpContext;
 use crate::trace_context::TraceContextKey;
@@ -238,6 +243,120 @@ pub fn is_variable_name(name: &str) -> bool {
     }
 }
 
+/// The first parts of the names that are kept for built-in variables.
+const BUILT_IN_NAMESPACES: [&str; 7] = [
+    "request", "server", "remote", "auth", "trace", "mtls", "env",
+];
+
+/// Why a directive cannot use a variable name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidVariableName {
+    /// The name looks like a built-in one, such as `request.path`, but no variable has it.
+    Unknown(String),
+    /// Only Ferric gives variables with such names a value.
+    BuiltIn(String),
+    /// `{{...}}` cannot have this name.
+    Malformed(String),
+    /// The name has variables, or is not text.
+    NotConstant,
+    /// A source that is not text.
+    NotText,
+}
+
+impl fmt::Display for InvalidVariableName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "there is no variable `{name}`"),
+            Self::BuiltIn(name) => write!(
+                f,
+                "`{name}` cannot be set, because names that start with `{}.` are built in",
+                BUILT_IN_NAMESPACES.join(".`, `")
+            ),
+            Self::Malformed(name) => write!(
+                f,
+                "`{}` is not a variable name, which starts with a letter and has letters, digits, `_`, `-` and single dots",
+                name.escape_debug()
+            ),
+            Self::NotConstant => f.write_str("the name must be a string without variables"),
+            Self::NotText => f.write_str("it must be a string"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidVariableName {}
+
+fn is_in_built_in_namespace(name: &str) -> bool {
+    let namespace = name.split('.').next().unwrap_or(name);
+    BUILT_IN_NAMESPACES.contains(&namespace)
+}
+
+/// Checks the name of a variable that a directive sets.
+///
+/// # Errors
+///
+/// Returns an error for a name that nothing could read.
+pub fn check_custom_name(name: &ServerConfigurationValue) -> Result<(), InvalidVariableName> {
+    let name = name.as_str().ok_or(InvalidVariableName::NotConstant)?;
+    let is_well_formed = name.starts_with(char::is_alphabetic)
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        });
+    if !is_well_formed {
+        return Err(InvalidVariableName::Malformed(name.to_string()));
+    }
+    if is_in_built_in_namespace(name) {
+        return Err(InvalidVariableName::BuiltIn(name.to_string()));
+    }
+    Ok(())
+}
+
+/// Checks a value that [`resolve_source`] reads.
+///
+/// # Errors
+///
+/// Returns an error if it is not a string, or names a variable that cannot exist.
+pub fn check_source(source: &ServerConfigurationValue) -> Result<(), InvalidVariableName> {
+    let check_name = |name: &str| {
+        if is_in_built_in_namespace(name) && !is_variable_name(name) {
+            Err(InvalidVariableName::Unknown(name.to_string()))
+        } else {
+            Ok(())
+        }
+    };
+    match source {
+        ServerConfigurationValue::String(name, _) => check_name(name),
+        ServerConfigurationValue::InterpolatedString(parts, _) => {
+            parts.iter().try_for_each(|part| match part {
+                ServerConfigurationInterpolatedStringPart::Variable(name)
+                    if !name.starts_with("env.") =>
+                {
+                    check_name(name)
+                }
+                ServerConfigurationInterpolatedStringPart::Variable(_)
+                | ServerConfigurationInterpolatedStringPart::String(_) => Ok(()),
+            })
+        }
+        ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => Err(InvalidVariableName::NotText),
+    }
+}
+
+/// The text of a source argument: the value of the variable that a plain string names, or an
+/// interpolated string. `None` if the variable has no value.
+pub fn resolve_source(
+    source: &ServerConfigurationValue,
+    variables: &impl Variables,
+) -> Option<String> {
+    source.as_str().map_or_else(
+        || source.as_string_with_interpolations(variables),
+        |name| variables.resolve(name),
+    )
+}
+
 /// Resolve a variable by name from the HTTP context.
 ///
 /// `request.path_info` and every name that is not in [`var`] come from
@@ -381,6 +500,60 @@ mod tests {
             assert!(!is_variable_name(name), "{name}");
         }
         assert_eq!(is_variable_name("mtls.cn"), cfg!(feature = "mtls"));
+    }
+
+    // Requirement: a directive that sets a variable cannot name one that Ferric sets, or one
+    // that `{{...}}` cannot read, as the value would be lost.
+    #[test]
+    fn only_free_names_can_be_set() {
+        let check = |name: &str| {
+            check_custom_name(&ServerConfigurationValue::String(name.to_string(), None))
+        };
+        for name in [
+            "category",
+            "canary.variant",
+            "is-new_1",
+            "größe",
+            "requests",
+        ] {
+            assert_eq!(check(name), Ok(()));
+        }
+        for name in ["request.host", "request.path", "remote", "env.HOME"] {
+            assert_eq!(
+                check(name),
+                Err(InvalidVariableName::BuiltIn(name.to_string()))
+            );
+        }
+        for name in ["", "1a", "a b", "a..b", ".a", "a.", "*", "a}"] {
+            assert_eq!(
+                check(name),
+                Err(InvalidVariableName::Malformed(name.to_string()))
+            );
+        }
+    }
+
+    // Requirement: a name that is probably a typing error is reported when the configuration
+    // loads. Other names can come from `set_var`, `map` or `canary`.
+    #[test]
+    fn unknown_built_in_names_are_not_a_source() {
+        let plain = |name: &str| ServerConfigurationValue::String(name.to_string(), None);
+        let interpolated = |name: &str| {
+            let part = ServerConfigurationInterpolatedStringPart::Variable(name.to_string());
+            ServerConfigurationValue::InterpolatedString(vec![part], None)
+        };
+        for name in ["request.uri.path", "request.header.x_any", "category"] {
+            assert_eq!(check_source(&plain(name)), Ok(()));
+            assert_eq!(check_source(&interpolated(name)), Ok(()));
+        }
+        for name in ["request.path", "remote.address", "request.header."] {
+            let error = Err(InvalidVariableName::Unknown(name.to_string()));
+            assert_eq!(check_source(&plain(name)), error);
+            assert_eq!(check_source(&interpolated(name)), error);
+        }
+        assert_eq!(check_source(&interpolated("env.HOME")), Ok(()));
+        assert!(check_source(&plain("env.HOME")).is_err());
+        let number = ServerConfigurationValue::Number(1, None);
+        assert_eq!(check_source(&number), Err(InvalidVariableName::NotText));
     }
 
     #[test]

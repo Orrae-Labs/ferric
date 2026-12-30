@@ -1,13 +1,11 @@
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_http::variables::{check_custom_name, check_source};
 use regex::Regex;
 
-use crate::config::{MapBlockDirective, UnknownMapBlockDirective};
-
-/// Recognized options inside a `regex { ... }` block.
-const REGEX_OPTIONS: &[&str] = &["case_insensitive"];
+use crate::config::{CASE_INSENSITIVE, MapBlockDirective, UnknownMapBlockDirective};
 
 /// Validator for `map` configuration.
 #[derive(Default)]
@@ -26,7 +24,7 @@ impl ConfigurationValidator for MapValidator {
         if let Some(entries) = config.directives.get("map") {
             ctx.used_directives.insert("map".to_string());
             for entry in entries {
-                Self::validate_map_entry(entry, ctx)?;
+                Self::validate_map_entry(entry)?;
             }
         }
 
@@ -37,7 +35,6 @@ impl ConfigurationValidator for MapValidator {
 impl MapValidator {
     fn validate_map_entry(
         entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [source, destination] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -47,27 +44,14 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         };
 
-        if !matches!(
-            source,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
-            return Err(ConfigurationValidationError::from(
-                "Invalid `map` — the source must be a plain string or interpolated string",
-            )
-            .with_span(entry_span(entry)));
-        }
-
-        if !matches!(
-            destination,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
-            return Err(ConfigurationValidationError::from(
-                "Invalid `map` — the destination variable name must be a string",
-            )
-            .with_span(entry_span(entry)));
-        }
+        check_source(source).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid source of `map`: {error}"))
+                .with_span(entry_span(entry))
+        })?;
+        check_custom_name(destination).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid destination of `map`: {error}"))
+                .with_span(entry_span(entry))
+        })?;
 
         let Some(children) = &entry.children else {
             return Err(ConfigurationValidationError::from(
@@ -76,49 +60,29 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         };
 
-        Self::validate_map_block(children, ctx)?;
-
-        Ok(())
+        Self::validate_map_block(children)
     }
 
     fn validate_map_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
-            match MapBlockDirective::try_from(key.as_str()) {
-                Ok(MapBlockDirective::Default) => {
-                    for entry in entries {
-                        Self::validate_default_entry(entry)?;
-                    }
-                }
-                Ok(MapBlockDirective::Exact) => {
-                    for entry in entries {
-                        Self::validate_exact_entry(entry)?;
-                    }
-                }
-                Ok(MapBlockDirective::Regex) => {
-                    for entry in entries {
-                        Self::validate_regex_entry(entry, ctx)?;
-                    }
-                }
-                Err(UnknownMapBlockDirective) => {
-                    return Err(ConfigurationValidationError::from(format!(
+            let directive = MapBlockDirective::try_from(key.as_str()).map_err(
+                |UnknownMapBlockDirective| {
+                    ConfigurationValidationError::from(format!(
                         "Invalid `map` — unknown sub-directive `{key}` inside map block (recognized: {})",
                         MapBlockDirective::ALL.map(MapBlockDirective::name).join(", ")
                     ))
-                    .with_span(entries.first().and_then(entry_span)));
-                }
-            }
-            sub.insert(key.clone());
+                    .with_span(entries.first().and_then(entry_span))
+                },
+            )?;
+            let validate_entry = match directive {
+                MapBlockDirective::Default => Self::validate_default_entry,
+                MapBlockDirective::Exact => Self::validate_exact_entry,
+                MapBlockDirective::Regex => Self::validate_regex_entry,
+            };
+            entries.iter().try_for_each(validate_entry)?;
         }
-        ferric_core::check_unused_subdirectives!(
-            block,
-            sub,
-            &mut ctx.diagnostics,
-            ctx.scope.clone()
-        );
         Ok(())
     }
 
@@ -158,13 +122,9 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         };
 
-        if !matches!(
-            pattern,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
+        if pattern.as_str().is_none() {
             return Err(ConfigurationValidationError::from(
-                "Invalid `exact` inside map block — the pattern must be a string",
+                "Invalid `exact` inside map block — the pattern must be a string without variables",
             )
             .with_span(entry_span(entry)));
         }
@@ -185,7 +145,6 @@ impl MapValidator {
 
     fn validate_regex_entry(
         entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [pattern, result] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -195,16 +154,12 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         };
 
-        if !matches!(
-            pattern,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
+        let Some(pattern_text) = pattern.as_str() else {
             return Err(ConfigurationValidationError::from(
-                "Invalid `regex` inside map block — the pattern must be a string",
+                "Invalid `regex` inside map block — the pattern must be a string without variables. Write `r\"...\"` if `{{` belongs to it",
             )
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
             result,
@@ -217,17 +172,15 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         }
 
-        if let ServerConfigurationValue::String(pattern, span) = pattern
-            && let Err(e) = Regex::new(pattern)
-        {
+        if let Err(e) = Regex::new(pattern_text) {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `regex` inside map block — failed to compile regular expression: {e}"
             ))
-            .with_span(span.clone()));
+            .with_span(pattern.span().cloned()));
         }
 
         if let Some(ref children) = entry.children {
-            Self::validate_regex_block_options(children, ctx)?;
+            Self::validate_regex_block_options(children)?;
         }
 
         Ok(())
@@ -235,42 +188,18 @@ impl MapValidator {
 
     fn validate_regex_block_options(
         children: &ServerConfigurationBlock,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
         for (key, nested_entries) in children.directives.iter() {
-            if !REGEX_OPTIONS.contains(&key.as_str()) {
+            if key != CASE_INSENSITIVE {
                 return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `regex` inside map block — unknown option `{key}` (recognized options: {})",
-                    REGEX_OPTIONS.join(", ")
+                    "Invalid `regex` inside map block — unknown option `{key}` (recognized options: {CASE_INSENSITIVE})"
                 ))
                 .with_span(nested_entries.first().and_then(entry_span)));
             }
-            sub.insert(key.clone());
             for nested_entry in nested_entries {
-                let [option_value, other_args @ ..] = nested_entry.args.as_slice() else {
-                    continue;
-                };
-                if !other_args.is_empty() {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `{key}` inside regex block — must have zero or one argument"
-                    ))
-                    .with_span(entry_span(nested_entry)));
-                }
-                if !matches!(option_value, ServerConfigurationValue::Boolean(_, _)) {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `{key}` inside regex block — must be a boolean"
-                    ))
-                    .with_span(entry_span(nested_entry)));
-                }
+                validate_flag(nested_entry, key)?;
             }
         }
-        ferric_core::check_unused_subdirectives!(
-            children,
-            sub,
-            &mut ctx.diagnostics,
-            ctx.scope.clone()
-        );
         Ok(())
     }
 }
