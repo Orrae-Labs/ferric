@@ -70,18 +70,42 @@ impl MtuDiscovery {
         self.current_mtu
     }
 
-    /// Returns the amount of bytes that should be sent as an MTU probe, if any
+    /// Returns the size of the MTU probe to send now, as the packet `next_pn`
     ///
-    /// A probe larger than `window` waits.
+    /// A probe larger than `window` waits, see [`Self::waiting_probe`].
     pub(crate) fn poll_transmit(&mut self, now: Instant, next_pn: u64, window: u64) -> Option<u16> {
-        let state = self.state.as_mut()?;
-        let mut next_state = state.clone();
-        let probe_size = next_state.poll_transmit(now, self.current_mtu, next_pn);
-        if probe_size.is_some_and(|size| u64::from(size) > window) {
+        let search = self
+            .state
+            .as_mut()?
+            .search_with_due_probe(now, self.current_mtu)?;
+        if u64::from(search.last_probed_mtu) > window {
             return None;
         }
-        *state = next_state;
-        probe_size
+        search.probe = Probe::InFlight(next_pn);
+        Some(search.last_probed_mtu)
+    }
+
+    /// Makes a probe that is due wait for room in the congestion window
+    pub(crate) fn on_congestion_blocked(&mut self, now: Instant) {
+        if let Some(state) = &mut self.state {
+            state.search_with_due_probe(now, self.current_mtu);
+        }
+    }
+
+    /// The size of the probe that found no room in the congestion window, if any
+    pub(crate) const fn waiting_probe(&self) -> Option<u16> {
+        match &self.state {
+            Some(EnabledMtuDiscovery {
+                phase:
+                    Phase::Searching(SearchState {
+                        probe: Probe::Due,
+                        last_probed_mtu,
+                        ..
+                    }),
+                ..
+            }) => Some(*last_probed_mtu),
+            _ => None,
+        }
     }
 
     /// Notifies the [`MtuDiscovery`] that the peer's `max_udp_payload_size` transport parameter has
@@ -132,9 +156,13 @@ impl MtuDiscovery {
     pub(crate) const fn in_flight_mtu_probe(&self) -> Option<u64> {
         match &self.state {
             Some(EnabledMtuDiscovery {
-                phase: Phase::Searching(search_state),
+                phase:
+                    Phase::Searching(SearchState {
+                        probe: Probe::InFlight(number),
+                        ..
+                    }),
                 ..
-            }) => search_state.in_flight_probe,
+            }) => Some(*number),
             _ => None,
         }
     }
@@ -191,67 +219,48 @@ impl EnabledMtuDiscovery {
         }
     }
 
-    /// Returns the amount of bytes that should be sent as an MTU probe, if any
-    fn poll_transmit(&mut self, now: Instant, current_mtu: u16, next_pn: u64) -> Option<u16> {
-        if matches!(&self.phase, Phase::Initial) {
-            // Start the first search
-            self.phase = Phase::Searching(SearchState::new(
-                current_mtu,
-                self.peer_max_udp_payload_size,
-                &self.config,
-            ));
-        } else if let Phase::Complete(next_mtud_activation) = &self.phase {
-            if now < *next_mtud_activation {
-                return None;
+    /// Returns the current search if a probe should be sent, with its size in `last_probed_mtu`
+    fn search_with_due_probe(
+        &mut self,
+        now: Instant,
+        current_mtu: u16,
+    ) -> Option<&mut SearchState> {
+        let is_search_due = match &self.phase {
+            Phase::Initial => true,
+            Phase::Searching(_) => false,
+            Phase::Complete(next_mtud_activation) => {
+                if now < *next_mtud_activation {
+                    return None;
+                }
+                true
             }
-
-            // Start a new search (we have reached the next activation time)
+        };
+        if is_search_due {
             self.phase = Phase::Searching(SearchState::new(
                 current_mtu,
                 self.peer_max_udp_payload_size,
                 &self.config,
             ));
         }
-
-        if let Phase::Searching(state) = &mut self.phase {
-            // Nothing to do while there is a probe in flight
-            if state.in_flight_probe.is_some() {
-                return None;
-            }
-
-            // Retransmit lost probes, if any
-            if 0 < state.lost_probe_count && state.lost_probe_count < MAX_PROBE_RETRANSMITS {
-                state.in_flight_probe = Some(next_pn);
-                return Some(state.last_probed_mtu);
-            }
-
-            let last_probe_succeeded = state.lost_probe_count == 0;
-
-            // The probe is definitely lost (we reached the MAX_PROBE_RETRANSMITS threshold)
-            if !last_probe_succeeded {
-                state.lost_probe_count = 0;
-                state.in_flight_probe = None;
-            }
-
-            if let Some(probe_udp_payload_size) = state.next_mtu_to_probe(last_probe_succeeded) {
-                state.in_flight_probe = Some(next_pn);
-                state.last_probed_mtu = probe_udp_payload_size;
-                return Some(probe_udp_payload_size);
-            }
-            let next_mtud_activation = now + self.config.interval;
-            self.phase = Phase::Complete(next_mtud_activation);
+        if let Phase::Searching(search) = &mut self.phase
+            && !search.prepare_probe()
+        {
+            self.phase = Phase::Complete(now + self.config.interval);
         }
-
-        None
+        match &mut self.phase {
+            Phase::Searching(search) if matches!(search.probe, Probe::Due) => Some(search),
+            Phase::Initial | Phase::Searching(_) | Phase::Complete(_) => None,
+        }
     }
 
     /// Called when a packet is acknowledged in [`SpaceId::Data`]
     ///
     /// Returns the new `current_mtu` if the packet number corresponds to the in-flight MTU probe
-    fn on_probe_acked(&mut self, pn: u64) -> Option<u16> {
+    const fn on_probe_acked(&mut self, pn: u64) -> Option<u16> {
         match &mut self.phase {
-            Phase::Searching(state) if state.in_flight_probe == Some(pn) => {
-                state.in_flight_probe = None;
+            Phase::Searching(state) if matches!(state.probe, Probe::InFlight(number) if number == pn) =>
+            {
+                state.probe = Probe::Settled;
                 state.lost_probe_count = 0;
                 Some(state.last_probed_mtu)
             }
@@ -263,7 +272,7 @@ impl EnabledMtuDiscovery {
     const fn on_probe_lost(&mut self) {
         // We might no longer be searching, e.g. if a black hole was detected
         if let Phase::Searching(state) = &mut self.phase {
-            state.in_flight_probe = None;
+            state.probe = Probe::Settled;
             state.lost_probe_count += 1;
         }
     }
@@ -287,6 +296,16 @@ enum Phase {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// The last probe was acknowledged or lost, or there was none
+    Settled,
+    /// The probe should be sent as soon as the congestion window has room for it
+    Due,
+    /// The probe was sent with this packet number
+    InFlight(u64),
+}
+
+#[derive(Debug, Clone, Copy)]
 struct SearchState {
     /// The lower bound for the current binary search
     lower_bound: u16,
@@ -294,10 +313,10 @@ struct SearchState {
     upper_bound: u16,
     /// The minimum change to stop the current binary search
     minimum_change: u16,
-    /// The UDP payload size we last sent a probe for
+    /// The UDP payload size of `probe`
     last_probed_mtu: u16,
-    /// Packet number of an in-flight probe (if any)
-    in_flight_probe: Option<u64>,
+    /// The latest probe
+    probe: Probe,
     /// Lost probes at the current probe size
     lost_probe_count: usize,
 }
@@ -316,7 +335,7 @@ impl SearchState {
             .clamp(lower_bound, peer_max_udp_payload_size);
 
         Self {
-            in_flight_probe: None,
+            probe: Probe::Settled,
             lost_probe_count: 0,
             lower_bound,
             upper_bound,
@@ -327,10 +346,26 @@ impl SearchState {
         }
     }
 
-    /// Determines the next MTU to probe using binary search
-    fn next_mtu_to_probe(&mut self, last_probe_succeeded: bool) -> Option<u16> {
-        debug_assert_eq!(self.in_flight_probe, None);
+    /// Chooses the next probe if there is none, or returns `false` at the end of the search
+    const fn prepare_probe(&mut self) -> bool {
+        if !matches!(self.probe, Probe::Settled) {
+            return true;
+        }
+        // Retransmit lost probes, up to a limit
+        if self.lost_probe_count == 0 || self.lost_probe_count >= MAX_PROBE_RETRANSMITS {
+            let last_probe_succeeded = self.lost_probe_count == 0;
+            self.lost_probe_count = 0;
+            let Some(probe_udp_payload_size) = self.next_mtu_to_probe(last_probe_succeeded) else {
+                return false;
+            };
+            self.last_probed_mtu = probe_udp_payload_size;
+        }
+        self.probe = Probe::Due;
+        true
+    }
 
+    /// Determines the next MTU to probe using binary search
+    const fn next_mtu_to_probe(&mut self, last_probe_succeeded: bool) -> Option<u16> {
         if last_probe_succeeded {
             self.lower_bound = self.last_probed_mtu;
         } else {

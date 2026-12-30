@@ -925,7 +925,7 @@ fn mtu_probe_respects_congestion_window() {
     let mut config = client_config();
     config.transport_config(transport);
     let mut pair = Pair::new(Arc::default(), server);
-    let (_, server_ch) = pair.connect_with(config);
+    let (client_ch, server_ch) = pair.connect_with(config);
     pair.drive();
     // Time for another search
     pair.time += Duration::from_secs(601);
@@ -945,6 +945,32 @@ fn mtu_probe_respects_congestion_window() {
     assert!(sent > 5_000, "{sent}");
     assert!(from_usize(sent) <= window, "{sent} {window}");
     assert_eq!(conn.stats().path.sent_plpmtud_probes, probes);
+
+    // A probe gets the next room, before the data that waits
+    pair.latency = Duration::from_millis(10);
+    pair.time += Duration::from_millis(10);
+    let data = vec![0; 50_000];
+    let mut last_probe = now;
+    for step in 0..400 {
+        if let Ok(mut chunks) = pair.client_recv(client_ch, stream).read(true) {
+            while let Ok(Some(_)) = chunks.next(usize::MAX) {}
+        }
+        let has_written = pair.server_send(server_ch, stream).write(&data);
+        assert_matches!(has_written, Ok(_) | Err(WriteError::Blocked));
+        let before = pair.server_conn_mut(server_ch).bytes_in_flight();
+        assert!(pair.step());
+        let conn = pair.server_conn_mut(server_ch);
+        // The window can shrink below what is in flight. The first steps repeat what was lost above,
+        // for which the window does not count.
+        let limit = conn.stats().path.cwnd.max(before);
+        assert!(step < 40 || conn.bytes_in_flight() <= limit);
+        // None of the attempts with 1472 bytes, the limit of the client, gets through
+        if conn.stats().path.sent_plpmtud_probes < probes + 3 {
+            last_probe = pair.time;
+        }
+    }
+    let duration = last_probe - now;
+    assert!(duration < Duration::from_millis(400), "{duration:?}");
 }
 
 /// RFC 9000 section 7.4.1: when a server refuses early data, the limits that the client remembered

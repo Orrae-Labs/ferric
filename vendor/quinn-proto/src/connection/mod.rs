@@ -528,6 +528,15 @@ impl Connection {
                 && self.peer_supports_ack_frequency();
         }
 
+        let has_loss_probe = SpaceId::iter().any(|space| self.spaces[space].loss_probes != 0);
+        let waiting_mtu_probe = self.waiting_mtu_probe().filter(|_| !close);
+        if waiting_mtu_probe.is_some()
+            && !has_loss_probe
+            && self.write_mtu_probe(now, buf).is_some()
+        {
+            return Some(self.finish_transmit(buf, 1, 0));
+        }
+
         // Reserving capacity can provide more capacity than we asked for. However, we are not
         // allowed to write more than `segment_size`. Therefore the maximum capacity is tracked
         // separately.
@@ -620,9 +629,15 @@ impl Connection {
                     debug_assert!(untracked_bytes <= segment_size as u64);
 
                     let bytes_to_send = segment_size as u64 + untracked_bytes;
-                    if self.path.in_flight.bytes + bytes_to_send >= self.path.congestion.window() {
+                    if waiting_mtu_probe.is_some()
+                        || self.path.in_flight.bytes + bytes_to_send
+                            >= self.path.congestion.window()
+                    {
                         space_idx += 1;
                         congestion_blocked = true;
+                        if self.state.is_established() && self.path.validated {
+                            self.path.mtud.on_congestion_blocked(now);
+                        }
                         // We continue instead of breaking here in order to avoid
                         // blocking loss probes queued for higher spaces.
                         trace!("blocked by congestion control");
@@ -914,25 +929,30 @@ impl Connection {
             return None;
         }
 
+        Some(self.finish_transmit(buf, num_datagrams, segment_size))
+    }
+
+    /// Accounts for the datagrams in `buf`, which go to the current path
+    fn finish_transmit(
+        &mut self,
+        buf: &[u8],
+        num_datagrams: usize,
+        segment_size: usize,
+    ) -> Transmit {
         trace!("sending {} bytes in {} datagrams", buf.len(), num_datagrams);
-        self.path.total_sent = self.path.total_sent.saturating_add(buf.len() as u64);
+        self.path.total_sent = self.path.total_sent.saturating_add(from_usize(buf.len()));
 
-        self.stats.udp_tx.on_sent(num_datagrams as u64, buf.len());
+        self.stats
+            .udp_tx
+            .on_sent(from_usize(num_datagrams), buf.len());
 
-        Some(Transmit {
+        Transmit {
             destination: self.path.remote,
             size: buf.len(),
-            ecn: if self.path.sending_ecn {
-                Some(EcnCodepoint::Ect0)
-            } else {
-                None
-            },
-            segment_size: match num_datagrams {
-                1 => None,
-                _ => Some(segment_size),
-            },
+            ecn: self.path.sending_ecn.then_some(EcnCodepoint::Ect0),
+            segment_size: (num_datagrams > 1).then_some(segment_size),
             src_ip: self.local_ip,
-        })
+        }
     }
 
     /// Writes the frame that tells the peer in this space that the connection is closed
@@ -1000,6 +1020,18 @@ impl Connection {
             segment_size: None,
             src_ip: self.local_ip,
         }
+    }
+
+    /// The size of an MTU probe that gets the next room in the congestion window, before new data
+    ///
+    /// Bulk data takes all of the room otherwise, and the search for a larger MTU stalls.
+    fn waiting_mtu_probe(&self) -> Option<u16> {
+        // Something has to make room, or data would wait forever
+        let is_possible = self.path.validated && self.path.in_flight.ack_eliciting != 0;
+        self.path
+            .mtud
+            .waiting_probe()
+            .filter(|&size| is_possible && u64::from(size) <= self.path.congestion.window())
     }
 
     /// Writes an MTU probe into the empty `buf`, or returns `None` if none is due
