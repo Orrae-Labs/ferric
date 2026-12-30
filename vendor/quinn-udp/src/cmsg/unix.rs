@@ -30,7 +30,7 @@ pub(super) const fn len(payload: usize) -> usize {
 }
 
 // SAFETY: it has only integers, for which every pattern of bits is valid.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
 unsafe impl Payload for libc::in_pktinfo {}
 // SAFETY: as above.

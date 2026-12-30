@@ -476,7 +476,8 @@ fn encode_cmsgs(
     }
 
     match src_ip {
-        #[cfg(target_os = "linux")]
+        // macOS ignores `IP_RECVDSTADDR` here.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some(IpAddr::V4(v4)) => {
             let pktinfo = libc::in_pktinfo {
                 ipi_ifindex: 0,
@@ -487,7 +488,7 @@ fn encode_cmsgs(
             };
             encoder.push(libc::IPPROTO_IP, libc::IP_PKTINFO, pktinfo)?;
         }
-        #[cfg(any(target_os = "freebsd", target_os = "macos"))]
+        #[cfg(target_os = "freebsd")]
         Some(IpAddr::V4(v4)) => {
             let addr = libc::in_addr {
                 s_addr: u32::from_ne_bytes(v4.octets()),
