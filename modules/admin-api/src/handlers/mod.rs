@@ -1,8 +1,6 @@
 mod config;
 mod status;
 
-use std::sync::Arc;
-
 use ferric_core::config::ServerConfiguration;
 use ferric_observability::{
     CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
@@ -12,7 +10,6 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::body::Incoming;
 use hyper::{Request, Response};
-use tokio_util::sync::CancellationToken;
 
 use self::status::StatusResponse;
 
@@ -162,8 +159,7 @@ fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summa
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn health_handler() -> Response<Full<Bytes>> {
-    let shutdown_token = ferric_core::shutdown::SHUTDOWN_TOKEN.load();
-    if shutdown_token.is_cancelled() {
+    if ferric_core::shutdown::is_shutdown_requested() {
         plain_response(
             http::StatusCode::SERVICE_UNAVAILABLE,
             b"Service unavailable",
@@ -223,10 +219,17 @@ pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> 
     let start = std::time::Instant::now();
     {
         let previous_state = ferric_core::shutdown::RELOAD_STATE.load_full();
-        ferric_core::shutdown::RELOAD_TOKEN
-            .swap(Arc::new(CancellationToken::new()))
-            .cancel();
-        previous_state.0.cancelled().await;
+        ferric_core::shutdown::request_reload();
+        tokio::select! {
+            () = previous_state.0.cancelled() => {}
+            // It does not reload any more.
+            () = ferric_core::shutdown::shutdown_requested() => {
+                return plain_response(
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                    b"Service unavailable",
+                );
+            }
+        }
     }
     let duration = start.elapsed().as_secs_f64();
     let current_state = ferric_core::shutdown::RELOAD_STATE.load_full();

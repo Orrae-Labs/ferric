@@ -40,6 +40,12 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 ### Changed
 
+#### Stopping the server
+
+- **`SIGTERM` and Ctrl+C let clients finish**: Ferric ended every connection at once, so a client could take a part of a response for all of it. Ferric now closes its listeners and idle connections, tells the other clients that their connection ends, and waits up to 5 seconds for requests, WebSockets and tunnels that are in progress. After that, it breaks them off with a reset. The new global directive `shutdown_timeout` sets the time. For a longer one, also raise the limit of what stops Ferric, such as `docker stop --time`. A cache with `persist` keeps what changes in that time.
+- **`SIGQUIT` stops Ferric like `SIGTERM`**: before, the process ended at once, without its last logs and metrics and with its PID file left behind.
+- **A second signal to stop skips the waiting**: it ends the process within about 2 seconds, also if the server is stuck.
+
 #### Name
 
 - **Ferron is now Ferric**: the programs, packages, service, user, directories, metrics, headers, log targets and the `ferronconf` configuration adapter have new names, such as `ferric`, `/etc/ferric` and `ferric_*`. Ferric does not read the old directories and does not accept the old names. Move the files and update dashboards before you upgrade.
@@ -522,6 +528,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Stopping the server
 
+- **A signal during the start is not lost**: if `SIGTERM` or Ctrl+C came while Ferric loaded its first configuration, it could run on as if nothing had happened.
+- **`/health` answers `503` while Ferric stops**: it never did, although the documentation said so. The admin API now stays available until the last client is done. `POST /reload` answers `503` during that time.
 - **A stop ends HTTP/2 connections that never sent a request**: over HTTP/2 without TLS, a client that had only connected could hold its connection for 10 seconds.
 
 #### Daemon mode
@@ -844,8 +852,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Messages of an OTLP receiver are logged**: when a receiver rejected a part of the data or accepted it with a warning, Ferric dropped its message. The first one for each signal is now in the log.
 - **`no_verification` accepts ML-DSA certificates**: in an `otlp` or `auth_to` block, the TLS handshake failed when the server had a certificate with an ML-DSA key.
 - **The log says why an OTLP export failed**: Ferric wrote one general warning until a restart. It now logs each reason, such as a refused connection or the answer of the collector, at most once a minute. For an export that ended after 30 seconds, it names the last failed attempt. An exporter that cannot be set up is in the log of Ferric too, no longer only in the `observability` backends, which could be the one that failed.
-- **A shutdown exports the last OTLP data**: Ferric stopped without the logs, traces and metrics that waited for the next export. It now waits up to 5 seconds for them, also for those of an `otlp` block that a reload has just removed.
-- **A shutdown sends the last StatsD metrics**: Ferric stopped without the counters and timers that waited to be sent. It now sends them first, and waits up to 5 seconds for that.
+- **A shutdown exports the last OTLP data**: Ferric stopped without the logs, traces and metrics that waited for the next export. It now waits up to 3 seconds for them, also for those of an `otlp` block that a reload has just removed.
+- **A shutdown sends the last StatsD metrics**: Ferric stopped without the counters and timers that waited to be sent. It now sends them first, and waits up to 3 seconds for that.
 - **An untrusted OTLP certificate is not retried**: the export was tried three times, as for a receiver that cannot be reached.
 - **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
 - **Prometheus settings that were ignored**: `endpoint_native_histograms` without a value now turns native histograms on, and a second `baggage` block is a configuration error.
@@ -866,7 +874,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`log` and `error_log` need a path**: without one, or with `true` instead of it, Ferric accepted them and wrote no log. Both are errors now.
 - **JSON application logs have the message**: a line of `error_format json` had only the summary of an event, such as "Configuration reload error". The new field `message` has the details, as in the text format.
 - **Mistakes in `access_pattern` are errors**: `%{Referer}` without the `i` was written as `%{Referer`, and a `%{` without its `}` and a `%` before anything but a name were copied. `ferric validate` now names the wrong part.
-- **A shutdown writes the last log lines**: Ferric ended without writing the lines that it had buffered, and those of events that were still queued. It now waits up to 5 seconds for the `file` and `console` providers.
+- **A shutdown writes the last log lines**: Ferric ended without writing the lines that it had buffered, and those of events that were still queued. It now waits up to 3 seconds for the `file` and `console` providers.
 - **Lost log lines have a reason**: if a line could not be formatted or written, for example because the disk was full, nothing told so. Ferric reports the reason in its own log now, at most once a minute for each reason.
 - **Log files grow no longer than their limit**: after a failed rotation, Ferric took the size of the file for zero, so the next try came after another `access_log_rotate_size` bytes. It now tries again after a minute.
 - **Log files are written under steady load too**: the lines reached the file only when 128 KiB had come together, because events always came before the write that is due every 100 milliseconds.

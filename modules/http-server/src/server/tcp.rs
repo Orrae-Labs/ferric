@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use ferric_core::listeners::HeldPort;
 use ferric_core::runtime::Runtime;
+use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_core::{log_error, log_info, log_warn};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
@@ -18,9 +19,9 @@ use crate::util::proxy_protocol::{ProxyAddresses, read_proxy_header};
 use crate::handler::ConnectionSecurity;
 
 use super::common::{
-    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, ConnectionSetup, HttpConnectionOptions,
-    HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
-    resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
+    CleartextProtocol, ConfigArcSwap, ConnectionSetup, HttpConnectionOptions, HttpServerConfig,
+    NoCertResolver, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
+    resolve_observability_sink, resolve_root_observability_sink, spawn_connection,
 };
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
@@ -157,8 +158,8 @@ fn report_listener_error(
     emit_connection_error_metric(&observability, Transport::Tcp, stage);
 }
 
-/// Accepts connections on one primary thread until the listener is cancelled,
-/// and serves each on its own task. Parameters are dropped in reverse order, so
+/// Accepts connections on one primary thread until the listener is cancelled or
+/// the server stops, and serves each on its own task. Parameters are dropped in reverse order, so
 /// `_held_port` outlives the socket.
 #[expect(
     clippy::future_not_send,
@@ -172,6 +173,8 @@ async fn accept_loop(
     buffer_sizes: SocketBufferSizes,
     http3: Arc<Http3Port>,
 ) {
+    // The end of the server waits for the connections only after the last accept.
+    let _client_work = ClientWork::begin();
     let new_listener = match listener {
         Ok(listener) => listener,
         Err(error) => {
@@ -199,10 +202,11 @@ async fn accept_loop(
     let mut handle_exhaustion_backoff = std::time::Duration::from_millis(10);
     loop {
         let accept_result = tokio::select! {
+            // A server that stops lets no client in, however late this starts.
+            biased;
+            () = shutdown_requested() => return,
+            () = cancel_token.cancelled() => return,
             res = listener.accept() => res,
-            () = cancel_token.cancelled() => {
-                return;
-            }
         };
         let socket = match accept_result {
             Ok((socket, _)) => {
@@ -263,8 +267,7 @@ async fn accept_loop(
 
         let server_config = config.load_full();
         let http3 = Arc::clone(&http3);
-        zincio::spawn_detached(async move {
-            let _conn_guard = ConnectionCountGuard::new();
+        spawn_connection(async move {
             let setup = ConnectionSetup::start(server_config.connection_setup_timeout);
             serve_tcp_connection(socket, server_config, setup, http3).await;
         });

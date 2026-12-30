@@ -1,14 +1,17 @@
 use std::mem::ManuallyDrop;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, OwnedSocket, RawSocket};
+use std::os::windows::io::{
+    AsRawSocket, BorrowedSocket, FromRawSocket, IntoRawSocket, OwnedSocket, RawSocket,
+};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::thread::ThreadId;
 
+use ferric_core::shutdown::is_client_work_aborted;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use zincio::net::PollTcpStream;
 #[cfg(unix)]
@@ -281,6 +284,32 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
         Ok(())
     }
 
+    /// Makes the close of the socket a reset. Only for [`Drop`], which closes it.
+    fn reset_on_close(&self) {
+        // Without a stream, an earlier rebuild failed, and has closed the socket.
+        if self.inner.is_none() {
+            return;
+        }
+        #[cfg(unix)]
+        #[expect(
+            unsafe_code,
+            reason = "the stream can belong to another thread, so only its raw fd is usable"
+        )]
+        // SAFETY: `inner_fd` is the fd of the stream in `inner`. The drop guard only ever releases
+        // its copy with `into_raw_fd`, so the fd is open until `drop` closes it after this.
+        let socket = unsafe { BorrowedFd::borrow_raw(self.inner_fd) };
+        #[cfg(windows)]
+        #[expect(
+            unsafe_code,
+            reason = "the stream can belong to another thread, so only its raw socket is usable"
+        )]
+        // SAFETY: `inner_fd` is the socket of the stream in `inner`. The drop guard only ever
+        // releases its copy with `into_raw_socket`, so the socket is open until `drop` closes it
+        // after this.
+        let socket = unsafe { BorrowedSocket::borrow_raw(self.inner_fd) };
+        ferric_core::tcp::reset_on_close(&socket);
+    }
+
     /// Makes the inner stream usable on this thread and returns it pinned.
     fn ready_inner(&mut self) -> std::io::Result<Pin<&mut S>> {
         self.populate_if_different_thread_or_marked_dropped(false)?;
@@ -288,6 +317,19 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
             .as_mut()
             .map(Pin::new)
             .ok_or_else(stream_gone_error)
+    }
+
+    /// Like [`ready_inner`](Self::ready_inner), for everything that the backend sees.
+    ///
+    /// # Errors
+    ///
+    /// Also returns an error once the server breaks off its work. The end of the data, or a
+    /// `close_notify`, would look like an orderly end to the backend.
+    fn writable_inner(&mut self) -> std::io::Result<Pin<&mut S>> {
+        if is_client_work_aborted() {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.ready_inner()
     }
 }
 
@@ -312,7 +354,7 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        match self.ready_inner() {
+        match self.writable_inner() {
             Ok(inner) => inner.poll_write(cx, buf),
             Err(error) => Poll::Ready(Err(error)),
         }
@@ -328,7 +370,7 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
 
     #[inline]
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        match self.ready_inner() {
+        match self.writable_inner() {
             Ok(inner) => inner.poll_shutdown(cx),
             Err(error) => Poll::Ready(Err(error)),
         }
@@ -340,7 +382,7 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
         cx: &mut Context<'_>,
         bufs: &[std::io::IoSlice<'_>],
     ) -> Poll<Result<usize, std::io::Error>> {
-        match self.ready_inner() {
+        match self.writable_inner() {
             Ok(inner) => inner.poll_write_vectored(cx, bufs),
             Err(error) => Poll::Ready(Err(error)),
         }
@@ -361,6 +403,10 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
 impl<S: SendableStreamPoll> Drop for SendStreamPoll<S> {
     #[inline]
     fn drop(&mut self) {
+        // The backend may not take a tunnel or an upload that was broken off for a complete one.
+        if is_client_work_aborted() {
+            self.reset_on_close();
+        }
         if self.marked_dropped.swap(true, Ordering::Relaxed) {
             if self.prev_inner.is_some() {
                 // The guard only released the stream in `prev_inner`. `inner`

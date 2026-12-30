@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use ferric_core::shutdown::ClientWork;
 use ferric_http::HttpContext;
 use ferric_http::backend::{
     BoundedReads, announce_unusual_body, on_interim_response, peek_content,
@@ -241,6 +242,7 @@ async fn handle_connect(
         return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
     zincio::spawn_detached(run_tunnel(Tunnel {
+        _client_work: ClientWork::begin(),
         request,
         upgrade_future,
         target,
@@ -267,6 +269,7 @@ async fn handle_connect(
 
 /// Everything the CONNECT tunnel task needs.
 struct Tunnel<U> {
+    _client_work: ClientWork,
     /// The CONNECT request, kept alive until the tunnel ends.
     request: Request<HttpBody>,
     /// Resolves to the upgraded client connection.
@@ -293,6 +296,7 @@ where
     U: std::future::Future<Output = Option<zincio_http::Upgraded>>,
 {
     let Tunnel {
+        _client_work,
         request,
         upgrade_future,
         mut target,
@@ -322,7 +326,7 @@ where
         }
     }
     match end.cause {
-        EndCause::Closed => {}
+        EndCause::Closed | EndCause::Aborted => {}
         EndCause::Silent => emit_silent_tunnel_log(&events, &connect_address, trace_context),
         EndCause::Failed(failure) => {
             let error = ForwardProxyError::ConnectError {

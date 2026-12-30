@@ -166,8 +166,9 @@ impl EventSender {
     }
 }
 
-/// How long a shutdown waits for a backend that has events left.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a shutdown waits for a backend that has events left. It ends the wait for all exit
+/// hooks soon after this.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Held by a backend until it has no events left. See [`finish_before_exit`].
 pub struct UnfinishedBackend {

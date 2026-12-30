@@ -111,6 +111,35 @@ Default: all available CPU cores.
 }
 ```
 
+## Stopping the server
+
+`shutdown_timeout <duration>` specifies how long a stop of the server waits for clients. Default: `"5s"`.
+
+```ferric
+{
+    shutdown_timeout "30s"
+}
+```
+
+On Unix, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGQUIT` stop Ferric:
+
+1. The HTTP listeners close at once, so another process can use the TCP ports. The UDP port of HTTP/3 stays in use until the open connections have ended.
+2. Idle connections close. A client that is connected but has not sent a request yet has one more second for it.
+3. Requests, response bodies, WebSockets and `CONNECT` tunnels that are in progress go on. Clients learn that their connection ends: HTTP/1.1 responses have `Connection: close`, and HTTP/2 and HTTP/3 clients get a `GOAWAY` frame.
+4. After `shutdown_timeout`, Ferric aborts what is left. Clients and the targets of tunnels get a reset, so that nobody takes a part of the data for all of it. A Unix socket has no such reset, so there a client only sees the end of the connection.
+5. Ferric writes the last logs and metrics, which takes at most about 4 seconds, and exits with the status `0`.
+
+A second signal skips the rest of the waiting. If Ferric still does not end within 2 seconds after that, the process exits with the status `1`.
+
+With `shutdown_timeout 0`, Ferric aborts everything at once. There is no value for an unlimited time.
+
+> [!note]
+> The default leaves enough time before Docker kills a container after 10 seconds. If you set a longer time, raise the limit of what stops Ferric too, for example with `docker stop --time` or `terminationGracePeriodSeconds` in Kubernetes. It needs at least 5 seconds more than `shutdown_timeout`.
+
+The admin API and the Prometheus endpoint stay available until step 5. `/health` answers `503 Service Unavailable` from step 1 on. A load balancer that looks at it only from time to time still sends requests in between, and gets no connection. If it does not try another server then, take the server out of the load balancer first, for example with a `preStop` hook in Kubernetes that waits for a few seconds.
+
+`SIGHUP` reloads the configuration. Several of them in a short time count as one, and Ferric always ends up with the last version of the configuration. While Ferric stops, it does not reload.
+
 ## Network and listeners
 
 The global `tcp` block holds these directives. There can be only one, so put all of them in it.
@@ -236,7 +265,7 @@ If Ferric cannot listen on the address, for example because another program uses
 
 `/config` returns the current effective configuration as JSON with sensitive values redacted.
 
-`POST /reload` triggers a configuration reload, equivalent to `SIGHUP`. `GET /reload` returns the current reload status.
+`POST /reload` triggers a configuration reload, equivalent to `SIGHUP`. While the server stops, it answers `503 Service Unavailable`. `GET /reload` returns the current reload status.
 
 `/runtime` returns runtime information such as thread count and `io_uring` status.
 
@@ -324,7 +353,7 @@ Consequences of an open admin API:
 
 ### `GET /health`
 
-Returns `200 OK` while the server runs, and `503 Service Unavailable` when shutdown starts. Use it for load balancer and orchestration health checks.
+Returns `200 OK` while the server runs, and `503 Service Unavailable` while it [stops](#stopping-the-server). Use it for load balancer and orchestration health checks.
 
 ### `GET /status`
 

@@ -1,8 +1,7 @@
 //! Unix daemon module for running the web server as a background service.
 //!
 //! This module provides functionality to daemonize the process using `fork` and `setsid`,
-//! manage PID files, and handle Unix signals (SIGINT, SIGTERM, SIGHUP) for graceful shutdown
-//! and reload.
+//! and to manage PID files.
 
 #![cfg(unix)]
 
@@ -11,7 +10,6 @@ use std::io::ErrorKind;
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use ferric_core::{log_debug, log_info, log_warn};
@@ -146,15 +144,21 @@ impl PidFile {
         log_info!("PID file written: {} (PID: {})", path, pid);
         Ok(pid_file)
     }
+
+    /// Removes the file, if it is still there.
+    pub(crate) fn remove(&self) {
+        let path = self.path.display();
+        match fs::remove_file(&self.path) {
+            Ok(()) => log_debug!("PID file removed: {}", path),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => log_warn!("Failed to remove PID file: {path}: {error}"),
+        }
+    }
 }
 
 impl Drop for PidFile {
     fn drop(&mut self) {
-        let path = self.path.display();
-        match fs::remove_file(&self.path) {
-            Ok(()) => log_debug!("PID file removed: {}", path),
-            Err(error) => log_warn!("Failed to remove PID file: {path}: {error}"),
-        }
+        self.remove();
     }
 }
 
@@ -187,53 +191,6 @@ pub(crate) fn check_pid_file(path: &str) -> Result<bool> {
         Err(Errno::ESRCH) => Ok(false),
         Err(error) => Err(anyhow::anyhow!("Failed to check process {pid}: {error}")),
     }
-}
-
-/// Set up Unix signal handlers for graceful shutdown and reload.
-///
-/// This function spawns a thread that listens for SIGINT, SIGTERM and SIGHUP signals:
-/// - SIGINT and SIGTERM trigger a graceful shutdown (cancels `SHUTDOWN_TOKEN`)
-/// - SIGHUP triggers a configuration reload (cancels `RELOAD_TOKEN`)
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn setup_signal_handlers() -> Result<()> {
-    use ferric_core::shutdown::{RELOAD_TOKEN, SHUTDOWN_TOKEN};
-    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
-    use signal_hook::iterator::Signals;
-
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])
-        .context("Failed to set up signal handlers for SIGINT, SIGTERM and SIGHUP")?;
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
-            match signal {
-                SIGTERM => {
-                    log_debug!("Received SIGTERM, initiating graceful shutdown");
-                    SHUTDOWN_TOKEN
-                        .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
-                        .cancel();
-                }
-                SIGINT => {
-                    log_debug!("Received SIGINT, initiating graceful shutdown");
-                    SHUTDOWN_TOKEN
-                        .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
-                        .cancel();
-                }
-                SIGHUP => {
-                    log_debug!("Received SIGHUP, initiating configuration reload");
-                    RELOAD_TOKEN
-                        .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
-                        .cancel();
-                }
-                other => log_debug!("Ignoring unexpected signal {}", other),
-            }
-        }
-    });
-
-    log_debug!("Signal handlers installed for SIGINT, SIGTERM and SIGHUP");
-
-    Ok(())
 }
 
 #[cfg(test)]

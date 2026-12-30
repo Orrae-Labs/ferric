@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use ferric_core::shutdown::shutdown_requested;
 use ferric_observability::{
     CompositeEventSink, Event, LevelGuard, LogAttributeValue, Measurement, MetricAttributeValue,
     MetricEvent, UnsignedOrFloat,
@@ -16,7 +17,7 @@ use crate::handler::{ConnectionSecurity, RejectedConnection, bad_request_handler
 
 use super::common::{
     HttpConnectionOptions, HttpServerConfig, RequestHandlerFuture, RequestHandlerState,
-    build_request_handler, emit_error, resolve_host_control_plane_metadata,
+    SETUP_GRACE_AT_STOP, build_request_handler, emit_error, resolve_host_control_plane_metadata,
     resolve_host_control_plane_span_links,
 };
 use super::fair_io::{FairIo, Socket};
@@ -512,7 +513,7 @@ impl ConnectionDriver {
             .clone()
     }
 
-    /// Runs the connection until it ends. When a reload replaces the
+    /// Runs the connection until it ends. When the server stops, or a reload replaces the
     /// configuration or removes the listener, the connection is shut down gracefully and
     /// still awaited. A connection that has its first turn too long after a
     /// reload is not served at all. A connection error is logged with `protocol` (such as
@@ -561,22 +562,37 @@ impl ConnectionDriver {
     }
 
     /// Waits until the connection has to end after its requests in progress.
+    ///
+    /// When the server stops, this is at once, unless the client has not sent any request yet.
     #[expect(
         clippy::future_not_send,
         reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
     )]
     async fn closing(&self) {
-        let deadline = self.reload.received().await;
-        // A request can be on its way. Its client would get a reset connection,
-        // and could not tell this from a server that is down.
+        let replaced = async {
+            let deadline = self.reload.received().await;
+            // A request can be on its way. Its client would get a reset connection,
+            // and could not tell this from a server that is down.
+            if let Some(last_response) = &self.last_response {
+                last_response.cancel();
+                zincio::time::sleep_until(deadline).await;
+                return;
+            }
+            tokio::select! {
+                () = self.request_received.cancelled() => {}
+                () = zincio::time::sleep_until(deadline) => {}
+            }
+        };
+        tokio::select! {
+            () = replaced => return,
+            () = shutdown_requested() => {}
+        }
         if let Some(last_response) = &self.last_response {
             last_response.cancel();
-            zincio::time::sleep_until(deadline).await;
-            return;
         }
         tokio::select! {
             () = self.request_received.cancelled() => {}
-            () = zincio::time::sleep_until(deadline) => {}
+            () = zincio::time::sleep(SETUP_GRACE_AT_STOP) => {}
         }
     }
 }

@@ -38,6 +38,7 @@ impl ModuleLoader for BuiltinModuleLoader {
         register_observability_directives(registry);
         register_control_plane_directives(registry);
         register_configuration_directives(registry);
+        register_shutdown_directives(registry);
     }
 }
 
@@ -50,6 +51,22 @@ fn register_configuration_directives(registry: &mut crate::directives::Directive
             more than one configuration file is rejected instead of merged. Use it when each \
             site lives in its own file, so a second file claiming an existing host fails \
             validation. Default: disabled",
+            applicable_protocols: None,
+            global_only: true,
+            subblock_link: None,
+        },
+        DirectiveSubblock::default(),
+    );
+}
+
+fn register_shutdown_directives(registry: &mut crate::directives::DirectiveRegistry) {
+    registry.register(
+        Directive {
+            name: "shutdown_timeout",
+            usage: "shutdown_timeout <duration>",
+            description: "This directive specifies how long a stop of the server waits for \
+            requests, WebSockets and tunnels that are in progress. What is left after that is \
+            aborted. `0` aborts at once. Default: `5s`",
             applicable_protocols: None,
             global_only: true,
             subblock_link: None,

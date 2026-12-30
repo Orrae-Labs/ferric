@@ -101,7 +101,10 @@ impl Socket for TlsStream<TlsInnerSocket> {
 }
 
 /// A stream whose task waits after [`TURN`] reads and writes in a row.
-pub(super) struct FairIo<S> {
+///
+/// If the server drops it to abort what is in progress, the client gets a reset. Over
+/// HTTP/1, a response without a length and a tunnel would otherwise look complete.
+pub(super) struct FairIo<S: Socket> {
     stream: S,
     /// What is left of [`TURN`] since the task last waited.
     remaining: u8,
@@ -138,6 +141,14 @@ impl<S: Socket + Unpin> FairIo<S> {
         let result = io(Pin::new(&mut self.stream), cx);
         self.remaining = if result.is_pending() { TURN } else { remaining };
         result
+    }
+}
+
+impl<S: Socket> Drop for FairIo<S> {
+    fn drop(&mut self) {
+        if ferric_core::shutdown::is_client_work_aborted() {
+            self.stream.reset_on_drop();
+        }
     }
 }
 

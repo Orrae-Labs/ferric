@@ -15,6 +15,13 @@
 //! ferric_core::log_error!("Failed to bind: {}", err);
 //! ```
 //!
+//! # A log that nobody reads
+//!
+//! A pipe that is full blocks whoever writes to it. A server therefore calls
+//! [`write_in_background`], and only one thread writes from then on. The others wait
+//! only while there is no room for their lines, and hardly at all once the server
+//! stops: then it is better to lose lines than to never end.
+//!
 //! # Log levels
 //!
 //! | Level | Macro | Purpose |
@@ -24,12 +31,15 @@
 //! | [`Info`](LogLevel::Info) | [`log_info!`](crate::log_info) | Startup, shutdown, and lifecycle events |
 //! | [`Debug`](LogLevel::Debug) | [`log_debug!`](crate::log_debug) | Detailed diagnostic information |
 
+use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex, MutexGuard};
+
+use crate::shutdown::is_shutdown_requested;
 
 /// Log severity levels, ordered from most to least severe.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -81,6 +91,23 @@ enum LoggerSink {
     /// The Windows Event Log, through a registered event source.
     #[cfg(windows)]
     EventLog(Mutex<WindowsEventSource>),
+}
+
+impl LoggerSink {
+    fn write(&self, level: LogLevel, line: &str) {
+        match self {
+            Self::Stdio { .. } => {
+                // The server goes on when nobody reads its log.
+                let _write_failure_has_nowhere_to_go = if level == LogLevel::Error {
+                    writeln!(std::io::stderr(), "{line}")
+                } else {
+                    writeln!(std::io::stdout(), "{line}")
+                };
+            }
+            #[cfg(windows)]
+            Self::EventLog(source) => source.lock().log(level, line),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -154,6 +181,170 @@ impl Drop for WindowsEventSource {
     }
 }
 
+/// How many lines wait for the thread that writes them.
+const QUEUE_LENGTH: usize = 1024;
+
+/// How long a thread waits for a line to be written, once the server stops, before it
+/// takes the log for stalled.
+const STALL_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// How long [`flush`] waits in total.
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How often a thread that waits for room looks whether the server stops.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// What a thread does if there is no room for its line.
+#[derive(Clone, Copy)]
+enum FullQueue {
+    /// It waits. Once the server stops, it waits only for a log that is not stalled.
+    Wait,
+    DropLine,
+}
+
+struct Line {
+    level: LogLevel,
+    text: String,
+}
+
+/// The lines for the thread of [`write_in_background`].
+struct LineQueue {
+    state: Mutex<LineQueueState>,
+    queued: Condvar,
+    written: Condvar,
+}
+
+struct LineQueueState {
+    /// The first one is being written.
+    lines: VecDeque<Line>,
+    /// How many lines have been written.
+    written: u64,
+    /// The value of `written` at which a thread gave up. Nobody waits again before the
+    /// log goes on.
+    stalled_at: Option<u64>,
+}
+
+impl LineQueue {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(LineQueueState {
+                lines: VecDeque::new(),
+                written: 0,
+                stalled_at: None,
+            }),
+            queued: Condvar::new(),
+            written: Condvar::new(),
+        }
+    }
+
+    fn push(&self, line: Line, full_queue: FullQueue) {
+        let mut state = self.state.lock();
+        while state.lines.len() >= QUEUE_LENGTH {
+            match full_queue {
+                FullQueue::DropLine => return,
+                FullQueue::Wait if is_shutdown_requested() => {
+                    if !self.wait_until_written(&mut state, Instant::now() + STALL_TIMEOUT) {
+                        return;
+                    }
+                }
+                FullQueue::Wait => {
+                    // The queue and the stop are looked at in any case.
+                    let _is_timed_out = self.written.wait_for(&mut state, STOP_CHECK_INTERVAL);
+                }
+            }
+        }
+        state.lines.push_back(line);
+        drop(state);
+        self.queued.notify_one();
+    }
+
+    /// Waits for the next line to be written. Returns `false` if the log is stalled.
+    fn wait_until_written(
+        &self,
+        state: &mut MutexGuard<'_, LineQueueState>,
+        deadline: Instant,
+    ) -> bool {
+        let written = state.written;
+        if state.stalled_at == Some(written) {
+            return false;
+        }
+        while state.written == written {
+            if self.written.wait_until(state, deadline).timed_out() {
+                state.stalled_at = Some(written);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn flush(&self) {
+        let end = Instant::now() + FLUSH_TIMEOUT;
+        let mut state = self.state.lock();
+        while !state.lines.is_empty() {
+            let deadline = end.min(Instant::now() + STALL_TIMEOUT);
+            if !self.wait_until_written(&mut state, deadline) {
+                return;
+            }
+        }
+    }
+
+    fn write_lines(&self, sink: &LoggerSink) -> ! {
+        loop {
+            let line = self.next_line();
+            sink.write(line.level, &line.text);
+            let mut state = self.state.lock();
+            state.lines.pop_front();
+            state.written = state.written.wrapping_add(1);
+            drop(state);
+            self.written.notify_all();
+        }
+    }
+
+    /// Waits for a line, and leaves an empty one at its place while it is written.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the wait gives the lock back meanwhile, and the line is taken under it"
+    )]
+    fn next_line(&self) -> Line {
+        let mut state = self.state.lock();
+        loop {
+            if let Some(line) = state.lines.front_mut() {
+                return Line {
+                    level: line.level,
+                    text: std::mem::take(&mut line.text),
+                };
+            }
+            self.queued.wait(&mut state);
+        }
+    }
+}
+
+/// The queue after [`write_in_background`].
+static BACKGROUND: OnceLock<&LineQueue> = OnceLock::new();
+
+/// Leaves the writing to a thread of its own from now on.
+///
+/// A log that nobody reads cannot keep the server from ending then. A process that forks has to
+/// do that before. Call [`flush`] before the process ends.
+///
+/// # Errors
+///
+/// Returns an error if there can be no such thread.
+pub fn write_in_background() -> std::io::Result<()> {
+    static QUEUE: LineQueue = LineQueue::new();
+    let Some(logger) = get_logger() else {
+        return Ok(());
+    };
+    if BACKGROUND.get().is_some() {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("Log".to_owned())
+        .spawn(|| QUEUE.write_lines(&logger.sink))?;
+    BACKGROUND.get_or_init(|| &QUEUE);
+    Ok(())
+}
+
 /// Global logger instance.
 ///
 /// There is one logger per process, initialized once via
@@ -223,7 +414,7 @@ pub fn init_stdio_logger(level: LogLevel) -> anyhow::Result<()> {
 }
 
 impl AppLogger {
-    fn log(&self, level: LogLevel, message: &str) {
+    fn log(&self, level: LogLevel, message: &str, full_queue: FullQueue) {
         if !self.enables(level) {
             return;
         }
@@ -252,24 +443,16 @@ impl AppLogger {
             format!("[{} {}] {}", timestamp, level.as_str(), message.trim())
         };
 
-        match &self.sink {
-            LoggerSink::Stdio { .. } => {
-                // The server goes on when nobody reads its log.
-                let _write_failure_has_nowhere_to_go = if level == LogLevel::Error {
-                    writeln!(std::io::stderr(), "{formatted}")
-                } else {
-                    writeln!(std::io::stdout(), "{formatted}")
-                };
-            }
-            #[cfg(windows)]
-            LoggerSink::EventLog(source) => source.lock().log(level, &formatted),
+        match BACKGROUND.get() {
+            Some(queue) => queue.push(
+                Line {
+                    level,
+                    text: formatted,
+                },
+                full_queue,
+            ),
+            None => self.sink.write(level, &formatted),
         }
-    }
-
-    fn flush() {
-        use std::io::{stderr, stdout};
-        let _stdout_flush_failure_has_nowhere_to_go = stdout().flush();
-        let _stderr_flush_failure_has_nowhere_to_go = stderr().flush();
     }
 
     #[inline]
@@ -305,15 +488,22 @@ pub fn enabled(level: LogLevel) -> bool {
 #[inline]
 pub fn log(level: LogLevel, message: &str) {
     if let Some(logger) = get_logger() {
-        logger.log(level, message);
+        logger.log(level, message, FullQueue::Wait);
     }
 }
 
-/// Flush the logger's output streams.
-#[inline]
+/// Logs a message unless too many are waiting. For threads that must never wait, such as the
+/// one that handles the signals.
+pub fn log_unless_full(level: LogLevel, message: &str) {
+    if let Some(logger) = get_logger() {
+        logger.log(level, message, FullQueue::DropLine);
+    }
+}
+
+/// Waits until the log is written, but not for long, and not for one that is stalled.
 pub fn flush() {
-    if get_logger().is_some() {
-        AppLogger::flush();
+    if let Some(queue) = BACKGROUND.get() {
+        queue.flush();
     }
 }
 

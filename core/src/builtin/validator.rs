@@ -1,6 +1,6 @@
 //! Built-in configuration validator for core directives.
 //!
-//! Validates runtime, `strict_hosts`, TCP, Unix socket, observability, and
+//! Validates runtime, `strict_hosts`, `shutdown_timeout`, TCP, Unix socket, observability, and
 //! control plane directives that are part of the core server.
 
 use crate::config::validator::{
@@ -45,6 +45,11 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
                 let _ = strict_hosts;
             });
 
+            if let Some(entries) = config.directives.get("shutdown_timeout") {
+                used_directives.insert("shutdown_timeout".to_owned());
+                entries.iter().try_for_each(validate_shutdown_timeout)?;
+            }
+
             validate_single_entry(config, "tcp")?;
             validate_directive!(config, used_directives, tcp, no_args, {
                 let mut sub = std::collections::HashSet::new();
@@ -81,6 +86,23 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
 
         validate_control_plane_directives(config, ctx)
     }
+}
+
+/// Checks that a `shutdown_timeout` has one duration.
+fn validate_shutdown_timeout(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    if let [value] = entry.args.as_slice()
+        && value.as_duration().is_some()
+        && entry.children.is_none()
+    {
+        return Ok(());
+    }
+    Err(ConfigurationValidationError::from(
+        "Invalid directive 'shutdown_timeout': expected one duration of at most 100 years, such as \
+         `shutdown_timeout \"30s\"`, or `0` to wait for nothing",
+    )
+    .with_span(entry_span(entry)))
 }
 
 /// Refuses a `listen` without an address, which would open the ports on every address.
@@ -381,6 +403,31 @@ mod tests {
         for listens in [&[&[][..]][..], &[&["127.0.0.1"], &[]]] {
             let error = validate(listens).unwrap_err();
             assert!(error.contains("at least one address"), "{error}");
+        }
+    }
+
+    // Requirement: a stop waits for as long as the directive says, so a value that is no
+    // duration is refused, also if a later one applies.
+    #[test]
+    fn the_shutdown_timeout_is_a_duration() {
+        let validate = |values: &[&[&str]]| {
+            let entries = values.iter().map(|args| entry(args, None)).collect();
+            BuiltinConfigurationValidator
+                .validate_block(&block("shutdown_timeout", entries), &mut context(true))
+                .map_err(|error| error.to_string())
+        };
+        for value in ["0", "30s", "1.5", "5m"] {
+            assert_eq!(validate(&[&[value]]), Ok(()), "{value}");
+        }
+        for values in [
+            &[&[][..]][..],
+            &[&["soon"]],
+            &[&["-1s"]],
+            &[&["1s", "2s"]],
+            &[&["soon"], &["5s"]],
+        ] {
+            let error = validate(values).unwrap_err();
+            assert!(error.contains("expected one duration"), "{error}");
         }
     }
 

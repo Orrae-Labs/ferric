@@ -20,6 +20,7 @@ mod multiplex;
 mod reload;
 mod reuse;
 mod status_login;
+mod stop;
 mod support;
 mod upload;
 mod websocket;

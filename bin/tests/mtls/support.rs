@@ -9,7 +9,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -219,6 +219,12 @@ impl Ferric {
     fn spawn(dir: &Path, name: &str, config: &str, roots: Option<&Path>) -> Self {
         let config_path = dir.join(format!("{name}.conf"));
         std::fs::write(&config_path, config).unwrap();
+        Self::spawn_with(dir, name, &config_path, roots)
+    }
+
+    /// Starts Ferric with the configuration at `config_path`, and waits for nothing.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    pub fn spawn_with(dir: &Path, name: &str, config_path: &Path, roots: Option<&Path>) -> Self {
         let log = dir.join(format!("{name}.log"));
         let log_file = std::fs::File::create(&log).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
@@ -229,7 +235,7 @@ impl Ferric {
         }
         let child = command
             .args(["run", "--config"])
-            .arg(&config_path)
+            .arg(config_path)
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(log_file.try_clone().unwrap())
@@ -238,7 +244,7 @@ impl Ferric {
             .unwrap();
         Self {
             child,
-            config: config_path,
+            config: config_path.to_owned(),
             log,
         }
     }
@@ -285,6 +291,21 @@ impl Ferric {
         self.signal("-STOP");
         action();
         self.signal("-CONT");
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Waits for the end of the process.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    pub fn exit_status(&mut self) -> ExitStatus {
+        let mut status = None;
+        wait_until("the process has ended", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
     }
 
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]

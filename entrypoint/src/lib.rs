@@ -16,10 +16,13 @@ mod daemon;
 mod panic;
 #[cfg(windows)]
 mod service;
+mod signals;
+mod stop;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use ferric_core::config::adapter::{ConfigurationAdapter, flag_param};
@@ -36,7 +39,8 @@ use ferric_core::logging::LogLevel;
 use ferric_core::registry::{Registry, RegistryBuilder};
 use ferric_core::runtime::{Runtime, RuntimeSettings};
 use ferric_core::shutdown::{
-    ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, SHUTDOWN_TOKEN,
+    ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, is_shutdown_requested,
+    request_reload, shutdown_requested,
 };
 use ferric_core::{log_debug, log_info, log_warn};
 use serde::Serialize;
@@ -280,7 +284,10 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError
             if service {
                 return service::run_service(config, verbose, loaders);
             }
-            run(&config, verbose, loaders, &|| {})?;
+            init_logger(verbose)?;
+            #[cfg(unix)]
+            signals::ReceivedSignals::begin()?.listen(None)?;
+            run(&config, loaders, &|| {})?;
         }
         #[cfg(unix)]
         Commands::Daemon {
@@ -321,19 +328,7 @@ fn run_daemon(
     pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), EntrypointError> {
-    use ferric_core::log_info;
-    use ferric_core::logging::LogLevel;
-
-    let log_level = if verbose {
-        LogLevel::Debug
-    } else {
-        LogLevel::Info
-    };
-
-    if !ferric_core::logging::is_init() {
-        ferric_core::logging::init_stdio_logger(log_level)?;
-    }
-
+    init_logger(verbose)?;
     log_info!("Validating configuration before daemonizing...");
     let loaders = validate(
         config,
@@ -361,10 +356,35 @@ fn run_daemon(
         daemon::ForkRole::Daemon => {}
     }
 
-    let _pid_file = pid_file.map(daemon::PidFile::create).transpose()?;
+    // Whoever reads the PID file can send a signal at once.
+    let signals = signals::ReceivedSignals::begin()?;
+    let pid_file = pid_file
+        .map(daemon::PidFile::create)
+        .transpose()?
+        .map(Arc::new);
+    signals.listen(pid_file.clone())?;
 
     log_info!("Starting web server as daemon...");
-    run(config, verbose, loaders, &|| {})?;
+    let result = run(config, loaders, &|| {});
+    // The thread for signals has the file, too.
+    if let Some(pid_file) = pid_file {
+        pid_file.remove();
+    }
+    result
+}
+
+/// # Errors
+///
+/// Returns an error if there can be no logger.
+fn init_logger(verbose: bool) -> Result<(), EntrypointError> {
+    let log_level = if verbose {
+        LogLevel::Debug
+    } else {
+        LogLevel::Info
+    };
+    if !ferric_core::logging::is_init() {
+        ferric_core::logging::init_stdio_logger(log_level)?;
+    }
 
     Ok(())
 }
@@ -810,25 +830,9 @@ fn print_validation_result(
 /// Runs the server until it is told to shut down. Calls `on_started` once it serves clients.
 pub(crate) fn run(
     config: &ConfigSource,
-    verbose: bool,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
     on_started: &dyn Fn(),
 ) -> Result<(), EntrypointError> {
-    let log_level = if verbose {
-        LogLevel::Debug
-    } else {
-        LogLevel::Info
-    };
-
-    if !ferric_core::logging::is_init() {
-        ferric_core::logging::init_stdio_logger(log_level)?;
-    }
-
-    #[cfg(unix)]
-    if let Err(e) = daemon::setup_signal_handlers() {
-        ferric_core::log_warn!("{e:#}");
-    }
-
     let mut config_registry = ConfigAdapterRegistry::new();
     let mut registry_builder = RegistryBuilder::new();
     let mut global_validator_registry = Vec::new();
@@ -1087,8 +1091,7 @@ fn load_modules(
     let mut runtime = None;
     let mut watcher = None;
 
-    // One token for all loads: a shutdown can be requested during any of them.
-    let shutdown_token = SHUTDOWN_TOKEN.load_full();
+    let mut shutdown_timeout = Duration::ZERO;
     loop {
         // Taken before the configuration is read, so that a request that
         // arrives during the load is still seen after it. `RELOAD_STATE` comes
@@ -1097,7 +1100,7 @@ fn load_modules(
         let reload_state: Arc<(CancellationToken, ReloadState)> = Arc::default();
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
-        let (runtime, mut watcher_obtained, stale_watcher) = match load_modules_config(
+        let (running, mut watcher_obtained, stale_watcher) = match load_modules_config(
             adapter.adapter.as_ref(),
             &adapter.params,
             &mut loaders,
@@ -1108,11 +1111,16 @@ fn load_modules(
         ) {
             Ok((config, new_watcher, modules, metadata)) => {
                 let first_time = runtime.is_none();
+                shutdown_timeout = stop::shutdown_timeout(&config);
                 let runtime = if let Some(existing) = runtime.as_mut() {
                     existing
                 } else {
                     runtime.insert(Runtime::new(&runtime_settings(&config))?)
                 };
+                if first_time && is_shutdown_requested() {
+                    log_info!("Stopping before the start is complete");
+                    return Ok(());
+                }
 
                 let start_error = start_modules(modules, runtime, first_time)?;
                 if first_time {
@@ -1145,12 +1153,11 @@ fn load_modules(
             },
         };
 
-        let shutdown_requested = CancellationToken::clone(&shutdown_token).cancelled_owned();
-        let (response, watcher_obtained) = runtime.block_on(async move {
+        let (response, watcher_obtained) = running.block_on(async move {
             let response = tokio::select! {
                 // A shutdown wins over a reload that was requested as well.
                 biased;
-                () = shutdown_requested => {
+                () = shutdown_requested() => {
                     Ok(true)
                 }
                 () = reload_token.cancelled() => {
@@ -1160,9 +1167,7 @@ fn load_modules(
                     let res = res.map(|()| false);
                     if res.as_ref().is_ok_and(|r| !r) {
                         // Replaces the token like the other ways to request a reload
-                        RELOAD_TOKEN
-                            .swap(Arc::new(CancellationToken::new()))
-                            .cancel();
+                        request_reload();
                     }
                     res
                 }
@@ -1174,9 +1179,7 @@ fn load_modules(
         let shutdown = response?;
 
         if shutdown {
-            log_info!("Shutting down the server...");
-            ferric_core::shutdown::run_exit_hooks();
-            return Ok(());
+            break;
         }
         ferric_core::admin::ADMIN_METRICS
             .reloads
@@ -1186,6 +1189,10 @@ fn load_modules(
             reload_metrics.last_reload_time = std::time::SystemTime::now();
         }
     }
+    if let Some(runtime) = runtime {
+        stop::stop(runtime, shutdown_timeout);
+    }
+    Ok(())
 }
 
 fn print_version() -> Result<(), EntrypointError> {

@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use ferric_core::shutdown::is_shutdown_requested;
 use ferric_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, Measurement,
     MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
@@ -348,7 +349,7 @@ impl ZonePersistState {
         Ok(())
     }
 
-    /// Flush the queue and sync the journal to disk, after a compaction if
+    /// Flush the queue and sync the journal to disk, or write a snapshot if
     /// records were dropped. Used by the graceful shutdown path and by tests.
     ///
     /// # Errors
@@ -356,8 +357,18 @@ impl ZonePersistState {
     /// Returns the error from writing the queued records or the snapshot, or
     /// from syncing the journal file.
     pub fn flush_all_sync(&self) -> io::Result<()> {
-        if self.has_dropped_records() && self.compact()?.is_none() {
-            return Err(io::Error::other("journal records were dropped"));
+        if self.has_dropped_records() {
+            // The process can end before the snapshot is complete. The old files could bring
+            // purged responses back then.
+            let left_files = self.remove_files();
+            if !left_files.is_empty() {
+                return Err(io::Error::other(format!(
+                    "journal records were dropped{left_files}"
+                )));
+            }
+            if self.compact()?.is_none() {
+                return Err(io::Error::other("journal records were dropped"));
+            }
         }
         self.flush()?;
         if let Some(file) = self.journal.lock().as_ref() {
@@ -386,6 +397,7 @@ impl ZonePersistState {
 
     /// Compact when due: flush the queue, dump a fresh snapshot of the live
     /// entries, then truncate the journal. Returns whether a compaction ran.
+    /// A compaction ends without an effect once `is_interrupted`.
     ///
     /// Crash-safety: the snapshot is written to a temp file, fsynced, and
     /// renamed over the old snapshot before the journal is truncated. A crash
@@ -398,8 +410,8 @@ impl ZonePersistState {
     /// Returns the error of a failed compaction that lost nothing: the journal
     /// still works. The next attempt is an interval away. Any other failure
     /// disables the zone.
-    pub(crate) fn maybe_compact(&self) -> io::Result<bool> {
-        if !self.compact_due() {
+    pub(crate) fn maybe_compact(&self, is_interrupted: &dyn Fn() -> bool) -> io::Result<bool> {
+        if !self.compact_due() || is_interrupted() {
             return Ok(false);
         }
         // First, because its failure loses records.
@@ -408,8 +420,18 @@ impl ZonePersistState {
             return Ok(false);
         }
         let journal_misses_records = self.has_dropped_records();
-        match self.compact() {
-            Ok(stats) => Ok(stats.is_some()),
+        match self.compact_unless(is_interrupted) {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) => {
+                if journal_misses_records {
+                    // It still does, so what came meanwhile has to wait for a snapshot as well.
+                    let mut queue = self.queue.lock();
+                    queue.has_dropped = true;
+                    queue.bytes = 0;
+                    queue.records.clear();
+                }
+                Ok(false)
+            }
             Err(error) if journal_misses_records => {
                 self.on_flush_error(&error);
                 Ok(false)
@@ -426,6 +448,15 @@ impl ZonePersistState {
     /// Returns the error from flushing the queue, writing or syncing the
     /// snapshot, renaming it into place, or truncating the journal.
     pub fn compact(&self) -> io::Result<Option<CompactionStats>> {
+        self.compact_unless(&|| false)
+    }
+
+    /// Like [`compact`](Self::compact), but also returns `None` once
+    /// `is_interrupted`. The previous snapshot and the journal stay then.
+    fn compact_unless(
+        &self,
+        is_interrupted: &dyn Fn() -> bool,
+    ) -> io::Result<Option<CompactionStats>> {
         self.flush()?;
         let Some(source) = self.entry_source.lock().clone() else {
             return Ok(None);
@@ -433,10 +464,14 @@ impl ZonePersistState {
         *self.last_compact.lock() = Instant::now();
         // Before the entries are read: the records of later changes count again.
         self.queue.lock().has_dropped = false;
-        self.compact_with(&source).map(Some)
+        self.compact_with(&source, is_interrupted)
     }
 
-    fn compact_with(&self, source: &EntrySource) -> io::Result<CompactionStats> {
+    fn compact_with(
+        &self,
+        source: &EntrySource,
+        is_interrupted: &dyn Fn() -> bool,
+    ) -> io::Result<Option<CompactionStats>> {
         create_private_dir(&self.dir)?;
         let temporary_path = self.dir.join(SNAPSHOT_TEMPORARY_FILE);
         let mut entries = 0u64;
@@ -445,6 +480,10 @@ impl ZonePersistState {
             file.write_all(FORMAT_MARKER)?;
             let mut result = Ok(());
             source(&mut |key, entry| {
+                // The source goes on to the last entry, which does not take long.
+                if is_interrupted() {
+                    return;
+                }
                 // An entry that cannot be encoded is left out of the
                 // snapshot, as `record_put` leaves it out of the journal.
                 let Ok(record) = encode_put(key, entry) else {
@@ -456,13 +495,18 @@ impl ZonePersistState {
                 entries += 1;
             });
             result?;
+            if is_interrupted() {
+                drop(file);
+                fs::remove_file(&temporary_path)?;
+                return Ok(None);
+            }
             file.sync_all()?;
         }
         fs::rename(&temporary_path, self.dir.join(SNAPSHOT_FILE))?;
         sync_dir(&self.dir)?;
 
         self.swap_in_truncated_journal()?;
-        Ok(CompactionStats { entries })
+        Ok(Some(CompactionStats { entries }))
     }
 
     #[expect(
@@ -814,6 +858,9 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 pub struct PersistManager {
     /// By directory, which is different for each zone. Labels are not.
     zones: Mutex<HashMap<PathBuf, Arc<ZonePersistState>>>,
+    /// Held while records or snapshots are written. Two writers of a zone could change
+    /// the order of its records, or end before the other one is done.
+    writing: Mutex<()>,
     wake: Arc<Notify>,
     stop: Arc<AtomicBool>,
     task: OnceLock<tokio::task::JoinHandle<()>>,
@@ -833,6 +880,7 @@ impl PersistManager {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             zones: Mutex::new(HashMap::new()),
+            writing: Mutex::new(()),
             wake: Arc::new(Notify::new()),
             stop: Arc::new(AtomicBool::new(false)),
             task: OnceLock::new(),
@@ -920,13 +968,19 @@ impl PersistManager {
     /// Writes the waiting changes of a zone to disk and forgets the zone.
     pub(crate) fn release_zone(&self, zone: &ZonePersistState) {
         self.zones.lock().remove(zone.dir());
+        let _writing = self.writing.lock();
         flush_or_disable(zone);
     }
 
-    /// Idempotently spawn the writer task on `handle`. The module start hook
-    /// runs on every config reload, so this must be safe to call repeatedly.
+    /// Idempotently spawn the writer task on `handle`, and have the changes that it
+    /// leaves written at the end of the server. The module start hook runs on every
+    /// config reload, so this must be safe to call repeatedly.
     pub fn start_on(self: &Arc<Self>, handle: &tokio::runtime::Handle) {
         let _ = self.task.get_or_init(|| {
+            let manager = Arc::clone(self);
+            // Requests go on for a while after the shutdown has begun, so only the end of the
+            // server is late enough.
+            ferric_core::shutdown::before_exit(move || manager.flush_all());
             let manager = Arc::clone(self);
             handle.spawn(async move { manager.run().await })
         });
@@ -939,8 +993,7 @@ impl PersistManager {
         self.start_on(&handle);
     }
 
-    /// Ask the writer task to exit after a final flush. Used by tests; the
-    /// production path observes the process shutdown token instead.
+    /// Ask the writer task to exit after a final flush. Used by tests.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_one();
@@ -948,6 +1001,7 @@ impl PersistManager {
 
     /// Flush every zone and sync its journal. Blocks until done.
     pub fn flush_all(&self) {
+        let _writing = self.writing.lock();
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
             flush_or_disable(&zone);
@@ -955,6 +1009,7 @@ impl PersistManager {
     }
 
     fn drain_due(&self) {
+        let _writing = self.writing.lock();
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
             if zone.flush_due()
@@ -966,9 +1021,11 @@ impl PersistManager {
     }
 
     fn maybe_compact_all(&self) {
+        let _writing = self.writing.lock();
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
-            match zone.maybe_compact() {
+            // The end of the server waits for `writing` to write the last changes.
+            match zone.maybe_compact(&is_shutdown_requested) {
                 Ok(true) => {
                     self.emit_log(
                         LogLevel::Debug,
@@ -1010,12 +1067,10 @@ impl PersistManager {
     }
 
     /// Writer task body: flush due zones and compact due zones, then wait
-    /// for a queued record, the poll interval, or shutdown.
+    /// for a queued record or the poll interval.
     async fn run(self: Arc<Self>) {
         loop {
-            if self.stop.load(Ordering::Relaxed)
-                || ferric_core::shutdown::SHUTDOWN_TOKEN.load().is_cancelled()
-            {
+            if self.stop.load(Ordering::Relaxed) {
                 self.flush_all();
                 return;
             }

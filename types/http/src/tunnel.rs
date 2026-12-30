@@ -47,6 +47,8 @@ pub enum EndCause {
     Closed,
     /// No byte came for as long as the limits allow.
     Silent,
+    /// The server stops and does not wait for the tunnel any more.
+    Aborted,
     Failed(TunnelFailure),
 }
 
@@ -191,8 +193,9 @@ impl<S: AsyncWrite + Unpin, C: Clock> AsyncWrite for Watched<'_, S, C> {
     }
 }
 
-/// Copies in both directions until both sides have ended, one fails, or no byte
-/// comes for as long as `limits` allow.
+/// Copies in both directions until both sides have ended, one fails, no byte
+/// comes for as long as `limits` allow, or the server stops and does not wait any
+/// longer.
 ///
 /// While the backend takes nothing, nobody reads from the client, so that its
 /// end does not show there. `client_left` tells it. What it had sent before still
@@ -211,7 +214,8 @@ pub async fn copy_tunnel(
     client_left: impl Future<Output = ()>,
     limits: TunnelLimits,
 ) -> TunnelEnd {
-    copy_with_clock(client, backend, client_left, limits, &RuntimeClock).await
+    let aborted = ferric_core::shutdown::client_work_aborted();
+    copy_with_clock(client, backend, client_left, aborted, limits, &RuntimeClock).await
 }
 
 #[expect(
@@ -222,6 +226,7 @@ async fn copy_with_clock<C: Clock>(
     client: impl AsyncRead + AsyncWrite + Unpin,
     backend: impl AsyncRead + AsyncWrite + Unpin,
     client_left: impl Future<Output = ()>,
+    aborted: impl Future<Output = ()>,
     limits: TunnelLimits,
     clock: &C,
 ) -> TunnelEnd {
@@ -244,6 +249,7 @@ async fn copy_with_clock<C: Clock>(
     };
     let mut copy = pin!(tokio::io::copy_bidirectional(&mut client, &mut backend));
     let mut client_left = pin!(client_left);
+    let mut aborted = pin!(aborted);
     // It can be early, because later bytes only move the deadline.
     let mut timer: Option<(Instant, Pin<Box<C::Sleep>>)> = None;
     let cause = std::future::poll_fn(|cx| {
@@ -255,6 +261,9 @@ async fn copy_with_clock<C: Clock>(
                     error,
                 }),
             });
+        }
+        if aborted.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(EndCause::Aborted);
         }
         // Once this is so, it is not polled any more.
         if !activity.is_half_closed.get() && client_left.as_mut().poll(cx).is_ready() {
@@ -392,8 +401,15 @@ mod tests {
             let (backend, near_backend) = duplex(1024);
             let start = clock.now();
             let copy = async {
-                let end =
-                    copy_with_clock(near_client, near_backend, pending(), limits, &clock).await;
+                let end = copy_with_clock(
+                    near_client,
+                    near_backend,
+                    pending(),
+                    pending(),
+                    limits,
+                    &clock,
+                )
+                .await;
                 (end, clock.now() - start)
             };
             let (end, _open_until_the_end) =
@@ -461,6 +477,25 @@ mod tests {
         }
     }
 
+    // Requirement: a tunnel that the server does not wait for any more does not
+    // count as closed, so that both sides get a reset.
+    #[test]
+    fn a_stop_aborts_a_tunnel() {
+        let clock = ManualClock::new();
+        let (_client, near_client) = duplex(16);
+        let (_backend, near_backend) = duplex(16);
+        let copy = copy_with_clock(
+            near_client,
+            near_backend,
+            pending(),
+            clock.sleep(SHORT),
+            TunnelLimits::new(None),
+            &clock,
+        );
+        let end = clock.run(copy);
+        std::assert_matches!(end.cause, EndCause::Aborted, "{end:?}");
+    }
+
     // Requirement: a client that has left does not hold a tunnel whose backend
     // takes nothing, but what it has sent arrives as long as the backend takes it.
     #[test]
@@ -475,7 +510,7 @@ mod tests {
             let (mut backend, near_backend) = duplex(4);
             client.write_all(&vec![7; 1 << 16]).await.unwrap();
             let left = clock.sleep(SHORT * 2);
-            let copy = copy_with_clock(near_client, near_backend, left, limits, &clock);
+            let copy = copy_with_clock(near_client, near_backend, left, pending(), limits, &clock);
             let start = clock.now();
             let copy = async { (copy.await, clock.now() - start) };
             let taken = async {
@@ -555,10 +590,10 @@ mod tests {
             let end = clock.run(async {
                 match side {
                     TunnelSide::Client => {
-                        copy_with_clock(full, sending, pending(), limits, &clock).await
+                        copy_with_clock(full, sending, pending(), pending(), limits, &clock).await
                     }
                     TunnelSide::Backend => {
-                        copy_with_clock(sending, full, pending(), limits, &clock).await
+                        copy_with_clock(sending, full, pending(), pending(), limits, &clock).await
                     }
                 }
             });

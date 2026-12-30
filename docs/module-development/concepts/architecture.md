@@ -51,7 +51,7 @@ Ferric has two observability channels with different purposes.
 
 ### Application logging macros
 
-`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, file rotation failures, and daemon lifecycle.
+`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are unstructured. In a running server, a thread of its own writes the lines, and a call only waits if 1024 lines are waiting already. Once the server stops, a line that finds no room is lost, so that a log that nobody reads cannot keep the server from ending. Use them for server-infrastructure events: startup, shutdown, TLS configuration, file rotation failures, and daemon lifecycle.
 
 These macros check a global level guard before formatting. The lowest level is `Debug`. There is no `Trace` level. The logger initializes once at startup through `logging::init_stdio_logger(level)`.
 

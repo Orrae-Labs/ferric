@@ -3,13 +3,13 @@
 //! This module provides functionality to run the application as a Windows service,
 //! including service registration, start/stop handling, and graceful restart support.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::EntrypointError;
 use crate::cli::ConfigSource;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::logging::LogLevel;
+use ferric_core::shutdown::{StopTime, request_reload, request_shutdown};
 use windows_service::{
     define_windows_service,
     service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStatus, ServiceType},
@@ -31,7 +31,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// starts without a way to pass arguments.
 struct ServiceLaunch {
     config: ConfigSource,
-    verbose: bool,
     loaders: Vec<Box<dyn ModuleLoader>>,
 }
 
@@ -63,11 +62,7 @@ pub(crate) fn run_service(
         if launch.is_some() {
             return Err(EntrypointError::ServiceAlreadyStarting);
         }
-        *launch = Some(ServiceLaunch {
-            config,
-            verbose,
-            loaders,
-        });
+        *launch = Some(ServiceLaunch { config, loaders });
     }
 
     define_windows_service!(ffi_service_entry, service_main);
@@ -91,17 +86,13 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         match control_event {
             ServiceControl::Stop => {
                 ferric_core::log_debug!("Service stop signal received");
-                ferric_core::shutdown::SHUTDOWN_TOKEN
-                    .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
-                    .cancel();
+                request_shutdown(StopTime::Configured);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::ParamChange => {
                 // Treat parameter change as a config reload signal
                 ferric_core::log_debug!("Service config reload signal received (ParamChange)");
-                ferric_core::shutdown::RELOAD_TOKEN
-                    .swap(Arc::new(tokio_util::sync::CancellationToken::new()))
-                    .cancel();
+                request_reload();
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -189,7 +180,7 @@ fn serve(on_started: &dyn Fn()) -> Result<(), EntrypointError> {
         }
     }
 
-    crate::run(&launch.config, launch.verbose, launch.loaders, on_started)
+    crate::run(&launch.config, launch.loaders, on_started)
 }
 
 #[expect(

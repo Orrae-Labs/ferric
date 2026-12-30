@@ -274,7 +274,7 @@ ferric run -c ferric.conf --config-params 'watch=1'
 
 Included files count too, and so does a new or removed file that matches the pattern of an `include`, such as `conf.d/*.conf`. To turn `watch` on, use `1` or `true`. To turn it off, use `0` or `false`. Any other value is an error.
 
-On Unix, a `SIGHUP` signal also reloads it.
+On Unix, a `SIGHUP` signal also reloads it. For other signals, see [Stopping the server](/docs/configuration/server/core-directives#stopping-the-server).
 
 Ferric accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
 

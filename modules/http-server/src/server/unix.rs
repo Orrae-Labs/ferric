@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferric_core::runtime::Runtime;
+use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_core::{log_error, log_info};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
@@ -20,9 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::handler::ConnectionSecurity;
 
 use super::common::{
-    CleartextProtocol, ConfigArcSwap, ConnectionCountGuard, ConnectionSetup, HttpConnectionOptions,
-    HttpServerConfig, NoCertResolver, emit_error, normalize_host_for_lookup,
-    resolve_http_connection_options, resolve_observability_sink, resolve_root_observability_sink,
+    CleartextProtocol, ConfigArcSwap, ConnectionSetup, HttpConnectionOptions, HttpServerConfig,
+    NoCertResolver, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
+    resolve_observability_sink, resolve_root_observability_sink, spawn_connection,
 };
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
@@ -245,7 +246,7 @@ fn report_listener_error(
 }
 
 /// Accepts connections on one primary thread until the listener is
-/// cancelled.
+/// cancelled or the server stops.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -256,6 +257,8 @@ async fn accept_loop(
     config: ConfigArcSwap,
     unix_path: PathBuf,
 ) {
+    // The end of the server waits for the connections only after the last accept.
+    let _client_work = ClientWork::begin();
     let new_listener = match listener {
         Ok(listener) => listener,
         Err(error) => {
@@ -274,8 +277,11 @@ async fn accept_loop(
     let mut handle_exhaustion_backoff = Duration::from_millis(10);
     loop {
         let accept_result = tokio::select! {
-            res = listener.accept() => res,
+            // A server that stops lets no client in, however late this starts.
+            biased;
+            () = shutdown_requested() => return,
             () = cancel_token.cancelled() => return,
+            res = listener.accept() => res,
         };
         let socket = match accept_result {
             Ok((socket, _addr)) => {
@@ -330,10 +336,7 @@ async fn accept_loop(
             server_config,
             unix_path: unix_path.clone(),
         };
-        zincio::spawn_detached(async move {
-            let _conn_guard = ConnectionCountGuard::new();
-            serve_unix_connection(socket, accepted).await;
-        });
+        spawn_connection(serve_unix_connection(socket, accepted));
     }
 }
 

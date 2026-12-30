@@ -8,6 +8,9 @@ use arc_swap::ArcSwap;
 use ferric_core::admin::ADMIN_METRICS;
 use ferric_core::pipeline::Pipeline;
 use ferric_core::providers::Provider;
+use ferric_core::shutdown::{
+    ClientWork, client_work_aborted, is_shutdown_requested, shutdown_requested,
+};
 use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpRequest};
 use ferric_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
@@ -425,9 +428,9 @@ pub(super) fn build_request_handler(
         state.request_received.cancel();
         let state = std::rc::Rc::clone(&state);
         Box::pin(async move {
-            if state.reload.is_sent() {
+            if state.reload.is_sent() || is_shutdown_requested() {
                 // HTTP/1 reads the next request as soon as this one has its
-                // response. The connection has to notice the reload before.
+                // response. The connection has to notice the reload or stop before.
                 yield_now().await;
             }
             let (request, upload) = Upload::watch(request);
@@ -578,8 +581,52 @@ pub(super) const fn connection_setup_timeout(
     }
 }
 
+/// How long a client that has not sent a request yet still has for it when the
+/// server stops.
+pub(super) const SETUP_GRACE_AT_STOP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the connections go on after the work for clients is aborted, so that the
+/// resets of tunnels still get out.
+const ABORT_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Resolves when the server stops and has given clients time to set their
+/// connection up.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+pub(super) async fn setup_grace_over() {
+    shutdown_requested().await;
+    zincio::time::sleep(SETUP_GRACE_AT_STOP).await;
+}
+
+/// Resolves when a connection has to be dropped with whatever it is doing.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+pub(super) async fn abort_grace_over() {
+    client_work_aborted().await;
+    zincio::time::sleep(ABORT_GRACE).await;
+}
+
+/// Starts a task for a connection, which the end of the server waits for and then
+/// drops.
+pub(super) fn spawn_connection(connection: impl Future<Output = ()> + 'static) {
+    let client_work = ClientWork::begin();
+    zincio::spawn_detached(async move {
+        let _client_work = client_work;
+        let _conn_guard = ConnectionCountGuard::new();
+        tokio::select! {
+            biased;
+            () = connection => {}
+            () = abort_grace_over() => {}
+        }
+    });
+}
+
 /// Ends the setup of a connection, which is everything before HTTP, when the
-/// client is too slow.
+/// client is too slow or the server stops.
 pub(super) struct ConnectionSetup {
     deadline: std::time::Instant,
 }
@@ -597,7 +644,8 @@ impl ConnectionSetup {
     ///
     /// # Errors
     ///
-    /// Returns the error of `step`, or `TimedOut` after the deadline.
+    /// Returns the error of `step`, or `TimedOut` after the deadline or when the
+    /// server stops.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -615,6 +663,11 @@ impl ConnectionSetup {
             () = zincio::time::sleep(remaining) => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "the client took too long to set up the connection",
+            )
+            .into()),
+            () = setup_grace_over() => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the server stops, and the client has not set up the connection yet",
             )
             .into()),
         }

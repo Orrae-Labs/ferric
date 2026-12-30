@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferric_core::shutdown::ClientWork;
 use ferric_http::HttpContext;
 use ferric_http::backend::on_interim_response;
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
@@ -952,7 +953,9 @@ fn handle_upgrade(
     }
 
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
+    let client_work = ClientWork::begin();
     zincio::spawn_detached(async move {
+        let _client_work = client_work;
         let _held_until_the_end = held;
         let silent = match hyper::upgrade::on(resp_for_upgrade).await {
             Ok(upgraded_backend) => {
@@ -966,6 +969,10 @@ fn handle_upgrade(
                         let end = copy_tunnel(&mut client, backend, client_left, limits).await;
                         let silent = match end.cause {
                             EndCause::Closed => return,
+                            EndCause::Aborted => {
+                                client.abort();
+                                return;
+                            }
                             EndCause::Silent => Ok(()),
                             EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
                         };

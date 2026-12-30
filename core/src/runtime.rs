@@ -33,6 +33,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use zincio::blocking::DefaultBlockingThreadPool;
 
@@ -55,12 +56,38 @@ type PrimaryTaskFactory =
 /// Modules receive a `&mut Runtime` in
 /// [`Module::start`](crate::Module::start) and use it to spawn tasks.
 ///
-/// Dropping it cancels the tasks on the primary threads, and waits until these
-/// threads have ended.
+/// Dropping it cancels the tasks, and waits until its threads have ended.
+/// [`shutdown`](Self::shutdown) does not wait for a task that blocks its thread.
 pub struct Runtime {
-    primary_task_channels: Vec<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>>,
-    primary_thread_handles: Vec<std::thread::JoinHandle<()>>,
+    primary: PrimaryThreads,
     secondary: tokio::runtime::Runtime,
+}
+
+/// The primary threads. Dropping this ends them.
+struct PrimaryThreads {
+    task_channels: Vec<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// How often [`Runtime::shutdown`] looks whether the primary threads have ended.
+const THREAD_CHECK_INTERVAL: Duration = Duration::from_millis(5);
+
+impl PrimaryThreads {
+    /// Cancels the tasks and waits for the threads until `deadline`. A thread whose
+    /// task does not yield is left behind.
+    fn end(mut self, deadline: Instant) {
+        self.task_channels.clear();
+        while Instant::now() < deadline && self.handles.iter().any(|handle| !handle.is_finished()) {
+            std::thread::sleep(THREAD_CHECK_INTERVAL);
+        }
+        let busy = self
+            .handles
+            .extract_if(.., |handle| !handle.is_finished())
+            .count();
+        if busy > 0 {
+            log_warn!("{busy} primary threads were still busy at the end of the server");
+        }
+    }
 }
 
 /// Cores to pin primary threads to, after applying the `cpu_affinity`
@@ -225,13 +252,15 @@ impl Runtime {
             runtime_metrics.io_uring_enabled = io_uring_enabled;
         }
 
-        let (primary_task_channels, primary_thread_handles) = primary_threads
+        let (task_channels, handles) = primary_threads
             .into_iter()
             .map(|thread| (thread.channel, thread.handle))
             .unzip();
         Ok(Self {
-            primary_task_channels,
-            primary_thread_handles,
+            primary: PrimaryThreads {
+                task_channels,
+                handles,
+            },
             secondary: tokio::runtime::Builder::new_multi_thread()
                 .thread_name("Secondary runtime".to_string())
                 .worker_threads((available_parallelism / 2).max(1))
@@ -257,7 +286,7 @@ impl Runtime {
         F: Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static,
     {
         let task_factory: PrimaryTaskFactory = Arc::new(task_factory);
-        for channel in &self.primary_task_channels {
+        for channel in &self.primary.task_channels {
             // A send fails only if that primary thread has exited.
             let _thread_exited = channel.send(task_factory.clone());
         }
@@ -266,13 +295,14 @@ impl Runtime {
     /// Number of primary (per-CPU) threads backing this runtime.
     #[inline]
     pub fn primary_thread_count(&self) -> usize {
-        self.primary_task_channels.len()
+        self.primary.task_channels.len()
     }
 
     /// The primary threads in index order, for pinning a distinct task (such
     /// as one of several QUIC endpoints) to each of them.
     pub fn primary_threads(&self) -> impl ExactSizeIterator<Item = PrimaryThread<'_>> {
-        self.primary_task_channels
+        self.primary
+            .task_channels
             .iter()
             .enumerate()
             .map(|(index, channel)| PrimaryThread { index, channel })
@@ -299,13 +329,23 @@ impl Runtime {
     {
         self.secondary.block_on(task)
     }
+
+    /// Cancels all tasks, and waits at most `timeout` for the threads to end. Tasks
+    /// that block their thread for longer are left behind, so the process has to
+    /// end after this.
+    pub fn shutdown(self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        self.primary.end(deadline);
+        self.secondary
+            .shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
 }
 
-impl Drop for Runtime {
+impl Drop for PrimaryThreads {
     fn drop(&mut self) {
         // A primary thread ends once it has no channel left.
-        self.primary_task_channels.clear();
-        for handle in self.primary_thread_handles.drain(..) {
+        self.task_channels.clear();
+        for handle in self.handles.drain(..) {
             if handle.join().is_err() {
                 log_warn!("A primary thread had ended early, because a task on it panicked");
             }
@@ -419,6 +459,31 @@ mod tests {
             .spawn(|| Box::pin(async { panic!("expected by the test") }));
         drop(runtime);
         assert_eq!(Arc::strong_count(&held), 1);
+    }
+
+    // Requirement: the end of the server drops all tasks, such as one with a child process that
+    // ends with it, but does not wait for one that blocks its thread.
+    #[test]
+    fn a_shutdown_drops_tasks_and_leaves_blocked_threads() {
+        let runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let held = Arc::new(());
+        let held_by_task = Arc::clone(&held);
+        runtime.spawn_secondary_task(async move {
+            std::future::pending::<()>().await;
+            drop(held_by_task);
+        });
+        let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+        let (is_blocked, wait_until_blocked) = std::sync::mpsc::channel();
+        runtime.block_on(async move {
+            tokio::task::spawn_blocking(move || {
+                is_blocked.send(()).unwrap();
+                let _unblocked = blocked.recv();
+            });
+        });
+        wait_until_blocked.recv().unwrap();
+        runtime.shutdown(Duration::from_millis(200));
+        assert_eq!(Arc::strong_count(&held), 1);
+        drop(unblock);
     }
 
     #[test]

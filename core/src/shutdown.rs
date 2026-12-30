@@ -1,45 +1,143 @@
-//! Global shutdown and reload coordination tokens.
+//! The stop of the server, configuration reloads, and the work that watches for them.
 //!
-//! This module provides application-wide cancellation tokens that async
-//! tasks use to detect shutdown or configuration reload events.
+//! # The stop of the server
 //!
-//! # Usage
+//! [`request_shutdown`] begins it. Everything that lets clients in watches
+//! [`shutdown_requested`] and ends at once. What still serves a client holds a
+//! [`ClientWork`], and the server waits for all of them. If that takes too long,
+//! or if somebody requests the stop once more, [`client_work_aborted`] resolves, and
+//! what is left breaks off. Then the hooks of [`before_exit`] run.
 //!
-//! ```ignore
-//! use ferric_core::shutdown::SHUTDOWN_TOKEN;
-//!
-//! // In a background task
-//! let token = SHUTDOWN_TOKEN.load_full();
-//! tokio::select! {
-//!     _ = token.cancelled() => { /* shutdown requested */ }
-//!     _ = do_work() => { /* ... */ }
-//! }
-//! ```
-//!
-//! # How it works
-//!
-//! When the server receives a shutdown signal, it calls
-//! [`CancellationToken::cancel`] on the current token and swaps in a new
-//! one via [`ArcSwap::swap`]). Tasks that cloned the old token see it
-//! cancel; new tasks get the fresh token.
+//! # Reloads
 //!
 //! A task that belongs to one configuration takes [`CONFIGURATION_TOKEN`] while
 //! that configuration loads, and ends when the token is cancelled.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::listeners::close_early_listeners;
 
-/// Global token for coordinating application shutdown.
-///
-/// Tasks clone this token and await [`CancellationToken::cancelled`] to be
-/// notified when shutdown is requested. After cancellation, the server
-/// swaps in a fresh token for the next startup cycle.
-pub static SHUTDOWN_TOKEN: LazyLock<ArcSwap<CancellationToken>> =
-    LazyLock::new(|| ArcSwap::from_pointee(CancellationToken::new()));
+/// Cancelled once the server has to stop. It is never replaced, so a task that
+/// looks at it late still sees the stop.
+static SHUTDOWN_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
+
+/// Cancelled when a stop may not wait for anything any more.
+static HURRY_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
+
+/// Cancelled when the work for clients has to break off, at the latest with
+/// [`HURRY_TOKEN`].
+static ABORT_TOKEN: LazyLock<CancellationToken> = LazyLock::new(|| HURRY_TOKEN.child_token());
+
+static CLIENT_WORK: LazyLock<TaskTracker> = LazyLock::new(TaskTracker::new);
+
+/// The [`StopTime`] of the first request to stop.
+static STOP_TIME: OnceLock<StopTime> = OnceLock::new();
+
+/// How long the work for clients may go on after a stop is requested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopTime {
+    /// As long as the configuration says.
+    Configured,
+    /// At most this long, because the system ends the process soon after.
+    AtMost(Duration),
+}
+
+/// What a request to stop the server did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownRequest {
+    /// The stop has begun.
+    Begun,
+    /// The server was stopping already, and now it does not wait any more.
+    Hurried,
+}
+
+/// Stops the server. The first request lets the work for clients end by itself, and
+/// any further one breaks it off.
+pub fn request_shutdown(time: StopTime) -> ShutdownRequest {
+    if STOP_TIME.set(time).is_ok() {
+        SHUTDOWN_TOKEN.cancel();
+        ShutdownRequest::Begun
+    } else {
+        HURRY_TOKEN.cancel();
+        ShutdownRequest::Hurried
+    }
+}
+
+/// How long the work for clients may go on, if the configuration allows `configured`.
+#[must_use]
+pub fn drain_time(configured: Duration) -> Duration {
+    match STOP_TIME.get() {
+        Some(StopTime::AtMost(limit)) => configured.min(*limit),
+        Some(StopTime::Configured) | None => configured,
+    }
+}
+
+#[must_use]
+pub fn is_shutdown_requested() -> bool {
+    SHUTDOWN_TOKEN.is_cancelled()
+}
+
+/// Resolves once the server has to stop, also if that was requested before.
+pub async fn shutdown_requested() {
+    SHUTDOWN_TOKEN.cancelled().await;
+}
+
+/// Something that serves a client, or lets clients in. The end of the server waits
+/// for it until this is dropped.
+#[must_use]
+pub struct ClientWork {
+    _token: TaskTrackerToken,
+}
+
+impl ClientWork {
+    /// Take it before the task starts that does the work.
+    pub fn begin() -> Self {
+        Self {
+            _token: CLIENT_WORK.token(),
+        }
+    }
+}
+
+/// Resolves once there is no [`ClientWork`] left. Only the end of the server calls
+/// this.
+pub async fn client_work_finished() {
+    CLIENT_WORK.close();
+    CLIENT_WORK.wait().await;
+}
+
+/// Makes the work for clients break off. Only the end of the server calls this.
+pub fn abort_client_work() {
+    ABORT_TOKEN.cancel();
+}
+
+#[must_use]
+pub fn is_client_work_aborted() -> bool {
+    ABORT_TOKEN.is_cancelled()
+}
+
+/// Resolves once the work for clients has to break off. A client may not take what
+/// it got until then for all there is.
+pub async fn client_work_aborted() {
+    ABORT_TOKEN.cancelled().await;
+}
+
+/// Resolves once the end of the server may not wait for anything any more.
+pub async fn hurry_requested() {
+    HURRY_TOKEN.cancelled().await;
+}
+
+/// Whether the end of the server may not wait for anything any more.
+#[must_use]
+pub fn is_hurry_requested() -> bool {
+    HURRY_TOKEN.is_cancelled()
+}
 
 /// Global token for requesting a configuration reload.
 ///
@@ -48,6 +146,12 @@ pub static SHUTDOWN_TOKEN: LazyLock<ArcSwap<CancellationToken>> =
 /// configuration in use has to watch [`CONFIGURATION_TOKEN`] instead.
 pub static RELOAD_TOKEN: LazyLock<ArcSwap<CancellationToken>> =
     LazyLock::new(|| ArcSwap::from_pointee(CancellationToken::new()));
+
+/// Asks the server to load the configuration again. Requests that come before the
+/// server has read the configuration count as one. A server that stops ignores them.
+pub fn request_reload() {
+    RELOAD_TOKEN.swap(Arc::default()).cancel();
+}
 
 /// Token of the configuration that is being loaded, or else of the one in use.
 ///
@@ -195,10 +299,18 @@ type ExitHook = Box<dyn FnOnce() + Send>;
 
 static EXIT_HOOKS: parking_lot::Mutex<Vec<ExitHook>> = parking_lot::Mutex::new(Vec::new());
 
+/// How long the hooks of [`before_exit`] may take in total.
+const EXIT_HOOKS_TIMEOUT: Duration = Duration::from_millis(3500);
+/// The same once the stop has to hurry.
+const HURRIED_EXIT_HOOKS_TIMEOUT: Duration = Duration::from_millis(500);
+/// How often a wait for the hooks looks whether it has to hurry.
+const HURRY_CHECK_INTERVAL: Duration = Duration::from_millis(20);
+
 /// Runs `hook` when the server shuts down, before the process ends.
 ///
 /// The process ends without dropping what other threads still use, so work that must not be left
-/// out belongs here. The shutdown waits for the hook, so it has to return after a short time.
+/// out belongs here. All hooks run at the same time, each on its own thread. The end of the server
+/// waits for them, but only for a few seconds, and hardly at all if [`is_hurry_requested`].
 pub fn before_exit(hook: impl FnOnce() + Send + 'static) {
     EXIT_HOOKS.lock().push(Box::new(hook));
 }
@@ -206,8 +318,36 @@ pub fn before_exit(hook: impl FnOnce() + Send + 'static) {
 /// Runs the hooks of [`before_exit`]. Only the end of the server calls this.
 pub fn run_exit_hooks() {
     let hooks = std::mem::take(&mut *EXIT_HOOKS.lock());
+    let start = Instant::now();
+    // Every hook holds a sender until it ends.
+    let (sender, ended) = channel::<()>();
     for hook in hooks {
-        hook();
+        let sender = sender.clone();
+        let thread = std::thread::Builder::new()
+            .name("Exit hook".to_owned())
+            .spawn(move || {
+                hook();
+                drop(sender);
+            });
+        if let Err(error) = thread {
+            crate::log_error!("Cannot run a task before the end of the server: {error}");
+        }
+    }
+    drop(sender);
+    loop {
+        match ended.recv_timeout(HURRY_CHECK_INTERVAL) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let limit = if is_hurry_requested() {
+            HURRIED_EXIT_HOOKS_TIMEOUT
+        } else {
+            EXIT_HOOKS_TIMEOUT
+        };
+        if start.elapsed() >= limit {
+            crate::log_warn!("Some tasks did not end in time before the end of the server");
+            return;
+        }
     }
 }
 

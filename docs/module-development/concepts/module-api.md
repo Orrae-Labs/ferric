@@ -112,7 +112,7 @@ Ferric has two observability channels. Use the right one for each situation.
 
 ### Application logging macros
 
-`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are synchronous and unstructured. Use them for server-infrastructure events: startup, shutdown, TLS configuration, and file rotation errors.
+`ferric_core::log_info!`, `log_warn!`, `log_error!`, and `log_debug!` write to stdout (or the Windows Event Log). These calls are unstructured. In a running server, a thread of its own writes the lines, and a call only waits if 1024 lines are waiting already. Once the server stops, a line that finds no room is lost, so that a log that nobody reads cannot keep the server from ending. Use them for server-infrastructure events: startup, shutdown, TLS configuration, and file rotation errors.
 
 ```rust
 ferric_core::log_info!("Listening on port {}", port);

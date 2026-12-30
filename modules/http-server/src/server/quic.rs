@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc};
 use arc_swap::ArcSwap;
 use ferric_core::listeners::HeldPort;
 use ferric_core::runtime::Runtime;
+use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
 use quinn::Incoming;
@@ -18,9 +19,9 @@ use zincio_http::{Http3, Http3Options, HttpProtocol};
 
 use crate::handler::ConnectionSecurity;
 use crate::server::common::{
-    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, NoCertResolver,
+    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, NoCertResolver, abort_grace_over,
     build_request_handler, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
-    resolve_observability_sink,
+    resolve_observability_sink, setup_grace_over,
 };
 use crate::server::native_sockets::{
     ConnectionAddr, HttpConnection, Transport, TransportErrorKind, emit_connection_error_metric,
@@ -43,6 +44,14 @@ const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
 /// nobody reads could stop every other request. The rest is for the control
 /// and QPACK streams.
 const CONNECTION_RECEIVE_WINDOW: u32 = MAX_REQUESTS * STREAM_RECEIVE_WINDOW + 4 * 1024 * 1024;
+
+/// The application error code for a connection that ends without an error (RFC 9114
+/// section 8.1).
+const H3_NO_ERROR: quinn::VarInt = quinn::VarInt::from_u32(0x100);
+
+/// How long a stop of the server waits for the last packets of its connections. The
+/// clients need not confirm them.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The certificate resolvers of the hosts that serve HTTP/3.
 pub(super) type QuicCertResolvers = HostMap<Arc<dyn ResolvesServerCert>>;
@@ -381,9 +390,13 @@ fn build_endpoint(
     .map_err(|err| io::Error::other(format!("Cannot listen to HTTP/3 port: {err}")))
 }
 
-/// Accepts connections on one endpoint until the listener is cancelled,
-/// then waits for the endpoint's connections to close. Parameters are dropped in
+/// Accepts connections on one endpoint until the listener is cancelled or the
+/// server stops, then waits for the endpoint's connections to close. Parameters are dropped in
 /// reverse order, so `_held_port` outlives the socket.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
 #[inline]
 async fn run_endpoint(
     _held_port: Arc<HeldPort>,
@@ -392,9 +405,13 @@ async fn run_endpoint(
     listener: QuicListenerState,
     address: SocketAddr,
 ) {
+    let _client_work = ClientWork::begin();
     while let Some(incoming) = tokio::select! {
-        incoming = endpoint.accept() => incoming,
+        // A server that stops lets no client in, however late this starts.
+        biased;
+        () = shutdown_requested() => None,
         () = listener.cancel_token.cancelled() => None,
+        incoming = endpoint.accept() => incoming,
     } {
         if listener.is_refusing.load(Ordering::Relaxed) {
             incoming.refuse();
@@ -406,14 +423,33 @@ async fn run_endpoint(
             incoming.refuse();
             continue;
         };
+        let client_work = ClientWork::begin();
         zincio::spawn_detached(async move {
+            let _client_work = client_work;
             let _open_connection = open_connection;
             let _conn_guard = ConnectionCountGuard::new();
             serve_quic_connection(incoming, server_config, &quic_resolver, address).await;
         });
     }
 
-    endpoint.wait_idle().await;
+    let closed_by_stop = async {
+        shutdown_requested().await;
+        let refuse_connections = async {
+            while let Some(incoming) = endpoint.accept().await {
+                incoming.refuse();
+            }
+        };
+        tokio::select! {
+            () = refuse_connections => {}
+            () = listener.connections.wait() => {}
+        }
+        endpoint.close(H3_NO_ERROR, b"the server stops");
+        zincio::time::sleep(CLOSE_GRACE).await;
+    };
+    tokio::select! {
+        () = endpoint.wait_idle() => {}
+        () = closed_by_stop => {}
+    }
 }
 
 /// Completes the QUIC handshake of one incoming connection and serves it
@@ -442,7 +478,12 @@ async fn serve_quic_connection(
         ),
     );
 
-    let connection = match accept_quic(incoming, tls_config).await {
+    let accepted = tokio::select! {
+        biased;
+        accepted = accept_quic(incoming, tls_config) => accepted,
+        () = setup_grace_over() => return,
+    };
+    let connection = match accepted {
         Ok(conn) => conn,
         Err(error) => {
             emit_error(
@@ -564,7 +605,7 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
     let stream_error_observability = handler_state.connection_observability.clone();
     let stream_error_addr = driver.conn_addr.clone();
     let connection_future = Http3::new(
-        zincio_http::quinn::Connection::new(conn),
+        zincio_http::quinn::Connection::new(conn.clone()),
         build_http3_options(&driver.connection_options),
     )
     .graceful_shutdown_token(graceful_shutdown.clone())
@@ -578,6 +619,18 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
         );
     })
     .handle(build_request_handler(handler_state.clone()));
+    let connection_future = async {
+        let mut connection_future = std::pin::pin!(connection_future);
+        tokio::select! {
+            biased;
+            result = &mut connection_future => result,
+            () = abort_grace_over() => {
+                // A stream that is dropped before this would look complete to the client.
+                conn.close(H3_NO_ERROR, b"the server stops");
+                Ok(())
+            }
+        }
+    };
     Box::pin(driver.run(
         connection_future,
         &graceful_shutdown,

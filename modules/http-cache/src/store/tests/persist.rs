@@ -9,6 +9,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -764,7 +765,7 @@ fn an_overflow_does_not_bring_deleted_entries_back() {
     assert_eq!(restored_keys(dir.path()), ["new", "old"]);
 
     assert!(zone.compact_due());
-    assert!(zone.maybe_compact().unwrap());
+    assert!(zone.maybe_compact(&|| false).unwrap());
     assert_eq!(restored_keys(dir.path()), ["new"]);
     assert!(!zone.compact_due());
     zone.record_put("later", &public_entry());
@@ -778,6 +779,52 @@ fn an_overflow_does_not_bring_deleted_entries_back() {
     assert_eq!(restored_keys(dir.path()), ["new"]);
 }
 
+// Requirement: the end of the server writes the last changes, so a snapshot in progress makes way
+// for them. What was on disk before stays valid, and records that the journal misses still count.
+#[test]
+fn an_interrupted_compaction_changes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let zone = overflown_zone(dir.path());
+    let visited = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&visited);
+    zone.register_entry_source(Arc::new(move |visit| {
+        for key in ["first", "second", "new"] {
+            count.fetch_add(1, Ordering::Relaxed);
+            visit(key, &public_entry());
+        }
+    }));
+    let is_stopping = || visited.load(Ordering::Relaxed) >= 2;
+    assert!(!zone.maybe_compact(&is_stopping).unwrap());
+    assert_eq!(restored_keys(dir.path()), ["new", "old"]);
+    assert!(!dir.path().join("snapshot.tmp").exists());
+    assert!(zone.is_active() && zone.compact_due());
+
+    assert!(!zone.maybe_compact(&|| true).unwrap());
+    assert_eq!(visited.load(Ordering::Relaxed), 3, "a second one has begun");
+    zone.register_entry_source(Arc::new(|visit| visit("new", &public_entry())));
+    zone.flush_all_sync().unwrap();
+    assert_eq!(restored_keys(dir.path()), ["new"]);
+}
+
+// Requirement: the process can end while the snapshot at the end is written. If the journal misses
+// a purge, nothing may be restored then.
+#[test]
+fn the_last_snapshot_leaves_no_old_files_behind() {
+    let dir = TempDir::new().unwrap();
+    let zone = overflown_zone(dir.path());
+    zone.record_put("later", &public_entry());
+    let path = dir.path().to_path_buf();
+    let restored = Arc::new(parking_lot::Mutex::new(None));
+    let during_the_snapshot = Arc::clone(&restored);
+    zone.register_entry_source(Arc::new(move |visit| {
+        *during_the_snapshot.lock() = Some(restored_keys(&path));
+        visit("new", &public_entry());
+    }));
+    zone.flush_all_sync().unwrap();
+    assert_eq!(restored.lock().take(), Some(Vec::new()));
+    assert_eq!(restored_keys(dir.path()), ["new"]);
+}
+
 // Requirement: when the lost records can't be made up for, nothing is restored
 // after a restart, because a purged entry could be.
 #[test]
@@ -786,7 +833,7 @@ fn a_failure_that_loses_records_removes_the_files() {
     let zone = overflown_zone(dir.path());
     // Neither a file nor empty, so the snapshot can't be written.
     std::fs::create_dir_all(dir.path().join("snapshot.tmp/in-the-way")).unwrap();
-    assert!(!zone.maybe_compact().unwrap());
+    assert!(!zone.maybe_compact(&|| false).unwrap());
     assert!(!zone.is_active());
     assert_eq!(restored_keys(dir.path()), [] as [String; 0]);
 }
@@ -801,7 +848,7 @@ fn a_failed_compaction_is_retried_after_the_interval() {
     zone.record_put("k1", &public_entry());
     std::fs::create_dir_all(dir.path().join("snapshot.tmp/in-the-way")).unwrap();
     assert!(zone.compact_due());
-    zone.maybe_compact().unwrap_err();
+    zone.maybe_compact(&|| false).unwrap_err();
     assert!(zone.is_active());
     assert!(!zone.compact_due());
     assert_eq!(restored_keys(dir.path()), ["k1"]);
@@ -985,7 +1032,7 @@ fn compact_without_source_is_noop() {
     zone.record_put("k1", &public_entry());
     zone.flush_all_sync().unwrap();
     assert_eq!(zone.compact().unwrap(), None);
-    assert!(!zone.maybe_compact().unwrap());
+    assert!(!zone.maybe_compact(&|| false).unwrap());
     assert!(!dir.path().join(SNAPSHOT_FILE).exists());
     assert_eq!(decode_file(&zone.journal_path()).len(), 1);
 }
@@ -1032,11 +1079,11 @@ fn maybe_compact_respects_interval() {
         let _ = visit;
     }));
     assert!(zone.compact_due());
-    assert!(zone.maybe_compact().unwrap());
+    assert!(zone.maybe_compact(&|| false).unwrap());
     assert!(!zone.compact_due());
     std::thread::sleep(Duration::from_millis(30));
     assert!(zone.compact_due());
-    assert!(zone.maybe_compact().unwrap());
+    assert!(zone.maybe_compact(&|| false).unwrap());
 }
 
 #[test]

@@ -12,7 +12,7 @@ parking_lot = "0.12"
 tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 arc-swap = "1.9.0"
-tokio-util = "0.7.18"
+tokio-util = { version = "0.7.18", features = ["rt"] }
 anyhow = "1.0"
 chrono = "0.4"
 zincio = { path = "../vendor/zincio", default-features = false, features = [

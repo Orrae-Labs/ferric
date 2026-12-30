@@ -1,6 +1,11 @@
 //! WebSocket (RFC 9220) and `CONNECT` (RFC 9114 section 4.4) over HTTP/3. The
 //! client writes the frames itself, because the client library can open neither.
 
+#![expect(
+    unreachable_pub,
+    reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
+)]
+
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -35,8 +40,8 @@ const LOGIN: &str = r#"basic_auth {
 }"#;
 
 /// A connection over HTTP/3.
-struct Client {
-    connection: quinn::Connection,
+pub struct Client {
+    pub connection: quinn::Connection,
     authority: String,
     does_extended_connect: bool,
     /// Streams that have to stay open.
@@ -44,7 +49,7 @@ struct Client {
 }
 
 impl Client {
-    async fn new(lab: &Lab, port: u16) -> Self {
+    pub async fn new(lab: &Lab, port: u16) -> Self {
         Self::with_transport(lab, port, quinn::TransportConfig::default()).await
     }
 
@@ -106,7 +111,7 @@ impl Client {
         clippy::unwrap_used,
         reason = "a failed step must fail the test"
     )]
-    async fn send(&self, fields: &[(&str, &str)]) -> Result<Tunnel, u64> {
+    pub async fn send(&self, fields: &[(&str, &str)]) -> Result<Tunnel, u64> {
         let fields: Vec<_> = fields
             .iter()
             .map(|(name, value)| {
@@ -161,7 +166,7 @@ impl Client {
 
     /// Opens a WebSocket.
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-    async fn websocket(&self, path: &str) -> Tunnel {
+    pub async fn websocket(&self, path: &str) -> Tunnel {
         let tunnel = self.upgrade("websocket", path, &[]).await.unwrap();
         assert_eq!(tunnel.status(), "200");
         tunnel
@@ -188,7 +193,7 @@ impl Client {
     }
 }
 
-struct ToEdge(quinn::SendStream);
+pub struct ToEdge(quinn::SendStream);
 
 impl ToEdge {
     /// Sends `bytes` in one frame.
@@ -211,8 +216,8 @@ impl ToEdge {
     }
 }
 
-struct FromEdge {
-    stream: quinn::RecvStream,
+pub struct FromEdge {
+    pub stream: quinn::RecvStream,
     decoder: FrameDecoder,
 }
 
@@ -248,7 +253,7 @@ impl FromEdge {
     }
 
     /// Everything up to the end, or the code of a reset.
-    async fn read_to_end(&mut self) -> Result<Vec<u8>, u64> {
+    pub async fn read_to_end(&mut self) -> Result<Vec<u8>, u64> {
         let mut bytes = Vec::new();
         while let Some(frame) = self.frame().await? {
             bytes.extend_from_slice(&data(frame));
@@ -257,7 +262,7 @@ impl FromEdge {
     }
 
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-    async fn read_exact(&mut self, length: usize) -> Vec<u8> {
+    pub async fn read_exact(&mut self, length: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
         while bytes.len() < length {
             bytes.extend_from_slice(&data(self.frame().await.unwrap().unwrap()));
@@ -276,10 +281,10 @@ fn data(frame: Frame) -> Bytes {
 }
 
 /// An open request stream after the head of its response.
-struct Tunnel {
+pub struct Tunnel {
     head: Vec<(String, String)>,
     to_edge: ToEdge,
-    from_edge: FromEdge,
+    pub from_edge: FromEdge,
 }
 
 impl Tunnel {
@@ -315,7 +320,7 @@ impl Tunnel {
 }
 
 /// The configuration of a host with HTTP/3 on `port`.
-fn host(lab: &Lab, port: u16, http: &str, directives: &str) -> String {
+pub fn host(lab: &Lab, port: u16, http: &str, directives: &str) -> String {
     format!(
         "*:{port} {{\ntls \"{}\" \"{}\"\nhttp {{\nprotocols h1 h3\n\
          h3_enable_connect_protocol\n{http}\n}}\n{directives}\n}}\n",
@@ -337,7 +342,7 @@ fn edge(lab: &Lab, proxy: &str) -> (u16, Ferric) {
 /// A backend that does the handshake of a WebSocket over HTTP/1.1, and then gives
 /// the connection to `serve`. It answers other requests with 200.
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-fn http1_backend(serve: impl Fn(TcpStream) + Clone + Send + 'static) -> SocketAddr {
+pub fn http1_backend(serve: impl Fn(TcpStream) + Clone + Send + 'static) -> SocketAddr {
     target(move |mut stream| {
         let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
         if !head.to_lowercase().contains("upgrade: websocket") {
@@ -358,7 +363,7 @@ fn http1_backend(serve: impl Fn(TcpStream) + Clone + Send + 'static) -> SocketAd
 
 /// A server that gives each connection to `serve` in a thread of its own.
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-fn target(serve: impl Fn(TcpStream) + Clone + Send + 'static) -> SocketAddr {
+pub fn target(serve: impl Fn(TcpStream) + Clone + Send + 'static) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -394,7 +399,7 @@ async fn receive<T>(reports: &std::sync::mpsc::Receiver<T>) -> T {
 }
 
 /// Allows a `CONNECT` to two addresses and `ports`, but denies the second one.
-fn forward_proxy(ports: &str, more: &str) -> String {
+pub fn forward_proxy(ports: &str, more: &str) -> String {
     format!(
         "forward_proxy {{\nallow_domains \"127.0.0.1\" \"127.0.0.2\"\nallow_ports {ports}\n\
          deny_ips \"127.0.0.2/32\"\n{more}\n}}"
