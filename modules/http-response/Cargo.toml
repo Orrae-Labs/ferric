@@ -15,7 +15,7 @@ typemap_rev = "0.4"
 zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = ["h1"] }
 
 ferric-core = { path = "../../core" }
-ferric-http = { path = "../../types/http" }
+ferric-http = { path = "../../types/http", features = ["abuse"] }
 ferric-observability = { path = "../../types/observability" }
 dashmap = "6.1.0"
 
