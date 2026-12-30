@@ -1188,9 +1188,10 @@ impl Connection {
                 self.stats.udp_rx.datagrams += 1;
                 self.stats.udp_rx.bytes += from_usize(datagram_len);
 
+                let dst_cid = *first_decode.dst_cid();
                 self.handle_decode(arrival, first_decode);
                 if let Some(data) = remaining {
-                    self.handle_coalesced(arrival, data);
+                    self.handle_coalesced(arrival, dst_cid, data);
                 }
 
                 // A packet of the datagram may have triggered a migration, so this can be another
@@ -2062,9 +2063,10 @@ impl Connection {
             false,
         );
 
+        let dst_cid = packet.header.dst_cid;
         self.process_decrypted_packet(now, remote, Some(packet_number), packet.into())?;
         if let Some(data) = remaining {
-            self.handle_coalesced(arrival, data);
+            self.handle_coalesced(arrival, dst_cid, data);
         }
 
         Ok(())
@@ -2240,7 +2242,8 @@ impl Connection {
         self.set_loss_detection_timer(now);
     }
 
-    fn handle_coalesced(&mut self, arrival: Arrival, data: BytesMut) {
+    /// Handles the packets after the first one, which had the connection ID `dst_cid`
+    fn handle_coalesced(&mut self, arrival: Arrival, dst_cid: ConnectionId, data: BytesMut) {
         let mut remaining = Some(data);
         while let Some(data) = remaining {
             match PartialDecode::new(
@@ -2251,6 +2254,10 @@ impl Connection {
             ) {
                 Ok((partial_decode, rest)) => {
                     remaining = rest;
+                    if *partial_decode.dst_cid() != dst_cid {
+                        debug!("discarding coalesced packet with another connection ID");
+                        continue;
+                    }
                     self.handle_decode(arrival, partial_decode);
                 }
                 Err(e) => {
@@ -2262,6 +2269,17 @@ impl Connection {
     }
 
     fn handle_decode(&mut self, arrival: Arrival, partial_decode: PartialDecode) {
+        if self.side.is_server()
+            && partial_decode.is_initial()
+            && arrival.datagram_len < usize::from(MIN_INITIAL_SIZE)
+        {
+            debug!("discarding Initial packet in a small datagram");
+            return;
+        }
+        if self.side.is_client() && partial_decode.is_0rtt() {
+            debug!("discarding 0-RTT packet that a server can't send");
+            return;
+        }
         if let Some(decoded) = packet_crypto::unprotect_header(
             partial_decode,
             &self.spaces,
@@ -2391,6 +2409,13 @@ impl Connection {
         if self.state.is_handshake() && header.is_short() {
             // TODO: SHOULD buffer these to improve reordering tolerance.
             trace!("dropping short packet during handshake");
+            return true;
+        }
+        if let Header::Initial(InitialHeader { token, .. }) = header
+            && self.side.is_client()
+            && !token.is_empty()
+        {
+            debug!("discarding Initial packet of a server with a token");
             return true;
         }
         if let Header::Initial(InitialHeader { token, .. }) = header
@@ -4318,6 +4343,7 @@ fn negotiate_max_idle_timeout(x: Option<VarInt>, y: Option<VarInt>) -> Option<Du
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::PacketNumber;
 
     #[test]
     fn large_initial_token_leaves_room_for_close() {
@@ -4398,6 +4424,28 @@ mod tests {
                 "token {token_len}"
             );
             assert!(frames.next().is_none());
+        }
+    }
+
+    /// RFC 9000 section 17.2.2: Initial packets of a server have no token.
+    #[test]
+    fn client_discards_initial_with_token() {
+        let config = crate::tests::util::client_config();
+        let mut endpoint =
+            crate::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
+        let remote = "[::1]:4433".parse().unwrap();
+        let (_, mut conn) = endpoint
+            .connect(Instant::now(), config, remote, "localhost")
+            .unwrap();
+        for (number, token) in [(0, &b"token"[..]), (1, b"")] {
+            let header = Header::Initial(InitialHeader {
+                dst_cid: conn.handshake_cid,
+                src_cid: ConnectionId::new(&[1; 8]),
+                token: Bytes::from_static(token),
+                number: PacketNumber::new(number, 0),
+                version: conn.version,
+            });
+            assert_eq!(conn.discards(&header, Some(number)), !token.is_empty());
         }
     }
 

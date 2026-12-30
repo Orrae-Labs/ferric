@@ -301,3 +301,107 @@ fn retry_needs_another_connection_id() {
         assert_eq!(sent.is_empty(), is_same);
     }
 }
+
+/// Two endpoints of which the client has a session ticket
+fn pair_with_ticket() -> (Pair, ClientConfig) {
+    let mut pair = Pair::default();
+    let config = client_config();
+    let (client_ch, server_ch) = pair.connect_with(config.clone());
+    let now = pair.time;
+    pair.client_conn_mut(client_ch)
+        .close(now, VarInt(0), Bytes::new());
+    pair.drive();
+    pair.client.connections.remove(&client_ch);
+    pair.server.connections.remove(&server_ch);
+    (pair, config)
+}
+
+/// An Initial packet that nobody can read, to start a datagram with
+fn junk_packet(dst_cid: &[u8]) -> BytesMut {
+    let mut packet = BytesMut::from([0xc0, 0, 0, 0, 1].as_slice());
+    push_id(&mut packet, dst_cid);
+    push_id(&mut packet, &[]);
+    // No token, and the length
+    packet.extend_from_slice(&[0, 40]);
+    packet.extend_from_slice(&[7; 40]);
+    packet
+}
+
+/// RFC 9001 section 5.6: a client discards 0-RTT packets, also its own ones that come back.
+#[test]
+fn client_ignores_reflected_early_data() {
+    let _guard = subscribe();
+    let (mut pair, config) = pair_with_ticket();
+    let client_ch = pair.begin_connect(config);
+    assert!(pair.client_conn_mut(client_ch).has_0rtt());
+    let now = pair.time;
+    pair.client.drive(now, pair.server.addr);
+    let initial = pair.client.outbound[0].1.clone();
+    let (_, client_cid) = connection_ids(&initial);
+
+    // Stream 0 with a request
+    let early = pair.client_conn_mut(client_ch).encode_packet(
+        now,
+        SpaceId::Data,
+        &[0x0a, 0, 5, b'h', b'e', b'l', b'l', b'o'],
+        SMALL,
+    );
+    let mut datagram = junk_packet(client_cid);
+    datagram.extend_from_slice(&early);
+    let stream = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
+    deliver(&mut pair.client, now, pair.server.addr, datagram);
+    let mut recv = pair.client_recv(client_ch, stream);
+    let mut chunks = recv.read(true).unwrap();
+    assert_matches!(chunks.next(usize::MAX), Err(ReadError::Blocked));
+}
+
+/// RFC 9000 section 12.2: all packets of a datagram have the connection ID of the first one.
+#[test]
+fn coalesced_packet_needs_connection_id_of_first() {
+    let _guard = subscribe();
+    for is_same in [false, true] {
+        let mut pair = Pair::default();
+        let client_ch = pair.begin_connect(client_config_with_small_hello(None));
+        pair.drive_client();
+        let now = pair.time;
+        let conn = pair.client_conn_mut(client_ch);
+        let second = conn.encode_packet(now, SpaceId::Initial, PING, 200);
+        let (dst_cid, _) = connection_ids(&second);
+        let mut datagram = junk_packet(if is_same { dst_cid } else { &[1; 8] });
+        // The server has the connection under both IDs
+        datagram.extend_from_slice(&second);
+        datagram.resize(1200, 0);
+        pair.server.drive(now, pair.client.addr);
+        let server_ch = pair.server.assert_accept();
+        if !is_same {
+            let reply = pair.server.outbound[0].1.clone();
+            let (_, server_cid) = connection_ids(&reply);
+            datagram[6..14].copy_from_slice(server_cid);
+        }
+        let before = pair.server_conn_mut(server_ch).stats().frame_rx.ping;
+        deliver(&mut pair.server, now, pair.client.addr, datagram);
+        let after = pair.server_conn_mut(server_ch).stats().frame_rx.ping;
+        assert_eq!(after - before, u64::from(is_same));
+    }
+}
+
+/// RFC 9000 section 14.1: a server discards Initial packets in small datagrams, also those of a
+/// connection that it already has.
+#[test]
+fn server_discards_small_initial() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.server.drive(pair.time, pair.client.addr);
+    let server_ch = pair.server.assert_accept();
+    let (now, client) = (pair.time, pair.client.addr);
+    for (size, count) in [(1199, 0), (1200, 1)] {
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, SpaceId::Initial, PING, size);
+        deliver(&mut pair.server, now, client, packet);
+        let stats = pair.server_conn_mut(server_ch).stats();
+        assert_eq!(stats.frame_rx.ping, count);
+    }
+}

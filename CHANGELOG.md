@@ -831,6 +831,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 control stream on a full connection**: when a client left no room for the control stream, and Ferric had more to send on it by then, it sent the first part twice, and the client closed the connection. Data of HTTP/3 responses is also copied once less.
 - **QUIC addresses that are not confirmed get less data**: until a client has shown that it can receive at its address, a server may send three times as many bytes there as came from it. Ferric counted whole datagrams in some places, and did not count the search for the packet size, so it could send more (RFC 9000 sections 8.1, 8.2 and 9.3).
 - **Stray QUIC packets do not disturb a connection**: Ferric ended the handshake of a client when a Retry packet came in, and packets of the kinds Retry and Version Negotiation, which have no protection, counted as a sign of life. Those that do not belong to the handshake are now discarded (RFC 9000 sections 6.2 and 17.2.5).
+- **Some QUIC packets no longer count for a connection**: clients of a backend took packets with early data, which only a client sends, and all connections took packets that were joined to one for another connection ID, or that start a connection in a datagram that is too small. They are now discarded (RFC 9000 sections 12.2 and 14.1, RFC 9001 section 5.6).
 
 #### HTTP basic authentication
 
