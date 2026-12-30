@@ -5,17 +5,16 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::io::AsRawFd,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    time::Instant,
 };
 
-use parking_lot::Mutex;
 use socket2::{SockAddr, SockAddrStorage, SockRef};
 
 #[cfg(target_os = "linux")]
 use super::gso_segment_size;
 use super::{
-    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
+    EcnCodepoint, RecvMeta, Transmit, UdpSockRef, cmsg,
     num::{from_usize, to_usize},
+    send_error_log::SendErrorLog,
 };
 
 #[cfg(target_os = "freebsd")]
@@ -28,7 +27,7 @@ type IpTosTy = c_int;
 /// Unlike a standard UDP socket, this allows ECN bits to be read and written.
 #[derive(Debug)]
 pub struct UdpSocketState {
-    last_send_error: Mutex<Instant>,
+    send_error_log: SendErrorLog,
     max_gso_segments: AtomicUsize,
     gro_segments: usize,
     may_fragment: bool,
@@ -115,9 +114,8 @@ impl UdpSocketState {
             )?;
         }
 
-        let now = Instant::now();
         Ok(Self {
-            last_send_error: Mutex::new(now.checked_sub(2 * IO_ERROR_LOG_INTERVAL).unwrap_or(now)),
+            send_error_log: SendErrorLog::default(),
             max_gso_segments: AtomicUsize::new(gso::max_gso_segments()),
             gro_segments: gro::gro_segments(),
             may_fragment,
@@ -144,7 +142,7 @@ impl UdpSocketState {
             // - EMSGSIZE is expected for MTU probes. Future work might be able to avoid
             //   these by automatically clamping the MTUD upper bound to the interface MTU.
             Err(error) if error.raw_os_error() != Some(libc::EMSGSIZE) => {
-                log_sendmsg_error(&self.last_send_error, &error, transmit);
+                self.send_error_log.report(&error, transmit);
                 Ok(())
             }
             Ok(()) | Err(_) => Ok(()),

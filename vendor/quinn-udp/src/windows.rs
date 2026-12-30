@@ -6,17 +6,15 @@ use std::{
     os::windows::io::AsRawSocket,
     ptr,
     sync::LazyLock,
-    time::Instant,
 };
 
-use parking_lot::Mutex;
 use socket2::{SockAddr, SockAddrStorage};
 use windows_sys::Win32::{Networking::WinSock, System::IO::OVERLAPPED};
 
 use crate::{
-    EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, gso_segment_size,
-    log_sendmsg_error,
+    EcnCodepoint, RecvMeta, Transmit, UdpSockRef, cmsg, gso_segment_size,
     num::{from_usize, to_usize},
+    send_error_log::SendErrorLog,
 };
 
 /// QUIC-friendly UDP socket for Windows
@@ -24,7 +22,7 @@ use crate::{
 /// Unlike a standard Windows UDP socket, this allows ECN bits to be read and written.
 #[derive(Debug)]
 pub struct UdpSocketState {
-    last_send_error: Mutex<Instant>,
+    send_error_log: SendErrorLog,
     recv_msg: RecvMsg,
 }
 
@@ -70,9 +68,8 @@ impl UdpSocketState {
             }
         }
 
-        let now = Instant::now();
         Ok(Self {
-            last_send_error: Mutex::new(now.checked_sub(2 * IO_ERROR_LOG_INTERVAL).unwrap_or(now)),
+            send_error_log: SendErrorLog::default(),
             recv_msg: recvmsg_pointer(&**socket)?,
         })
     }
@@ -95,7 +92,7 @@ impl UdpSocketState {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
             // This is expected for MTU probes.
             Err(error) if error.raw_os_error() != Some(WinSock::WSAEMSGSIZE) => {
-                log_sendmsg_error(&self.last_send_error, &error, transmit);
+                self.send_error_log.report(&error, transmit);
                 Ok(())
             }
             Ok(()) | Err(_) => Ok(()),

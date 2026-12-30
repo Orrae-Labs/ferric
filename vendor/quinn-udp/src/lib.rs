@@ -30,9 +30,6 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::AsFd;
 #[cfg(windows)]
 use std::os::windows::io::AsSocket;
-use std::time::{Duration, Instant};
-
-use parking_lot::Mutex;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -44,6 +41,11 @@ mod cmsg;
     reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
 )]
 mod num;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
+mod send_error_log;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -138,35 +140,6 @@ fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
     transmit
         .segment_size
         .filter(|segment_size| (1..transmit.contents.len()).contains(segment_size))
-}
-
-/// Log at most 1 IO error per minute
-const IO_ERROR_LOG_INTERVAL: Duration = Duration::from_mins(1);
-
-/// Logs a warning message when sendmsg fails
-///
-/// Logging will only be performed if at least [`IO_ERROR_LOG_INTERVAL`]
-/// has elapsed since the last error was logged.
-fn log_sendmsg_error(
-    last_send_error: &Mutex<Instant>,
-    err: &std::io::Error,
-    transmit: &Transmit<'_>,
-) {
-    let now = Instant::now();
-    let mut last_send_error = last_send_error.lock();
-    if now.saturating_duration_since(*last_send_error) > IO_ERROR_LOG_INTERVAL {
-        *last_send_error = now;
-        drop(last_send_error);
-        tracing::warn!(
-            "sendmsg error: {:?}, Transmit: {{ destination: {:?}, src_ip: {:?}, ecn: {:?}, len: {:?}, segment_size: {:?} }}",
-            err,
-            transmit.destination,
-            transmit.src_ip,
-            transmit.ecn,
-            transmit.contents.len(),
-            transmit.segment_size
-        );
-    }
 }
 
 /// A borrowed UDP socket
