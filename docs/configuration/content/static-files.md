@@ -98,7 +98,7 @@ example.com {
 
 The last `error_page` argument is always the file path. All arguments before it are status codes, so one directive can map several codes to one page. If a status code is in several `error_page` directives, the last one counts. Ferric uses an earlier one if it cannot read the file.
 
-The path is absolute, or relative to the current working directory. It is not relative to the webroot. If the file does not exist, Ferric skips the directive and uses the built-in page.
+The path is absolute, or relative to the current working directory. It is not relative to the webroot. It can have environment variables and the variables that `map` and `set_var` set. Built-in variables such as `{{request.host}}` have no value here and are a configuration error. If the file does not exist, Ferric skips the directive and uses the built-in page.
 
 A status code is a number from 100 to 599. An `error_page` without a status code or without a path is a configuration error. If Ferric cannot read the file, the log has an error with the reason, and the `error_page` before it for the same status code or the built-in page answers.
 

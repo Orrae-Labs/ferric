@@ -219,9 +219,20 @@ pub struct HttpErrorContext {
 
 impl Variables for HttpErrorContext {
     fn resolve(&self, name: &str) -> Option<String> {
-        self.variables
-            .get(name)
-            .cloned()
-            .or_else(|| Some(name.to_string()))
+        self.variables.get(name).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a variable without a value stays in the text as `{{name}}`, as for a request.
+    #[test]
+    fn an_unknown_variable_of_an_error_has_no_value() {
+        let mut ctx = HttpErrorContext::default();
+        ctx.variables.insert("page".to_owned(), "home".to_owned());
+        assert_eq!(ctx.resolve("page").as_deref(), Some("home"));
+        assert_eq!(ctx.resolve("other"), None);
     }
 }

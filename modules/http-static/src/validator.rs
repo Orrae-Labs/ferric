@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart, ServerConfigurationSpan, ServerConfigurationValue,
 };
 use ferric_core::validate_directive;
+use ferric_http::variables::is_variable_name;
 
 pub struct HttpStaticConfigurationValidator;
 
@@ -125,6 +126,19 @@ fn check_error_page(
     if path.as_number().is_some() {
         return error("the last argument of `error_page` must be the path of a file");
     }
+    if let ServerConfigurationValue::InterpolatedString(parts, _) = path
+        && let Some(name) = parts.iter().find_map(|part| match part {
+            ServerConfigurationInterpolatedStringPart::Variable(name) => {
+                is_variable_name(name).then_some(name)
+            }
+            ServerConfigurationInterpolatedStringPart::String(_) => None,
+        })
+    {
+        return Err(ConfigurationValidationError::from(format!(
+            "the path of `error_page` can't use `{{{{{name}}}}}`, because it has no value while Ferric answers an error. Use a variable of `map`, `set_var` or the environment"
+        ))
+        .with_span(entry_span(entry)));
+    }
     let is_status = |code: &ServerConfigurationValue| {
         code.as_number()
             .is_some_and(|code| (100..=599).contains(&code))
@@ -216,8 +230,14 @@ mod tests {
     fn an_error_page_needs_status_codes_and_a_path() {
         let code = |code| ServerConfigurationValue::Number(code, None);
         let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
+        let variable = |name: &str| {
+            let part = Part::Variable(name.to_owned());
+            ServerConfigurationValue::InterpolatedString(vec![part], None)
+        };
         for args in [
             vec![code(404), text("/x.html")],
+            vec![code(404), variable("page")],
+            vec![code(404), variable("env.PAGE")],
             vec![code(100), code(599), text("/x.html")],
         ] {
             assert_eq!(error("error_page", args), None);
@@ -226,6 +246,7 @@ mod tests {
             (vec![], "needs one or more status codes"),
             (vec![code(404)], "needs one or more status codes"),
             (vec![text("/x.html")], "needs one or more status codes"),
+            (vec![code(404), variable("request.host")], "no value while"),
             (vec![code(404), code(500)], "must be the path of a file"),
             (vec![text("abc"), text("/x.html")], "from 100 to 599"),
             (vec![text("404"), text("/x.html")], "from 100 to 599"),

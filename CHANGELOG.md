@@ -165,6 +165,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Range` follows the grammar**: positions with a `+`, such as `bytes=+0-+5`, and with spaces are now ignored. A list with empty elements, such as `bytes=0-1,`, and a position with more digits than Ferric can count are now accepted (RFC 9110 section 14.1.1).
 - **Directory listings have no broken links**: the link of a file whose name is not valid UTF-8 led to an error, because Ferric cannot serve such a file. The listing now has the name without a link. Entries that cannot be read give a warning in the log.
 - **Unreadable pre-compressed files are logged**: a pre-compressed file that exists but cannot be opened, for example because of a refused symbolic link, was skipped without a message. The log now has a warning.
+- **A variable without a value stays visible in `error_page`**: in the path of an `error_page`, Ferric replaced a variable that is not set with its own name, so that `/srv/{{page}}.html` became `/srv/page.html`. The variable now stays as it is, and the log shows it. A built-in variable such as `{{request.host}}`, which never had a value there, is a configuration error.
 
 #### Dynamic compression
 
