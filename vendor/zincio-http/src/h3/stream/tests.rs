@@ -811,10 +811,9 @@ fn connect_request_shape() {
         other => panic!("expected CONNECT request, got {other:?}"),
     };
     assert_eq!(req.method(), Method::CONNECT);
-    assert_eq!(
-        req.uri().authority().map(http::uri::Authority::as_str),
-        Some("example.com:443")
-    );
+    // The authority form (RFC 9110 Section 7.1), as over HTTP/1.1 and HTTP/2.
+    assert_eq!(*req.uri(), "example.com:443");
+    assert_eq!((req.uri().scheme(), req.uri().path()), (None, ""));
 
     // Extended CONNECT: adds :scheme, :path and :protocol.
     let shared = shared_with_encoder();

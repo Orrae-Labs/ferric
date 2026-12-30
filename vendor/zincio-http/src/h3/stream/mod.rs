@@ -1106,7 +1106,11 @@ fn build_request(
         if scheme.is_some() || path.is_some() {
             return Err(StreamError::Message);
         }
-        let uri = build_uri(b"http", &authority, b"")?;
+        // With a scheme, the URI would get the path `/`.
+        let uri = Uri::builder()
+            .authority(authority.as_ref())
+            .build()
+            .map_err(|_| StreamError::Message)?;
         if uri.port_u16().is_none() {
             return Err(StreamError::Message);
         }
