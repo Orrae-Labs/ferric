@@ -12,6 +12,12 @@
     reason = "each test looks for one case, and fails on or skips every other"
 )]
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod quic;
+
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -108,14 +114,12 @@ async fn connect_without_settings(
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der: quinn::rustls::pki_types::CertificateDer<'static> = cert.cert.into();
     let key = quinn::rustls::pki_types::PrivateKeyDer::from(cert.signing_key);
-    let mut config = quinn::ServerConfig::with_single_cert(vec![der.clone()], key).unwrap();
+    let mut config = quic::server_config(der.clone(), key);
     config.transport_config(transport(max_requests));
     let server = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let address = server.local_addr().unwrap();
-    let mut roots = quinn::rustls::RootCertStore::empty();
-    roots.add(der).unwrap();
     let mut endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-    let mut config = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut config = quic::client_config(der);
     config.transport_config(transport(1));
     endpoint.set_default_client_config(config);
     let connecting = endpoint.connect(address, "localhost").unwrap();

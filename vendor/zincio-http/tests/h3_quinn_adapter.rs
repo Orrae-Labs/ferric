@@ -19,6 +19,12 @@
     reason = "a failed step must fail the test"
 )]
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod quic;
+
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -57,17 +63,14 @@ async fn loopback_pair() -> Loopback {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert_der: quinn::rustls::pki_types::CertificateDer<'static> = cert.cert.into();
 
-    let server_config = quinn::ServerConfig::with_single_cert(
-        vec![cert_der.clone()],
+    let server_config = quic::server_config(
+        cert_der.clone(),
         quinn::rustls::pki_types::PrivateKeyDer::from(cert.signing_key),
-    )
-    .unwrap();
+    );
     let server_endpoint = Endpoint::server(server_config, loopback()).unwrap();
     let server_addr = server_endpoint.local_addr().unwrap();
 
-    let mut roots = quinn::rustls::RootCertStore::empty();
-    roots.add(cert_der).unwrap();
-    let client_config = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let client_config = quic::client_config(cert_der);
     let mut client_endpoint = Endpoint::client(loopback()).unwrap();
     client_endpoint.set_default_client_config(client_config);
 
@@ -103,20 +106,17 @@ async fn loopback_pair_tiny_window() -> Loopback {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert_der: quinn::rustls::pki_types::CertificateDer<'static> = cert.cert.into();
 
-    let server_config = quinn::ServerConfig::with_single_cert(
-        vec![cert_der.clone()],
+    let server_config = quic::server_config(
+        cert_der.clone(),
         quinn::rustls::pki_types::PrivateKeyDer::from(cert.signing_key),
-    )
-    .unwrap();
+    );
     let server_endpoint = Endpoint::server(server_config, loopback()).unwrap();
     let server_addr = server_endpoint.local_addr().unwrap();
 
     let mut client_tc = TransportConfig::default();
     client_tc.stream_receive_window(VarInt::from_u32(16384));
     client_tc.receive_window(VarInt::from_u32(16384));
-    let mut roots = quinn::rustls::RootCertStore::empty();
-    roots.add(cert_der).unwrap();
-    let mut client_config = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut client_config = quic::client_config(cert_der);
     client_config.transport_config(Arc::new(client_tc));
     let mut client_endpoint = Endpoint::client(loopback()).unwrap();
     client_endpoint.set_default_client_config(client_config);

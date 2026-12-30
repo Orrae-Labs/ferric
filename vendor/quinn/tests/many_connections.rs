@@ -1,3 +1,5 @@
+mod tls;
+
 use std::{
     convert::TryInto,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -126,13 +128,10 @@ async fn write_to_peer(conn: quinn::Connection, data: Vec<u8>) -> Result<(), Wri
 
 /// Builds client configuration. Trusts given node certificate.
 fn configure_connector(node_cert: CertificateDer<'static>) -> quinn::ClientConfig {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(node_cert).unwrap();
-
     let mut transport_config = TransportConfig::default();
     transport_config.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
 
-    let mut peer_cfg = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut peer_cfg = tls::client_config(node_cert);
     peer_cfg.transport_config(Arc::new(transport_config));
     peer_cfg
 }
@@ -140,8 +139,7 @@ fn configure_connector(node_cert: CertificateDer<'static>) -> quinn::ClientConfi
 /// Builds listener configuration along with its certificate.
 fn configure_listener() -> (quinn::ServerConfig, CertificateDer<'static>) {
     let (our_cert, our_priv_key) = gen_cert();
-    let mut our_cfg =
-        quinn::ServerConfig::with_single_cert(vec![our_cert.clone()], our_priv_key.into()).unwrap();
+    let mut our_cfg = tls::server_config(our_cert.clone(), our_priv_key.into());
 
     let transport_config = Arc::get_mut(&mut our_cfg.transport).unwrap();
     transport_config.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));

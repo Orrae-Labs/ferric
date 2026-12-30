@@ -5,15 +5,12 @@ use std::{
     sync::Arc,
 };
 
-use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use thiserror::Error;
 
 #[cfg(feature = "bloom")]
 use crate::BloomTokenLog;
 #[cfg(not(feature = "bloom"))]
 use crate::NoneTokenLog;
-use crate::crypto::rustls::{QuicServerConfig, configured_provider};
 use crate::{
     DEFAULT_SUPPORTED_VERSIONS, Duration, MAX_CID_SIZE, RandomConnectionIdGenerator, SystemTime,
     TokenLog, TokenMemoryCache, TokenStore, VarInt, VarIntBoundsExceeded,
@@ -365,20 +362,6 @@ impl ServerConfig {
 }
 
 impl ServerConfig {
-    /// Create a server config with the given certificate chain to be presented to clients
-    ///
-    /// Uses a randomized handshake token key.
-    pub fn with_single_cert(
-        cert_chain: Vec<CertificateDer<'static>>,
-        key: PrivateKeyDer<'static>,
-    ) -> Result<Self, rustls::Error> {
-        Ok(Self::with_crypto(Arc::new(QuicServerConfig::new(
-            cert_chain, key,
-        )?)))
-    }
-}
-
-impl ServerConfig {
     /// Create a server config with the given [`crypto::ServerConfig`]
     ///
     /// Uses a randomized handshake token key.
@@ -601,17 +584,6 @@ impl ClientConfig {
     pub fn version(&mut self, version: u32) -> &mut Self {
         self.version = version;
         self
-    }
-}
-
-impl ClientConfig {
-    /// Create a client configuration that trusts specified trust anchors
-    pub fn with_root_certificates(
-        roots: Arc<rustls::RootCertStore>,
-    ) -> Result<Self, rustls::client::VerifierBuilderError> {
-        Ok(Self::new(Arc::new(crypto::rustls::QuicClientConfig::new(
-            WebPkiServerVerifier::builder_with_provider(roots, configured_provider()).build()?,
-        ))))
     }
 }
 

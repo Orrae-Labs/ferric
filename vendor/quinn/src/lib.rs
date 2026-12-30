@@ -81,6 +81,9 @@ pub use crate::send_stream::{SendStream, StoppedError, WriteError};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/tls/mod.rs"]
+mod tls;
 
 #[derive(Debug)]
 enum ConnectionEvent {

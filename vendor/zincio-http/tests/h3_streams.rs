@@ -20,6 +20,12 @@
     reason = "each test looks for one case, and fails on or skips every other"
 )]
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
+mod quic;
+
 use std::{
     convert::Infallible,
     future::Future,
@@ -152,18 +158,13 @@ impl Pair {
     {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cert_der: quinn::rustls::pki_types::CertificateDer<'static> = cert.cert.into();
-        let server_config = quinn::ServerConfig::with_single_cert(
-            vec![cert_der.clone()],
+        let server_config = quic::server_config(
+            cert_der.clone(),
             quinn::rustls::pki_types::PrivateKeyDer::from(cert.signing_key),
-        )
-        .unwrap();
-        let server = Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
-        let mut roots = quinn::rustls::RootCertStore::empty();
-        roots.add(cert_der).unwrap();
-        let mut client = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-        client.set_default_client_config(
-            quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
         );
+        let server = Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut client = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quic::client_config(cert_der));
         let mut address = server.local_addr().unwrap();
         if let Some(delay) = delay {
             address = slow_path(address, delay).await;

@@ -22,6 +22,12 @@
     clippy::redundant_pub_crate,
     reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
 )]
+mod quic;
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(super)` is the narrowest scope that reaches the tests; `pub` would trip `unreachable_pub`"
+)]
 mod h3_client;
 
 use std::convert::Infallible;
@@ -51,11 +57,10 @@ async fn loopback_pair(tiny: bool) -> (Endpoint, Endpoint, quinn::Connection, qu
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert_der: quinn::rustls::pki_types::CertificateDer<'static> = cert.cert.into();
 
-    let server_config = quinn::ServerConfig::with_single_cert(
-        vec![cert_der.clone()],
+    let server_config = quic::server_config(
+        cert_der.clone(),
         quinn::rustls::pki_types::PrivateKeyDer::from(cert.signing_key),
-    )
-    .unwrap();
+    );
     let server_endpoint = Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let server_addr = server_endpoint.local_addr().unwrap();
 
@@ -67,9 +72,7 @@ async fn loopback_pair(tiny: bool) -> (Endpoint, Endpoint, quinn::Connection, qu
         client_tc.stream_receive_window(quinn::VarInt::from_u32(16384));
         client_tc.receive_window(quinn::VarInt::from_u32(16384));
     }
-    let mut roots = quinn::rustls::RootCertStore::empty();
-    roots.add(cert_der).unwrap();
-    let mut client_config = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut client_config = quic::client_config(cert_der);
     client_config.transport_config(Arc::new(client_tc));
     let mut client_endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     client_endpoint.set_default_client_config(client_config);

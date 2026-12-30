@@ -16,12 +16,12 @@ use lazy_static::lazy_static;
 use parking_lot::Mutex;
 use rustls::{
     KeyLogFile, NamedGroup,
-    crypto::CryptoProvider,
+    crypto::{CryptoProvider, aws_lc_rs::default_provider},
     pki_types::{CertificateDer, PrivateKeyDer},
 };
 use tracing::{info_span, trace};
 
-use super::crypto::rustls::{QuicClientConfig, QuicServerConfig, configured_provider};
+use super::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use super::*;
 use crate::{Duration, Instant};
 
@@ -577,6 +577,10 @@ pub(super) fn server_config_with_cert(
     config
 }
 
+fn configured_provider() -> Arc<CryptoProvider> {
+    Arc::new(default_provider())
+}
+
 pub(super) fn server_crypto() -> QuicServerConfig {
     server_crypto_inner(None, None)
 }
@@ -603,7 +607,13 @@ fn server_crypto_inner(
         )
     });
 
-    let mut config = QuicServerConfig::inner(vec![cert], key).unwrap();
+    let mut config = rustls::ServerConfig::builder_with_provider(configured_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .unwrap();
+    config.max_early_data_size = u32::MAX;
     if let Some(alpn) = alpn {
         config.alpn_protocols = alpn;
     }
@@ -611,7 +621,7 @@ fn server_crypto_inner(
     config.try_into().unwrap()
 }
 
-pub(super) fn client_config() -> ClientConfig {
+pub(crate) fn client_config() -> ClientConfig {
     ClientConfig::new(Arc::new(client_crypto()))
 }
 

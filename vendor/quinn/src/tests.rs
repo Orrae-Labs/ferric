@@ -1,5 +1,3 @@
-use rustls::crypto::aws_lc_rs::default_provider;
-
 use std::{
     convert::TryInto,
     future::Future,
@@ -17,12 +15,9 @@ use std::{
 use crate::runtime::TokioRuntime;
 use crate::{Duration, Instant};
 use bytes::Bytes;
-use proto::{RandomConnectionIdGenerator, crypto::rustls::QuicClientConfig};
+use proto::RandomConnectionIdGenerator;
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use rustls::{
-    RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
-};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::time::{sleep, timeout};
 use tokio::{
     join,
@@ -32,7 +27,7 @@ use tracing::{error_span, info};
 use tracing_futures::Instrument as _;
 use tracing_subscriber::EnvFilter;
 
-use super::{ClientConfig, Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig};
+use super::{Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig, tls};
 
 #[test]
 fn handshake_timeout() {
@@ -43,12 +38,9 @@ fn handshake_timeout() {
         Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap()
     };
 
-    // Avoid NoRootAnchors error
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let mut roots = RootCertStore::empty();
-    roots.add(cert.cert.into()).unwrap();
 
-    let mut client_config = crate::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut client_config = tls::client_config(cert.cert.into());
     const IDLE_TIMEOUT: Duration = Duration::from_millis(500);
     let mut transport_config = crate::TransportConfig::default();
     transport_config
@@ -80,15 +72,11 @@ fn handshake_timeout() {
 async fn close_endpoint() {
     let _guard = subscribe();
 
-    // Avoid NoRootAnchors error
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let mut roots = RootCertStore::empty();
-    roots.add(cert.cert.into()).unwrap();
 
     let mut endpoint =
         Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-    endpoint
-        .set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots)).unwrap());
+    endpoint.set_default_client_config(tls::client_config(cert.cert.into()));
 
     let conn = endpoint
         .connect(
@@ -289,12 +277,9 @@ impl EndpointFactory {
     fn endpoint_with_config(&self, transport_config: TransportConfig) -> Endpoint {
         let key = PrivateKeyDer::Pkcs8(self.cert.signing_key.serialize_der().into());
         let transport_config = Arc::new(transport_config);
-        let mut server_config =
-            crate::ServerConfig::with_single_cert(vec![self.cert.cert.der().clone()], key).unwrap();
+        let mut server_config = tls::server_config(self.cert.cert.der().clone(), key);
         server_config.transport_config(transport_config.clone());
 
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.cert.cert.der().clone()).unwrap();
         let mut endpoint = Endpoint::new(
             self.endpoint_config.clone(),
             Some(server_config),
@@ -302,7 +287,7 @@ impl EndpointFactory {
             Arc::new(TokioRuntime),
         )
         .unwrap();
-        let mut client_config = ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+        let mut client_config = tls::client_config(self.cert.cert.der().clone());
         client_config.transport_config(transport_config);
         endpoint.set_default_client_config(client_config);
 
@@ -496,8 +481,7 @@ fn run_echo(args: EchoArgs) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
         let cert = CertificateDer::from(cert.cert);
-        let mut server_config =
-            crate::ServerConfig::with_single_cert(vec![cert.clone()], key.into()).unwrap();
+        let mut server_config = tls::server_config(cert.clone(), key.into());
 
         server_config.transport = transport_config.clone();
         let server_sock = UdpSocket::bind(args.server_addr).unwrap();
@@ -514,23 +498,12 @@ fn run_echo(args: EchoArgs) {
             .unwrap()
         };
 
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(cert).unwrap();
-        let mut client_crypto =
-            rustls::ClientConfig::builder_with_provider(default_provider().into())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-        client_crypto.key_log = Arc::new(rustls::KeyLogFile::new());
-
         let mut client = {
             let _guard = runtime.enter();
             let _guard = error_span!("client").entered();
             Endpoint::client(args.client_addr).unwrap()
         };
-        let mut client_config =
-            ClientConfig::new(Arc::new(QuicClientConfig::try_from(client_crypto).unwrap()));
+        let mut client_config = tls::client_config(cert);
         client_config.transport_config(transport_config);
         client.set_default_client_config(client_config);
 
@@ -684,11 +657,8 @@ async fn rebind_recv() {
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let cert = CertificateDer::from(cert.cert);
 
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(cert.clone()).unwrap();
-
     let mut client = Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-    let mut client_config = ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut client_config = tls::client_config(cert.clone());
     client_config.transport_config(Arc::new({
         let mut cfg = TransportConfig::default();
         cfg.max_concurrent_uni_streams(1u32.into());
@@ -696,8 +666,7 @@ async fn rebind_recv() {
     }));
     client.set_default_client_config(client_config);
 
-    let server_config =
-        crate::ServerConfig::with_single_cert(vec![cert.clone()], key.into()).unwrap();
+    let server_config = tls::server_config(cert.clone(), key.into());
     let server = {
         let _guard = tracing::error_span!("server").entered();
         Endpoint::server(

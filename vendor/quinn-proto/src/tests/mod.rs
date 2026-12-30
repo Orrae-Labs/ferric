@@ -26,7 +26,7 @@ use crate::{
     frame::FrameStruct,
     transport_parameters::TransportParameters,
 };
-mod util;
+pub(crate) mod util;
 use util::*;
 
 mod token;

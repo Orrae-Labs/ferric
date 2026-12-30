@@ -1,3 +1,5 @@
+mod tls;
+
 use std::{
     error::Error,
     net::{Ipv4Addr, SocketAddr},
@@ -10,10 +12,7 @@ use rustls::{
 };
 use tracing::info;
 
-use quinn::{
-    Endpoint,
-    crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig},
-};
+use quinn::{Endpoint, crypto::rustls::HandshakeData};
 
 #[tokio::test]
 async fn post_quantum_key_worst_case_header() {
@@ -75,20 +74,8 @@ fn make_client_endpoint(
     bind_addr: SocketAddr,
     server_cert: CertificateDer<'static>,
 ) -> Result<Endpoint, Box<dyn Error + Send + Sync + 'static>> {
-    let mut certs = rustls::RootCertStore::empty();
-    certs.add(server_cert)?;
-    let rustls_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(certs)
-    .with_no_client_auth();
-
-    let client_cfg =
-        quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(rustls_config).unwrap()));
     let mut endpoint = Endpoint::client(bind_addr)?;
-    endpoint.set_default_client_config(client_cfg);
+    endpoint.set_default_client_config(tls::client_config(server_cert));
     Ok(endpoint)
 }
 
@@ -99,19 +86,7 @@ fn make_server_endpoint(
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let cert = CertificateDer::from(cert.cert);
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
-        QuicServerConfig::try_from(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.clone()], key.into())
-            .unwrap(),
-        )
-        .unwrap(),
-    ));
+    let mut server_config = tls::server_config(cert.clone(), key.into());
 
     let transport_config = Arc::get_mut(&mut server_config.transport).unwrap();
     transport_config.max_concurrent_uni_streams(0_u8.into());
