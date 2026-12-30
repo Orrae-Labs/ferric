@@ -8,8 +8,6 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use frame::StreamMetaVec;
-
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use thiserror::Error;
 use tracing::{debug, error, trace, trace_span, warn};
@@ -23,8 +21,9 @@ use crate::{
     cid_queue::{CidQueue, InsertError},
     coding::BufMutExt,
     config::{ServerConfig, TransportConfig},
+    congestion::Controller,
     crypto::{self, HeaderKey, KeyPair, Keys, PacketKey},
-    frame::{self, Close, Datagram, FrameStruct, NewConnectionId, NewToken},
+    frame::{self, Close, Datagram, FrameStruct, NewConnectionId, NewToken, StreamMetaVec},
     packet::{
         FixedLengthConnectionIdParser, Header, InitialHeader, InitialPacket, LongType, Packet,
         PacketNumber, PartialDecode, SpaceId,
@@ -40,50 +39,40 @@ use crate::{
 };
 
 mod ack_frequency;
-use ack_frequency::AckFrequencyState;
-
 mod assembler;
-pub use assembler::Chunk;
-
 mod cid_state;
-use cid_state::CidState;
-
 mod datagrams;
-use datagrams::DatagramState;
-pub use datagrams::{Datagrams, SendDatagramError};
-
 mod mtud;
 mod pacing;
-
 mod packet_builder;
-use packet_builder::{PacketBuilder, PacketStart};
-
 mod packet_crypto;
-use packet_crypto::{PrevCrypto, ZeroRttCrypto};
-
 mod paths;
-pub use paths::RttEstimator;
-use paths::{Challenge, PathData, PathResponse, PathResponses};
-
 mod send_buffer;
-
 mod spaces;
-use spaces::Retransmits;
-use spaces::{PacketNumberFilter, PacketSpace, SendableFrames, SentPacket, ThinRetransmits};
-
 mod stats;
-pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
-
 mod streams;
+mod timer;
+
+use ack_frequency::AckFrequencyState;
+use cid_state::CidState;
+use datagrams::DatagramState;
+use packet_builder::{PacketBuilder, PacketStart};
+use packet_crypto::{PrevCrypto, ZeroRttCrypto};
+use paths::{Challenge, PathData, PathResponse, PathResponses};
+use spaces::{
+    PacketNumberFilter, PacketSpace, Retransmits, SendableFrames, SentPacket, ThinRetransmits,
+};
 use streams::StreamsState;
+use timer::{Timer, TimerTable};
+
+pub use assembler::Chunk;
+pub use datagrams::{Datagrams, SendDatagramError};
+pub use paths::RttEstimator;
+pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
 pub use streams::{
     Chunks, ClosedStream, FinishError, ReadError, RecvStream, SendStream, ShouldTransmit,
     StreamEvent, Streams, WriteError, Written,
 };
-
-mod timer;
-use crate::congestion::Controller;
-use timer::{Timer, TimerTable};
 
 /// Protocol state and logic for a single QUIC connection
 ///
