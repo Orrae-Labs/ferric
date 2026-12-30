@@ -10,7 +10,7 @@ use proto::{Chunk, Chunks, ClosedStream, ConnectionError, ReadableError, StreamI
 use thiserror::Error;
 use tokio::io::ReadBuf;
 
-use crate::{VarInt, connection::ConnectionRef};
+use crate::{VarInt, connection::StreamHandle};
 
 /// A stream that can only be used to receive data
 ///
@@ -50,9 +50,7 @@ use crate::{VarInt, connection::ConnectionRef};
 /// [`Connection::accept_bi`]: crate::Connection::accept_bi
 #[derive(Debug)]
 pub struct RecvStream {
-    conn: ConnectionRef,
-    stream: StreamId,
-    is_0rtt: bool,
+    stream: StreamHandle,
     progress: Progress,
 }
 
@@ -68,11 +66,9 @@ enum Progress {
 }
 
 impl RecvStream {
-    pub(crate) const fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
+    pub(crate) const fn new(stream: StreamHandle) -> Self {
         Self {
-            conn,
             stream,
-            is_0rtt,
             progress: Progress::Open,
         }
     }
@@ -300,16 +296,16 @@ impl RecvStream {
     ///
     /// If the stream was stopped, or read to its end, before.
     pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        if self.is_0rtt && conn.check_0rtt().is_err() {
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
             return Ok(());
         }
-        conn.inner.recv_stream(self.stream).stop(error_code)?;
+        conn.inner.recv_stream(self.stream.id).stop(error_code)?;
         conn.wake();
         self.progress = Progress::Over;
         // Clean up shared state that might be left over from a cancalled read
         // operation, so `drop` doesn't have to
-        conn.blocked_readers.remove(&self.stream);
+        conn.blocked_readers.remove(&self.stream.id);
         drop(conn);
         Ok(())
     }
@@ -320,13 +316,13 @@ impl RecvStream {
     /// level. Because read data is subject to replay attacks.
     #[must_use]
     pub const fn is_0rtt(&self) -> bool {
-        self.is_0rtt
+        self.stream.is_0rtt
     }
 
     /// Get the identity of this stream
     #[must_use]
     pub const fn id(&self) -> StreamId {
-        self.stream
+        self.stream.id
     }
 
     /// Completes when the stream has been reset by the peer or otherwise closed
@@ -343,8 +339,8 @@ impl RecvStream {
     /// If the connection is lost, or if the server refused 0-RTT.
     pub async fn received_reset(&mut self) -> Result<Option<VarInt>, ResetError> {
         poll_fn(|cx| {
-            let mut conn = self.conn.state.lock();
-            if self.is_0rtt && conn.check_0rtt().is_err() {
+            let mut conn = self.stream.conn.state.lock();
+            if self.stream.is_refused(&conn) {
                 return Poll::Ready(Err(ResetError::ZeroRttRejected));
             }
 
@@ -352,7 +348,7 @@ impl RecvStream {
                 return Poll::Ready(Ok(Some(code)));
             }
 
-            match conn.inner.recv_stream(self.stream).received_reset() {
+            match conn.inner.recv_stream(self.stream.id).received_reset() {
                 Err(_) => Poll::Ready(Ok(None)),
                 Ok(Some(error_code)) => {
                     // Stream state has just now been freed, so the connection may need to issue new
@@ -369,7 +365,8 @@ impl RecvStream {
                     // could introduce a dedicated channel to reduce the risk of spurious wakeups,
                     // but that increased complexity is probably not justified, as an application
                     // that is expecting a reset is not likely to receive large amounts of data.
-                    conn.blocked_readers.insert(self.stream, cx.waker().clone());
+                    conn.blocked_readers
+                        .insert(self.stream.id, cx.waker().clone());
                     Poll::Pending
                 }
             }
@@ -401,15 +398,15 @@ impl RecvStream {
             return Poll::Ready(Ok(None));
         }
 
-        let mut conn = self.conn.state.lock();
-        if self.is_0rtt {
-            conn.check_0rtt().map_err(|()| ReadError::ZeroRttRejected)?;
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Poll::Ready(Err(ReadError::ZeroRttRejected));
         }
 
         let status = if let Progress::Reset(code) = self.progress {
             ReadStatus::Failed(None, Reset(code))
         } else {
-            let mut recv = conn.inner.recv_stream(self.stream);
+            let mut recv = conn.inner.recv_stream(self.stream.id);
             let mut chunks = recv.read(ordered)?;
             let status = read_fn(&mut chunks);
             if chunks.finalize().should_transmit() {
@@ -423,7 +420,7 @@ impl RecvStream {
             ReadStatus::Finished(read) => {
                 self.progress = Progress::Over;
                 // One can be left over from a canceled `received_reset`
-                conn.blocked_readers.remove(&self.stream);
+                conn.blocked_readers.remove(&self.stream.id);
                 Poll::Ready(Ok(read))
             }
             ReadStatus::Failed(read, Blocked) => {
@@ -433,7 +430,8 @@ impl RecvStream {
                     if let Some(ref x) = conn.error {
                         return Poll::Ready(Err(ReadError::ConnectionLost(x.clone())));
                     }
-                    conn.blocked_readers.insert(self.stream, cx.waker().clone());
+                    conn.blocked_readers
+                        .insert(self.stream.id, cx.waker().clone());
                     Poll::Pending
                 }
             }
@@ -570,21 +568,21 @@ impl Drop for RecvStream {
         if !matches!(self.progress, Progress::Open) {
             return;
         }
-        let mut conn = self.conn.state.lock();
-        if self.is_0rtt && conn.check_0rtt().is_err() {
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
             // The identity of this stream may belong to another by now.
             return;
         }
 
         // clean up any previously registered wakers
-        conn.blocked_readers.remove(&self.stream);
+        conn.blocked_readers.remove(&self.stream.id);
 
         if conn.error.is_some() {
             return;
         }
 
         // Ignore ClosedStream errors
-        drop(conn.inner.recv_stream(self.stream).stop(0u32.into()));
+        drop(conn.inner.recv_stream(self.stream.id).stop(0u32.into()));
         conn.wake();
     }
 }

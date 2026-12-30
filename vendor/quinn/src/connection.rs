@@ -720,8 +720,8 @@ impl Future for OpenUni<'_> {
     type Output = Result<SendStream, ConnectionError>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let (conn, id, is_0rtt) = ready!(poll_open(ctx, this.conn, this.notify, Dir::Uni))?;
-        Poll::Ready(Ok(SendStream::new(conn, id, is_0rtt)))
+        let stream = ready!(poll_open(ctx, this.conn, this.notify, Dir::Uni))?;
+        Poll::Ready(Ok(SendStream::new(stream)))
     }
 }
 
@@ -738,11 +738,10 @@ impl Future for OpenBi<'_> {
     type Output = Result<(SendStream, RecvStream), ConnectionError>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let (conn, id, is_0rtt) = ready!(poll_open(ctx, this.conn, this.notify, Dir::Bi))?;
-
+        let stream = ready!(poll_open(ctx, this.conn, this.notify, Dir::Bi))?;
         Poll::Ready(Ok((
-            SendStream::new(conn.clone(), id, is_0rtt),
-            RecvStream::new(conn, id, is_0rtt),
+            SendStream::new(stream.clone()),
+            RecvStream::new(stream),
         )))
     }
 }
@@ -752,14 +751,18 @@ fn poll_open<'a>(
     conn: &'a ConnectionRef,
     mut notify: Pin<&mut Notified<'a>>,
     dir: Dir,
-) -> Poll<Result<(ConnectionRef, StreamId, bool), ConnectionError>> {
+) -> Poll<Result<StreamHandle, ConnectionError>> {
     let mut state = conn.state.lock();
     if let Some(ref e) = state.error {
         return Poll::Ready(Err(e.clone()));
     } else if let Some(id) = state.inner.streams().open(dir) {
         let is_0rtt = state.inner.side().is_client() && state.inner.is_handshaking();
-        drop(state); // Release the lock so clone can take it
-        return Poll::Ready(Ok((conn.clone(), id, is_0rtt)));
+        drop(state);
+        return Poll::Ready(Ok(StreamHandle {
+            conn: conn.clone(),
+            id,
+            is_0rtt,
+        }));
     }
     loop {
         match notify.as_mut().poll(ctx) {
@@ -787,8 +790,8 @@ impl Future for AcceptUni<'_> {
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let (conn, id, is_0rtt) = ready!(poll_accept(ctx, this.conn, this.notify, Dir::Uni))?;
-        Poll::Ready(Ok(RecvStream::new(conn, id, is_0rtt)))
+        let stream = ready!(poll_accept(ctx, this.conn, this.notify, Dir::Uni))?;
+        Poll::Ready(Ok(RecvStream::new(stream)))
     }
 }
 
@@ -806,10 +809,10 @@ impl Future for AcceptBi<'_> {
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let (conn, id, is_0rtt) = ready!(poll_accept(ctx, this.conn, this.notify, Dir::Bi))?;
+        let stream = ready!(poll_accept(ctx, this.conn, this.notify, Dir::Bi))?;
         Poll::Ready(Ok((
-            SendStream::new(conn.clone(), id, is_0rtt),
-            RecvStream::new(conn, id, is_0rtt),
+            SendStream::new(stream.clone()),
+            RecvStream::new(stream),
         )))
     }
 }
@@ -823,15 +826,19 @@ fn poll_accept<'a>(
     conn: &'a ConnectionRef,
     mut notify: Pin<&mut Notified<'a>>,
     dir: Dir,
-) -> Poll<Result<(ConnectionRef, StreamId, bool), ConnectionError>> {
+) -> Poll<Result<StreamHandle, ConnectionError>> {
     let mut state = conn.state.lock();
     // Check for incoming streams before checking `state.error` so that already-received streams,
     // which are necessarily finite, can be drained from a closed connection.
     if let Some(id) = state.inner.streams().accept(dir) {
         let is_0rtt = state.inner.is_handshaking();
         state.wake(); // To send additional stream ID credit
-        drop(state); // Release the lock so clone can take it
-        return Poll::Ready(Ok((conn.clone(), id, is_0rtt)));
+        drop(state);
+        return Poll::Ready(Ok(StreamHandle {
+            conn: conn.clone(),
+            id,
+            is_0rtt,
+        }));
     } else if let Some(ref e) = state.error {
         return Poll::Ready(Err(e.clone()));
     }
@@ -1019,6 +1026,27 @@ impl std::ops::Deref for ConnectionRef {
     type Target = ConnectionInner;
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+/// A stream of a connection, for its use in one direction
+#[derive(Debug, Clone)]
+pub(crate) struct StreamHandle {
+    pub(crate) conn: ConnectionRef,
+    pub(crate) id: StreamId,
+    /// Whether it was opened before the end of the handshake
+    pub(crate) is_0rtt: bool,
+}
+
+impl StreamHandle {
+    /// Whether the server refused the 0-RTT data that the stream was a part of
+    ///
+    /// The client starts its streams again then, so `id` can belong to another one by now.
+    pub(crate) fn is_refused(&self, conn: &State) -> bool {
+        self.is_0rtt
+            && conn.inner.side().is_client()
+            && !conn.inner.is_handshaking()
+            && !conn.inner.accepted_0rtt()
     }
 }
 
@@ -1332,17 +1360,6 @@ impl State {
     /// Why the connection ended; only for a connection that has ended
     fn close_reason(&self) -> ConnectionError {
         self.error.clone().unwrap_or_else(internal_error)
-    }
-
-    pub(crate) fn check_0rtt(&self) -> Result<(), ()> {
-        if self.inner.is_handshaking()
-            || self.inner.accepted_0rtt()
-            || self.inner.side().is_server()
-        {
-            Ok(())
-        } else {
-            Err(())
-        }
     }
 }
 

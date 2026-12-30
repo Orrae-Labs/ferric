@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use crate::{
     VarInt,
-    connection::{ConnectionRef, State, wake_stream_notify},
+    connection::{State, StreamHandle, wake_stream_notify},
 };
 
 /// A stream that can only be used to send data
@@ -36,18 +36,14 @@ use crate::{
 /// [`finish()`]: SendStream::finish
 #[derive(Debug)]
 pub struct SendStream {
-    conn: ConnectionRef,
-    stream: StreamId,
-    is_0rtt: bool,
+    stream: StreamHandle,
     is_reset: bool,
 }
 
 impl SendStream {
-    pub(crate) const fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
+    pub(crate) const fn new(stream: StreamHandle) -> Self {
         Self {
-            conn,
             stream,
-            is_0rtt,
             is_reset: false,
         }
     }
@@ -166,19 +162,19 @@ impl SendStream {
         F: FnOnce(&mut proto::SendStream) -> Result<R, proto::WriteError>,
     {
         use proto::WriteError::{Blocked, ClosedStream, Stopped};
-        let mut conn = self.conn.state.lock();
-        if self.is_0rtt {
-            conn.check_0rtt()
-                .map_err(|()| WriteError::ZeroRttRejected)?;
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Poll::Ready(Err(WriteError::ZeroRttRejected));
         }
         if let Some(ref x) = conn.error {
             return Poll::Ready(Err(WriteError::ConnectionLost(x.clone())));
         }
 
-        let result = match write_fn(&mut conn.inner.send_stream(self.stream)) {
+        let result = match write_fn(&mut conn.inner.send_stream(self.stream.id)) {
             Ok(result) => result,
             Err(Blocked) => {
-                conn.blocked_writers.insert(self.stream, cx.waker().clone());
+                conn.blocked_writers
+                    .insert(self.stream.id, cx.waker().clone());
                 return Poll::Pending;
             }
             Err(Stopped(error_code)) => {
@@ -192,14 +188,6 @@ impl SendStream {
         conn.wake();
         drop(conn);
         Poll::Ready(Ok(result))
-    }
-
-    /// Fails if the server refused 0-RTT. The identity of this stream may belong to another by now.
-    fn check_0rtt(&self, conn: &State) -> Result<(), ClosedStream> {
-        if self.is_0rtt && conn.check_0rtt().is_err() {
-            return Err(ClosedStream::default());
-        }
-        Ok(())
     }
 
     /// Notify the peer that no more data will ever be written to this stream
@@ -218,9 +206,11 @@ impl SendStream {
     ///
     /// If the stream was finished or reset before, or if the server refused 0-RTT.
     pub fn finish(&mut self) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        self.check_0rtt(&conn)?;
-        let result = conn.inner.send_stream(self.stream).finish();
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Err(ClosedStream::default());
+        }
+        let result = conn.inner.send_stream(self.stream.id).finish();
         if result.is_ok() {
             conn.wake();
         }
@@ -247,15 +237,15 @@ impl SendStream {
     ///
     /// If the stream was reset, or its end was acknowledged, before.
     pub fn reset(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        if self.is_0rtt && conn.check_0rtt().is_err() {
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
             return Ok(());
         }
-        conn.inner.send_stream(self.stream).reset(error_code)?;
+        conn.inner.send_stream(self.stream.id).reset(error_code)?;
         conn.wake();
         self.is_reset = true;
         // Nothing tells when the peer has received the reset.
-        wake_stream_notify(self.stream, &mut conn.stopped);
+        wake_stream_notify(self.stream.id, &mut conn.stopped);
         drop(conn);
         Ok(())
     }
@@ -272,9 +262,13 @@ impl SendStream {
     ///
     /// If the stream was reset, or its end was acknowledged, before, or if the server refused 0-RTT.
     pub fn set_priority(&self, priority: i32) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        self.check_0rtt(&conn)?;
-        conn.inner.send_stream(self.stream).set_priority(priority)
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Err(ClosedStream::default());
+        }
+        conn.inner
+            .send_stream(self.stream.id)
+            .set_priority(priority)
     }
 
     /// Get the priority of the send stream
@@ -283,9 +277,11 @@ impl SendStream {
     ///
     /// If the stream was reset, or its end was acknowledged, before, or if the server refused 0-RTT.
     pub fn priority(&self) -> Result<i32, ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        self.check_0rtt(&conn)?;
-        conn.inner.send_stream(self.stream).priority()
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Err(ClosedStream::default());
+        }
+        conn.inner.send_stream(self.stream.id).priority()
     }
 
     /// Completes when the peer stops the stream or reads the stream to completion
@@ -306,9 +302,7 @@ impl SendStream {
     pub fn stopped(
         &self,
     ) -> impl Future<Output = Result<Option<VarInt>, StoppedError>> + Send + Sync + 'static {
-        let conn = self.conn.clone();
-        let stream = self.stream;
-        let is_0rtt = self.is_0rtt;
+        let stream = self.stream.clone();
         let is_reset = self.is_reset;
         async move {
             // The `Notify::notified` future needs to be created while the lock is being held,
@@ -321,18 +315,17 @@ impl SendStream {
             let _waiter;
             let notify;
             {
-                let mut state = conn.state.lock();
-                if let Some(output) = send_stream_stopped(&mut state, stream, is_0rtt) {
+                let mut state = stream.conn.state.lock();
+                if let Some(output) = send_stream_stopped(&mut state, &stream) {
                     return output;
                 }
                 if is_reset {
                     return Ok(None);
                 }
 
-                notify = state.stopped.entry(stream).or_default().clone();
+                notify = state.stopped.entry(stream.id).or_default().clone();
                 _waiter = StopWaiter {
-                    conn: &conn,
-                    stream,
+                    stream: &stream,
                     notify: Arc::downgrade(&notify),
                 };
                 let notified = notify.notified();
@@ -341,20 +334,20 @@ impl SendStream {
             }
             .await;
             // Only the end of the stream wakes. If it is neither stopped nor lost, it was reset.
-            send_stream_stopped(&mut conn.state.lock(), stream, is_0rtt).unwrap_or(Ok(None))
+            send_stream_stopped(&mut stream.conn.state.lock(), &stream).unwrap_or(Ok(None))
         }
     }
 
     /// How many streams of the connection someone waits for with [`stopped()`](Self::stopped)
     #[cfg(test)]
     pub(crate) fn awaited_stops(&self) -> usize {
-        self.conn.state.lock().stopped.len()
+        self.stream.conn.state.lock().stopped.len()
     }
 
     /// Get the identity of this stream
     #[must_use]
     pub const fn id(&self) -> StreamId {
-        self.stream
+        self.stream.id
     }
 
     /// Attempt to write bytes from buf into the stream.
@@ -377,15 +370,14 @@ impl SendStream {
 ///
 /// The last one takes the entry of the stream in [`State::stopped`] along when it gives up.
 struct StopWaiter<'a> {
-    conn: &'a ConnectionRef,
-    stream: StreamId,
+    stream: &'a StreamHandle,
     notify: Weak<Notify>,
 }
 
 impl Drop for StopWaiter<'_> {
     fn drop(&mut self) {
-        let mut state = self.conn.state.lock();
-        if let Entry::Occupied(entry) = state.stopped.entry(self.stream)
+        let mut state = self.stream.conn.state.lock();
+        if let Entry::Occupied(entry) = state.stopped.entry(self.stream.id)
             // After a wake-up, others can wait with a new entry.
             && ptr::eq(Arc::as_ptr(entry.get()), self.notify.as_ptr())
             && Arc::strong_count(entry.get()) == 1
@@ -401,13 +393,12 @@ impl Drop for StopWaiter<'_> {
 /// Returns `None` if the stream is not stopped.
 fn send_stream_stopped(
     conn: &mut State,
-    stream: StreamId,
-    is_0rtt: bool,
+    stream: &StreamHandle,
 ) -> Option<Result<Option<VarInt>, StoppedError>> {
-    if is_0rtt && conn.check_0rtt().is_err() {
+    if stream.is_refused(conn) {
         return Some(Err(StoppedError::ZeroRttRejected));
     }
-    match conn.inner.send_stream(stream).stopped() {
+    match conn.inner.send_stream(stream.id).stopped() {
         Err(ClosedStream { .. }) => Some(Ok(None)),
         Ok(Some(error_code)) => Some(Ok(Some(error_code))),
         Ok(None) => conn.error.clone().map(|error| Err(error.into())),
@@ -449,22 +440,22 @@ impl tokio::io::AsyncWrite for SendStream {
 
 impl Drop for SendStream {
     fn drop(&mut self) {
-        let mut conn = self.conn.state.lock();
+        let mut conn = self.stream.conn.state.lock();
 
-        if self.check_0rtt(&conn).is_err() {
+        if self.stream.is_refused(&conn) {
             return;
         }
 
         // clean up any previously registered wakers
-        conn.blocked_writers.remove(&self.stream);
+        conn.blocked_writers.remove(&self.stream.id);
 
         if conn.error.is_some() {
             return;
         }
-        match conn.inner.send_stream(self.stream).finish() {
+        match conn.inner.send_stream(self.stream.id).finish() {
             Ok(()) => conn.wake(),
             Err(FinishError::Stopped(reason)) => {
-                if conn.inner.send_stream(self.stream).reset(reason).is_ok() {
+                if conn.inner.send_stream(self.stream.id).reset(reason).is_ok() {
                     conn.wake();
                 }
             }
