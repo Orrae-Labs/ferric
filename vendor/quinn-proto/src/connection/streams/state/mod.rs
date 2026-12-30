@@ -2,7 +2,7 @@ use std::{collections::VecDeque, mem};
 
 use rustc_hash::FxHashMap;
 
-use super::{PendingStreamsQueue, Recv, Send, ShouldTransmit, StreamEvent, StreamHalf};
+use super::{Recv, Send, ShouldTransmit, StreamEvent, StreamHalf, pending::PendingStreamsQueue};
 use crate::{Dir, Side, StreamId, VarInt, per::PerDir, transport_parameters::TransportParameters};
 
 mod receive;

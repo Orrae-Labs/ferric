@@ -8,8 +8,9 @@ use crate::{
     Dir, Side, StreamId, VarInt,
     coding::BufMutExt,
     connection::{
+        spaces::{Retransmits, ThinRetransmits},
         stats::FrameStats,
-        streams::{Recv, Retransmits, SendState, StreamEvent, ThinRetransmits},
+        streams::{Recv, SendState, StreamEvent},
     },
     frame::{self, FrameStruct, StreamMetaVec},
 };
