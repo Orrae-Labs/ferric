@@ -358,16 +358,20 @@ fn an_http2_client_learns_that_the_target_broke_off() {
             let configuration = configuration(&[address.port()]);
             let (mut up, mut down) = open_h2_tunnel(configuration, address).await;
             up.send_data(word.into(), false).unwrap();
+            // The end can be an empty DATA frame of its own (RFC 9113 section 6.1).
+            let mut received = Vec::new();
             let end = async {
                 loop {
                     match down.data().await {
-                        Some(Ok(data)) => assert_eq!(data, "part"),
+                        Some(Ok(data)) => received.extend_from_slice(&data),
                         Some(Err(error)) => return error.reason(),
                         None => return None,
                     }
                 }
             };
             assert_eq!(within("the end", end).await, reason, "{word}");
+            // The reset can overtake the data.
+            assert!(received == b"part" || reason.is_some() && received.is_empty());
         }
     });
 }
