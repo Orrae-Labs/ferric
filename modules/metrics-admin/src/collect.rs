@@ -156,7 +156,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
         name: "ferric.admin.runtime.io_uring_supported",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(u64::from(
-            runtime_metrics.io_uring.was_attempted(),
+            runtime_metrics.io_uring_supported,
         ))),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is supported."),
@@ -167,7 +167,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
         name: "ferric.admin.runtime.io_uring_runtime_enabled",
         attributes: vec![],
         measurement: Measurement::Gauge(MetricValue::U64(u64::from(
-            runtime_metrics.io_uring.is_enabled(),
+            runtime_metrics.io_uring_enabled,
         ))),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is enabled at runtime."),

@@ -36,10 +36,8 @@ use std::sync::{Arc, LazyLock};
 
 use zincio::blocking::DefaultBlockingThreadPool;
 
-use crate::admin::IoUringState;
 use crate::log_warn;
 
-static IO_URING_FAILED_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 static CPU_AFFINITY_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 
 /// A task factory sent to one or more primary threads; each receiving thread
@@ -97,52 +95,12 @@ fn resolve_core_ids(cpu_affinity: Option<&[usize]>) -> Option<Vec<core_affinity:
     core_ids
 }
 
-/// Whether a primary thread tries `io_uring`, decided before its runtime is
-/// built.
-#[derive(Clone, Copy)]
-enum IoUringPlan {
-    DisabledByConfig,
-    Unsupported,
-    Attempt,
-}
-
-impl IoUringPlan {
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(
-            clippy::missing_const_for_fn,
-            reason = "only the answer for systems without io_uring is known at compile time"
-        )
-    )]
-    fn new(io_uring_enabled: bool) -> Self {
-        if !io_uring_enabled {
-            Self::DisabledByConfig
-        } else if zincio::util::supports_io_uring() {
-            Self::Attempt
-        } else {
-            Self::Unsupported
-        }
-    }
-
-    /// The state once the runtime is running. Call it on the primary
-    /// thread, inside its runtime, because the driver is read from there.
-    fn outcome(self) -> IoUringState {
-        match self {
-            Self::DisabledByConfig => IoUringState::DisabledByConfig,
-            Self::Unsupported => IoUringState::Unsupported,
-            Self::Attempt if zincio::util::supports_completion() => IoUringState::Enabled,
-            Self::Attempt => {
-                IO_URING_FAILED_WARNING_LOGGED.call_once(|| {
-                    log_warn!(
-                        "io_uring is enabled in configuration and \
-                         supported on this system, but failed to \
-                         initialize io_uring; falling back to epoll"
-                    );
-                });
-                IoUringState::InitFailed
-            }
-        }
-    }
+/// Which driver a primary thread asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrimaryDriver {
+    /// `io_uring`, or epoll if it does not initialize.
+    IoUring,
+    Epoll,
 }
 
 /// Builds the zincio runtime for one primary thread.
@@ -151,64 +109,66 @@ fn build_primary_runtime(
         not(target_os = "linux"),
         expect(unused_variables, reason = "io_uring exists only on Linux")
     )]
-    io_uring_plan: IoUringPlan,
+    driver: PrimaryDriver,
 ) -> Result<zincio::Runtime, std::io::Error> {
     let rt_builder = zincio::RuntimeBuilder::new()
         .enable_timer(true)
         .blocking_pool(Box::new(BlockingThreadPool));
 
     #[cfg(target_os = "linux")]
-    let rt_builder = match io_uring_plan {
-        IoUringPlan::Attempt => {
-            let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
-            runtime_metrics.io_uring = runtime_metrics.io_uring.attempt_started();
-            drop(runtime_metrics);
-            rt_builder
-        }
-        IoUringPlan::DisabledByConfig | IoUringPlan::Unsupported => {
-            rt_builder.driver(zincio::DriverKind::Mio)
-        }
+    let rt_builder = match driver {
+        PrimaryDriver::IoUring => rt_builder,
+        PrimaryDriver::Epoll => rt_builder.driver(zincio::DriverKind::Mio),
     };
     rt_builder.build()
 }
 
+/// A primary thread whose runtime is up.
+struct StartedPrimaryThread {
+    channel: tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>,
+    /// Whether the runtime came up with completion-based I/O.
+    runs_on_io_uring: bool,
+}
+
 /// Starts one primary thread and returns the channel that feeds it tasks.
 ///
-/// Waits until the thread has built its runtime, so a build failure is
+/// Waits until the thread runs its runtime, so a build failure is
 /// returned here instead of leaving a thread that never runs tasks.
 fn spawn_primary_thread(
     core_id: Option<core_affinity::CoreId>,
-    io_uring_enabled: bool,
-) -> Result<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>, std::io::Error> {
+    driver: PrimaryDriver,
+) -> Result<StartedPrimaryThread, std::io::Error> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PrimaryTaskFactory>();
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), std::io::Error>>(1);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<bool, std::io::Error>>(1);
     std::thread::Builder::new()
         .name("Primary runtime".to_string())
         .spawn(move || {
             if let Some(core_id) = core_id {
                 core_affinity::set_for_current(core_id);
             }
-            let io_uring_plan = IoUringPlan::new(io_uring_enabled);
-            let rt = match build_primary_runtime(io_uring_plan) {
+            let rt = match build_primary_runtime(driver) {
                 Ok(rt) => rt,
                 Err(error) => {
                     let _caller_already_gone = ready_tx.send(Err(error));
                     return;
                 }
             };
-            let _caller_already_gone = ready_tx.send(Ok(()));
             rt.block_on(async move {
-                let io_uring = io_uring_plan.outcome();
-                crate::admin::ADMIN_METRICS.runtime_metrics.write().io_uring = io_uring;
+                // Only a task of the runtime can ask which driver it has.
+                let runs_on_io_uring = zincio::util::supports_completion();
+                let _caller_already_gone = ready_tx.send(Ok(runs_on_io_uring));
                 while let Some(task_factory) = rx.recv().await {
                     zincio::spawn_detached((task_factory.as_ref())());
                 }
             });
         })?;
-    ready_rx.recv().map_err(|_| {
+    let runs_on_io_uring = ready_rx.recv().map_err(|_| {
         std::io::Error::other("primary runtime thread exited before reporting readiness")
     })??;
-    Ok(tx)
+    Ok(StartedPrimaryThread {
+        channel: tx,
+        runs_on_io_uring,
+    })
 }
 
 impl Runtime {
@@ -230,22 +190,40 @@ impl Runtime {
             Vec::len,
         );
 
-        crate::admin::ADMIN_METRICS
-            .runtime_metrics
-            .write()
-            .primary_threads = available_parallelism;
-
-        let primary_task_channels = (0..available_parallelism)
+        let io_uring_supported = zincio::util::supports_io_uring();
+        let driver = if settings.io_uring_enabled && io_uring_supported {
+            PrimaryDriver::IoUring
+        } else {
+            PrimaryDriver::Epoll
+        };
+        let primary_threads = (0..available_parallelism)
             .map(|i| {
                 let core_id = core_ids
                     .as_ref()
                     .and_then(|ids| ids.get(i % ids.len()).copied());
-                spawn_primary_thread(core_id, settings.io_uring_enabled)
+                spawn_primary_thread(core_id, driver)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let io_uring_enabled = driver == PrimaryDriver::IoUring
+            && primary_threads.iter().all(|thread| thread.runs_on_io_uring);
+        if driver == PrimaryDriver::IoUring && !io_uring_enabled {
+            log_warn!(
+                "io_uring is enabled in configuration and supported on this system, but failed \
+                 to initialize; at least one primary thread falls back to epoll"
+            );
+        }
+        {
+            let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
+            runtime_metrics.primary_threads = available_parallelism;
+            runtime_metrics.io_uring_supported = io_uring_supported;
+            runtime_metrics.io_uring_enabled = io_uring_enabled;
+        }
 
         Ok(Self {
-            primary_task_channels,
+            primary_task_channels: primary_threads
+                .into_iter()
+                .map(|thread| thread.channel)
+                .collect(),
             secondary_runtime: tokio::runtime::Builder::new_multi_thread()
                 .thread_name("Secondary runtime".to_string())
                 .worker_threads((available_parallelism / 2).max(1))
@@ -378,6 +356,24 @@ impl zincio::blocking::BlockingThreadPool for BlockingThreadPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: docs/configuration/server/core-directives.md, `GET /runtime`:
+    // `io_uring_supported` tells about the system, whatever the configuration
+    // says, and `io_uring_runtime_enabled` about the primary threads.
+    #[test]
+    fn io_uring_support_does_not_depend_on_the_configuration() {
+        let supported = zincio::util::supports_io_uring();
+        for io_uring_enabled in [false, true] {
+            let _runtime = Runtime::new(&RuntimeSettings {
+                io_uring_enabled,
+                ..RuntimeSettings::default()
+            })
+            .unwrap();
+            let metrics = crate::admin::ADMIN_METRICS.runtime_metrics.read();
+            assert_eq!(metrics.io_uring_supported, supported);
+            assert!(!metrics.io_uring_enabled || io_uring_enabled);
+        }
+    }
 
     #[test]
     fn a_task_spawned_on_each_primary_thread_runs_once_per_thread() {

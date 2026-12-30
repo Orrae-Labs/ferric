@@ -991,6 +991,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A second `admin` block is a configuration error**: Ferron read only the first `admin` block, so an `auth_token` in another one was ignored and the admin API had no authentication. Put all settings into one block.
 - **An unusable `listen` is a configuration error**: with a value such as `listen "localhost:8081"`, `listen "0.0.0.0"` or an unset environment variable, the admin API listened on `127.0.0.1:8081` without a message. `listen` takes an IP address with a port, and anything else now fails configuration validation.
 - **An address that the admin API cannot use is an error**: when another program had the port of `listen`, Ferric logged that and ran without the admin API. Ferric now does not start in this case, and it refuses a reload and keeps the previous configuration with its admin API.
+- **`io_uring_supported` tells about the system**: `GET /runtime` and the metric `ferric.admin.runtime.io_uring_supported` said that a system does not support `io_uring` whenever the configuration left it off. `io_uring_runtime_enabled` is now true only if every primary thread runs on `io_uring`, and not if the last one that started does.
 
 #### Password utility
 

@@ -37,78 +37,17 @@ impl Default for ReloadMetrics {
     }
 }
 
-/// What became of `io_uring` on the primary threads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum IoUringState {
-    /// No primary thread has started yet.
-    #[default]
-    NotStarted,
-    /// Configuration leaves `io_uring` off.
-    DisabledByConfig,
-    /// Configuration enables `io_uring`, but the kernel does not support it.
-    Unsupported,
-    /// Configuration enables `io_uring` and the kernel supports it, but no
-    /// primary thread's runtime has reported whether it came up on it.
-    Attempting,
-    /// The kernel supports `io_uring`, but the primary thread's runtime came
-    /// up without it and fell back to epoll.
-    InitFailed,
-    /// The primary threads run on `io_uring`.
-    Enabled,
-}
-
-impl IoUringState {
-    /// True when configuration enables `io_uring` and the kernel supports
-    /// it, whether or not initialization then succeeded.
-    // FIXME: the admin API and metrics report this as `io_uring_supported`,
-    // so a kernel that supports io_uring reads as unsupported whenever
-    // configuration disables it.
-    #[inline]
-    #[must_use]
-    pub const fn was_attempted(self) -> bool {
-        match self {
-            Self::NotStarted | Self::DisabledByConfig | Self::Unsupported => false,
-            Self::Attempting | Self::InitFailed | Self::Enabled => true,
-        }
-    }
-
-    /// The state once a primary thread is about to build a runtime that
-    /// tries `io_uring`. A state another primary thread already reported is
-    /// kept.
-    #[inline]
-    #[must_use]
-    pub const fn attempt_started(self) -> Self {
-        match self {
-            Self::NotStarted => Self::Attempting,
-            Self::DisabledByConfig
-            | Self::Unsupported
-            | Self::Attempting
-            | Self::InitFailed
-            | Self::Enabled => self,
-        }
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn is_enabled(self) -> bool {
-        match self {
-            Self::NotStarted
-            | Self::DisabledByConfig
-            | Self::Unsupported
-            | Self::Attempting
-            | Self::InitFailed => false,
-            Self::Enabled => true,
-        }
-    }
-}
-
 /// Metrics for the runtime.
 #[derive(Default)]
 #[non_exhaustive]
 pub struct RuntimeMetrics {
     /// Number of primary (per-CPU) threads.
     pub primary_threads: usize,
-    pub io_uring: IoUringState,
+    /// Whether the kernel supports `io_uring`, also if the configuration
+    /// leaves it off.
+    pub io_uring_supported: bool,
+    /// Whether every primary thread runs on `io_uring`.
+    pub io_uring_enabled: bool,
 }
 
 /// Global metrics store for admin API endpoints.
@@ -231,40 +170,4 @@ fn has_config_drift(metadata: &ConfigurationMetadata) -> bool {
         }
     }
     latest_mtime != metadata.config_mtime
-}
-
-#[cfg(test)]
-mod tests {
-    use super::IoUringState;
-
-    #[test]
-    fn io_uring_counts_as_enabled_only_when_running() {
-        // Requirement: `io_uring_runtime_enabled` is true only when the
-        // primary threads actually run on io_uring.
-        for (state, enabled) in [
-            (IoUringState::NotStarted, false),
-            (IoUringState::DisabledByConfig, false),
-            (IoUringState::Unsupported, false),
-            (IoUringState::Attempting, false),
-            (IoUringState::InitFailed, false),
-            (IoUringState::Enabled, true),
-        ] {
-            assert_eq!(state.is_enabled(), enabled, "{state:?}");
-        }
-    }
-
-    #[test]
-    fn io_uring_reads_as_supported_once_an_attempt_starts() {
-        // Requirement: `io_uring_supported` turns true when a primary thread
-        // starts building an io_uring runtime, before that runtime reports,
-        // and an outcome another thread already reported is not lost.
-        assert!(!IoUringState::NotStarted.was_attempted());
-        let started = IoUringState::NotStarted.attempt_started();
-        assert_eq!(started, IoUringState::Attempting);
-        assert!(started.was_attempted());
-        assert!(!started.is_enabled());
-        for reported in [IoUringState::InitFailed, IoUringState::Enabled] {
-            assert_eq!(reported.attempt_started(), reported);
-        }
-    }
 }
