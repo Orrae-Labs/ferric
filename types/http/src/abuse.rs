@@ -34,12 +34,12 @@ pub enum AbuseEventType {
 }
 
 impl AbuseEventType {
-    /// String representation for observability.
+    /// The value of `ferric.abuseban.reason`.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::RateLimitExceeded => "rate_limit_exceeded",
-            Self::BruteForceFailure => "brute_force_failure",
+            Self::RateLimitExceeded => "rate_limit",
+            Self::BruteForceFailure => "brute_force",
             Self::Custom => "custom",
             Self::ErrorRate => "error_rate",
         }

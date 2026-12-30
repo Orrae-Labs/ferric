@@ -12,7 +12,7 @@ use std::sync::Arc;
 use typemap_rev::Entry;
 
 use crate::config::{AbuseProtection, parse_abuse_protection_config};
-use crate::registry::{AbuseRegistry, RequestCounts};
+use crate::registry::{AbuseRegistry, BanReason, RequestCounts};
 
 /// HTTP pipeline stage that checks for IP bans and rejects banned clients.
 #[expect(
@@ -70,7 +70,7 @@ impl AbuseProtectionStage {
                     reject_banned(
                         context,
                         client_ip,
-                        ban.reason,
+                        &ban.reason,
                         ban.remaining.as_secs(),
                         log_rejections,
                     );
@@ -161,7 +161,7 @@ impl AbuseProtectionStage {
 fn reject_banned(
     context: &mut HttpContext,
     client_ip: std::net::IpAddr,
-    reason: String,
+    reason: &BanReason,
     remaining_secs: u64,
     log_rejections: bool,
 ) {
@@ -184,7 +184,7 @@ fn reject_banned(
         context.events.emit(ferric_observability::Event::Log(
             ferric_observability::LogEvent {
                 level: ferric_observability::LogLevel::Debug,
-                message: format!("Ban rejection: IP {client_ip} - {reason}"),
+                message: format!("Ban rejection: IP {client_ip} - {}", reason.text),
                 summary: "Ban rejection".into(),
                 target: "ferric-http-abuseban",
                 attributes: vec![
@@ -194,7 +194,7 @@ fn reject_banned(
                     ),
                     (
                         "ferric.abuseban.reason",
-                        LogAttributeValue::String(reason.clone()),
+                        LogAttributeValue::String(reason.as_attribute()),
                     ),
                     (
                         "ferric.abuseban.remaining_secs",
@@ -211,7 +211,7 @@ fn reject_banned(
             name: "ferric.abuseban.rejected",
             attributes: vec![(
                 "ferric.abuseban.reason",
-                ferric_observability::MetricAttributeValue::String(reason.clone()),
+                ferric_observability::MetricAttributeValue::String(reason.as_attribute()),
             )],
             measurement: ferric_observability::Measurement::Counter(
                 ferric_observability::UnsignedOrFloat::U64(1),
@@ -229,7 +229,7 @@ fn reject_banned(
     );
     sa.insert(
         "ferric.abuseban.reason",
-        TraceAttributeValue::String(reason.clone()),
+        TraceAttributeValue::String(reason.as_attribute()),
     );
     sa.insert(
         "ferric.abuseban.remaining_secs",
@@ -246,7 +246,7 @@ fn reject_banned(
     );
     log_fields.insert(
         "ferric.abuseban.reason".into(),
-        CustomAccessLogField::String(reason),
+        CustomAccessLogField::String(reason.as_attribute()),
     );
     log_fields.insert(
         "ferric.abuseban.remaining_secs".into(),

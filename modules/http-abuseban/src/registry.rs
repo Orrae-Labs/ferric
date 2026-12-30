@@ -100,11 +100,36 @@ impl AbuseRegistryConfig {
     }
 }
 
+/// Why a client was banned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BanReason {
+    source: AbuseEventType,
+    /// Has details such as the limit, so it is only for the message of a log.
+    pub text: String,
+}
+
+impl BanReason {
+    fn of(event: &AbuseEvent) -> Self {
+        Self {
+            source: event.event_type,
+            text: event.reason.clone(),
+        }
+    }
+
+    /// The value of `ferric.abuseban.reason`, one of a few.
+    pub(crate) fn as_attribute(&self) -> String {
+        self.source.as_str().to_owned()
+    }
+}
+
 /// Metadata for a single ban entry.
 #[derive(Debug)]
 struct BanEntry {
-    /// Reason for the ban.
-    reason: String,
+    reason: BanReason,
     /// When the ban expires.
     expires_at: Instant,
 }
@@ -262,7 +287,7 @@ const MAX_EVICTIONS_PER_EVENT: usize = 32;
 )]
 pub(crate) struct ActiveBan {
     /// Reason recorded when the ban was triggered.
-    pub reason: String,
+    pub reason: BanReason,
     /// Remaining ban duration.
     pub remaining: Duration,
 }
@@ -271,7 +296,7 @@ pub(crate) struct ActiveBan {
 #[derive(Debug, PartialEq, Eq)]
 struct ExpiredBan {
     ip: IpAddr,
-    reason: String,
+    reason: BanReason,
 }
 
 impl Default for AbuseRegistry {
@@ -487,7 +512,7 @@ impl AbuseRegistry {
                 .min(AbuseRegistryConfig::MAX_DURATION_SECS),
         );
         let ban_entry = BanEntry {
-            reason: event.reason.clone(),
+            reason: BanReason::of(event),
             expires_at: Instant::now() + ban_duration,
         };
         let is_new_ban = self.insert_ban(event.ip.to_canonical(), ban_entry);
@@ -593,10 +618,11 @@ impl AbuseRecorder for AbuseRegistry {
         };
 
         if result == EventResult::BanTriggered {
+            let reason = BanReason::of(event);
             ctx.events.emit(ferric_observability::Event::Log(
                 ferric_observability::LogEvent {
                     level: ferric_observability::LogLevel::Warn,
-                    message: format!("Ban triggered: IP {} - {}", event.ip, event.reason),
+                    message: format!("Ban triggered: IP {} - {}", event.ip, reason.text),
                     summary: "Ban triggered".into(),
                     target: "ferric-http-abuseban",
                     attributes: vec![
@@ -608,7 +634,7 @@ impl AbuseRecorder for AbuseRegistry {
                         ),
                         (
                             "ferric.abuseban.reason",
-                            ferric_observability::LogAttributeValue::String(event.reason.clone()),
+                            ferric_observability::LogAttributeValue::String(reason.as_attribute()),
                         ),
                     ],
                     trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
@@ -620,7 +646,7 @@ impl AbuseRecorder for AbuseRegistry {
                     name: "ferric.abuseban.triggered",
                     attributes: vec![(
                         "ferric.abuseban.reason",
-                        ferric_observability::MetricAttributeValue::String(event.reason.clone()),
+                        ferric_observability::MetricAttributeValue::String(reason.as_attribute()),
                     )],
                     measurement: ferric_observability::Measurement::Counter(
                         ferric_observability::UnsignedOrFloat::U64(1),
@@ -655,7 +681,7 @@ fn emit_ban_expired(ctx: &HttpContext, ExpiredBan { ip, reason }: &ExpiredBan) {
     ctx.events.emit(ferric_observability::Event::Log(
         ferric_observability::LogEvent {
             level: ferric_observability::LogLevel::Info,
-            message: format!("Ban expired: IP {ip} - {reason}"),
+            message: format!("Ban expired: IP {ip} - {}", reason.text),
             summary: "Ban expired".into(),
             target: "ferric-http-abuseban",
             attributes: vec![
@@ -665,7 +691,7 @@ fn emit_ban_expired(ctx: &HttpContext, ExpiredBan { ip, reason }: &ExpiredBan) {
                 ),
                 (
                     "ferric.abuseban.reason",
-                    ferric_observability::LogAttributeValue::String(reason.clone()),
+                    ferric_observability::LogAttributeValue::String(reason.as_attribute()),
                 ),
             ],
             trace_context: None,
@@ -677,7 +703,7 @@ fn emit_ban_expired(ctx: &HttpContext, ExpiredBan { ip, reason }: &ExpiredBan) {
             name: "ferric.abuseban.expired",
             attributes: vec![(
                 "ferric.abuseban.reason",
-                ferric_observability::MetricAttributeValue::String(reason.clone()),
+                ferric_observability::MetricAttributeValue::String(reason.as_attribute()),
             )],
             measurement: ferric_observability::Measurement::Counter(
                 ferric_observability::UnsignedOrFloat::U64(1),
@@ -798,7 +824,7 @@ mod tests {
             ]
         );
         let ban = registry.active_ban(test_ip(), &make_test_config()).unwrap();
-        assert_eq!(ban.reason, "Too fast");
+        assert_eq!(ban.reason, too_fast());
     }
 
     #[test]
@@ -1477,17 +1503,38 @@ mod tests {
         ban_test_ip(&registry, &config);
 
         let ban = registry.active_ban(test_ip(), &config).unwrap();
-        assert_eq!(ban.reason, "Too fast");
+        assert_eq!(ban.reason, too_fast());
         assert!(ban.remaining <= Duration::from_mins(1));
         assert_eq!(registry.take_expired_bans(Instant::now()), []);
         assert!(is_banned(&registry, test_ip(), &config));
         assert_eq!(registry.ban_count(), 1);
     }
 
+    fn too_fast() -> BanReason {
+        BanReason {
+            source: AbuseEventType::RateLimitExceeded,
+            text: "Too fast".into(),
+        }
+    }
+
+    // Requirement: the attribute of a metric has only the documented values.
+    #[test]
+    fn the_attribute_names_only_the_source() {
+        for (source, attribute) in [
+            (AbuseEventType::RateLimitExceeded, "rate_limit"),
+            (AbuseEventType::BruteForceFailure, "brute_force"),
+            (AbuseEventType::ErrorRate, "error_rate"),
+            (AbuseEventType::Custom, "custom"),
+        ] {
+            let event = AbuseEvent::new(source, test_ip(), "100 req/s exceeded".into(), 1);
+            assert_eq!(BanReason::of(&event).as_attribute(), attribute);
+        }
+    }
+
     /// Bans the client with this number for `duration`.
     fn ban_client(registry: &AbuseRegistry, client: u32, duration: Duration) {
         let entry = BanEntry {
-            reason: "Too fast".into(),
+            reason: too_fast(),
             expires_at: Instant::now() + duration,
         };
         assert!(registry.insert_ban(IpAddr::from(client.to_be_bytes()), entry));
@@ -1507,7 +1554,7 @@ mod tests {
             expired,
             [ExpiredBan {
                 ip: IpAddr::from(1_u32.to_be_bytes()),
-                reason: "Too fast".into()
+                reason: too_fast(),
             }]
         );
         assert_eq!(registry.take_expired_bans(Instant::now()), []);

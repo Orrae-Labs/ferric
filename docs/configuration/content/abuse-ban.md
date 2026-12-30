@@ -181,9 +181,9 @@ The allowlist check runs before the ban check. Matching IPs skip ban checks enti
 
 | Metric                        | Type    | Attributes                                                                 | Description                       |
 | ----------------------------- | ------- | -------------------------------------------------------------------------- | --------------------------------- |
-| `ferric.abuseban.rejected`    | Counter | `ferric.abuseban.reason` (`rate_limit`, `brute_force`)                     | Requests rejected by an IP ban.   |
-| `ferric.abuseban.triggered`   | Counter | `ferric.abuseban.reason` (`rate_limit`, `brute_force`, `error_rate`)       | Requests that triggered a ban.    |
-| `ferric.abuseban.expired`     | Counter | `ferric.abuseban.reason`                                                   | Bans that expired.                |
+| `ferric.abuseban.rejected`    | Counter | `ferric.abuseban.reason` (`rate_limit`, `brute_force`, `error_rate`, `custom`) | Requests rejected by an IP ban.   |
+| `ferric.abuseban.triggered`   | Counter | `ferric.abuseban.reason` (`rate_limit`, `brute_force`, `error_rate`, `custom`) | Requests that triggered a ban.    |
+| `ferric.abuseban.expired`     | Counter | `ferric.abuseban.reason` (`rate_limit`, `brute_force`, `error_rate`, `custom`) | Bans that expired.                |
 | `ferric.abuseban.active_bans` | Gauge   | none                                                                       | Current number of active bans.    |
 
 ### Logs
@@ -194,7 +194,7 @@ The allowlist check runs before the ban check. Matching IPs skip ban checks enti
 | Ban triggered  | WARN  | `client.address`, `ferric.abuseban.reason`                                                                   |
 | Ban expired    | INFO  | `client.address`, `ferric.abuseban.reason`                                                                   |
 
-`ferric.abuseban.reason` is `rate_limit`, `brute_force`, or `error_rate`, depending on the source. `ferric.abuseban.remaining_secs` counts the seconds left on the ban. `client.address` holds the client IP address.
+`ferric.abuseban.reason` is `rate_limit`, `brute_force`, `error_rate` or `custom` (from `custom_threshold`), depending on the source. The message of the log has the details, such as the limit. `ferric.abuseban.remaining_secs` counts the seconds left on the ban. `client.address` holds the client IP address.
 
 ### Access log fields
 

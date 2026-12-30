@@ -1178,6 +1178,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **IPv4-mapped ranges work in `allowlist`**: an address or range such as `::ffff:192.0.2.0/120` matched no client, so Ferron could ban clients that it should exempt. It now counts as the IPv4 range.
 - **Every expired ban is reported**: the `Ban expired` log, `ferric.abuseban.expired` and `ferric.abuseban.active_bans` missed bans of clients that never came back, and bans whose expiry was first noticed by an event such as a failed login. Ferric now reports each expired ban once, with the next request to a host with abuse protection.
 - **One ban at a time**: concurrent requests of one client could trigger a ban several times, each with a log and a metric. Only the first one now does.
+- **`ferric.abuseban.reason` has the documented values**: metrics, log attributes, access log fields and spans had the text of the reason, which contains details such as the limit, so that a metric could get many series. The value is now `rate_limit`, `brute_force`, `error_rate` or `custom`. The message of the log still has the text.
 
 #### Rate limiting
 
