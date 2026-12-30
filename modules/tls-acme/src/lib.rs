@@ -875,6 +875,7 @@ async fn handle_on_demand_request(
             Some(&block.cache_name()),
             on_demand_data.cache_path.as_deref(),
             sni_hostname,
+            event_sink,
         )
         .await
         {

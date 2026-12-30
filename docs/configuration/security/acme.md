@@ -202,7 +202,7 @@ Point every Ferric instance at the same shared `cache` directory (NFS, EFS, or C
 - Self-healing locks: the holder refreshes a heartbeat every 30 seconds. A lock without a heartbeat for 5 minutes is treated as stale and broken by the next contender, which logs a warning. A configuration reload cancels an order and removes its lock at once, so the next cycle can order again. A release deletes only its own lock, never a peer's.
 - Herd damping: skipped cycles return to the 10-second loop, and cycle sleeps include jitter so restarted nodes desynchronize.
 
-All nodes need one writable `cache` path with atomic create and rename semantics, and roughly synchronized clocks. In-memory caching cannot coordinate nodes.
+All nodes need one writable `cache` path with atomic create and rename semantics and hard links, and roughly synchronized clocks. In-memory caching cannot coordinate nodes.
 
 Challenge and key material is `0600` on Unix, but any node with cache access can read it. Restrict cache access to your Ferric hosts.
 
@@ -337,6 +337,7 @@ The ACME background task emits log events and metrics through the configured obs
 | `WARN`  | `Failed to share the ACME challenge for <host> with the other servers ...: <error>` | Challenge file write failure |
 | `WARN`  | `Broke a stale ACME provisioning lock for ...`                            | Stale lockfile cleared (holder crashed) |
 | `WARN`  | `Failed to acquire ACME provisioning lock for ..., proceeding without it` | Lock I/O failure, fail-open             |
+| `WARN`  | `Failed to refresh the ACME lock "<path>"...: <error>` | Lockfile heartbeat failure, tried again after 30 seconds |
 | `DEBUG` | `Skipping ACME provisioning for ...: a peer holds the provisioning lock`  | Contended cycle skipped (herd damping)  |
 | `DEBUG` | `ACME provisioning cycle started — checking N configurations`             | Each background loop iteration          |
 | `DEBUG` | `ACME account loaded from cache for ...`                                  | Account reused from cache               |
@@ -389,6 +390,7 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | ACME lock stale, broken             | WARN  | `ferric.acme.domains` (string), `ferric.acme.lock_key` (string): stale lockfile cleared after heartbeat lease expiry                |
 | ACME provisioning skipped           | DEBUG | `ferric.acme.domains` (string): peer holds the provisioning lock; this cycle is skipped                                             |
 | ACME lock acquisition failed        | WARN  | `ferric.acme.domains` (string), `error.message` (string): lock I/O failed, provisioning proceeds without coordination               |
+| ACME lock refresh failed | WARN | `error.message` (string): peers can take the lock over when no refresh succeeds for 5 minutes |
 | ACME account creation failed        | WARN  | `ferric.acme.domains` (string), `ferric.acme.provider` (string), `error.message` (string)                                           |
 | ACME account load/create failed     | ERROR | `ferric.acme.domains` (string), `error.message` (string)                                                                            |
 | ACME order creation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |

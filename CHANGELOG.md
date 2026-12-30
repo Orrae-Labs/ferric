@@ -885,6 +885,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The list of on-demand hostnames is not lost**: with a corrupt `hostname_*` file in the ACME cache, the next on-demand hostname replaced the whole list, and the certificates of the other hostnames were not loaded after a restart. Ferric now keeps the file and logs an error. It also no longer changes the file without the lock that protects it from other servers.
 - **Failures to share an ACME challenge are logged**: when Ferric could not write a challenge file to a shared `cache`, validation failed at the other servers without a hint in the logs. Ferric now logs a warning.
 - **`no_verification` applies when an ACME account is registered again**: when the ACME server did not know the account any more, Ferric created a new one with verification of the server certificate on, which failed with a private certificate authority.
+- **More reliable locks in a shared ACME cache**: Ferric could place an order without the lock when a write of the lockfile failed, for example on a full disk, when a single read of it failed, or when two servers found the same stale lock at once. A released lock could also come back and hold up the other servers for 5 minutes. A lockfile that cannot be removed is now an error in the log, instead of repeated attempts for 5 seconds.
 
 #### Configuration formatter
 

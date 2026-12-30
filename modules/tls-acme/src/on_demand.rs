@@ -65,6 +65,7 @@ pub async fn add_domain_to_cache(
     sni_hostname: Option<&str>,
     cache_path: Option<&Path>,
     domain: &str,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(cache_path) = cache_path else {
         return Ok(());
@@ -79,6 +80,7 @@ pub async fn add_domain_to_cache(
         domain,
         "",
         std::time::Duration::from_secs(3),
+        event_sink,
     )
     .await?
     {
@@ -341,7 +343,8 @@ mod tests {
     #[tokio::test]
     async fn the_hostname_list_is_never_lost() {
         let dir = tempfile::tempdir().unwrap();
-        let add = |domain| add_domain_to_cache(443, None, Some(dir.path()), domain);
+        let event_sink = Arc::new(ferric_observability::CompositeEventSink::new(vec![]));
+        let add = |domain| add_domain_to_cache(443, None, Some(dir.path()), domain, &event_sink);
         let read = || get_cached_domains(443, None, Some(dir.path()));
         add("a.example.com").await.unwrap();
         add("b.example.com").await.unwrap();

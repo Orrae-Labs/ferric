@@ -221,6 +221,7 @@ async fn acquire_provisioning_lock(
         domains_label,
         &config.directory,
         Duration::from_secs(5),
+        event_sink,
     )
     .await
     {
