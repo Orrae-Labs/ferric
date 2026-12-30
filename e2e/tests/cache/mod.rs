@@ -11,6 +11,7 @@ use e2e::common;
 mod dictionary;
 mod lscache;
 mod persistence;
+mod revalidation;
 mod zones;
 
 /// The first parameter of `Cache-Status`, such as `hit`, `fwd=uri-miss` or
@@ -254,8 +255,7 @@ async fn test_cache_expiry() {
     .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    // `fwd=stale`, or `fwd=uri-miss` once the expired entry is cleaned up.
-    assert!(!is_cache_hit(&response));
+    assert_eq!(cache_outcome(&response), "fwd=stale");
     assert_eq!(&*response.bytes().await.unwrap(), b"v2");
 
     container.stop().await.unwrap();
@@ -1525,9 +1525,8 @@ async fn test_cache_stale_while_revalidate() {
 
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-    // Bump the version to v2 and make the next upstream fetch slow, so the
-    // leader stays in flight while a concurrent follower observes the stale
-    // entry.
+    // Bump the version to v2 and make the next upstream fetch slow, so that both
+    // requests come while the page is being refreshed.
     let resp = backend
         .post(format!(
             "http://localhost:{backend_port}/cache-swr/update?id=swr-test"
@@ -1545,67 +1544,30 @@ async fn test_cache_stale_while_revalidate() {
         .unwrap();
     assert!(resp.status().is_success());
 
-    // Fire two concurrent requests. One becomes the leader and revalidates
-    // with the backend (v2), the other becomes a follower and is served the
-    // stale entry (v1) while the leader is in flight.
-    let (first, second) = tokio::join!(
+    // No client waits for the backend.
+    let responses: [_; 2] = tokio::join!(
         ctx.get("/cache-swr?id=swr-test"),
         ctx.get("/cache-swr?id=swr-test")
-    );
-    // Either request can reach the server first, so the fresh response tells
-    // which one was the leader.
-    let first_is_leader = first
-        .headers()
-        .get("X-Backend-Version")
-        .is_some_and(|version| version == "2");
-    let (leader, follower) = if first_is_leader {
-        (first, second)
-    } else {
-        (second, first)
+    )
+    .into();
+    for response in responses {
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let cache_status = response.headers()["Cache-Status"].to_str().unwrap();
+        assert!(
+            cache_status.contains("stale-while-revalidate"),
+            "{cache_status}"
+        );
+        assert_eq!(response.headers()["X-Backend-Version"], "1");
+    }
+
+    let is_refreshed = async {
+        while ctx.get("/cache-swr?id=swr-test").await.headers()["X-Backend-Version"] != "2" {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     };
-    assert_eq!(leader.status(), reqwest::StatusCode::OK);
-    assert_eq!(follower.status(), reqwest::StatusCode::OK);
-
-    let leader_version = leader
-        .headers()
-        .get("X-Backend-Version")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let follower_version = follower
-        .headers()
-        .get("X-Backend-Version")
-        .unwrap()
-        .to_str()
-        .unwrap();
-
-    assert_eq!(
-        (leader_version, follower_version),
-        ("2", "1"),
-        "leader must receive the fresh response and the follower the stale one"
-    );
-
-    let leader_status = leader
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let follower_status = follower
-        .headers()
-        .get("Cache-Status")
-        .unwrap()
-        .to_str()
-        .unwrap();
-
-    assert!(
-        leader_status.contains("revalidated"),
-        "leader Cache-Status should be revalidated, got: {leader_status}"
-    );
-    assert!(
-        follower_status.contains("stale-while-revalidate"),
-        "follower Cache-Status should be stale-while-revalidate, got: {follower_status}"
-    );
+    tokio::time::timeout(std::time::Duration::from_secs(20), is_refreshed)
+        .await
+        .expect("the page must be refreshed in the background");
 }
 
 #[tokio::test]

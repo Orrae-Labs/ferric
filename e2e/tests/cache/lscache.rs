@@ -1177,34 +1177,27 @@ async fn test_lscache_purge_stale_flag() {
         .await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-    // The stale purge expires the entry in place instead of deleting it:
-    // the next request revalidates (detail=revalidated) rather than missing,
-    // and concurrent followers would keep serving stale while it does.
-    let resp = ctx
-        .get_with_headers(
-            "/stale-test",
-            &[
-                (
-                    "X-Test-Upstream-Cache-Control",
-                    "public,max-age=60,stale-while-revalidate=120",
-                ),
-                ("X-Test-Tag", "StaleTag"),
-                ("X-Test-Body", "stale-v2"),
-            ],
-        )
-        .await;
+    // The stale purge expires the entry in place instead of deleting it: the next
+    // client gets it at once, and Ferric fetches the new page in the background.
+    let headers = [
+        (
+            "X-Test-Upstream-Cache-Control",
+            "public,max-age=60,stale-while-revalidate=120",
+        ),
+        ("X-Test-Tag", "StaleTag"),
+        ("X-Test-Body", "stale-v2"),
+    ];
+    let resp = ctx.get_with_headers("/stale-test", &headers).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let cache_status = resp
-        .headers()
-        .get("Cache-Status")
-        .expect("Cache-Status header missing")
-        .to_str()
-        .unwrap()
-        .to_string();
+    let cache_status = resp.headers()["Cache-Status"].to_str().unwrap();
     assert!(
-        cache_status.contains("revalidated"),
-        "Cache-Status should be revalidated after a stale purge, got: {cache_status}"
+        cache_status.contains("stale-while-revalidate"),
+        "the entry must stay in use after a stale purge, got: {cache_status}"
     );
+    assert_eq!(resp.text().await.unwrap(), "stale-v1");
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let resp = ctx.get_with_headers("/stale-test", &headers).await;
     assert_eq!(resp.text().await.unwrap(), "stale-v2");
 }
 
