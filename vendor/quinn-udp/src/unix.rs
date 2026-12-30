@@ -31,12 +31,8 @@ pub struct UdpSocketState {
     gro_segments: usize,
     may_fragment: bool,
 
-    /// True if we have received EINVAL error from `sendmsg` system call at least once.
-    ///
-    /// If enabled, we assume that old kernel is used and switch to fallback mode.
-    /// In particular, we do not use `IP_TOS` `cmsg_type` in this case,
-    /// which is not supported on Linux <3.13 and results in not sending the UDP packet at all.
-    sendmsg_einval: AtomicBool,
+    /// Whether the system refuses `IP_TOS` in a control message, as Linux before 3.13 does
+    tos_refused: AtomicBool,
 }
 
 impl UdpSocketState {
@@ -123,7 +119,7 @@ impl UdpSocketState {
             max_gso_segments: AtomicUsize::new(gso::max_gso_segments()),
             gro_segments: gro::gro_segments(),
             may_fragment,
-            sendmsg_einval: AtomicBool::new(false),
+            tos_refused: AtomicBool::new(false),
         })
     }
 
@@ -204,17 +200,6 @@ impl UdpSocketState {
     pub const fn may_fragment(&self) -> bool {
         self.may_fragment
     }
-
-    /// Returns true if we previously got an EINVAL error from `sendmsg` syscall.
-    fn sendmsg_einval(&self) -> bool {
-        self.sendmsg_einval.load(Ordering::Relaxed)
-    }
-
-    /// Sets the flag indicating we got EINVAL error from `sendmsg` syscall.
-    #[cfg(not(target_os = "macos"))]
-    fn set_sendmsg_einval(&self) {
-        self.sendmsg_einval.store(true, Ordering::Relaxed);
-    }
 }
 
 /// The source address to ask for. FreeBSD refuses one for IPv4 if the socket is bound to an
@@ -226,11 +211,94 @@ fn source_address(io: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Option
     Ok(src_ip.filter(|ip| may_ask || ip.is_ipv6()))
 }
 
+/// The size of the datagrams in `transmit`, if the system must split it into several.
+///
+/// Some network drivers don't like being told to do GSO even if there is effectively only a single
+/// segment. This case is actually quite common when splitting up a prepared GSO batch again after
+/// GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the
+/// segment size.
+#[cfg(target_os = "linux")]
+fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
+    transmit
+        .segment_size
+        .filter(|segment_size| (1..transmit.contents.len()).contains(segment_size))
+}
+
+fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+    let result = send_message(state, io, transmit);
+    // Some network adapters and drivers do not support GSO. Unfortunately, Linux
+    // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
+    // when we try to actually send datagrams using it.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = &result
+        && let Some(libc::EIO | libc::EINVAL) = error.raw_os_error()
+        && let Some(segment_size) = gso_segment_size(transmit)
+    {
+        return send_segments(state, io, transmit, segment_size);
+    }
+    result
+}
+
+/// Sends each datagram of `transmit` on its own, after the system refused to split it.
+///
+/// The system also refuses an address that it cannot send to, which says nothing about others. So
+/// segmentation is turned off only if the first datagram gets out without it.
+#[cfg(target_os = "linux")]
+fn send_segments(
+    state: &UdpSocketState,
+    io: &SockRef<'_>,
+    transmit: &Transmit<'_>,
+    segment_size: usize,
+) -> io::Result<()> {
+    let mut results = transmit.contents.chunks(segment_size).map(|contents| {
+        let segment = Transmit {
+            contents,
+            segment_size: None,
+            ..transmit.clone()
+        };
+        send_message(state, io, &segment)
+    });
+    results.next().unwrap_or(Ok(()))?;
+    if state.max_gso_segments.swap(1, Ordering::Relaxed) > 1 {
+        tracing::info!("the system cannot split datagrams; halting segmentation offload");
+    }
+    // The first datagram is out, so the caller must not send all of them again. A later one that
+    // fails is lost, as it can be on the network.
+    results.for_each(drop);
+    Ok(())
+}
+
+/// Sends `transmit` with one message, and again without `IP_TOS` if the system refuses that.
+fn send_message(
+    state: &UdpSocketState,
+    io: &SockRef<'_>,
+    transmit: &Transmit<'_>,
+) -> io::Result<()> {
+    let with_tos = !state.tos_refused.load(Ordering::Relaxed);
+    let result = sendmsg(io, transmit, with_tos);
+    if let Err(error) = &result
+        && error.raw_os_error() == Some(libc::EINVAL)
+        && with_tos
+        && has_ipv4_destination(transmit)
+    {
+        sendmsg(io, transmit, false)?;
+        // It was not the address or anything else that the system refused.
+        state.tos_refused.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    result
+}
+
+/// True for IPv4 or IPv4-Mapped IPv6
+const fn has_ipv4_destination(transmit: &Transmit<'_>) -> bool {
+    transmit.destination.ip().to_canonical().is_ipv4()
+}
+
 #[expect(
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
-fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, with_tos: bool) -> io::Result<()> {
     #[cfg(target_os = "freebsd")]
     let src_ip = source_address(io, transmit.src_ip)?;
     #[cfg(not(target_os = "freebsd"))]
@@ -242,58 +310,25 @@ fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io
         iov_len: transmit.contents.len(),
     };
     let mut cmsgs = cmsg::Aligned([0; CMSG_LEN]);
+    let mut hdr = empty_header();
+    // As above, `sendmsg` only reads the address.
+    hdr.msg_name = dst_addr.as_ptr().cast_mut().cast();
+    hdr.msg_namelen = dst_addr.len();
+    hdr.msg_iov = &raw mut iovec;
+    hdr.msg_iovlen = 1;
+    encode_cmsgs(&mut hdr, &mut cmsgs, transmit, src_ip, with_tos)?;
 
     loop {
-        let mut hdr = empty_header();
-        // As above, `sendmsg` only reads the address.
-        hdr.msg_name = dst_addr.as_ptr().cast_mut().cast();
-        hdr.msg_namelen = dst_addr.len();
-        hdr.msg_iov = &raw mut iovec;
-        hdr.msg_iovlen = 1;
-        encode_cmsgs(
-            &mut hdr,
-            &mut cmsgs,
-            transmit,
-            src_ip,
-            state.sendmsg_einval(),
-        )?;
-
         // SAFETY: the header has only pointers to `dst_addr`, `iovec` with the contents of the
         // datagram, and `cmsgs`, which outlive the call, each with its length.
         let sent = unsafe { libc::sendmsg(io.as_raw_fd(), &raw const hdr, 0) };
         if sent >= 0 {
             return Ok(());
         }
-
         let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::Interrupted {
-            // Retry the transmission
-            continue;
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
-
-        // Some network adapters and drivers do not support GSO. Unfortunately, Linux
-        // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
-        // when we try to actually send datagrams using it.
-        //
-        // Prevent new transmits from being scheduled using GSO. Existing GSO transmits
-        // may already be in the pipeline, so we need to tolerate additional failures.
-        #[cfg(target_os = "linux")]
-        if let Some(libc::EIO | libc::EINVAL) = error.raw_os_error()
-            && state.max_gso_segments() > 1
-        {
-            tracing::info!("`libc::sendmsg` failed with {error}; halting segmentation offload");
-            state.max_gso_segments.store(1, Ordering::Relaxed);
-        }
-
-        // Some arguments to `sendmsg` are not supported. Switch to
-        // fallback mode and retry if we haven't already.
-        #[cfg(not(target_os = "macos"))]
-        if error.raw_os_error() == Some(libc::EINVAL) && !state.sendmsg_einval() {
-            state.set_sendmsg_einval();
-            continue;
-        }
-
-        return Err(error);
     }
 }
 
@@ -416,7 +451,7 @@ fn encode_cmsgs(
     ctrl: &mut cmsg::Aligned<[u8; CMSG_LEN]>,
     transmit: &Transmit<'_>,
     src_ip: Option<IpAddr>,
-    sendmsg_einval: bool,
+    with_tos: bool,
 ) -> io::Result<()> {
     hdr.msg_control = ctrl.0.as_mut_ptr().cast();
     hdr.msg_controllen = from_usize(CMSG_LEN);
@@ -425,24 +460,16 @@ fn encode_cmsgs(
     let mut encoder = unsafe { cmsg::Encoder::new(hdr) };
 
     let ecn = transmit.ecn.map_or(0, |codepoint| codepoint as u8);
-    // True for IPv4 or IPv4-Mapped IPv6
-    if transmit.destination.ip().to_canonical().is_ipv4() {
-        if !sendmsg_einval {
+    if has_ipv4_destination(transmit) {
+        if with_tos {
             encoder.push(libc::IPPROTO_IP, libc::IP_TOS, IpTosTy::from(ecn))?;
         }
     } else {
         encoder.push(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, c_int::from(ecn))?;
     }
 
-    // Only set the segment size if it is less than the size of the contents.
-    // Some network drivers don't like being told to do GSO even if there is effectively only a single segment (i.e. `segment_size == transmit.contents.len()`)
-    // Additionally, a `segment_size` that is greater than the content also means there is effectively only a single segment.
-    // This case is actually quite common when splitting up a prepared GSO batch again after GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the segment size.
     #[cfg(target_os = "linux")]
-    if let Some(segment_size) = transmit
-        .segment_size
-        .filter(|segment_size| *segment_size < transmit.contents.len())
-    {
+    if let Some(segment_size) = gso_segment_size(transmit) {
         let segment_size = u16::try_from(segment_size)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         encoder.push(libc::SOL_UDP, libc::UDP_SEGMENT, segment_size)?;
@@ -836,7 +863,7 @@ const OPTION_ON: c_int = 1;
 #[cfg(test)]
 mod tests {
     use std::{
-        net::UdpSocket,
+        net::{SocketAddr, UdpSocket},
         os::{fd::AsFd, unix::net::UnixDatagram},
     };
 
@@ -893,5 +920,71 @@ mod tests {
             sender.send(b"datagram").unwrap();
             assert_eq!(receive_all(&receiver, receive), [b""]);
         }
+    }
+
+    fn transmit(destination: SocketAddr) -> Transmit<'static> {
+        Transmit {
+            destination,
+            ecn: Some(EcnCodepoint::Ect0),
+            contents: b"datagram",
+            segment_size: None,
+            src_ip: None,
+        }
+    }
+
+    // Requirement: an address that the system refuses to send to says nothing about the others,
+    // which keep ECN and segmentation. Port 0 is one, and any packet can have it as its source.
+    #[test]
+    fn a_refused_address_turns_nothing_off() {
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender_state = UdpSocketState::new(&(&sender).into()).unwrap();
+        let receiver_state = UdpSocketState::new(&(&receiver).into()).unwrap();
+        receiver.set_nonblocking(false).unwrap();
+        let max_gso_segments = sender_state.max_gso_segments();
+        for segment_size in [None, Some(4)] {
+            let refused = Transmit {
+                segment_size,
+                ..transmit((Ipv4Addr::LOCALHOST, 0).into())
+            };
+            sender_state
+                .try_send(&(&sender).into(), &refused)
+                .unwrap_err();
+        }
+        assert_eq!(sender_state.max_gso_segments(), max_gso_segments);
+
+        sender_state
+            .try_send(&(&sender).into(), &transmit(receiver.local_addr().unwrap()))
+            .unwrap();
+        let mut meta = [RecvMeta::default()];
+        let mut buffer = [0; 64];
+        receiver_state
+            .recv(
+                &(&receiver).into(),
+                &mut [IoSliceMut::new(&mut buffer)],
+                &mut meta,
+            )
+            .unwrap();
+        assert_eq!(meta[0].ecn, Some(EcnCodepoint::Ect0));
+    }
+
+    // Requirement: if the system cannot split datagrams, they are sent one by one and none is lost.
+    // Linux refuses to split into more than 128 datagrams.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_segmentation_loses_no_datagram() {
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        let state = UdpSocketState::new(&(&sender).into()).unwrap();
+        let contents: [u8; 150] = std::array::from_fn(|index| u8::try_from(index).unwrap());
+        let segmented = Transmit {
+            contents: &contents,
+            segment_size: Some(1),
+            ..transmit(receiver.local_addr().unwrap())
+        };
+        state.try_send(&(&sender).into(), &segmented).unwrap();
+        assert_eq!(state.max_gso_segments(), 1);
+        assert_eq!(receive_all(&receiver, recv).concat(), contents);
     }
 }
