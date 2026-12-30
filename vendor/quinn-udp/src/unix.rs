@@ -9,13 +9,13 @@ use std::{
 
 use socket2::{SockAddr, SockAddrStorage, SockRef};
 
-#[cfg(target_os = "linux")]
-use super::gso_segment_size;
 use super::{
     EcnCodepoint, RecvMeta, Transmit, UdpSockRef, cmsg,
     num::{from_usize, to_usize},
     send_error_log::SendErrorLog,
 };
+#[cfg(target_os = "linux")]
+use super::{gso_segment_size, num::checked_from_usize};
 
 #[cfg(target_os = "freebsd")]
 type IpTos = u8;
@@ -491,9 +491,11 @@ fn encode_cmsgs(
 
     #[cfg(target_os = "linux")]
     if let Some(segment_size) = gso_segment_size(transmit) {
-        let segment_size = u16::try_from(segment_size)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        encoder.push(libc::SOL_UDP, libc::UDP_SEGMENT, segment_size)?;
+        encoder.push(
+            libc::SOL_UDP,
+            libc::UDP_SEGMENT,
+            checked_from_usize::<u16>(segment_size)?,
+        )?;
     }
 
     match src_ip {

@@ -13,7 +13,7 @@ use windows_sys::Win32::{Networking::WinSock, System::IO::OVERLAPPED};
 
 use crate::{
     EcnCodepoint, RecvMeta, Transmit, UdpSockRef, cmsg, gso_segment_size,
-    num::{from_usize, to_usize},
+    num::{checked_from_usize, from_usize, to_usize},
     send_error_log::SendErrorLog,
 };
 
@@ -271,7 +271,7 @@ fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     // `WSASendMsg` only reads the buffer and the address, but shares the types with `WSARecvMsg`.
     let mut data = WinSock::WSABUF {
         buf: transmit.contents.as_ptr().cast_mut(),
-        len: from_usize(transmit.contents.len()),
+        len: checked_from_usize(transmit.contents.len())?,
     };
     let mut wsa_msg = WinSock::WSAMSG {
         name: destination.as_ptr().cast_mut().cast(),
@@ -361,7 +361,7 @@ fn encode_cmsgs(
         encoder.push(
             WinSock::IPPROTO_UDP,
             WinSock::UDP_SEND_MSG_SIZE,
-            from_usize::<u32>(segment_size),
+            checked_from_usize::<u32>(segment_size)?,
         )?;
     }
     Ok(())
