@@ -153,7 +153,7 @@ The `access_pattern` directive sets the text pattern. Common patterns:
 | `%%`              | Literal `%` character                              | `%%`                               |
 | Other text        | Copied unchanged                                   | `"`, `-`                           |
 
-`%{format}t` and `timestamp_format` use strftime syntax. An invalid format is a configuration error.
+`%{format}t` and `timestamp_format` use strftime syntax. An invalid format is a configuration error. So is a `%` that starts none of these tokens. Ferric writes `-` for a field or header that the request does not have.
 
 Header names are case-insensitive. Ferric converts hyphens to underscores internally. Use `%{Header-Name}o` for response headers.
 

@@ -810,6 +810,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Global `observability` blocks**: Ferric ignored one without a provider, or with one that does not exist. This is now an error, as it is for a host.
 - **`log` and `error_log` need a path**: without one, or with `true` instead of it, Ferric accepted them and wrote no log. Both are errors now.
 - **JSON application logs have the message**: a line of `error_format json` had only the summary of an event, such as "Configuration reload error". The new field `message` has the details, as in the text format.
+- **Mistakes in `access_pattern` are errors**: `%{Referer}` without the `i` was written as `%{Referer`, and a `%{` without its `}` and a `%` before anything but a name were copied. `ferric validate` now names the wrong part.
 
 #### CGI, FastCGI and SCGI
 

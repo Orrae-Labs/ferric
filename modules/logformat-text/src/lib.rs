@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Local, TimeZone};
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, first_entry_span,
 };
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
@@ -39,112 +39,106 @@ struct FormatPattern {
     tokens: Vec<FormatToken>,
 }
 
-impl FormatPattern {
-    fn parse(pattern: &str) -> Self {
-        let tokens = Self::tokenize(pattern);
-        Self { tokens }
-    }
+/// Why a pattern is invalid.
+#[derive(Debug, PartialEq, Eq)]
+enum PatternError {
+    /// A `%{` without a `}`. Holds the text after it.
+    Unterminated(String),
+    /// `%{...}` without a known letter after it. Holds the text in the braces.
+    UnknownKind(String),
+    /// `%{}i` or `%{}o`.
+    NoHeaderName,
+    /// A `%` before this character, or at the end.
+    UnknownToken(Option<char>),
+}
 
-    fn tokenize(pattern: &str) -> Vec<FormatToken> {
+impl std::fmt::Display for PatternError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unterminated(text) => write!(f, "`%{{{text}` has no `}}`"),
+            Self::UnknownKind(text) => write!(
+                f,
+                "`%{{{text}}}` needs an `i` (request header), `o` (response header) or `t` (time) \
+                 after it"
+            ),
+            Self::NoHeaderName => write!(f, "`%{{}}` needs the name of a header"),
+            Self::UnknownToken(next) => {
+                let next = next.map_or_default(String::from);
+                write!(f, "`%{next}` is no token; write `%%` for a percent sign")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PatternError {}
+
+type Characters<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+impl FormatPattern {
+    /// # Errors
+    ///
+    /// Returns an error if a `%` in the pattern does not start a token.
+    fn parse(pattern: &str) -> Result<Self, PatternError> {
         let mut tokens = Vec::new();
         let mut chars = pattern.chars().peekable();
-        let mut literal_buf = String::new();
+        let mut literal = String::new();
 
         while let Some(c) = chars.next() {
             if c != '%' {
-                literal_buf.push(c);
+                literal.push(c);
                 continue;
             }
-
-            if !literal_buf.is_empty() {
-                tokens.push(FormatToken::Literal(std::mem::take(&mut literal_buf)));
+            if chars.next_if_eq(&'%').is_some() {
+                literal.push('%');
+                continue;
             }
-
-            Self::parse_token(&mut chars, &mut tokens, &mut literal_buf);
+            if !literal.is_empty() {
+                tokens.push(FormatToken::Literal(std::mem::take(&mut literal)));
+            }
+            tokens.push(Self::parse_token(&mut chars)?);
         }
 
-        if !literal_buf.is_empty() {
-            tokens.push(FormatToken::Literal(literal_buf));
+        if !literal.is_empty() {
+            tokens.push(FormatToken::Literal(literal));
         }
-
-        tokens
+        Ok(Self { tokens })
     }
 
-    fn parse_token(
-        chars: &mut std::iter::Peekable<std::str::Chars>,
-        tokens: &mut Vec<FormatToken>,
-        literal_buf: &mut String,
-    ) {
-        match chars.peek() {
-            Some(&'%') => {
-                chars.next();
-                literal_buf.push('%');
-            }
-            Some(&'{') => Self::parse_braced_token(chars, tokens, literal_buf),
-            Some(&c) if c.is_alphabetic() || c == '_' => Self::parse_field_token(chars, tokens),
-            _ => literal_buf.push('%'),
+    /// Parses the token after a `%`.
+    fn parse_token(chars: &mut Characters<'_>) -> Result<FormatToken, PatternError> {
+        if chars.next_if_eq(&'{').is_some() {
+            return Self::parse_braced_token(chars);
         }
+        if !chars.peek().is_some_and(|c| c.is_alphabetic() || *c == '_') {
+            return Err(PatternError::UnknownToken(chars.next()));
+        }
+        let mut field_name = String::new();
+        while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
+            field_name.push(c);
+        }
+        Ok(if field_name == "t" {
+            FormatToken::Timestamp(None)
+        } else {
+            FormatToken::Field(field_name)
+        })
     }
 
-    fn parse_braced_token(
-        chars: &mut std::iter::Peekable<std::str::Chars>,
-        tokens: &mut Vec<FormatToken>,
-        literal_buf: &mut String,
-    ) {
-        chars.next();
+    fn parse_braced_token(chars: &mut Characters<'_>) -> Result<FormatToken, PatternError> {
         let mut inner = String::new();
         loop {
             match chars.next() {
                 Some('}') => break,
                 Some(c) => inner.push(c),
-                None => {
-                    literal_buf.push_str("%{");
-                    literal_buf.push_str(&inner);
-                    return;
-                }
+                None => return Err(PatternError::Unterminated(inner)),
             }
         }
 
-        match chars.peek() {
-            Some(&'i') => {
-                chars.next();
-                tokens.push(FormatToken::Header(request_header_field(&inner)));
-            }
-            Some(&'o') => {
-                chars.next();
-                tokens.push(FormatToken::ResponseHeader(response_header_field(&inner)));
-            }
-            Some(&'t') => {
-                chars.next();
-                tokens.push(FormatToken::Timestamp(Some(inner)));
-            }
-            _ => {
-                literal_buf.push_str("%{");
-                literal_buf.push_str(&inner);
-            }
-        }
-    }
-
-    fn parse_field_token(
-        chars: &mut std::iter::Peekable<std::str::Chars>,
-        tokens: &mut Vec<FormatToken>,
-    ) {
-        let Some(first) = chars.next() else {
-            return;
-        };
-        let mut field_name = String::from(first);
-        while let Some(&nc) = chars.peek() {
-            if nc.is_alphanumeric() || nc == '_' {
-                field_name.push(nc);
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if field_name == "t" {
-            tokens.push(FormatToken::Timestamp(None));
-        } else {
-            tokens.push(FormatToken::Field(field_name));
+        match chars.next() {
+            Some('i' | 'o') if inner.is_empty() => Err(PatternError::NoHeaderName),
+            Some('i') => Ok(FormatToken::Header(request_header_field(&inner))),
+            Some('o') => Ok(FormatToken::ResponseHeader(response_header_field(&inner))),
+            Some('t') => Ok(FormatToken::Timestamp(Some(inner))),
+            Some(_) | None => Err(PatternError::UnknownKind(inner)),
         }
     }
 
@@ -217,9 +211,14 @@ where
     Ok(timestamp)
 }
 
+type TextConfig = (Arc<FormatPattern>, Option<String>, Vec<String>);
+
+/// # Errors
+///
+/// Returns an error if `access_pattern` is invalid.
 fn parse_config(
     log_config: &ferric_core::config::ServerConfigurationBlock,
-) -> (Arc<FormatPattern>, Option<String>, Vec<String>) {
+) -> Result<TextConfig, PatternError> {
     let pattern_str = log_config
         .directives
         .get("access_pattern")
@@ -250,8 +249,8 @@ fn parse_config(
                     .collect::<Vec<_>>()
             });
 
-    let pattern = get_or_compile_pattern(&pattern_str);
-    (pattern, timestamp_format, enabled_fields)
+    let pattern = get_or_compile_pattern(&pattern_str)?;
+    Ok((pattern, timestamp_format, enabled_fields))
 }
 
 // FIXME: PATTERN_CACHE is a process-wide static that never evicts, and it
@@ -260,14 +259,15 @@ fn parse_config(
 static PATTERN_CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Arc<FormatPattern>>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
-fn get_or_compile_pattern(pattern_str: &str) -> Arc<FormatPattern> {
-    let mut cache = PATTERN_CACHE.lock();
-    if let Some(pattern) = cache.get(pattern_str) {
-        return Arc::clone(pattern);
+fn get_or_compile_pattern(pattern_str: &str) -> Result<Arc<FormatPattern>, PatternError> {
+    if let Some(pattern) = PATTERN_CACHE.lock().get(pattern_str) {
+        return Ok(Arc::clone(pattern));
     }
-    let pattern = Arc::new(FormatPattern::parse(pattern_str));
-    cache.insert(pattern_str.to_string(), Arc::clone(&pattern));
-    pattern
+    let pattern = Arc::new(FormatPattern::parse(pattern_str)?);
+    PATTERN_CACHE
+        .lock()
+        .insert(pattern_str.to_string(), Arc::clone(&pattern));
+    Ok(pattern)
 }
 
 struct TextVisitor<'a> {
@@ -322,7 +322,7 @@ impl Provider<LogFormatterContext> for TextFormatObservabilityProvider {
     }
 
     fn execute(&self, ctx: &mut LogFormatterContext) -> Result<(), Box<dyn std::error::Error>> {
-        let (pattern, timestamp_format, enabled_fields) = parse_config(&ctx.log_config);
+        let (pattern, timestamp_format, enabled_fields) = parse_config(&ctx.log_config)?;
         let mut visitor = TextVisitor::new(&enabled_fields);
         ctx.access_event.visit(&mut visitor);
 
@@ -449,7 +449,10 @@ impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, access_pattern, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, timestamp_format, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
-        let (pattern, timestamp_format, _fields) = parse_config(config);
+        let (pattern, timestamp_format, _fields) = parse_config(config).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid `access_pattern` - {error}"))
+                .with_span(first_entry_span(config, "access_pattern"))
+        })?;
         let pattern_formats = pattern.tokens.iter().filter_map(|token| match token {
             FormatToken::Timestamp(format) => {
                 format.as_deref().map(|format| ("access_pattern", format))
@@ -467,12 +470,7 @@ impl ConfigurationValidator for TextFormatLogFormatConfigurationValidator {
                 let error = ConfigurationValidationError::from(format!(
                     "Invalid `{directive}` - `{format}` is not a valid strftime format"
                 ));
-                let span = config
-                    .directives
-                    .get(directive)
-                    .and_then(|entries| entries.last())
-                    .and_then(entry_span);
-                return Err(error.with_span(span));
+                return Err(error.with_span(first_entry_span(config, directive)));
             }
         }
 
@@ -506,7 +504,7 @@ mod tests {
 
     #[test]
     fn parses_timestamp_token_with_format() {
-        let pattern = FormatPattern::parse("%{%Y-%m-%d}t");
+        let pattern = FormatPattern::parse("%{%Y-%m-%d}t").unwrap();
         assert_eq!(
             pattern.tokens,
             vec![FormatToken::Timestamp(Some("%Y-%m-%d".to_string()))]
@@ -515,7 +513,7 @@ mod tests {
 
     #[test]
     fn parses_escaped_percent() {
-        let pattern = FormatPattern::parse("%%test");
+        let pattern = FormatPattern::parse("%%test").unwrap();
         assert_eq!(
             pattern.tokens,
             vec![FormatToken::Literal("%test".to_string())]
@@ -524,7 +522,7 @@ mod tests {
 
     #[test]
     fn parses_mixed_tokens() {
-        let pattern = FormatPattern::parse("%client_ip - %method \"%{User-Agent}i\"");
+        let pattern = FormatPattern::parse("%client_ip - %method \"%{User-Agent}i\"").unwrap();
         assert_eq!(
             pattern.tokens,
             vec![
@@ -544,7 +542,7 @@ mod tests {
         // Format (client, identity, user, time, request line, status, size,
         // Referer, User-Agent) with the Host header and trace ID appended.
         // The identity column is the literal `-`.
-        let pattern = FormatPattern::parse(DEFAULT_ECLF_PATTERN);
+        let pattern = FormatPattern::parse(DEFAULT_ECLF_PATTERN).unwrap();
         let field = |name: &str| FormatToken::Field(name.to_string());
         let literal = |text: &str| FormatToken::Literal(text.to_string());
         let header = |name: &str| FormatToken::Header(name.to_string());
@@ -581,7 +579,7 @@ mod tests {
 
     #[test]
     fn formats_fields_from_map() {
-        let pattern = FormatPattern::parse("%client_ip %method %status");
+        let pattern = FormatPattern::parse("%client_ip %method %status").unwrap();
         let mut fields = HashMap::new();
         fields.insert("client_ip".to_string(), "192.168.1.1".to_string());
         fields.insert("method".to_string(), "GET".to_string());
@@ -593,7 +591,7 @@ mod tests {
 
     #[test]
     fn formats_missing_field_as_dash() {
-        let pattern = FormatPattern::parse("%client_ip %missing %status");
+        let pattern = FormatPattern::parse("%client_ip %missing %status").unwrap();
         let mut fields = HashMap::new();
         fields.insert("client_ip".to_string(), "10.0.0.1".to_string());
         fields.insert("status".to_string(), "404".to_string());
@@ -604,7 +602,7 @@ mod tests {
 
     #[test]
     fn formats_header_from_map() {
-        let pattern = FormatPattern::parse("%{Referer}i");
+        let pattern = FormatPattern::parse("%{Referer}i").unwrap();
         let mut fields = HashMap::new();
         fields.insert(
             "header_referer".to_string(),
@@ -617,7 +615,7 @@ mod tests {
 
     #[test]
     fn formats_missing_header_as_dash() {
-        let pattern = FormatPattern::parse("%{Referer}i");
+        let pattern = FormatPattern::parse("%{Referer}i").unwrap();
         let fields = HashMap::new();
 
         let output = pattern.format(&fields, None, fixed_time);
@@ -626,7 +624,7 @@ mod tests {
 
     #[test]
     fn formats_timestamp_with_custom_format() {
-        let pattern = FormatPattern::parse("%{%Y-%m-%d %H:%M:%S}t");
+        let pattern = FormatPattern::parse("%{%Y-%m-%d %H:%M:%S}t").unwrap();
         let fields = HashMap::new();
 
         let output = pattern.format(&fields, None, fixed_time);
@@ -635,7 +633,7 @@ mod tests {
 
     #[test]
     fn formats_bare_timestamp_in_clf_by_default() {
-        let pattern = FormatPattern::parse("[%t]");
+        let pattern = FormatPattern::parse("[%t]").unwrap();
         let output = pattern.format(&HashMap::new(), None, fixed_time);
         assert_eq!(output, "[05/Apr/2026:12:34:56 +0200]");
     }
@@ -648,20 +646,20 @@ mod tests {
             fixed_time()
         };
 
-        let pattern = FormatPattern::parse("%t %{%Y}t");
+        let pattern = FormatPattern::parse("%t %{%Y}t").unwrap();
         let output = pattern.format(&HashMap::new(), None, counting_clock);
         assert_eq!(output, "05/Apr/2026:12:34:56 +0200 2026");
         assert_eq!(reads.get(), 2);
 
         reads.set(0);
-        let pattern = FormatPattern::parse("%h %s");
+        let pattern = FormatPattern::parse("%h %s").unwrap();
         pattern.format(&HashMap::new(), None, counting_clock);
         assert_eq!(reads.get(), 0);
     }
 
     #[test]
     fn formats_bare_timestamp_with_configured_format() {
-        let pattern = FormatPattern::parse("[%t]");
+        let pattern = FormatPattern::parse("[%t]").unwrap();
         let output = pattern.format(&HashMap::new(), Some("%Y%m%dT%H%M%S"), fixed_time);
         assert_eq!(output, "[20260405T123456]");
     }
@@ -722,6 +720,27 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
+    // Requirement: a pattern that cannot be written as it is meant is a configuration error.
+    #[test]
+    fn invalid_patterns_are_refused() {
+        for (pattern, reason) in [
+            ("%status %{Referer}", "%{Referer}"),
+            ("%{Referer}x", "%{Referer}"),
+            ("a %{Referer", "no `}`"),
+            ("%{}i", "name of a header"),
+            ("100%", "`%`"),
+            ("% status", "`% `"),
+            ("%\"", "`%\"`"),
+        ] {
+            let error = validate("access_pattern", pattern).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(
+            validate("access_pattern", "%{Referer}i} {%status} 100%%"),
+            Ok(())
+        );
+    }
+
     // Requirement: a timestamp format that chrono cannot use is a
     // configuration error, and never a panic while a request is logged.
     #[test]
@@ -740,7 +759,7 @@ mod tests {
             assert!(error.contains(directive), "{error}");
         }
 
-        let pattern = FormatPattern::parse("%t|%{%Q}t|%{%Y %#z}t");
+        let pattern = FormatPattern::parse("%t|%{%Q}t|%{%Y %#z}t").unwrap();
         assert_eq!(
             pattern.format(&HashMap::new(), Some("%Q"), fixed_time),
             "-|-|-"
