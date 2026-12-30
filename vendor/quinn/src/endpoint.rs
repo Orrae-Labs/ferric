@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::runtime::default_runtime;
@@ -350,7 +350,7 @@ impl Endpoint {
                 },
             );
         }
-        while let Some(incoming) = endpoint.receiver.incoming.pop_front() {
+        while let Some(incoming) = endpoint.receiver.connections.incoming.pop_front() {
             endpoint.refuse(incoming);
         }
         self.inner.shared.incoming.notify_waiters();
@@ -427,7 +427,7 @@ impl Future for EndpointDriver {
         keep_going |= endpoint.drive_recv(cx)?;
         keep_going |= endpoint.handle_events(cx, &self.0.shared);
 
-        if !endpoint.receiver.incoming.is_empty() {
+        if !endpoint.receiver.connections.incoming.is_empty() {
             self.0.shared.incoming.notify_waiters();
         }
 
@@ -552,7 +552,7 @@ impl State {
 
     #[cfg(test)]
     pub(crate) fn waiting_attempts(&self) -> usize {
-        self.receiver.incoming.len()
+        self.receiver.connections.incoming.len()
     }
 
     fn drive_recv(&mut self, cx: &mut Context) -> Result<bool, io::Error> {
@@ -608,7 +608,7 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for incoming in self.receiver.incoming.drain(..) {
+        for incoming in self.receiver.connections.incoming.drain(..) {
             self.inner.ignore(incoming);
         }
     }
@@ -655,9 +655,61 @@ struct ConnectionSet {
     sender: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
     /// Set if the endpoint has been manually closed
     close: Option<(VarInt, Bytes)>,
+    /// The attempts to connect that the application has not taken yet
+    incoming: VecDeque<proto::Incoming>,
 }
 
 impl ConnectionSet {
+    /// Passes the datagrams in `received`, for which `meta` stands, to those that they are for
+    ///
+    /// Tells whether one was for a connection that exists.
+    fn route(
+        &mut self,
+        received: &[u8],
+        meta: &RecvMeta,
+        now: Instant,
+        endpoint: &mut proto::Endpoint,
+        socket: &dyn AsyncUdpSocket,
+    ) -> bool {
+        let mut is_for_connection = false;
+        let mut datagrams = BytesMut::from(received);
+        let stride = if meta.stride == 0 {
+            meta.len
+        } else {
+            meta.stride
+        };
+        while !datagrams.is_empty() {
+            let datagram = datagrams.split_to(stride.min(datagrams.len()));
+            let mut response_buffer = Vec::new();
+            match endpoint.handle(
+                now,
+                meta.addr,
+                meta.dst_ip,
+                meta.ecn.map(proto_ecn),
+                datagram,
+                &mut response_buffer,
+            ) {
+                Some(DatagramEvent::NewConnection(incoming)) => {
+                    if self.close.is_none() {
+                        self.incoming.push_back(incoming);
+                    } else {
+                        let transmit = endpoint.refuse(incoming, &mut response_buffer);
+                        respond(&transmit, &response_buffer, socket);
+                    }
+                }
+                Some(DatagramEvent::ConnectionEvent(handle, event)) => {
+                    is_for_connection = true;
+                    self.notify(handle, ConnectionEvent::Proto(event));
+                }
+                Some(DatagramEvent::Response(transmit)) => {
+                    respond(&transmit, &response_buffer, socket);
+                }
+                None => {}
+            }
+        }
+        is_for_connection
+    }
+
     /// Whether the endpoint takes new connections
     const fn can_start(&self) -> bool {
         self.senders.is_some() && self.close.is_none()
@@ -744,7 +796,7 @@ impl Future for Accept<'_> {
         if endpoint.receiver.connections.senders.is_none() {
             return Poll::Ready(None);
         }
-        if let Some(incoming) = endpoint.receiver.incoming.pop_front() {
+        if let Some(incoming) = endpoint.receiver.connections.incoming.pop_front() {
             // Release the mutex lock on endpoint so cloning it doesn't deadlock
             drop(endpoint);
             let incoming = Incoming::new(incoming, this.endpoint.inner.clone());
@@ -847,7 +899,6 @@ const MAX_UDP_PAYLOAD_SIZE: u64 = 64 * 1024;
 
 /// State directly involved in handling incoming packets
 struct RecvState {
-    incoming: VecDeque<proto::Incoming>,
     connections: ConnectionSet,
     recv_buf: Box<[u8]>,
     recv_limiter: WorkLimiter,
@@ -881,8 +932,8 @@ impl RecvState {
                 senders: Some(FxHashMap::default()),
                 sender,
                 close: None,
+                incoming: VecDeque::new(),
             },
-            incoming: VecDeque::new(),
             recv_buf: recv_buf.into(),
             recv_limiter: WorkLimiter::new(RECV_TIME_BOUND),
             recv_errors: 0,
@@ -921,43 +972,9 @@ impl RecvState {
                             tracing::error!("the socket reported more bytes than its buffer has");
                             continue;
                         };
-                        let mut datagrams = BytesMut::from(received);
-                        let stride = if meta.stride == 0 {
-                            meta.len
-                        } else {
-                            meta.stride
-                        };
-                        while !datagrams.is_empty() {
-                            let datagram = datagrams.split_to(stride.min(datagrams.len()));
-                            let mut response_buffer = Vec::new();
-                            match endpoint.handle(
-                                now,
-                                meta.addr,
-                                meta.dst_ip,
-                                meta.ecn.map(proto_ecn),
-                                datagram,
-                                &mut response_buffer,
-                            ) {
-                                Some(DatagramEvent::NewConnection(incoming)) => {
-                                    if self.connections.close.is_none() {
-                                        self.incoming.push_back(incoming);
-                                    } else {
-                                        let transmit =
-                                            endpoint.refuse(incoming, &mut response_buffer);
-                                        respond(&transmit, &response_buffer, socket);
-                                    }
-                                }
-                                Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-                                    received_connection_packet = true;
-                                    self.connections
-                                        .notify(handle, ConnectionEvent::Proto(event));
-                                }
-                                Some(DatagramEvent::Response(transmit)) => {
-                                    respond(&transmit, &response_buffer, socket);
-                                }
-                                None => {}
-                            }
-                        }
+                        received_connection_packet |= self
+                            .connections
+                            .route(received, meta, now, endpoint, socket);
                     }
                 }
                 Poll::Pending => {
@@ -993,7 +1010,6 @@ impl RecvState {
 impl fmt::Debug for RecvState {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("RecvState")
-            .field("incoming", &self.incoming)
             .field("connections", &self.connections)
             // recv_buf too large
             .field("recv_limiter", &self.recv_limiter)
