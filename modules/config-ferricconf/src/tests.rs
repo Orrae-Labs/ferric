@@ -247,6 +247,8 @@ fn cross_file_hosts(error: &TranslationError) -> &[CrossFileHost] {
         | TranslationError::Parse { .. }
         | TranslationError::IncludeCycle { .. }
         | TranslationError::IncludeTooDeep { .. }
+        | TranslationError::TooManyRepeatedIncludes { .. }
+        | TranslationError::SnippetTooLarge { .. }
         | TranslationError::BlockTooDeep { .. }
         | TranslationError::IncludeArgumentCount { .. }
         | TranslationError::IncludeDirectory { .. }
@@ -840,6 +842,62 @@ fn a_long_chain_of_snippets_is_refused() {
             TranslationError::BlockTooDeep { .. }
         );
     }
+}
+
+// Requirement: snippets that use each other several times are an error before they fill the
+// memory. The limit is for one `use`, so many hosts can use a snippet.
+#[test]
+fn snippets_that_multiply_are_refused() {
+    let dir = TestDir::new();
+    let config = |levels: usize| {
+        let mut text = "snippet s0 {\n    allow 192.0.2.1\n}\n".to_owned();
+        for index in 1..levels {
+            let inner = index - 1;
+            writeln!(
+                text,
+                "snippet s{index} {{\n    use s{inner}\n    use s{inner}\n}}"
+            )
+            .unwrap();
+        }
+        for host in ["a", "b", "c"] {
+            writeln!(text, "{host}.example {{\n    use s{}\n}}", levels - 1).unwrap();
+        }
+        dir.write("main.conf", &text)
+    };
+
+    // The snippets of 16 levels have 2^15 directives and 2^16 - 2 uses.
+    let loaded = adapt_file(&config(16));
+    for (_, host) in &loaded.ports["http"][0].hosts {
+        assert_eq!(host.directives["allow"].len(), 1 << 15);
+    }
+    for levels in [17, 60] {
+        let error = adapt_file_error(&config(levels));
+        std::assert_matches!(
+            translation_error(&error),
+            TranslationError::SnippetTooLarge { snippet } if *snippet == format!("s{}", levels - 1)
+        );
+    }
+}
+
+// Requirement: the same for files that include each other several times.
+#[test]
+fn includes_that_multiply_are_refused() {
+    let dir = TestDir::new();
+    let main = |files: usize| {
+        dir.write("0.conf", "a.example {\n}\n");
+        for index in 1..files {
+            let include = format!("include \"{}.conf\"\n", index - 1);
+            dir.write(&format!("{index}.conf"), &include.repeat(2));
+        }
+        dir.path().join(format!("{}.conf", files - 1))
+    };
+
+    adapt_file(&main(8));
+    let error = adapt_file_error(&main(60));
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::TooManyRepeatedIncludes { .. }
+    );
 }
 
 // Requirement: a long chain of included files is an error, not the end of the process.

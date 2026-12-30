@@ -13,6 +13,21 @@ use ferricconf::MAX_BLOCK_DEPTH;
 )]
 pub(crate) const MAX_INCLUDE_DEPTH: usize = 100;
 
+/// How many statements one `use` can add, with those of the snippets in its snippet. Without
+/// a limit, 60 short snippets that each use the next one twice fill the memory.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MAX_SNIPPET_STATEMENTS: usize = 100_000;
+
+/// How many times files that are already loaded can be included again, for the same reason.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MAX_REPEATED_INCLUDES: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -94,6 +109,10 @@ pub(crate) enum TranslationError {
     IncludeTooDeep {
         path: PathBuf,
     },
+    /// The file at `path` is the one after [`MAX_REPEATED_INCLUDES`] repeated ones.
+    TooManyRepeatedIncludes {
+        path: PathBuf,
+    },
     IncludeArgumentCount {
         at: SourcePosition,
     },
@@ -141,6 +160,10 @@ pub(crate) enum TranslationError {
     SnippetCycle {
         chain: Vec<String>,
     },
+    /// A `use` of `snippet` adds more than [`MAX_SNIPPET_STATEMENTS`] statements.
+    SnippetTooLarge {
+        snippet: String,
+    },
     /// Raised only when `strict_hosts` is enabled.
     HostsInSeveralFiles {
         duplicates: Vec<CrossFileHost>,
@@ -176,6 +199,11 @@ impl fmt::Display for TranslationError {
             Self::IncludeTooDeep { path } => write!(
                 f,
                 "'{}' is included through more than {MAX_INCLUDE_DEPTH} files",
+                path.display()
+            ),
+            Self::TooManyRepeatedIncludes { path } => write!(
+                f,
+                "'{}' is included again, and files that are already included can be included again at most {MAX_REPEATED_INCLUDES} times in total",
                 path.display()
             ),
             Self::IncludeArgumentCount { at } => write!(
@@ -218,6 +246,10 @@ impl fmt::Display for TranslationError {
             Self::SnippetCycle { chain } => {
                 write!(f, "Snippet cycle detected: {}", chain.join(" -> "))
             }
+            Self::SnippetTooLarge { snippet } => write!(
+                f,
+                "A `use` of the snippet '{snippet}' adds more than {MAX_SNIPPET_STATEMENTS} statements, counting those of the snippets used in it"
+            ),
             Self::HostsInSeveralFiles { duplicates } => {
                 for (index, duplicate) in duplicates.iter().enumerate() {
                     if index > 0 {
@@ -245,6 +277,8 @@ impl std::error::Error for TranslationError {
             Self::IncludeEntry { source, .. } => source.source(),
             Self::IncludeCycle { .. }
             | Self::IncludeTooDeep { .. }
+            | Self::TooManyRepeatedIncludes { .. }
+            | Self::SnippetTooLarge { .. }
             | Self::BlockTooDeep { .. }
             | Self::IncludeArgumentCount { .. }
             | Self::IncludeDirectory { .. }
@@ -272,6 +306,8 @@ impl From<TranslationError> for ConfigurationAdapterError {
             | TranslationError::ReadFile { .. }
             | TranslationError::IncludeCycle { .. }
             | TranslationError::IncludeTooDeep { .. }
+            | TranslationError::TooManyRepeatedIncludes { .. }
+            | TranslationError::SnippetTooLarge { .. }
             | TranslationError::BlockTooDeep { .. }
             | TranslationError::IncludeArgumentCount { .. }
             | TranslationError::IncludeDirectory { .. }

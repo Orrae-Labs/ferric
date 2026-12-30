@@ -7,7 +7,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::error::{
-    CrossFileHost, MAX_INCLUDE_DEPTH, PlainStringUse, SourcePosition, TranslationError,
+    CrossFileHost, MAX_INCLUDE_DEPTH, MAX_REPEATED_INCLUDES, MAX_SNIPPET_STATEMENTS,
+    PlainStringUse, SourcePosition, TranslationError,
 };
 use ferric_core::config::file_source::{ConfigurationFile, IncludedPaths};
 use ferric_core::config::{
@@ -55,6 +56,49 @@ struct TranslationScope<'p, 'a> {
     depth: usize,
     definitions: ScopeDefinitions<'a>,
     parent: Option<&'p Self>,
+}
+
+/// The snippets around the block that is translated.
+#[derive(Default)]
+struct SnippetExpansion<'a> {
+    /// The outermost one first.
+    names: Vec<&'a str>,
+    /// How many statements the `use` of the outermost one has added.
+    statements: usize,
+}
+
+impl<'a> SnippetExpansion<'a> {
+    fn enter(&mut self, name: &'a str) -> Result<(), TranslationError> {
+        if self.names.contains(&name) {
+            let chain = self.names.iter().copied().chain([name]);
+            return Err(TranslationError::SnippetCycle {
+                chain: chain.map(ToString::to_string).collect(),
+            });
+        }
+        if self.names.is_empty() {
+            self.statements = 0;
+        }
+        self.names.push(name);
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.names.pop();
+    }
+
+    /// Adds the statements of a block, which can be one outside of all snippets.
+    fn count(&mut self, statements: usize) -> Result<(), TranslationError> {
+        let Some(snippet) = self.names.first() else {
+            return Ok(());
+        };
+        self.statements = self.statements.saturating_add(statements);
+        if self.statements > MAX_SNIPPET_STATEMENTS {
+            return Err(TranslationError::SnippetTooLarge {
+                snippet: (*snippet).to_string(),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl<'a> TranslationScope<'_, 'a> {
@@ -260,6 +304,7 @@ fn has_wildcard(pattern: &str) -> bool {
 struct SourceLoader {
     include_stack: Vec<PathBuf>,
     loaded_files: Vec<ConfigurationFile>,
+    repeated_includes: usize,
     hasher: xxhash_rust::xxh3::Xxh3Default,
     include_patterns: IncludePatterns,
     included: IncludedPaths,
@@ -290,7 +335,12 @@ impl SourceLoader {
             Ok(read) => read,
             Err(source) => return Err(TranslationError::ReadFile { path, source }),
         };
-        if !self.loaded_files.iter().any(|loaded| loaded.path() == path) {
+        if self.loaded_files.iter().any(|loaded| loaded.path() == path) {
+            self.repeated_includes += 1;
+            if self.repeated_includes > MAX_REPEATED_INCLUDES {
+                return Err(TranslationError::TooManyRepeatedIncludes { path });
+            }
+        } else {
             self.loaded_files.push(file);
             self.hasher.update(text.as_bytes());
         }
@@ -428,7 +478,7 @@ pub(crate) fn translate_configuration(
                     &statement.file,
                     &top_scope,
                     &mut global,
-                    &mut Vec::new(),
+                    &mut SnippetExpansion::default(),
                 )?;
             }
             Statement::GlobalBlock(block) => {
@@ -436,7 +486,7 @@ pub(crate) fn translate_configuration(
                     block,
                     &statement.file,
                     &top_scope,
-                    &mut Vec::new(),
+                    &mut SnippetExpansion::default(),
                 )?));
             }
             Statement::HostBlock(host_block) => {
@@ -444,7 +494,7 @@ pub(crate) fn translate_configuration(
                     &host_block.block,
                     &statement.file,
                     &top_scope,
-                    &mut Vec::new(),
+                    &mut SnippetExpansion::default(),
                 )?);
                 hosts.add_host_block(host_block, &statement.file, host_config);
             }
@@ -678,7 +728,7 @@ fn translate_block<'a>(
     block: &'a Block,
     file: &'a Path,
     inherited_scope: &TranslationScope<'_, 'a>,
-    snippet_stack: &mut Vec<&'a str>,
+    expansion: &mut SnippetExpansion<'a>,
 ) -> Result<ServerConfigurationBlock, TranslationError> {
     let depth = inherited_scope.depth + 1;
     if depth > MAX_BLOCK_DEPTH {
@@ -695,23 +745,15 @@ fn translate_block<'a>(
         MergedBlock::new(Some(span_from(file, block.span.line, block.span.column)));
     translated.matchers = scope.visible_matchers();
 
+    expansion.count(block.statements.len())?;
     for listed in &block.statements {
         match &listed.statement {
             Statement::Directive(directive) => {
-                merge_directive_into_block(
-                    directive,
-                    file,
-                    &scope,
-                    &mut translated,
-                    snippet_stack,
-                )?;
+                merge_directive_into_block(directive, file, &scope, &mut translated, expansion)?;
             }
             Statement::GlobalBlock(nested) => {
                 translated.merge(MergedBlock::from(translate_block(
-                    nested,
-                    file,
-                    &scope,
-                    snippet_stack,
+                    nested, file, &scope, expansion,
                 )?));
             }
             Statement::HostBlock(host_block) => {
@@ -731,33 +773,24 @@ fn merge_directive_into_block<'a>(
     file: &'a Path,
     scope: &TranslationScope<'_, 'a>,
     block: &mut MergedBlock,
-    snippet_stack: &mut Vec<&'a str>,
+    expansion: &mut SnippetExpansion<'a>,
 ) -> Result<(), TranslationError> {
     if let Some(snippet) = resolve_snippet_directive(directive, scope, file)? {
-        if snippet_stack.contains(&snippet.name) {
-            let mut chain = snippet_stack
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<_>>();
-            chain.push(snippet.name.to_string());
-            return Err(TranslationError::SnippetCycle { chain });
-        }
-
-        snippet_stack.push(snippet.name);
+        expansion.enter(snippet.name)?;
         block.merge(MergedBlock::from(translate_block(
             snippet.block,
             snippet.file,
             scope,
-            snippet_stack,
+            expansion,
         )?));
-        snippet_stack.pop();
+        expansion.leave();
         return Ok(());
     }
 
     let children = directive
         .block
         .as_ref()
-        .map(|child| translate_block(child, file, scope, snippet_stack))
+        .map(|child| translate_block(child, file, scope, expansion))
         .transpose()?;
 
     let entry = ServerConfigurationDirectiveEntry {

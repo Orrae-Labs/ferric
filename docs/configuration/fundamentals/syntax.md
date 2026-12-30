@@ -216,7 +216,7 @@ An `include` or `use` ends at the end of its line. So a global block can follow 
 > [!note]
 > Includes and snippet expansion work differently.
 >
-> A parse error rejects include cycles and snippet cycles. Blocks, including those of the snippets used in them, can be nested up to 100 levels deep, and up to 100 files can include each other in a chain.
+> A parse error rejects include cycles and snippet cycles. Blocks, including those of the snippets used in them, can be nested up to 100 levels deep, and up to 100 files can include each other in a chain. One `use` can add up to 100,000 statements, counting those of the snippets used in the snippet. Files that are already included can be included again up to 10,000 times in total.
 >
 > A snippet can apply to several hosts.
 >
