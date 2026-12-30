@@ -33,6 +33,7 @@ use ferric_observability::{
 use prometheus_client::encoding::{
     EncodeLabelKey, EncodeLabelSet, EncodeLabelValue, EncodeMetric, MetricEncoder,
 };
+use prometheus_client::metrics::counter::Atomic;
 use prometheus_client::metrics::exemplar::{CounterWithExemplar, HistogramWithExemplars};
 use prometheus_client::metrics::family::{Family, MetricConstructor};
 use prometheus_client::metrics::gauge::Gauge;
@@ -131,7 +132,12 @@ impl Module for PrometheusObservabilityModule {
 
         runtime.spawn_secondary_task(async move {
             // The task of the previous configuration has the metrics until it ends.
-            let mut stores = stores.lock().await;
+            let stores = configuration_token.run_until_cancelled(stores.lock()).await;
+            // Tasks can start in another order than their configurations. One
+            // that was replaced or refused must not touch the metrics.
+            let Some(mut stores) = stores.filter(|_| !configuration_token.is_cancelled()) else {
+                return;
+            };
             stores.retain(|listen, _| configs.iter().any(|config| config.listen == *listen));
             let listener_mutex = ListenerMutexGuard::acquire().await;
             let mut listening = HashSet::new();
@@ -588,8 +594,13 @@ fn apply_update(
     let labels = || DynamicLabels::from(labels());
     match (cached, update) {
         (CachedMetric::Counter(family), MetricUpdate::CounterInc(amount)) => {
-            let counter = family.get_or_create(&labels());
-            counter.0.inc_by(amount, exemplar_labels(event), None);
+            if let Some(exemplar) = exemplar_labels(event) {
+                let counter = family.get_or_create(&labels());
+                counter.0.inc_by(amount, Some(exemplar), None);
+            } else {
+                // `CounterWithExemplar::inc_by` removes the exemplar without a new one.
+                family.get_or_create(&labels()).0.inner().inc_by(amount);
+            }
         }
         (CachedMetric::Gauge(family), MetricUpdate::GaugeSet(level)) => {
             family.get_or_create(&labels()).set(level);
@@ -906,21 +917,57 @@ mod tests {
         runtime: &mut Runtime,
         blocks: Vec<ServerConfigurationBlock>,
     ) -> Arc<CancellationToken> {
+        let configuration_token = Arc::new(CancellationToken::new());
+        start_with(loader, runtime, blocks, &configuration_token);
+        configuration_token
+    }
+
+    fn start_with(
+        loader: &PrometheusObservabilityModuleLoader,
+        runtime: &mut Runtime,
+        blocks: Vec<ServerConfigurationBlock>,
+        configuration_token: &Arc<CancellationToken>,
+    ) {
         let config = configuration(blocks);
         let configs = provider_blocks(&config, "prometheus")
             .iter()
             .map(|block| PrometheusBackendConfig::parse(block).unwrap())
             .collect();
-        let configuration_token = Arc::new(CancellationToken::new());
         let module = PrometheusObservabilityModule {
             inner: loader.shared.receiver(),
             configs,
             stores: Arc::clone(&loader.stores),
             levels: loader.shared.levels().clone(),
-            configuration_token: Arc::clone(&configuration_token),
+            configuration_token: Arc::clone(configuration_token),
         };
         module.start(runtime).unwrap();
-        configuration_token
+    }
+
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Reports one to the counter `count` of an endpoint.
+    fn count(loader: &PrometheusObservabilityModuleLoader, listen: SocketAddr, token: &str) {
+        let one = Measurement::Counter(UnsignedOrFloat::U64(1));
+        sink(loader, listen, token).emit(Event::Metric(event("count", one, vec![])));
+    }
+
+    fn sink(
+        loader: &PrometheusObservabilityModuleLoader,
+        listen: SocketAddr,
+        token: &str,
+    ) -> CompositeEventSink {
+        let provider = PrometheusObservabilityProvider {
+            shared: Arc::clone(&loader.shared),
+        };
+        let mut context = ObservabilityContext::new(Arc::new(endpoint_block(listen, token)));
+        provider.execute(&mut context).unwrap();
+        CompositeEventSink::new(vec![context.sink.unwrap()])
     }
 
     fn wait_for(address: SocketAddr, token: &str, sample: &str) {
@@ -948,24 +995,12 @@ mod tests {
         let [listen, added] = [(); 2].map(|()| free_address());
         let loader = PrometheusObservabilityModuleLoader::default();
         let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
-        let sink = |listen, token| {
-            let provider = PrometheusObservabilityProvider {
-                shared: Arc::clone(&loader.shared),
-            };
-            let mut context = ObservabilityContext::new(Arc::new(endpoint_block(listen, token)));
-            provider.execute(&mut context).unwrap();
-            CompositeEventSink::new(vec![context.sink.unwrap()])
-        };
-        let count = |listen, token| {
-            let one = Measurement::Counter(UnsignedOrFloat::U64(1));
-            sink(listen, token).emit(Event::Metric(event("count", one, vec![])));
-        };
         let hold = |listen, token, amount| {
-            sink(listen, token).hold_level(&ACTIVE, vec![], amount, LevelEnd::Zero)
+            sink(&loader, listen, token).hold_level(&ACTIVE, vec![], amount, LevelEnd::Zero)
         };
 
         let first = start(&loader, &mut runtime, vec![endpoint_block(listen, "a")]);
-        count(listen, "a");
+        count(&loader, listen, "a");
         let old_request = hold(listen, "a", 3);
         wait_for(listen, "a", "active_memory_bytes 3");
         wait_for(listen, "a", "count_total 1.0");
@@ -973,7 +1008,7 @@ mod tests {
         first.cancel();
         let blocks = [listen, added].map(|listen| endpoint_block(listen, "b"));
         let second = start(&loader, &mut runtime, blocks.into());
-        count(listen, "a");
+        count(&loader, listen, "a");
         wait_for(listen, "b", "count_total 2.0");
         let requests = [listen, added].map(|listen| hold(listen, "b", 2));
         wait_for(listen, "b", "active_memory_bytes 5");
@@ -985,10 +1020,40 @@ mod tests {
 
         second.cancel();
         let third = start(&loader, &mut runtime, vec![]);
+        // The second configuration reads no more events, so the third one has begun.
+        count(&loader, listen, "b");
+        let events = loader.shared.receiver();
+        wait_until("the third configuration did not start", || {
+            events.is_empty()
+        });
         third.cancel();
         let _fourth = start(&loader, &mut runtime, vec![endpoint_block(listen, "c")]);
-        count(listen, "c");
+        count(&loader, listen, "c");
         wait_for(listen, "c", "count_total 1.0");
+    }
+
+    // Requirement: a configuration that was replaced or refused before its task
+    // ran does not touch the metrics.
+    #[test]
+    fn a_late_task_of_a_replaced_configuration_changes_nothing() {
+        let listen = free_address();
+        let loader = PrometheusObservabilityModuleLoader::default();
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let first = start(&loader, &mut runtime, vec![endpoint_block(listen, "a")]);
+        count(&loader, listen, "a");
+        wait_for(listen, "a", "count_total 1.0");
+        first.cancel();
+
+        let late = Arc::new(CancellationToken::new());
+        late.cancel();
+        start_with(&loader, &mut runtime, vec![], &late);
+        wait_until("the tasks did not end", || {
+            Arc::strong_count(&loader.stores) == 1
+        });
+
+        let _third = start(&loader, &mut runtime, vec![endpoint_block(listen, "a")]);
+        count(&loader, listen, "a");
+        wait_for(listen, "a", "count_total 2.0");
     }
 
     // Requirement: another kind of histograms does not change what counters and gauges say.
@@ -1187,6 +1252,34 @@ mod tests {
         prometheus_client::encoding::text::encode(&mut text, &*store.registry.read().await)
             .unwrap();
         text
+    }
+
+    // Requirement: an event without a sampled trace counts, but leaves the
+    // exemplar that points to the last trace.
+    #[tokio::test]
+    async fn a_counter_keeps_its_exemplar() {
+        let one = || {
+            event(
+                "n",
+                Measurement::Counter(UnsignedOrFloat::U64(1)),
+                Vec::new(),
+            )
+        };
+        let mut traced = one();
+        traced.trace_context = Some(ferric_observability::EventTraceContext {
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".parse().unwrap(),
+            span_id: "00f067aa0ba902b7".parse().unwrap(),
+            baggage: None,
+            tracestate: None,
+            sampled: Some(true),
+        });
+        let mut store = new_metrics(false);
+        for event in [traced, one()] {
+            emit_metric(&mut store, &event, &[], None).await;
+        }
+        let text = encode(&store).await;
+        let exemplar = "n_total 2.0 # {trace_id=\"4bf92f3577b34da6a3ce929d0e0e4736\",";
+        assert!(text.contains(exemplar), "{text}");
     }
 
     fn with_unit(mut event: MetricEvent, unit: &'static str) -> MetricEvent {

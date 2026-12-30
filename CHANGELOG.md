@@ -831,6 +831,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **An untrusted OTLP certificate is not retried**: the export was tried three times, as for a receiver that cannot be reached.
 - **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
 - **Prometheus settings that were ignored**: `endpoint_native_histograms` without a value now turns native histograms on, and a second `baggage` block is a configuration error.
+- **Prometheus counters keep their exemplar**: the next event without a trace, such as one of a request that was not sampled, removed the exemplar of a counter.
+- **Prometheus metrics survive quick reloads**: after two reloads in quick succession, or a reload that was refused, the older or refused configuration could still delete the metrics of an endpoint, so its counters started again at zero.
 - **A failed Prometheus scrape is logged**: the endpoint answered with the status 500 without a reason in the log.
 - **Prometheus metrics keep fractions**: counters and gauges were cut to whole numbers, so `process.cpu.time` stayed at 0 and `process.cpu.utilization` was 0 or 1.
 - **Prometheus time series do not depend on the first event**: if the first event of a metric had no labels, for example no promoted baggage, the labels of all later events were lost. The same labels in another order made a second time series.
