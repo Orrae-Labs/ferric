@@ -244,6 +244,7 @@ impl PacketBuilder {
             time_sent: now,
             size,
             ack_eliciting,
+            is_ect: conn.path.sending_ecn && !sent.is_off_path,
             retransmits: sent.retransmits,
             stream_frames: sent.stream_frames,
         };

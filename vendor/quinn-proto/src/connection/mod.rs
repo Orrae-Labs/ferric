@@ -270,7 +270,7 @@ impl Connection {
         let side = connection_side.side();
         let initial_space = PacketSpace {
             crypto: Some(crypto.initial_keys(&init_cid, side)),
-            ..PacketSpace::new(now)
+            ..PacketSpace::new()
         };
         let mut rng = StdRng::from_seed(rng_seed);
         let mut this = Self {
@@ -311,8 +311,8 @@ impl Connection {
             spin: false,
             spaces: PerSpace {
                 initial: initial_space,
-                handshake: PacketSpace::new(now),
-                data: PacketSpace::new(now),
+                handshake: PacketSpace::new(),
+                data: PacketSpace::new(),
             },
             highest_space: SpaceId::Initial,
             prev_crypto: None,
@@ -980,6 +980,7 @@ impl Connection {
             self,
             Some(SentFrames {
                 non_retransmits: true,
+                is_off_path: true,
                 ..SentFrames::default()
             }),
             buf,
@@ -1506,21 +1507,20 @@ impl Connection {
         if ack.largest >= self.spaces[space].next_packet_number {
             return Err(TransportError::PROTOCOL_VIOLATION("unsent packet acked"));
         }
-        let new_largest = {
-            let space = &mut self.spaces[space];
-            if space.largest_acked_packet.is_none_or(|pn| ack.largest > pn) {
-                space.largest_acked_packet = Some(ack.largest);
-                if let Some(info) = space.sent_packets.get(&ack.largest) {
-                    // This should always succeed, but a misbehaving peer might ACK a packet we
-                    // haven't sent. At worst, that will result in us spuriously reducing the
-                    // congestion window.
-                    space.largest_acked_packet_sent = info.time_sent;
-                }
-                true
-            } else {
-                false
-            }
-        };
+        // When the packet with the largest number was sent, if that number is a new maximum. The packet
+        // is not known if it was not ack-eliciting and is long gone.
+        let mut new_largest_sent = None;
+        let packets = &mut self.spaces[space];
+        if packets
+            .largest_acked_packet
+            .is_none_or(|pn| ack.largest > pn)
+        {
+            packets.largest_acked_packet = Some(ack.largest);
+            new_largest_sent = packets
+                .sent_packets
+                .get(&ack.largest)
+                .map(|info| info.time_sent);
+        }
 
         // Avoid DoS from unreasonably huge ack ranges by filtering out just the new acks.
         let mut newly_acked = ArrayRangeSet::new();
@@ -1536,6 +1536,7 @@ impl Connection {
         }
 
         let mut ack_eliciting_acked = false;
+        let mut ect_acked = 0;
         for packet in newly_acked.elts() {
             if let Some(info) = self.spaces[space].take(packet) {
                 if let Some(acked) = info.largest_acked {
@@ -1547,6 +1548,7 @@ impl Connection {
                     self.spaces[space].pending_acks.subtract_below(acked);
                 }
                 ack_eliciting_acked |= info.ack_eliciting;
+                ect_acked += u64::from(info.is_ect);
 
                 // Notify MTU discovery that a packet was acked, because it might be an MTU probe
                 let mtu_updated = self.path.mtud.on_acked(space, packet, info.size);
@@ -1570,16 +1572,18 @@ impl Connection {
             self.spaces[space].largest_acked_packet,
         );
 
-        if new_largest && ack_eliciting_acked {
+        if let Some(sent) = new_largest_sent
+            && ack_eliciting_acked
+        {
             let ack_delay = if space == SpaceId::Data {
                 cmp::min(
                     self.ack_frequency.peer_max_ack_delay,
-                    Duration::from_micros(ack.delay << self.peer_params.ack_delay_exponent.0),
+                    ack_delay(ack.delay, self.peer_params.ack_delay_exponent.0),
                 )
             } else {
                 Duration::from_micros(0)
             };
-            let rtt = now.saturating_duration_since(self.spaces[space].largest_acked_packet_sent);
+            let rtt = now.saturating_duration_since(sent);
             self.path.rtt.update(ack_delay, rtt);
             if self.path.first_packet_after_rtt_sample.is_none() {
                 self.path.first_packet_after_rtt_sample =
@@ -1595,15 +1599,14 @@ impl Connection {
         }
 
         // Explicit congestion notification
-        if self.path.sending_ecn {
+        if self.path.sending_ecn && ect_acked > 0 {
             if let Some(ecn) = ack.ecn {
                 // We only examine ECN counters from ACKs that we are certain we received in transmit
                 // order, allowing us to compute an increase in ECN counts to compare against the number
                 // of newly acked packets that remains well-defined in the presence of arbitrary packet
                 // reordering.
-                if new_largest {
-                    let sent = self.spaces[space].largest_acked_packet_sent;
-                    self.process_ecn(now, space, newly_acked.len() as u64, ecn, sent);
+                if let Some(sent) = new_largest_sent {
+                    self.process_ecn(now, space, ect_acked, ecn, sent);
                 }
             } else {
                 // We always start out sending ECN, so any ack that doesn't acknowledge it disables it.
@@ -2240,6 +2243,7 @@ impl Connection {
                 *token = Bytes::new();
             }
         }
+        self.pto_count = 0;
         let space = &mut self.spaces[space_id];
         space.crypto = None;
         space.time_of_last_ack_eliciting_packet = None;
@@ -2583,7 +2587,7 @@ impl Connection {
             crypto: Some(self.crypto.initial_keys(&rem_cid, self.side.side())),
             next_packet_number: self.spaces[SpaceId::Initial].next_packet_number,
             crypto_offset: client_hello.len() as u64,
-            ..PacketSpace::new(now)
+            ..PacketSpace::new()
         };
         self.spaces[SpaceId::Initial]
             .pending
@@ -4280,6 +4284,11 @@ pub enum Event {
     DatagramsUnblocked,
 }
 
+/// The time that the peer says it held back an acknowledgment
+const fn ack_delay(delay: u64, exponent: u64) -> Duration {
+    Duration::from_micros(delay.saturating_mul(1 << exponent))
+}
+
 const fn get_max_ack_delay(params: &TransportParameters) -> Duration {
     Duration::from_micros(params.max_ack_delay.0 * 1000)
 }
@@ -4324,6 +4333,9 @@ struct SentFrames {
     /// Whether the packet contains non-retransmittable frames (like datagrams)
     non_retransmits: bool,
     requires_padding: bool,
+    /// Whether the packet goes to another address than that of the current path, which is done
+    /// without ECN
+    is_off_path: bool,
 }
 
 impl SentFrames {
@@ -4473,6 +4485,95 @@ mod tests {
             });
             assert_eq!(conn.discards(&header, Some(number)), !token.is_empty());
         }
+    }
+
+    fn client(now: Instant) -> Connection {
+        let mut endpoint =
+            crate::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None);
+        let config = crate::tests::util::client_config();
+        let remote = "[::1]:4433".parse().unwrap();
+        endpoint
+            .connect(now, config, remote, "localhost")
+            .unwrap()
+            .1
+    }
+
+    /// Sends a `PING` in an Initial packet
+    fn send_ping(conn: &mut Connection, now: Instant) {
+        conn.spaces[SpaceId::Initial].ping_pending = true;
+        assert!(conn.poll_transmit(now, 1, &mut Vec::new()).is_some());
+    }
+
+    /// Acknowledges the last `count` Initial packets
+    fn acknowledge(conn: &mut Connection, now: Instant, count: u8, ecn: Option<frame::EcnCounts>) {
+        let ack = frame::Ack {
+            largest: conn.spaces[SpaceId::Initial].next_packet_number - 1,
+            delay: 0,
+            additional: vec![count - 1].into(),
+            ecn,
+        };
+        conn.on_ack_received(now, SpaceId::Initial, &ack).unwrap();
+    }
+
+    /// RFC 9002 section 5.1: there is no RTT sample without the time the largest acknowledged
+    /// packet was sent.
+    #[test]
+    fn no_rtt_sample_without_largest_acknowledged_packet() {
+        let start = Instant::now();
+        let mut conn = client(start);
+        send_ping(&mut conn, start);
+        let count = u8::try_from(conn.spaces[SpaceId::Initial].next_packet_number).unwrap();
+        let rtt = Duration::from_millis(10);
+        acknowledge(&mut conn, start + rtt, count, None);
+        let later = start + Duration::from_secs(10);
+        for _ in 0..2 {
+            send_ping(&mut conn, later);
+        }
+        // As happens to packets with nothing but acknowledgments
+        let space = &mut conn.spaces[SpaceId::Initial];
+        let largest = space.next_packet_number - 1;
+        space.take(largest).unwrap();
+        acknowledge(&mut conn, later + rtt, 2, None);
+        assert_eq!(conn.path.rtt.conservative(), rtt);
+    }
+
+    /// RFC 9000 section 13.4.2.1: the peer reports ECN for each packet that was sent with it.
+    #[test]
+    fn missing_ecn_counts_stop_ecn() {
+        for (ect0, is_valid) in [(3, true), (2, false)] {
+            let now = Instant::now();
+            let mut conn = client(now);
+            while conn.spaces[SpaceId::Initial].next_packet_number < 3 {
+                send_ping(&mut conn, now);
+            }
+            let ecn = frame::EcnCounts {
+                ect0,
+                ..frame::EcnCounts::ZERO
+            };
+            acknowledge(&mut conn, now, 3, Some(ecn));
+            assert_eq!(conn.path.sending_ecn, is_valid, "{ect0}");
+        }
+    }
+
+    /// RFC 9002 section 6.2.2: discarding keys resets the backoff.
+    #[test]
+    fn discarded_keys_reset_backoff() {
+        let now = Instant::now();
+        let mut conn = client(now);
+        conn.pto_count = 3;
+        conn.discard_space(now, SpaceId::Initial);
+        assert_eq!(conn.pto_count, 0);
+    }
+
+    /// RFC 9000 section 19.3: the delay is a number of 62 bits, which is then multiplied.
+    #[test]
+    fn long_ack_delay() {
+        assert_eq!(ack_delay(5, 3), Duration::from_micros(40));
+        assert_eq!(ack_delay(1 << 61, 3), Duration::from_micros(u64::MAX));
+        assert_eq!(
+            ack_delay((1 << 62) - 1, 20),
+            Duration::from_micros(u64::MAX)
+        );
     }
 
     #[test]
