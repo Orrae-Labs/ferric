@@ -82,7 +82,7 @@ admin.example.com:443 {
 }
 ```
 
-A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. `admin.example.com` is not served over HTTP/3. A host block without `tls` next to a `*` or `*:443` block with `client_auth` needs a client certificate too. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
+A client that connects to `example.com` and then requests `admin.example.com` on that connection gets `421 Misdirected Request`, because its handshake did not ask for a certificate. This is the same over HTTP/3. A host block without `tls` next to a `*` or `*:443` block with `client_auth` needs a client certificate too. For details, see [Client certificate authentication](/docs/configuration/security/tls#client-certificate-authentication-mtls).
 
 ## Behind a load balancer
 
@@ -116,7 +116,7 @@ api.example.com {
 ```
 
 - **Server name**: the load balancer can connect with an internal name, with the public name, or by IP address without a name. Ferric routes each request by its `Host` header.
-- **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1 and HTTP/2. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. The files can be different copies.
+- **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1, HTTP/2 and HTTP/3. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. The files can be different copies.
 - **Hosts without `client_auth`**: they are served on the same connections. For them, `mtls.cn` is empty, because they didn't ask for the certificate.
 - **Hosts with other `client_auth` settings**: requests for a host that trusts another CA, or has another `client_auth_required`, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts with `client_auth` that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
 - **Client address**: `trusted_proxy` lets `X-Forwarded-For` through. Neither this header nor `X-Forwarded-Proto` replaces the certificate.

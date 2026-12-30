@@ -53,7 +53,7 @@ fuzz_target!(|input: &[u8]| {
                 hostname: Some("localhost".to_string()),
                 security: &ConnectionSecurity::Cleartext,
                 before_tls_pipeline: &before_tls_pipeline,
-                http3_alt_svc: false,
+                http3_client_auth: None,
                 https_port: None,
                 listener_port: None,
                 events,

@@ -395,6 +395,44 @@ pub fn build_server_config_builder(
         .with_client_cert_verifier(client_verifier))
 }
 
+/// A copy of `server` for QUIC. `server` was built from `crypto` and
+/// `client_auth`.
+///
+/// The first packets of a QUIC connection use the AEAD of
+/// `TLS_AES_128_GCM_SHA256` (RFC 9001 section 5.2), and rustls takes it from
+/// the cipher suites of the configuration. If `crypto` leaves the suite out,
+/// the copy has it as its last choice. It is then negotiated only with a client
+/// that offers no suite of `server`, and the caller must refuse such a client.
+///
+/// # Errors
+///
+/// Returns the errors of [`build_server_config_builder`].
+pub fn quic_server_config(
+    server: &rustls::ServerConfig,
+    crypto: &TlsCryptoConfig,
+    client_auth: &TlsClientAuthConfig,
+) -> Result<rustls::ServerConfig, TlsBuildError> {
+    let has_initial_suite = server
+        .crypto_provider()
+        .cipher_suites
+        .contains(&TLS13_AES_128_GCM_SHA256);
+    if has_initial_suite {
+        return Ok(server.clone());
+    }
+    let mut crypto = crypto.clone();
+    crypto
+        .cipher_suites
+        .push(TlsCipherSuite::Tls13Aes128GcmSha256);
+    let mut quic = build_server_config_builder(&crypto, client_auth)?
+        .with_cert_resolver(Arc::clone(&server.cert_resolver));
+    quic.ignore_client_order = true;
+    quic.session_storage = Arc::clone(&server.session_storage);
+    quic.ticketer = Arc::clone(&server.ticketer);
+    quic.send_tls13_tickets = server.send_tls13_tickets;
+    quic.max_tls13_tickets = server.max_tls13_tickets;
+    Ok(quic)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

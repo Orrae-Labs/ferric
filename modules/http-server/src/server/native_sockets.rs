@@ -474,6 +474,7 @@ impl HttpConnection {
             connection_observability,
             observability_resolver,
             trace_settings_resolver: Arc::clone(&server_config.trace_settings_resolver),
+            quic_tls_resolver: server_config.quic_tls_resolver.clone(),
             connection_options_resolver: Arc::clone(
                 &server_config.http_connection_options_resolver,
             ),
@@ -629,7 +630,7 @@ pub(super) fn report_transport_error(
     );
 }
 
-fn connection_error_attrs(
+pub(super) fn connection_error_attrs(
     conn_addr: &ConnectionAddr,
     error: &impl std::fmt::Display,
     error_type: &'static str,

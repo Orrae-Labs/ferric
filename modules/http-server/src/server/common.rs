@@ -25,7 +25,7 @@ use crate::handler::{
     ConnectionSecurity, RequestHandlerInput, Upload, is_last_of_connection, request_handler,
 };
 pub(super) use crate::server::HttpServerConfig;
-use crate::server::quic::Http3Port;
+use crate::server::quic::{Http3Port, QuicTlsResolver};
 use crate::server::tls_resolve::HostMap;
 
 const LOG_TARGET: &str = "ferric-http-server";
@@ -52,6 +52,7 @@ pub(super) struct RequestHandlerState {
     /// Looked up per request, because the hosts of a connection can have
     /// different protocols.
     pub connection_options_resolver: Arc<HostMap<HttpConnectionOptions>>,
+    pub quic_tls_resolver: Option<Arc<QuicTlsResolver>>,
     /// Trace sampler already attached to `connection_observability`.
     ///
     /// Compared against the per-host sampler so that requests for the
@@ -493,15 +494,22 @@ pub(super) async fn handle_request(
     } else {
         request_observability.with_trace_sampler(Some(sampler))
     };
+    let local_ip = state.local_address.map(|addr| addr.ip());
     // Another host of the port can be the one that has HTTP/3.
-    let http3_alt_svc = state.http3.as_ref().is_some_and(|http3| http3.is_serving())
+    let is_on_http3 = state.http3.as_ref().is_some_and(|http3| http3.is_serving())
         && resolve_http_connection_options(
             &state.connection_options_resolver,
-            state.local_address.map(|addr| addr.ip()),
+            local_ip,
             hostname.as_deref(),
         )
         .protocols
         .http3();
+    let http3_client_auth = state
+        .quic_tls_resolver
+        .as_ref()
+        .filter(|_| is_on_http3)
+        .and_then(|resolver| resolver.client_auth(local_ip, hostname.as_deref()))
+        .cloned();
     let https_port = state.https_redirects.port_for(
         state.local_address.map(|addr| addr.ip()),
         hostname.as_deref(),
@@ -519,7 +527,7 @@ pub(super) async fn handle_request(
             hostname,
             security: &state.security,
             before_tls_pipeline: &state.before_tls_pipeline,
-            http3_alt_svc,
+            http3_client_auth,
             https_port,
             listener_port: state.listener_port,
             events: request_observability,

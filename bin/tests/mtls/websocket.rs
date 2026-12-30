@@ -310,13 +310,13 @@ fn read_lowercase_head(stream: &mut TcpStream) -> String {
     head.to_lowercase()
 }
 
-fn websocket(port: u16, path: &str) -> (String, TcpStream) {
+pub fn websocket(port: u16, path: &str) -> (String, TcpStream) {
     let fields = format!("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {KEY}\r\n");
     upgrade(port, "websocket", path, &fields)
 }
 
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-fn echo(stream: &mut TcpStream, message: &[u8]) {
+pub fn echo(stream: &mut TcpStream, message: &[u8]) {
     let mut sender = stream.try_clone().unwrap();
     std::thread::scope(|scope| {
         scope.spawn(move || sender.write_all(message).unwrap());

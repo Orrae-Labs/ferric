@@ -1760,6 +1760,7 @@ dependencies = [
  "parking_lot",
  "ppp",
  "quinn",
+ "quinn-proto",
  "rand 0.10.4",
  "rcgen",
  "regex",

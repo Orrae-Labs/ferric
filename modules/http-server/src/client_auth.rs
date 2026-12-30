@@ -270,10 +270,6 @@ impl RequestPolicy {
         std::iter::once(&*self.requested_policy).chain(answering)
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.policies().any(ClientAuthPolicy::is_enabled)
-    }
-
     /// Whether the content may depend on who the client is: only if both the
     /// requested host and the block that answers ask for the same certificate.
     pub(crate) fn may_see_identity(&self) -> bool {

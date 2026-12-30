@@ -404,7 +404,7 @@ impl TestServer {
                 hostname,
                 security,
                 before_tls_pipeline: &self.before_tls_pipeline,
-                http3_alt_svc: false,
+                http3_client_auth: None,
                 https_port,
                 listener_port: None,
                 events: CompositeEventSink::new(vec![self.recorder.clone()]),

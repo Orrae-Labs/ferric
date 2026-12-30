@@ -50,7 +50,8 @@ use crate::client_auth::{
 use crate::config::{
     HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
-use crate::server::quic::{BoundQuicListener, Http3Port, QuicCertResolvers, QuicTlsResolver};
+use crate::server::quic::{BoundQuicListener, Http3Port, QuicTlsResolver};
+use crate::server::quic_tls::{QuicHost, QuicHostMap};
 use crate::server::tls_resolve::{HostMap, HostTlsSettings, TlsHostMap};
 
 mod client_auth_conflicts;
@@ -63,6 +64,7 @@ mod fair_io;
 mod ignored_client_auth;
 mod native_sockets;
 mod quic;
+mod quic_tls;
 mod tcp;
 mod tcp_settings;
 mod tls_resolve;
@@ -706,8 +708,8 @@ fn implicit_tls_applicable(
 /// TLS resolvers collected from the `tls` directives of a port's hosts.
 struct TlsResolvers {
     tcp: TlsHostMap,
-    /// Certificate resolvers of the hosts that serve HTTP/3.
-    quic: Option<QuicCertResolvers>,
+    /// The hosts that serve HTTP/3.
+    quic: Option<QuicHostMap>,
 }
 
 impl TlsResolvers {
@@ -1409,7 +1411,7 @@ impl BasicHttpModule {
             before_tls_pipeline: Arc::new(before_tls_pipeline),
             quic_tls_resolver: tls_resolvers
                 .quic
-                .map(|quic_resolver| QuicTlsResolver::new(quic_resolver).map(Arc::new))
+                .map(|hosts| QuicTlsResolver::new(hosts).map(Arc::new))
                 .transpose()?,
             http_connection_options_resolver: Arc::new(http_connection_options_resolver),
             observability_resolver: Arc::new(observability_resolver),
@@ -1503,10 +1505,15 @@ impl BasicHttpModule {
             )
         })?;
         if http_connection_options.protocols.http3() {
+            let host = QuicHost::new(
+                &tls_resolver_sub.get_tls_config(),
+                &tls_resolver_ctx.config,
+                Arc::clone(client_auth),
+            )?;
             insert_by_host(
                 tls_resolvers.quic.get_or_insert_default(),
                 filters,
-                tls_resolver_sub.get_tls_config().cert_resolver.clone(),
+                Arc::new(host),
             );
         }
         insert_by_host(

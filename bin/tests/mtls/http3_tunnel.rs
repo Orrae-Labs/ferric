@@ -876,29 +876,42 @@ fn the_checks_of_http2_tunnels_apply_over_http3() {
     }
 }
 
-// Requirement: HTTP/3 connections have no client certificate, so a host with
-// `client_auth` opens no tunnel over them, whatever name the tunnel is for.
+// Requirement: a host with `client_auth` opens no tunnel over an HTTP/3 connection
+// whose handshake was for a host without it, whatever name the tunnel is for.
 #[test]
-fn a_host_with_client_auth_opens_no_tunnel_over_http3() {
+fn a_host_with_client_auth_opens_no_tunnel_for_an_unknown_client() {
     let lab = Lab::new();
     let target = target(echo);
     let port = free_port();
-    let config = format!(
-        "{GLOBAL}\n*:{port} {{\ntls {{\nprovider manual\ncert \"{}\"\nkey \"{}\"\n\
+    let proxy = format!("proxy {{\nupstream \"http://{}\"\n}}", http1_backend(echo));
+    let public = host(&lab, port, "", &proxy).replacen('*', "localhost", 1);
+    let forward_proxy = forward_proxy(&target.port().to_string(), "");
+    let with_client_auth = format!(
+        "*:{port} {{\ntls {{\nprovider manual\ncert \"{}\"\nkey \"{}\"\n\
          client_auth\nclient_auth_ca \"{}\"\n}}\nhttp {{\nprotocols h1 h3\n\
-         h3_enable_connect_protocol\n}}\n{}\nproxy {{\nupstream \"http://{}\"\n}}\n}}\n",
+         h3_enable_connect_protocol\n}}\n{forward_proxy}\n{proxy}\n}}\n",
         lab.server.cert.display(),
         lab.server.key.display(),
         lab.ca.cert.display(),
-        forward_proxy(&target.port().to_string(), ""),
-        http1_backend(echo),
     );
+    let config = format!("{GLOBAL}\n{public}{with_client_auth}");
     let _edge = Ferric::start(lab.path(), "edge", port, &config);
     block_on(async {
         let client = Client::new(&lab, port).await;
+        client.websocket("/chat").await.use_up(b"").await;
         let connect = client.connect(&target.to_string(), &[]).await.unwrap();
         assert_eq!(connect.status(), "421");
-        let websocket = client.upgrade("websocket", "/", &[]).await.unwrap();
+        let websocket = client
+            .send(&[
+                (":method", "CONNECT"),
+                (":protocol", "websocket"),
+                (":scheme", "https"),
+                (":authority", "private.example"),
+                (":path", "/chat"),
+                ("sec-websocket-version", "13"),
+            ])
+            .await
+            .unwrap();
         assert_eq!(websocket.status(), "421");
     });
 }

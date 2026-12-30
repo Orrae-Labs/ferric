@@ -40,6 +40,7 @@ quinn = { version = "0.11.8", default-features = false, features = [
     "rustls-aws-lc-rs",
     "runtime-tokio",
 ] }
+quinn-proto = { version = "0.11.19", default-features = false }
 smallvec = "1.15.2"
 hex = "0.4.3"
 

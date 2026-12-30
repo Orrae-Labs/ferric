@@ -83,6 +83,8 @@ example.com {
 | `TLS_AES_256_GCM_SHA384`       | Stronger encryption                 |
 | `TLS_CHACHA20_POLY1305_SHA256` | Software-optimized, good for mobile |
 
+The first packets of every HTTP/3 connection use AES-128-GCM with keys that anyone can compute, as QUIC requires (RFC 9001 section 5.2). For everything after them, Ferric uses the suites of the host here too.
+
 TLS 1.2 suites such as `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` are a configuration error.
 
 ## TLS protocol version
@@ -138,7 +140,7 @@ A host without `client_auth` never sees a client certificate. When the connectio
 
 `client_auth` needs TLS to end at Ferric, because Ferric checks the certificate in its own TLS handshake. A host with `client_auth` is never served over plain HTTP, on a TCP port or a Unix socket. Ferric redirects such requests to HTTPS as usual (see [HTTPS redirect](/docs/configuration/server/host#https-redirect)). When no redirect applies, for example with `https_redirect false` or when a [trusted proxy](/docs/configuration/server/host#behind-a-proxy-that-ends-tls) sends `X-Forwarded-Proto: https`, it answers `421`. Only ACME HTTP-01 challenges still work over plain HTTP. If a proxy in front of Ferric ends TLS, check client certificates in that proxy instead, or let it pass the TLS connection through.
 
-HTTP/3 connections never ask for a client certificate. Requests for a host with `client_auth` get `421` over HTTP/3, and Ferric does not advertise HTTP/3 (`Alt-Svc`) in the responses of such a host.
+All of this applies to HTTP/3 as well as to HTTP/1.1 and HTTP/2. A browser may be unable to send client certificates over HTTP/3. With `client_auth_required true`, its handshake over HTTP/3 then fails, and it can go on over TCP. With `client_auth_required false`, it would silently become a client without a certificate. So Ferric does not advertise HTTP/3 (`Alt-Svc`) in the responses of a host with an optional client certificate. Clients that use HTTP/3 without this header still can.
 
 ### Which `client_auth` applies to a host
 

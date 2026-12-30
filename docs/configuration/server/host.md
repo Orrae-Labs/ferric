@@ -255,7 +255,7 @@ Ferric closes an HTTP/2 or HTTP/3 connection on which a client sends many frames
 
 `h2_max_frame_size` limits the frames that a client may send. Ferric closes a connection that sends a larger one.
 
-Enabling HTTP/3 also starts a QUIC listener on the same port. While it runs, Ferric adds an `Alt-Svc` header to the responses of the hosts that have `h3` in their `protocols`, so that clients discover HTTP/3.
+Enabling HTTP/3 also starts a QUIC listener on the same port. While it runs, Ferric adds an `Alt-Svc` header to the responses of the hosts that have `h3` in their `protocols`, so that clients discover HTTP/3. Hosts with an [optional client certificate](/docs/configuration/security/tls#client-certificate-authentication-mtls) don't get it.
 
 A [reload](/docs/configuration/fundamentals/syntax#hot-reload) can turn HTTP/3 on or off for a port that is in use, for example when you change `protocols` or add `tls`. After HTTP/3 is turned off, Ferric refuses new HTTP/3 connections at once. It frees the UDP port when the requests in progress over HTTP/3 have ended.
 

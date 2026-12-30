@@ -203,13 +203,27 @@ fn connections(
             .collect();
     };
     let mut connections = Vec::new();
-    for address in addresses(false) {
+    let quic_tls_resolver = config.quic_tls_resolver.as_ref();
+    let quic_addresses = if quic_tls_resolver.is_some() && port.is_some() {
+        addresses(true)
+    } else {
+        Vec::new()
+    };
+    for address in addresses(false).into_iter().chain(quic_addresses) {
         for server_name in server_names() {
-            let Some(settings) = tls_resolver.lookup(address.local_ip(), server_name.as_deref())
-            else {
+            let (local_ip, name) = (address.local_ip(), server_name.as_deref());
+            let policy = match &address {
+                ConnectionAddr::Quic { .. } => {
+                    quic_tls_resolver.and_then(|resolver| resolver.client_auth(local_ip, name))
+                }
+                ConnectionAddr::Tcp { .. } | ConnectionAddr::Unix { .. } => tls_resolver
+                    .lookup(local_ip, name)
+                    .map(|settings| &settings.client_auth),
+            };
+            let Some(policy) = policy else {
+                // Without a certificate, the handshake fails.
                 continue;
             };
-            let policy = &settings.client_auth;
             let certificate = client.certificate && policy.is_enabled();
             if !certificate && policy.requires_certificate() {
                 // The handshake fails.
@@ -224,29 +238,6 @@ fn connections(
                     params: None,
                 },
             ));
-        }
-    }
-    if config.quic_tls_resolver.is_some() && port.is_some() {
-        for address in addresses(true) {
-            for server_name in server_names() {
-                // Without a certificate, the handshake fails. The hosts that
-                // have one over HTTP/3 also have one over TCP.
-                if tls_resolver
-                    .lookup(address.local_ip(), server_name.as_deref())
-                    .is_none()
-                {
-                    continue;
-                }
-                connections.push((
-                    address.clone(),
-                    ConnectionSecurity::Tls {
-                        server_name,
-                        client_auth: Arc::default(),
-                        peer_identity: None,
-                        params: None,
-                    },
-                ));
-            }
         }
     }
     connections
@@ -401,9 +392,25 @@ fn assert_protected(
                         if answer.status == 200 {
                             assert_ne!(answer.configuration_id.as_deref(), Some("None"));
                             assert_eq!(answer.listener_port, Some(format!("{:?}", listener.0)));
-                            // A socket has no port to advertise.
-                            let public = listener.0.is_some() && asked.is_some() && !is_private;
-                            assert_eq!(answer.alt_svc.is_some(), public, "{host} on {context}");
+                            // A socket has no port to advertise, and a host can
+                            // have its TLS on another port. A client that cannot
+                            // send its certificate over HTTP/3 must notice.
+                            let policy = resolver.client_auth(local_ip, host);
+                            let policy = policy.as_deref().unwrap_or(&ClientAuthPolicy::Disabled);
+                            let quic_tls_resolver = listener.1.quic_tls_resolver.as_ref();
+                            let has_same_policy = quic_tls_resolver
+                                .and_then(|resolver| resolver.client_auth(local_ip, Some(host)))
+                                .is_some_and(|http3| **http3 == *policy);
+                            let is_optional = policy.is_enabled() && !policy.requires_certificate();
+                            let is_advertised = listener.0.is_some()
+                                && asked.is_some()
+                                && has_same_policy
+                                && !is_optional;
+                            assert_eq!(
+                                answer.alt_svc.is_some(),
+                                is_advertised,
+                                "{host} on {context}"
+                            );
                             reached.insert((listener.0, format!("{host} {}", answer.content)));
                         }
                     }
@@ -836,52 +843,28 @@ fn a_connection_serves_the_hosts_whose_policy_it_satisfies() {
         "unknown.test",
     ];
     let no_certificate = "200 200 421 421 421 421 421 404";
-    for (transport, server_name, certificate, expected) in [
-        ("tcp", "public.test", false, no_certificate),
-        ("tcp", "public.test", true, no_certificate),
-        ("tcp", "a.public.test", true, no_certificate),
+    for (server_name, certificate, expected) in [
+        ("public.test", false, no_certificate),
+        ("public.test", true, no_certificate),
+        ("a.public.test", true, no_certificate),
+        ("mtls.test", true, "200 200 200+ 200+ 421 421 421 421"),
+        ("mtls.test", false, ""),
+        ("optional.test", true, "200 200 421 421 200+ 421 421 421"),
+        ("optional.test", false, "200 200 421 421 200 421 421 421"),
+        ("other.test", true, "200 200 421 421 421 200+ 421 421"),
         (
-            "tcp",
-            "mtls.test",
-            true,
-            "200 200 200+ 200+ 421 421 421 421",
-        ),
-        ("tcp", "mtls.test", false, ""),
-        (
-            "tcp",
-            "optional.test",
-            true,
-            "200 200 421 421 200+ 421 421 421",
-        ),
-        (
-            "tcp",
-            "optional.test",
-            false,
-            "200 200 421 421 200 421 421 421",
-        ),
-        (
-            "tcp",
-            "other.test",
-            true,
-            "200 200 421 421 421 200+ 421 421",
-        ),
-        (
-            "tcp",
             "other-optional.test",
             true,
             "200 200 421 421 421 421 200+ 421",
         ),
-        // HTTP/3 never asks for a certificate, whatever the server name is.
-        ("quic", "public.test", true, no_certificate),
-        ("quic", "mtls.test", true, no_certificate),
-        ("quic", "optional.test", true, no_certificate),
     ] {
-        let quic = transport == "quic";
-        assert_eq!(
-            statuses(&listeners, quic, server_name, certificate, &hosts),
-            expected,
-            "{transport} {server_name} {certificate}"
-        );
+        for quic in [false, true] {
+            assert_eq!(
+                statuses(&listeners, quic, server_name, certificate, &hosts),
+                expected,
+                "{quic} {server_name} {certificate}"
+            );
+        }
     }
     assert_eq!(
         answers_to(&listeners, 80, None, false, &["plain.test"]),

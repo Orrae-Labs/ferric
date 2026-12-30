@@ -662,11 +662,9 @@ pub struct RequestHandlerInput<'a> {
     /// The only stages that may answer a request without TLS to a host with
     /// `client_auth`.
     pub before_tls_pipeline: &'a Pipeline<HttpContext>,
-    /// Whether responses on encrypted connections advertise HTTP/3. Those of
-    /// hosts with `client_auth` never do, as an HTTP/3 handshake does not ask
-    /// for a client certificate.
-    /// Whether the port serves the host over HTTP/3.
-    pub http3_alt_svc: bool,
+    /// The policy of an HTTP/3 handshake for the host. `None` if the port does
+    /// not serve the host over HTTP/3.
+    pub http3_client_auth: Option<Arc<ClientAuthPolicy>>,
     /// The port that plain HTTP requests are redirected to.
     pub https_port: Option<u16>,
     /// The port that the connection was accepted on, whatever a PROXY header
@@ -691,14 +689,23 @@ impl RequestHandlerInput<'_> {
     }
 
     /// The port that responses advertise for HTTP/3.
+    ///
+    /// Browsers can have client certificates without being able to send them
+    /// over HTTP/3. If the certificate is required, the handshake then fails
+    /// and they stay with TCP (RFC 7838 section 2.4). If it is optional, they
+    /// would become anonymous without notice, so such a host is not advertised.
     fn http3_alt_port(&self, request_policy: Option<&RequestPolicy>) -> Option<u16> {
-        if !self.http3_alt_svc
-            || !self.security.is_encrypted()
-            || request_policy.is_some_and(RequestPolicy::is_enabled)
-        {
-            return None;
+        let http3 = self.http3_client_auth.as_deref()?;
+        let is_same_client = !http3.is_enabled() || http3.requires_certificate();
+        let is_reachable = request_policy.map_or_else(
+            || !http3.is_enabled(),
+            |policy| policy.policies().all(|policy| policy == http3),
+        );
+        if self.security.is_encrypted() && is_same_client && is_reachable {
+            self.listener_port
+        } else {
+            None
         }
-        self.listener_port
     }
 }
 

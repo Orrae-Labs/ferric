@@ -8,26 +8,26 @@ use arc_swap::ArcSwap;
 use ferric_core::listeners::HeldPort;
 use ferric_core::runtime::Runtime;
 use ferric_core::shutdown::{ClientWork, shutdown_requested};
+use ferric_observability::CompositeEventSink;
 use ferric_observability::sampler::TraceSampler;
-use ferric_observability::{CompositeEventSink, LogAttributeValue};
 use quinn::Incoming;
-use rustls::server::{ClientHello, ResolvesServerCert};
-use rustls::sign::CertifiedKey;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use zincio_http::{Http3, Http3Options, HttpProtocol};
 
+use crate::client_auth::ClientAuthPolicy;
 use crate::handler::ConnectionSecurity;
 use crate::server::common::{
-    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, NoCertResolver, abort_grace_over,
+    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, abort_grace_over,
     build_request_handler, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
     resolve_observability_sink, setup_grace_over,
 };
 use crate::server::native_sockets::{
-    ConnectionAddr, HttpConnection, Transport, TransportErrorKind, emit_connection_error_metric,
-    report_transport_error,
+    ConnectionAddr, HttpConnection, Transport, TransportErrorKind, connection_error_attrs,
+    emit_connection_error_metric, report_transport_error,
 };
-use crate::server::tls_resolve::{HostMap, ip_key};
+use crate::server::quic_tls::{HostHandshake, HostSelector, QuicHostMap, tls_without_certificate};
+use crate::server::tls_resolve::ip_key;
 use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 
 /// How many requests a client can have open on one connection.
@@ -53,29 +53,11 @@ const H3_NO_ERROR: quinn::VarInt = quinn::VarInt::from_u32(0x100);
 /// clients need not confirm them.
 const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The certificate resolvers of the hosts that serve HTTP/3.
-pub(super) type QuicCertResolvers = HostMap<Arc<dyn ResolvesServerCert>>;
-
-/// Picks the certificate resolver by SNI hostname for connections to one
-/// local address, or to any address without entries of its own.
-#[derive(Debug)]
-struct QuicCertResolver {
-    resolvers: Arc<QuicCertResolvers>,
-    ip: Option<IpAddr>,
-}
-
-impl ResolvesServerCert for QuicCertResolver {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.resolvers
-            .lookup(self.ip, client_hello.server_name())?
-            .resolve(client_hello)
-    }
-}
-
-#[derive(Default)]
+/// The TLS of the hosts that serve HTTP/3.
 pub(super) struct QuicTlsResolver {
-    host: HashMap<IpAddr, Arc<quinn::ServerConfig>>,
-    fallback: Option<Arc<quinn::ServerConfig>>,
+    hosts: Arc<QuicHostMap>,
+    by_ip: HashMap<IpAddr, Arc<quinn::ServerConfig>>,
+    fallback: Arc<quinn::ServerConfig>,
 }
 
 impl QuicTlsResolver {
@@ -85,46 +67,44 @@ impl QuicTlsResolver {
     /// # Errors
     ///
     /// Returns an error when the TLS configuration cannot be built.
-    pub(super) fn new(resolvers: QuicCertResolvers) -> Result<Self, Box<dyn std::error::Error>> {
-        let resolvers = Arc::new(resolvers);
+    pub(super) fn new(hosts: QuicHostMap) -> Result<Self, Box<dyn std::error::Error>> {
+        let hosts = Arc::new(hosts);
+        let without_certificate = Arc::new(tls_without_certificate()?);
         let config = |ip| {
-            let cert_resolver = QuicCertResolver {
-                resolvers: Arc::clone(&resolvers),
+            Arc::new(quic_server_config(Arc::new(HostSelector::new(
+                Arc::clone(&hosts),
                 ip,
-            };
-            quic_server_config(Arc::new(cert_resolver)).map(Arc::new)
+                Arc::clone(&without_certificate),
+            ))))
         };
         Ok(Self {
-            host: resolvers
-                .ips()
-                .map(|ip| Ok((ip, config(Some(ip))?)))
-                .collect::<Result<_, Box<dyn std::error::Error>>>()?,
-            fallback: Some(config(None)?),
+            by_ip: hosts.ips().map(|ip| (ip, config(Some(ip)))).collect(),
+            fallback: config(None),
+            hosts,
         })
     }
 
     #[inline]
-    fn resolve(&self, local_ip: IpAddr) -> Option<Arc<quinn::ServerConfig>> {
-        self.host
-            .get(&ip_key(local_ip))
-            .or(self.fallback.as_ref())
-            .cloned()
+    fn resolve(&self, local_ip: IpAddr) -> Arc<quinn::ServerConfig> {
+        Arc::clone(self.by_ip.get(&ip_key(local_ip)).unwrap_or(&self.fallback))
+    }
+
+    /// The policy of a handshake that names `hostname`. `None` if it fails for
+    /// lack of a certificate.
+    pub(super) fn client_auth(
+        &self,
+        local_ip: Option<IpAddr>,
+        hostname: Option<&str>,
+    ) -> Option<&Arc<ClientAuthPolicy>> {
+        let host = self.hosts.lookup(local_ip, hostname)?;
+        Some(host.client_auth())
     }
 }
 
-fn quic_server_config(
-    cert_resolver: Arc<dyn ResolvesServerCert>,
-) -> Result<quinn::ServerConfig, Box<dyn std::error::Error>> {
-    let mut rustls_config = ferric_tls::builder::server_config_builder()?
-        .with_no_client_auth()
-        .with_cert_resolver(cert_resolver);
-    rustls_config.max_early_data_size = u32::MAX;
-    rustls_config.alpn_protocols = vec![b"h3".to_vec(), b"h3-29".to_vec()];
-
-    let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig = rustls_config.try_into()?;
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
+fn quic_server_config(crypto: Arc<dyn quinn::crypto::ServerConfig>) -> quinn::ServerConfig {
+    let mut server_config = quinn::ServerConfig::with_crypto(crypto);
     server_config.transport_config(Arc::new(transport_config()));
-    Ok(server_config)
+    server_config
 }
 
 /// The settings of every connection. Each accepted connection gets them from
@@ -362,20 +342,9 @@ fn build_endpoint(
     udp_socket: std::net::UdpSocket,
     quinn_runtime: Arc<QuinnMTRuntime<zincio_quinn::ZincioRuntime>>,
 ) -> io::Result<quinn::Endpoint> {
-    let rustls_server_config = ferric_tls::builder::server_config_builder()
-        .map_err(|error| {
-            io::Error::other(format!(
-                "Failed to create Rustls ServerConfig builder: {error}"
-            ))
-        })?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(NoCertResolver));
-    let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig =
-        rustls_server_config.try_into().map_err(|error| {
-            io::Error::other(format!("Failed to create Quinn crypto config: {error}"))
-        })?;
-    let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quinn_crypto_config));
-    server_config.transport_config(Arc::new(transport_config()));
+    let tls = tls_without_certificate()
+        .map_err(|error| io::Error::other(format!("Failed to create the TLS config: {error}")))?;
+    let server_config = quic_server_config(Arc::new(tls));
 
     let mut endpoint_config = quinn::EndpointConfig::default();
     let cid_runtime = Arc::clone(&quinn_runtime);
@@ -467,7 +436,10 @@ async fn serve_quic_connection(
     let local_ip = incoming.local_ip().unwrap_or_else(|| address.ip());
     let local_addr = SocketAddr::new(local_ip, address.port());
 
-    let tls_config = quic_resolver.resolve(local_ip);
+    let conn_addr = ConnectionAddr::Quic {
+        remote_address: incoming.remote_address(),
+        local_address: local_addr,
+    };
     let ip_observability = resolve_observability_sink(
         &server_config.observability_resolver,
         Some(local_addr.ip()),
@@ -478,43 +450,36 @@ async fn serve_quic_connection(
         ),
     );
 
+    let tls_config = quic_resolver.resolve(local_ip);
     let accepted = tokio::select! {
         biased;
         accepted = accept_quic(incoming, tls_config) => accepted,
         () = setup_grace_over() => return,
     };
-    let connection = match accepted {
-        Ok(conn) => conn,
-        Err(error) => {
-            emit_error(
+    let (connection, handshake) = match accepted {
+        Ok(accepted) => accepted,
+        Err(FailedHandshake { server_name, error }) => {
+            let hinted_hostname = server_name.as_deref().and_then(normalize_host_for_lookup);
+            let observability = resolve_observability_sink(
+                &server_config.observability_resolver,
+                Some(local_addr.ip()),
+                hinted_hostname.as_deref(),
                 &ip_observability,
-                format!("Failed to accept HTTP/3 connection: {error}"),
-                vec![
-                    (
-                        "error.type",
-                        LogAttributeValue::String("quic_accept_error".into()),
-                    ),
-                    (
-                        "error.message",
-                        LogAttributeValue::String(error.to_string()),
-                    ),
-                ],
             );
-            emit_connection_error_metric(&ip_observability, Transport::Quic, "http3_accept");
+            report_failed_handshake(&observability, &conn_addr, &error);
             return;
         }
     };
 
-    let sni = connection.handshake_data().and_then(|data| {
-        data.downcast_ref::<quinn::crypto::rustls::HandshakeData>()
-            .and_then(|data| data.server_name.clone())
-    });
     let peer_identity = connection.peer_identity().and_then(|data| {
         data.downcast_ref::<Vec<rustls::pki_types::CertificateDer<'static>>>()
             .filter(|v| !v.is_empty())
             .cloned()
     });
-    let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
+    let hinted_hostname = handshake
+        .server_name
+        .as_deref()
+        .and_then(normalize_host_for_lookup);
 
     let tls_observability = resolve_observability_sink(
         &server_config.observability_resolver,
@@ -528,16 +493,12 @@ async fn serve_quic_connection(
         hinted_hostname.as_deref(),
     );
     let http_connection = HttpConnection {
-        conn_addr: ConnectionAddr::Quic {
-            remote_address: connection.remote_address(),
-            local_address: local_addr,
-        },
+        conn_addr,
         server_config,
         hinted_hostname,
         security: ConnectionSecurity::Tls {
-            server_name: sni,
-            // QUIC server configurations are built without client authentication.
-            client_auth: Arc::default(),
+            server_name: handshake.server_name,
+            client_auth: handshake.client_auth,
             peer_identity,
             params: None,
         },
@@ -548,15 +509,62 @@ async fn serve_quic_connection(
     handle_http3_connection(connection, http_connection).await;
 }
 
+struct FailedHandshake {
+    /// The SNI hostname, if a host has a certificate for it.
+    server_name: Option<String>,
+    error: io::Error,
+}
+
+/// Completes the QUIC handshake of one incoming connection.
+///
+/// # Errors
+///
+/// Returns an error when the client goes away or cannot agree with the server.
 async fn accept_quic(
     incoming: Incoming,
-    server_config: Option<Arc<quinn::ServerConfig>>,
-) -> Result<quinn::Connection, Box<dyn std::error::Error>> {
-    if let Some(server_config) = server_config {
-        Ok(incoming.accept_with(server_config)?.await?)
-    } else {
-        Ok(incoming.accept()?.await?)
+    server_config: Arc<quinn::ServerConfig>,
+) -> Result<(quinn::Connection, HostHandshake), FailedHandshake> {
+    let unnamed = |error| FailedHandshake {
+        server_name: None,
+        error,
+    };
+    let mut connecting = incoming
+        .accept_with(server_config)
+        .map_err(|error| unnamed(error.into()))?;
+    let handshake = async {
+        let data = connecting.handshake_data().await?;
+        data.downcast::<HostHandshake>()
+            .map_err(|_| io::Error::other("the handshake was not done by a host"))
+    };
+    let handshake = *handshake.await.map_err(unnamed)?;
+    match connecting.await {
+        Ok(connection) => Ok((connection, handshake)),
+        Err(error) => Err(FailedHandshake {
+            server_name: handshake.server_name,
+            error: error.into(),
+        }),
     }
+}
+
+fn report_failed_handshake(
+    observability: &CompositeEventSink,
+    conn_addr: &ConnectionAddr,
+    error: &io::Error,
+) {
+    let client = match conn_addr {
+        ConnectionAddr::Tcp { remote_address, .. }
+        | ConnectionAddr::Quic { remote_address, .. } => {
+            let client_ip = remote_address.ip().to_canonical();
+            format!(" (client: {client_ip}:{})", remote_address.port())
+        }
+        ConnectionAddr::Unix { .. } => String::new(),
+    };
+    emit_error(
+        observability,
+        format!("Failed to accept HTTP/3 connection{client}: {error}"),
+        connection_error_attrs(conn_addr, error, "quic_accept_error"),
+    );
+    emit_connection_error_metric(observability, Transport::Quic, "http3_accept");
 }
 
 #[inline]
@@ -643,8 +651,25 @@ async fn handle_http3_connection(conn: quinn::Connection, connection: HttpConnec
 #[cfg(test)]
 mod tests {
     use parking_lot::Mutex;
+    use rustls::server::{ClientHello, ResolvesServerCert};
+    use rustls::sign::CertifiedKey;
 
     use super::*;
+    use crate::server::quic_tls::QuicHost;
+
+    /// A host whose certificate comes from `cert_resolver`.
+    fn host(cert_resolver: Arc<dyn ResolvesServerCert>) -> Arc<QuicHost> {
+        let tls = ferric_tls::builder::server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(cert_resolver);
+        let host = QuicHost::new(
+            &tls,
+            &ferric_core::config::ServerConfigurationBlock::default(),
+            Arc::default(),
+        );
+        Arc::new(host.unwrap())
+    }
 
     /// Records that it was asked for a certificate, and has none.
     #[derive(Debug)]
@@ -663,18 +688,17 @@ mod tests {
     #[tokio::test]
     async fn certificate_is_chosen_by_local_ip_and_sni() {
         let used = Arc::new(Mutex::new(None));
-        let resolver =
-            |name| -> Arc<dyn ResolvesServerCert> { Arc::new(Recorder(name, Arc::clone(&used))) };
+        let host = |name| host(Arc::new(Recorder(name, Arc::clone(&used))));
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
-        let mut resolvers = QuicCertResolvers::new();
-        resolvers.insert(Some(ip), None, resolver("ip"));
-        resolvers.insert(Some(ip), Some("both.test"), resolver("ip and hostname"));
-        resolvers.insert(None, Some("host.test"), resolver("hostname"));
-        resolvers.insert(None, None, resolver("root"));
-        let quic_resolver = QuicTlsResolver::new(resolvers).unwrap();
+        let mut hosts = QuicHostMap::new();
+        hosts.insert(Some(ip), None, host("ip"));
+        hosts.insert(Some(ip), Some("both.test"), host("ip and hostname"));
+        hosts.insert(None, Some("host.test"), host("hostname"));
+        hosts.insert(None, None, host("root"));
+        let quic_resolver = QuicTlsResolver::new(hosts).unwrap();
 
         let server = quinn::Endpoint::server(
-            quic_server_config(Arc::new(NoCertResolver)).unwrap(),
+            quic_server_config(Arc::new(tls_without_certificate().unwrap())),
             "127.0.0.1:0".parse().unwrap(),
         )
         .unwrap();
@@ -699,7 +723,8 @@ mod tests {
             let connecting = client.connect(server.local_addr().unwrap(), sni).unwrap();
             let (client_result, server_result) = tokio::join!(connecting, async {
                 let incoming = server.accept().await.unwrap();
-                accept_quic(incoming, quic_resolver.resolve(local_ip.parse().unwrap())).await
+                let tls_config = quic_resolver.resolve(local_ip.parse().unwrap());
+                incoming.accept_with(tls_config).unwrap().await
             });
             assert!(client_result.is_err() && server_result.is_err());
             assert_eq!(used.lock().take(), Some(expected), "{local_ip} {sni}");
@@ -775,7 +800,7 @@ mod tests {
         }
     }
 
-    /// Connects a client to a server with [`quic_server_config`]. Returns the
+    /// Connects a client to a server with a [`QuicTlsResolver`]. Returns the
     /// connection as each of them sees it.
     async fn connect() -> (quinn::Connection, quinn::Connection) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -784,8 +809,11 @@ mod tests {
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let certified =
             CertifiedKey::from_der(vec![cert_der.clone()], key.unwrap(), &provider).unwrap();
+        let mut hosts = QuicHostMap::new();
+        hosts.insert(None, None, host(Arc::new(OneCert(Arc::new(certified)))));
+        let quic_resolver = QuicTlsResolver::new(hosts).unwrap();
         let server = quinn::Endpoint::server(
-            quic_server_config(Arc::new(OneCert(Arc::new(certified)))).unwrap(),
+            Arc::unwrap_or_clone(quic_resolver.fallback),
             "127.0.0.1:0".parse().unwrap(),
         )
         .unwrap();
@@ -846,7 +874,7 @@ mod tests {
         let congestion = server_connection.congestion_state().into_any();
         assert!(congestion.is::<quinn::congestion::Bbr>());
 
-        let config = quic_server_config(Arc::new(NoCertResolver)).unwrap();
+        let config = quic_server_config(Arc::new(tls_without_certificate().unwrap()));
         let transport = format!("{:?}", config.transport);
         assert!(transport.contains("upper_bound: 4096"), "{transport}");
     }

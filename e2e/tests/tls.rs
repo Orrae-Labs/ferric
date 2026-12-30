@@ -402,9 +402,8 @@ async fn refusal_without_certificate(port: u16, sni: &str) -> rustls::Error {
     error.downcast::<rustls::Error>().unwrap()
 }
 
-/// The statuses of HTTP/3 requests for `hosts`, all on one connection that
-/// names `sni`.
-async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
+/// Opens a QUIC connection that names `sni`, for a client without a certificate.
+async fn http_3_connection(port: u16, sni: &str) -> quinn::Connection {
     let mut tls_config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
@@ -414,11 +413,17 @@ async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(tls_config).unwrap(),
     )));
-    let connection = endpoint
+    endpoint
         .connect((Ipv4Addr::LOCALHOST, port).into(), sni)
         .unwrap()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+/// The statuses of HTTP/3 requests for `hosts`, all on one connection that
+/// names `sni`.
+async fn http_3_statuses(port: u16, sni: &str, hosts: &[&str]) -> Vec<u16> {
+    let connection = http_3_connection(port, sni).await;
     let (mut driver, mut send_request) = h3::client::new(h3_quinn::Connection::new(connection))
         .await
         .unwrap();
@@ -527,10 +532,17 @@ mtls.test:443 {
         http_3_statuses(udp_port, "public.test", &hosts).await,
         [200, 421, 200, 421]
     );
-    // An HTTP/3 handshake cannot ask for a certificate, so the host is refused.
+    // As over TCP, the client finishes its handshake before the server refuses it.
+    let refusal = http_3_connection(udp_port, "mtls.test")
+        .await
+        .closed()
+        .await;
+    let quinn::ConnectionError::ConnectionClosed(refusal) = refusal else {
+        panic!("the connection was not refused: {refusal}");
+    };
     assert_eq!(
-        http_3_statuses(udp_port, "mtls.test", &["mtls.test"]).await,
-        [421]
+        refusal.error_code,
+        quinn::TransportErrorCode::crypto(AlertDescription::CertificateRequired.into())
     );
 
     container.stop().await.unwrap();

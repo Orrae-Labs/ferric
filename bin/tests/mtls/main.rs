@@ -14,6 +14,7 @@ mod framing;
 mod http1;
 mod http2;
 mod http3_backend;
+mod http3_mtls;
 mod http3_reload;
 mod http3_tunnel;
 mod http3_upstream;
