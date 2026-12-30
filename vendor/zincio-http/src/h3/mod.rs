@@ -47,7 +47,7 @@ use http_body_util::BodyExt;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::{
-    HttpProtocol, Incoming, StreamErrorCallback, Upgrade, Upgraded,
+    HttpProtocol, Incoming, Protocol, StreamErrorCallback, Upgrade, Upgraded,
     budget::RateBudget,
     content::{complete_content_length, is_without_content},
     early_hints::{EarlyHints, Interim, InterimReceiver, RequestLink},
@@ -385,6 +385,18 @@ impl<'a> Cancellation<'a> {
             Err(error) => Poll::Ready(error),
         }
     }
+
+    /// Waits until the client has all of a stream that was finished, or does
+    /// not want the rest.
+    async fn wait_until_received(&mut self) {
+        std::future::poll_fn(|cx| {
+            if self.poll(cx).is_pending() && !self.done {
+                return Poll::Pending;
+            }
+            Poll::Ready(())
+        })
+        .await;
+    }
 }
 
 /// Resets a response that will not be complete, so that the client sees that it
@@ -540,6 +552,8 @@ struct TunnelOffer {
     sender: oneshot::Sender<Upgraded>,
     /// Set by the application when it takes the offer.
     link: Arc<RequestLink>,
+    /// How the stream is reset if the tunnel breaks off.
+    abort_error: H3Error,
 }
 
 /// What happens while the request handler runs.
@@ -696,11 +710,21 @@ impl<F> Exchange<F> {
         let interim = link.receiver();
         request.extensions_mut().insert(EarlyHints(link.clone()));
 
+        // RFC 9220 Section 3 for an extended CONNECT, RFC 9114 Section 4.4 for others.
+        let abort_error = if request.extensions().get::<Protocol>().is_some() {
+            H3Error::RequestCancelled
+        } else {
+            H3Error::Connect
+        };
         let tunnel_offer = is_connect.then(|| {
             let (sender, receiver) = oneshot::async_channel();
             let upgrade = Upgrade::new(receiver, link.clone());
             request.extensions_mut().insert(upgrade);
-            TunnelOffer { sender, link }
+            TunnelOffer {
+                sender,
+                link,
+                abort_error,
+            }
         });
         (request, continue_response, interim, tunnel_offer)
     }
@@ -790,15 +814,16 @@ where
         };
         match served {
             Ok(Served::Finished) => {
-                // The client has the whole response, or does not want the rest.
-                let _outcome = std::future::poll_fn(|cx| self.stream.lock().poll_stopped(cx)).await;
+                cancellation.wait_until_received().await;
             }
             Ok(Served::Aborted) => {}
             Ok(Served::Tunnel(tunnel)) => {
-                if let Err(error) = tunnel.run(&self.stream).await
-                    && !error.is_orderly_close()
-                {
-                    self.report(&error);
+                match tunnel.run(&self.stream, self.context.write_timeout).await {
+                    Ok(()) => {}
+                    // The application learns of it from its side of the tunnel.
+                    Err(Interruption::Cancelled(error))
+                        if error.is_orderly_close() || error.is_stream_scoped() => {}
+                    Err(error) => self.report(&error),
                 }
             }
             Err(Interruption::Cancelled(error)) if error.is_orderly_close() => {}
@@ -878,8 +903,11 @@ where
             && status.is_success()
             && offer.link.upgraded.load(Ordering::Relaxed)
         {
-            let (upgraded, tunnel) =
-                self::upgrade::pair(self.stream.clone(), self.context.conn_state.clone());
+            let (upgraded, tunnel) = self::upgrade::pair(
+                self.stream.clone(),
+                self.context.conn_state.clone(),
+                offer.abort_error,
+            );
             let _application_gone = offer.sender.send(upgraded);
             return Ok(Some(tunnel));
         }
@@ -1028,14 +1056,22 @@ where
 /// How long the connection stays open after its last response, see
 /// [`Driver::poll_drained`].
 const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
-/// How often a shutdown that waits for requests looks at them again.
-const DRAIN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+/// When a shutdown that waits for requests first looks at them again. Each time
+/// after that it waits twice as long, as a tunnel can stay open for days.
+const FIRST_DRAIN_CHECK: std::time::Duration = std::time::Duration::from_millis(10);
+const MAX_DRAIN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A protocol error that closes the connection.
 struct ConnectionFailure {
     code: u64,
     /// What is known about it besides the code.
     detail: Option<String>,
+}
+
+/// Polls the driver from time to time.
+struct DrainCheck {
+    timer: zincio::time::Sleep,
+    interval: std::time::Duration,
 }
 
 /// Drives a connection: its control plane, and the streams it accepts.
@@ -1047,7 +1083,7 @@ struct Driver<C, F> {
     accept_timer: Option<zincio::time::Sleep>,
     cancelled: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
     /// Runs while a shutdown waits for requests.
-    drain_check: Option<zincio::time::Sleep>,
+    drain_check: Option<DrainCheck>,
     /// Runs after the last request of a shutdown.
     drain_grace: Option<zincio::time::Sleep>,
     /// No request is accepted any more.
@@ -1159,10 +1195,11 @@ where
     /// While a graceful shutdown waits for requests, polls again from time to
     /// time, so that a lost wake-up cannot keep it from its end.
     fn poll_drain_check(&mut self, cx: &mut Context<'_>) {
-        if let Some(timer) = self.drain_check.as_mut()
+        if let Some(DrainCheck { timer, interval }) = self.drain_check.as_mut()
             && Pin::new(&mut *timer).poll(cx).is_ready()
         {
-            timer.reset(Instant::now() + DRAIN_CHECK_INTERVAL);
+            *interval = (*interval * 2).min(MAX_DRAIN_CHECK_INTERVAL);
+            timer.reset(Instant::now() + *interval);
             // Registers the wake-up for the new deadline.
             let _pending = Pin::new(timer).poll(cx);
         }
@@ -1237,10 +1274,13 @@ where
             return Pin::new(grace).poll(cx);
         }
         if self.drain_check.is_none() {
-            let mut timer = zincio::time::sleep(DRAIN_CHECK_INTERVAL);
+            let mut timer = zincio::time::sleep(FIRST_DRAIN_CHECK);
             // Registers the wake-up; `poll_drain_check` re-arms it.
             let _pending = Pin::new(&mut timer).poll(cx);
-            self.drain_check = Some(timer);
+            self.drain_check = Some(DrainCheck {
+                timer,
+                interval: FIRST_DRAIN_CHECK,
+            });
         }
         Poll::Pending
     }

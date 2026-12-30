@@ -33,6 +33,8 @@ pub struct Upgraded {
     has_ended: bool,
     /// Tells the task of an HTTP/2 or HTTP/3 stream to reset it once this is dropped.
     is_aborted: Option<Arc<AtomicBool>>,
+    #[cfg(feature = "h3")]
+    client_left: Option<tokio_util::sync::CancellationToken>,
 }
 
 /// The connection's own I/O, kept as its type so [`Upgraded::downcast`] can
@@ -65,11 +67,13 @@ impl Upgraded {
             leftover,
             has_ended: false,
             is_aborted: None,
+            #[cfg(feature = "h3")]
+            client_left: None,
         }
     }
 
     /// An upgraded stream, whose task looks at `is_aborted` when `io` is dropped.
-    #[cfg(any(feature = "h2", feature = "h3"))]
+    #[cfg(feature = "h2")]
     pub(super) fn of_stream(
         io: impl AsyncRead + AsyncWrite + Unpin + 'static,
         is_aborted: Arc<AtomicBool>,
@@ -80,15 +84,47 @@ impl Upgraded {
         }
     }
 
+    /// An upgraded HTTP/3 stream, whose task also tells when the client has left.
+    #[cfg(feature = "h3")]
+    pub(super) fn of_http3_stream(
+        io: impl AsyncRead + AsyncWrite + Unpin + 'static,
+        is_aborted: Arc<AtomicBool>,
+        client_left: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self {
+            is_aborted: Some(is_aborted),
+            client_left: Some(client_left),
+            ..Self::new(io, None)
+        }
+    }
+
+    /// Resolves once the client has cancelled the tunnel or is gone, also while
+    /// nobody reads or writes. What had arrived before can still be read.
+    ///
+    /// Only HTTP/3 tells this. For other versions, this never resolves.
+    pub fn client_left(&self) -> impl Future<Output = ()> + use<> {
+        #[cfg(feature = "h3")]
+        let client_left = self.client_left.clone();
+        async move {
+            #[cfg(feature = "h3")]
+            if let Some(client_left) = client_left {
+                return client_left.cancelled().await;
+            }
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Ends a tunnel whose data did not come to its regular end, such as when the connection to the
     /// target broke off. A drop looks like a regular end to the client.
     ///
     /// The stream of a `CONNECT` is reset with `CONNECT_ERROR` (RFC 9113 section 8.5, RFC 9114
-    /// section 4.4), and that of an extended `CONNECT` over HTTP/2 with `CANCEL` (RFC 8441 section
-    /// 5). HTTP/1 has no such signal, so that its connection is only dropped.
+    /// section 4.4), and that of an extended `CONNECT` with `CANCEL` over HTTP/2 (RFC 8441 section
+    /// 5) and `H3_REQUEST_CANCELLED` over HTTP/3 (RFC 9220 section 3). HTTP/1 has no such signal,
+    /// so that its connection is only dropped.
     ///
     /// The reset comes after what was written as far as the flow-control window of an HTTP/2 client
     /// has room for it. What waits for the window can be lost, because the client may never open it.
+    /// Over HTTP/3, a reset overtakes all that the client does not have yet (RFC 9000 section 3.1).
     pub fn abort(self) {
         if let Some(is_aborted) = &self.is_aborted {
             is_aborted.store(true, Ordering::Release);
@@ -159,7 +195,7 @@ impl AsyncRead for Upgraded {
             return std::task::Poll::Ready(Ok(()));
         }
         // While more data can come, a read without data is pending.
-        if read.is_ready() && buf.remaining() == orig_buf_len {
+        if matches!(read, std::task::Poll::Ready(Ok(()))) && buf.remaining() == orig_buf_len {
             self.has_ended = true;
         }
         read

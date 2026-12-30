@@ -23,6 +23,8 @@
 use std::{
     convert::Infallible,
     future::Future,
+    io::ErrorKind,
+    net::SocketAddr,
     pin::Pin,
     sync::{Arc, mpsc},
     time::Duration,
@@ -33,6 +35,7 @@ use http::{Request, Response};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use quinn::Endpoint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use zincio_http::{
     Frame, FrameDecoder, Http3, Http3Options, HttpProtocol, Incoming, Settings, Upgraded,
@@ -99,8 +102,51 @@ struct Pair {
     unread: parking_lot::Mutex<Vec<quinn::RecvStream>>,
 }
 
+/// Passes datagrams between a client and the server at `server` on, each of them
+/// after `delay`. Returns the address for the client.
+async fn slow_path(server: SocketAddr, delay: Duration) -> SocketAddr {
+    let near_client = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let near_server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    near_server.connect(server).await.unwrap();
+    let address = near_client.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut client = None;
+        let (mut up, mut down) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+        loop {
+            let (datagram, to) = tokio::select! {
+                received = near_client.recv_from(&mut up) => {
+                    let (length, from) = received.unwrap();
+                    client = Some(from);
+                    (up[..length].to_vec(), None)
+                }
+                received = near_server.recv(&mut down) => {
+                    let Ok(length) = received else { return };
+                    (down[..length].to_vec(), client)
+                }
+            };
+            let (near_client, near_server) = (near_client.clone(), near_server.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                // The other side can be gone already.
+                let _sent = match to {
+                    Some(client) => near_client.send_to(&datagram, client).await,
+                    None => near_server.send(&datagram).await,
+                };
+            });
+        }
+    });
+    address
+}
+
 impl Pair {
     async fn new<F>(options: Http3Options, handler: F) -> Self
+    where
+        F: Fn(Request<Incoming>) -> HandlerFuture + Send + 'static,
+    {
+        Self::with_delay(options, None, handler).await
+    }
+
+    async fn with_delay<F>(options: Http3Options, delay: Option<Duration>, handler: F) -> Self
     where
         F: Fn(Request<Incoming>) -> HandlerFuture + Send + 'static,
     {
@@ -118,9 +164,11 @@ impl Pair {
         client.set_default_client_config(
             quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
         );
-        let connecting = client
-            .connect(server.local_addr().unwrap(), "localhost")
-            .unwrap();
+        let mut address = server.local_addr().unwrap();
+        if let Some(delay) = delay {
+            address = slow_path(address, delay).await;
+        }
+        let connecting = client.connect(address, "localhost").unwrap();
         let (client_conn, server_conn) =
             tokio::join!(connecting, async { server.accept().await.unwrap().await });
         let server_conn = server_conn.unwrap();
@@ -884,23 +932,280 @@ async fn dropping_a_tunnel_cancels_the_stream() {
     .await;
 }
 
-// Requirement: a proxy tells the client with a reset of type H3_CONNECT_ERROR
-// that the connection to the target broke off (RFC 9114 Section 4.4).
+// Requirement: a proxy tells the client that the connection to the target broke
+// off with a reset of type H3_CONNECT_ERROR (RFC 9114 Section 4.4), and the
+// client of an extended CONNECT with H3_REQUEST_CANCELLED (RFC 9220 Section 3).
+// This does not wait for a client that takes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_aborted_tunnel_resets_the_stream() {
+    for (connect, code) in [(&CONNECT[..], 0x010f), (&WEBSOCKET, 0x010c)] {
+        for is_full in [false, true] {
+            within(async {
+                let options = Http3Options::new().enable_connect_protocol(true);
+                let pair = Pair::new(options, move |request| {
+                    tunnel(request, move |mut upgraded| async move {
+                        if is_full {
+                            fill(&mut upgraded).await;
+                        }
+                        upgraded.abort();
+                    })
+                })
+                .await;
+                let _control = pair.settings().await;
+                let (send, reply) = pair.open(connect).await;
+                let stopped = send.stopped().await.unwrap();
+                assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(code));
+                assert_eq!(reply.read().await, Err(code));
+                pair.stop().await;
+            })
+            .await;
+        }
+    }
+}
+
+/// Writes until the client takes nothing for some time. Returns how much was
+/// written.
+async fn fill(upgraded: &mut Upgraded) -> usize {
+    let mut written = 0;
+    while let Ok(count) =
+        zincio::time::timeout(Duration::from_millis(300), upgraded.write(&[0; 16384])).await
+    {
+        written += count.unwrap();
+    }
+    written
+}
+
+// Requirement: after the application has let go of a tunnel, a client that takes
+// nothing holds it for the write timeout at most. Until then the end is not lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_tunnel_does_not_wait_forever_for_the_client() {
+    for reads in [true, false] {
+        within(async {
+            let options = Http3Options::new().write_timeout(Some(Duration::from_secs(1)));
+            let (written_tx, written) = kanal::bounded_async(1);
+            let pair = Pair::new(options, move |request| {
+                let written_tx = written_tx.clone();
+                tunnel(request, |mut upgraded| async move {
+                    written_tx.send(fill(&mut upgraded).await).await.unwrap();
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (send, reply) = pair.open(&CONNECT).await;
+            let written = written.recv().await.unwrap();
+            if reads {
+                let (_, content) = reply.read().await.unwrap();
+                assert_eq!(content.len(), written);
+            } else {
+                let stopped = send.stopped().await.unwrap();
+                assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x010c));
+                assert_eq!(reply.read().await, Err(0x010c));
+            }
+            pair.stop().await;
+        })
+        .await;
+    }
+}
+
+// Requirement: a slow receiver holds the sender back in both directions, and all
+// data arrives in the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_holds_the_sender_back() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    const LEN: usize = 32 * 1024 * 1024;
     within(async {
-        let pair = Pair::new(Http3Options::new(), |request| {
-            tunnel(request, |upgraded| async move { upgraded.abort() })
+        let (count_tx, counts) = kanal::bounded_async(1);
+        let (read, may_read) = kanal::bounded_async::<()>(1);
+        let pair = Pair::new(Http3Options::new(), move |request| {
+            let (count_tx, may_read) = (count_tx.clone(), may_read.clone());
+            tunnel(request, |mut upgraded| async move {
+                count_tx.send(fill(&mut upgraded).await).await.unwrap();
+                may_read.recv().await.unwrap();
+                let mut received = 0;
+                let mut content = vec![0; 65536];
+                loop {
+                    match upgraded.read(&mut content).await.unwrap() {
+                        0 => break,
+                        count => received += count,
+                    }
+                }
+                count_tx.send(received).await.unwrap();
+                upgraded.shutdown().await.unwrap();
+            })
         })
         .await;
         let _control = pair.settings().await;
-        let (send, reply) = pair.open(&CONNECT).await;
-        assert_eq!(reply.read().await, Err(0x010f));
-        let stopped = send.stopped().await.unwrap();
-        assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x010f));
+        let (mut send, reply) = pair.open(&CONNECT).await;
+        let downloaded = counts.recv().await.unwrap();
+        assert!((1..LIMIT).contains(&downloaded), "{downloaded}");
+
+        // One frame: its type and a 4 byte length.
+        let mut frame = BytesMut::from(&[0x00][..]);
+        frame.extend_from_slice(&(u32::try_from(LEN).unwrap() | 0b10 << 30).to_be_bytes());
+        send.write_all(&frame).await.unwrap();
+        let chunk = vec![0; 64 * 1024];
+        let mut uploaded = 0;
+        while let Ok(count) =
+            tokio::time::timeout(Duration::from_millis(300), send.write(&chunk)).await
+        {
+            uploaded += count.unwrap();
+        }
+        assert!((1..LIMIT).contains(&uploaded), "{uploaded}");
+
+        read.send(()).await.unwrap();
+        while uploaded < LEN {
+            let length = chunk.len().min(LEN - uploaded);
+            send.write_all(&chunk[..length]).await.unwrap();
+            uploaded += length;
+        }
+        send.finish().unwrap();
+        assert_eq!(counts.recv().await.unwrap(), LEN);
+        assert_eq!(reply.read().await.unwrap().1.len(), downloaded);
         pair.stop().await;
     })
     .await;
+}
+
+// Requirement: the end of a tunnel reaches a client that is far away, also when
+// the server shuts down at that moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_does_not_cut_the_end_of_a_tunnel() {
+    const LEN: usize = 100_000;
+    within(async {
+        let (ended_tx, ended) = kanal::bounded_async(1);
+        let delay = Some(Duration::from_millis(150));
+        let pair = Pair::with_delay(Http3Options::new(), delay, move |request| {
+            let ended_tx = ended_tx.clone();
+            tunnel(request, |mut upgraded| async move {
+                upgraded.read_u8().await.unwrap_err();
+                upgraded.write_all(&vec![7; LEN]).await.unwrap();
+                upgraded.shutdown().await.unwrap();
+                drop(upgraded);
+                ended_tx.send(()).await.unwrap();
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, mut reply) = pair.open(&CONNECT).await;
+        send.finish().unwrap();
+        ended.recv().await.unwrap();
+        pair.shutdown.cancel();
+        assert_eq!(reply.status().await.unwrap(), "200");
+        assert_eq!(reply.tunnel_data(LEN).await, vec![7; LEN]);
+        assert_eq!(reply.frame().await, Ok(None));
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a client that stops reading a silent tunnel, or is gone, ends it
+// for the application in both directions, although nothing is sent (RFC 9114
+// Section 4.4). What the client had sent before can still be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_tunnel_ends_with_its_client() {
+    for end in ["stop", "close"] {
+        within(async {
+            let (seen_tx, seen) = kanal::bounded_async(1);
+            let pair = Pair::new(Http3Options::new(), move |request| {
+                let seen_tx = seen_tx.clone();
+                tunnel(request, |mut upgraded| async move {
+                    upgraded.client_left().await;
+                    let mut content = Vec::new();
+                    let read = upgraded.read_to_end(&mut content).await;
+                    let written = upgraded.write_all(b"late").await;
+                    upgraded.abort();
+                    let errors = [read.map(drop), written].map(|end| end.unwrap_err().kind());
+                    seen_tx.send((content, errors)).await.unwrap();
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (mut send, mut reply) = pair.open(&CONNECT).await;
+            assert_eq!(reply.status().await.unwrap(), "200");
+            send.write_all(&data(b"before")).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if end == "stop" {
+                reply.recv.stop(0x010c_u32.into()).unwrap();
+                let stopped = send.stopped().await.unwrap();
+                assert_eq!(stopped.map(quinn::VarInt::into_inner), Some(0x010c));
+            } else {
+                pair.client.close(0x0100_u32.into(), b"");
+            }
+            let (content, errors) = seen.recv().await.unwrap();
+            assert_eq!(content, b"before", "{end}");
+            assert_eq!(errors, [ErrorKind::ConnectionReset, ErrorKind::BrokenPipe]);
+            if end == "stop" {
+                pair.stop().await;
+            }
+        })
+        .await;
+    }
+}
+
+// Requirement: a client that resets its side of a tunnel gets a reset of the
+// other one (RFC 9114 Section 4.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_of_a_tunnel_ends_both_directions() {
+    within(async {
+        let pair = Pair::new(Http3Options::new(), |request| {
+            tunnel(request, |mut upgraded| async move {
+                assert!(upgraded.read_u8().await.is_err());
+                upgraded.abort();
+            })
+        })
+        .await;
+        let _control = pair.settings().await;
+        let (mut send, mut reply) = pair.open(&CONNECT).await;
+        assert_eq!(reply.status().await.unwrap(), "200");
+        send.reset(0x010c_u32.into()).unwrap();
+        assert_eq!(reply.read().await, Err(0x010c));
+        pair.stop().await;
+    })
+    .await;
+}
+
+// Requirement: a tunnel has only DATA frames. Other known frames are an error of
+// the connection, and unknown ones are skipped (RFC 9114 Sections 4.4 and 9).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_takes_only_data_frames() {
+    let wire = |frame: Frame| {
+        let mut wire = BytesMut::new();
+        frame.encode(&mut wire);
+        wire.freeze()
+    };
+    let unknown = Bytes::from_static(&[0x21, 0x02, 0xff, 0xff]);
+    for (frame, is_allowed) in [
+        (unknown, true),
+        (headers(&[("x-end", "1")]), false),
+        (wire(Frame::Goaway(0)), false),
+        (wire(Frame::Settings(Settings::new())), false),
+    ] {
+        within(async {
+            let pair = Pair::new(Http3Options::new(), |request| {
+                tunnel(request, |upgraded| async {
+                    let (mut read, mut write) = tokio::io::split(upgraded);
+                    let _copied = tokio::io::copy(&mut read, &mut write).await;
+                    let _ended = write.shutdown().await;
+                })
+            })
+            .await;
+            let _control = pair.settings().await;
+            let (mut send, mut reply) = pair.open(&CONNECT).await;
+            send.write_all(&data(b"one")).await.unwrap();
+            assert_eq!(reply.status().await.unwrap(), "200");
+            assert_eq!(reply.tunnel_data(3).await, b"one");
+            send.write_all(&frame).await.unwrap();
+            if is_allowed {
+                send.write_all(&data(b"two")).await.unwrap();
+                assert_eq!(reply.tunnel_data(3).await, b"two");
+                send.finish().unwrap();
+                pair.stop().await;
+            } else {
+                assert_eq!(pair.close_code().await, 0x0105);
+            }
+        })
+        .await;
+    }
 }
 
 // Requirement: a client that resets a tunnel, stops reading it, breaks its
