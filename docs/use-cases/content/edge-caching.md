@@ -21,7 +21,7 @@ If the primary CA is down or unreachable, certificate issuance and renewal fail.
         fallback {
             directory https://dv.acme-v02.api.pki.goog/directory
             contact admin@example.com
-            eab my-key-id SMq9KpHkR7z... # Replace with your EAB credentials
+            eab my-key-id an-hmac-key-encoded-in-base64url # Replace with your EAB credentials
         }
 
         dns {
@@ -58,7 +58,7 @@ Wildcard certificates normally require the DNS-01 challenge, so every edge node 
         fallback {
             directory https://dv.acme-v02.api.pki.goog/directory
             contact admin@example.com
-            eab my-key-id SMq9KpHkR7z... # Replace with your EAB credentials
+            eab my-key-id an-hmac-key-encoded-in-base64url # Replace with your EAB credentials
         }
     }
 
@@ -136,7 +136,7 @@ You can deploy the same Ferric configuration and cache store on every node. GeoD
         fallback {
             directory https://dv.acme-v02.api.pki.goog/directory
             contact admin@example.com
-            eab my-key-id SMq9KpHkR7z... # Replace with your EAB credentials
+            eab my-key-id an-hmac-key-encoded-in-base64url # Replace with your EAB credentials
         }
 
         dns {

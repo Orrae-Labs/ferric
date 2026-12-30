@@ -235,7 +235,7 @@ example.com {
         provider acme
         challenge http-01
         contact admin@example.com
-        eab my-key-id "SMq9KpHkR7z..."
+        eab my-key-id "an-hmac-key-encoded-in-base64url"
         directory https://acme.internal.example.com/directory
     }
 }
@@ -262,7 +262,7 @@ example.com {
 
         fallback {
             directory https://other-ca.example.com/directory
-            eab my-key-id SMq9KpHkR7z...
+            eab my-key-id an-hmac-key-encoded-in-base64url
             profile my-profile
         }
     }
