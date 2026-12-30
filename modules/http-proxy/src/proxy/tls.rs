@@ -1,9 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
-use ferric_tls::client::ResumingClient;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use ferric_tls::builder::client_config_builder;
+use ferric_tls::client::{ResumingClient, unverified_client_config_builder};
+use rustls::{ClientConfig, RootCertStore};
 
 use crate::config::tls_files::{TlsFileStore, TlsFiles};
 use crate::recent::RecentCache;
@@ -102,19 +101,16 @@ fn build_tls_config(
     key: &TlsClientKey,
     cache: &TlsClientCache,
 ) -> Result<ClientConfig, rustls::Error> {
-    let builder = ferric_tls::builder::client_config_builder()?;
     let builder = match (key.verification, &key.ca_bundle) {
-        (ServerVerification::Skip, _) => builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoServerVerifier)),
+        (ServerVerification::Skip, _) => unverified_client_config_builder()?,
         (ServerVerification::Verify, Some(bundle)) => {
-            builder.with_root_certificates(bundle.roots())
+            client_config_builder()?.with_root_certificates(bundle.roots())
         }
         (ServerVerification::Verify, None) => {
             let roots = cache
                 .default_roots
                 .get_or_init(|| Arc::new(default_roots()));
-            builder.with_root_certificates(Arc::clone(roots))
+            client_config_builder()?.with_root_certificates(Arc::clone(roots))
         }
     };
     let mut tls_client_config = if let Some(credentials) = &key.credentials {
@@ -150,54 +146,10 @@ impl TlsClientCache {
     }
 }
 
-#[derive(Debug)]
-struct NoServerVerifier;
-
-impl ServerCertVerifier for NoServerVerifier {
-    #[inline]
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    #[inline]
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    #[inline]
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    #[inline]
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rustls::HandshakeKind;
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
     use rustls::server::WebPkiClientVerifier;
 
     use super::*;
