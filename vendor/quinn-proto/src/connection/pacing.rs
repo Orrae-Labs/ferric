@@ -61,8 +61,11 @@ impl Pacer {
         if window != self.last_window || mtu != self.last_mtu {
             self.capacity = optimal_capacity(smoothed_rtt, window, mtu);
 
-            // Clamp the tokens
-            self.tokens = self.capacity.min(self.tokens);
+            // Clamp the tokens to what a late wake-up may carry, so a shrinking window does not keep
+            // a burst larger than that
+            self.tokens = self
+                .tokens
+                .min(burst_limit(self.capacity, smoothed_rtt, window));
             self.last_window = window;
             self.last_mtu = mtu;
         }
@@ -87,10 +90,13 @@ impl Pacer {
         let elapsed_rtts = time_elapsed.as_secs_f64() / smoothed_rtt.as_secs_f64();
         let earned = f64::from(window) * 1.25 * elapsed_rtts;
         let new_tokens = from_f64(earned);
-        self.tokens = self.tokens.saturating_add(new_tokens).min(self.capacity);
+        // A late wake-up may carry more than one capacity, so let the bucket hold what the elapsed
+        // time earned, bounded so a long idle cannot build an unbounded burst
+        let limit = burst_limit(self.capacity, smoothed_rtt, u64::from(window));
+        self.tokens = self.tokens.saturating_add(new_tokens).min(limit);
 
         // The time of a fraction of a token counts at the next call
-        if self.tokens == self.capacity {
+        if self.tokens >= self.capacity {
             self.prev = now;
         } else if new_tokens > 0 {
             self.prev += time_elapsed.mul_f64(earned.floor() / earned);
@@ -101,7 +107,7 @@ impl Pacer {
             return None;
         }
 
-        let missing_tokens = bytes_to_send.max(self.capacity) - self.tokens;
+        let missing_tokens = bytes_to_send.max(self.capacity).saturating_sub(self.tokens);
         let unscaled_delay = smoothed_rtt
             .checked_mul(u32::try_from(missing_tokens).unwrap_or(u32::MAX))
             .unwrap_or(Duration::MAX)
@@ -113,6 +119,18 @@ impl Pacer {
     }
 }
 
+/// The most tokens the bucket may hold, so a wake-up later than [`BURST_INTERVAL_NANOS`] does not
+/// throw away the time it was late by
+///
+/// The bucket earns [`f64::from(window) * 1.25`] tokens per `smoothed_rtt`, so this is the tokens
+/// of [`MAX_WAKEUP_DELAY_NANOS`] at that rate, never below `capacity`. It caps the catch-up burst,
+/// so a long idle cannot build an unbounded one.
+fn burst_limit(capacity: u64, smoothed_rtt: Duration, window: u64) -> u64 {
+    let rtt = smoothed_rtt.as_nanos().max(1);
+    let late = from_u128(u128::from(window) * MAX_WAKEUP_DELAY_NANOS * 5 / 4 / rtt);
+    capacity.max(late)
+}
+
 /// Calculates a pacer capacity for a certain window and RTT
 ///
 /// The goal is to emit a burst (of size `capacity`) in timer intervals
@@ -121,9 +139,9 @@ impl Pacer {
 /// - constantly waking up the connection to produce additional datagrams
 ///
 /// Too short burst intervals means we will never meet them since the timer
-/// accuracy in user-space is not high enough. If we miss the interval by more
-/// than 25%, we will lose that part of the congestion window since no additional
-/// tokens for the extra-elapsed time can be stored.
+/// accuracy in user-space is not high enough. A wake-up that is late by more than 25% of the
+/// interval still keeps the time it was late by, up to [`burst_limit`], so grouped acknowledgments
+/// no longer force the rate down.
 ///
 /// Too long burst intervals make pacing less effective.
 fn optimal_capacity(smoothed_rtt: Duration, window: u64, mtu: u16) -> u64 {
@@ -146,6 +164,13 @@ fn optimal_capacity(smoothed_rtt: Duration, window: u64, mtu: u16) -> u64 {
 /// If kernel-level pacing is supported later a higher time here might be
 /// more applicable.
 const BURST_INTERVAL_NANOS: u128 = 2_000_000; // 2ms
+
+/// How late a wake-up may be without losing the time it was late by
+///
+/// Framework timers fire late under load (tokio resolves to about 1ms and adds more when busy).
+/// The bucket may grow to this much time worth of tokens so a late wake-up catches up instead of
+/// throwing away the window. It also bounds the burst that a long idle can build.
+const MAX_WAKEUP_DELAY_NANOS: u128 = 10_000_000; // 10ms
 
 /// Allows some usage of GSO, and doesn't slow down the handshake.
 const MIN_BURST_SIZE: u64 = 10;
@@ -230,7 +255,13 @@ mod tests {
             pacer.capacity,
             from_u128(u128::from(window) / 2 * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
-        assert_eq!(pacer.tokens, initial_tokens / 2);
+        // A smaller window trims the bucket only to what a late wake-up may carry, which here still
+        // holds the tokens from before
+        assert_eq!(
+            pacer.tokens,
+            initial_tokens.min(burst_limit(pacer.capacity, rtt, window / 2))
+        );
+        assert_eq!(pacer.tokens, initial_tokens);
 
         pacer.delay(rtt, u64::from(mtu), mtu * 2, window, now);
         assert_eq!(
@@ -329,6 +360,55 @@ mod tests {
         assert!(
             waited > Duration::from_millis(7) && waited < Duration::from_millis(9),
             "{waited:?}"
+        );
+    }
+
+    /// RFC 9002 section 7.7: pacing spreads a window over a round trip. A wake-up that the framework
+    /// fires late must not throw away the time it was late by, or grouped acknowledgments collapse
+    /// the rate. Here the only thing that wakes the sender is its own pacing timer, fired late, with
+    /// acknowledgments that arrive in groups. The sender must still reach close to the paced rate.
+    #[test]
+    fn late_wakeups_with_grouped_acks_keep_the_rate() {
+        let rtt = Duration::from_millis(100);
+        let window = 1_250_000u64;
+        let mtu = 1200u16;
+        let ack_interval = Duration::from_millis(25);
+        let lateness = Duration::from_millis(5);
+        let duration = Duration::from_secs(2);
+
+        let start = Instant::now();
+        let mut pacer = Pacer::new(rtt, window, mtu, start);
+        let mut now = start;
+        let mut next_ack = start + ack_interval;
+        let mut sent = 0u64;
+
+        while now < start + duration {
+            // Send everything the bucket allows at this wake-up, then learn when the pacing timer
+            // asks to be woken next. The framework fires it late.
+            let next_pacing = loop {
+                match pacer.delay(rtt, u64::from(mtu), mtu, window, now) {
+                    None => {
+                        pacer.on_transmit(mtu);
+                        sent += u64::from(mtu);
+                    }
+                    Some(target) => break target + lateness,
+                }
+            };
+            // The driver next wakes either for a group of acknowledgments or for the late timer
+            while next_ack <= now {
+                next_ack += ack_interval;
+            }
+            now = next_ack.min(next_pacing.max(now + Duration::from_micros(1)));
+        }
+
+        let achieved = crate::cast::to_f64(sent) / duration.as_secs_f64();
+        // The paced rate is 5/4 of a window per round trip
+        let paced_rate = crate::cast::to_f64(window) * 1.25 / rtt.as_secs_f64();
+        // Without carrying the late time the bucket is capped at one 2 ms burst per wake-up, so the
+        // rate falls to roughly a third. The fix keeps it near the paced rate.
+        assert!(
+            achieved > paced_rate * 0.9,
+            "rate {achieved:.0} B/s collapsed below the paced {paced_rate:.0} B/s"
         );
     }
 }
