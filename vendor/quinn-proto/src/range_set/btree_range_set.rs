@@ -324,8 +324,11 @@ impl Drop for Replace<'_> {
 ///
 /// Tests which apply for all implementations can be found in the `tests.rs` module
 #[cfg(test)]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "a set with one range is meant, not the values of the range"
+)]
 mod tests {
-    #![allow(clippy::single_range_in_vec_init)] // https://github.com/rust-lang/rust-clippy/issues/11086
     use super::*;
 
     #[test]
