@@ -217,7 +217,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
-    use crate::listeners::{bind_early, listen_when_released};
+    use crate::listeners::{bind_early, is_held, listen_when_released};
 
     /// Taken by each test that loads configurations, since they share the global token.
     static LOADS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -227,7 +227,10 @@ mod tests {
     #[tokio::test]
     async fn an_early_listener_lives_as_long_as_its_configuration() {
         let _loads = LOADS.lock().await;
-        let other_program = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Another test may have used a free port for Ferric a moment ago.
+        let other_program = std::iter::repeat_with(|| TcpListener::bind("127.0.0.1:0").unwrap())
+            .find(|listener| !is_held(listener.local_addr().unwrap().port()))
+            .unwrap();
         let address = other_program.local_addr().unwrap();
 
         let refused = ConfigurationLoad::begin();
