@@ -541,18 +541,11 @@ fn build_labels(
         .and_then(|c| c.baggage.as_deref())
     {
         let extracted = baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::METRICS);
-        // The client chooses the order of its baggage, so the configuration has to decide which of
-        // two keys with one label name counts.
-        for promotion in promotions {
-            let attribute = promotion.effective_attribute_name();
-            let value = extracted
-                .iter()
-                .find(|attr| attr.attribute_name == attribute)
-                .and_then(|attr| {
-                    tracker.canonicalize(attribute, &attr.value, promotion.max_distinct)
-                });
+        for attribute in extracted {
+            let name = &attribute.attribute_name;
+            let value = tracker.canonicalize(name, &attribute.value, attribute.max_distinct);
             if let Some(value) = value {
-                add_label(&mut labels, label_name(attribute), value);
+                add_label(&mut labels, label_name(name), value);
             }
         }
     }

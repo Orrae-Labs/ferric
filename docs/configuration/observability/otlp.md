@@ -134,7 +134,7 @@ An `otlp` block can have one `baggage` block. Each `key` entry configures one ba
 | `max_distinct` | `<number> \| false` | Maximum distinct values for metrics before dropping. Prevents high-cardinality label explosion. `false` means no limit. A negative number is a configuration error. | 100                     |
 
 > [!tip]
-> A promoted key does not replace an attribute that Ferric sets itself, such as `http.route`. If two keys have the same `attribute`, the first one in the `baggage` header is used.
+> A promoted key does not replace an attribute that Ferric sets itself, such as `http.route`. If two keys have the same `attribute`, the first one in the configuration that the client sends is used, with its own `max_distinct`.
 
 > [!tip]
 > Ferric parses the `baggage` header and attaches it to spans. Use `baggage` to promote specific keys into telemetry attributes.

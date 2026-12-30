@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::num::NonZeroU16;
 
-use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
 /// The `StatsD` default UDP port, 8125.
@@ -41,36 +42,17 @@ pub(crate) enum Dialect {
 
 impl StatsdBackendConfig {
     pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
-        // FIXME: the validator accepts an interpolated `host` and `prefix`, but
-        // `as_str` returns `None` for them, so the parser silently falls back
-        // to the default host and to no prefix.
-        let host = config
-            .get_value("host")
-            .and_then(|v| v.as_str())
-            .unwrap_or(DEFAULT_STATSD_HOST)
-            .to_string();
+        let host = resolved_text(config, "host").unwrap_or_else(|| DEFAULT_STATSD_HOST.to_owned());
 
         let port = config
             .get_value("port")
-            .and_then(ferric_core::config::ServerConfigurationValue::as_number)
+            .and_then(ServerConfigurationValue::as_number)
             .and_then(port_from_number)
             .unwrap_or(DEFAULT_STATSD_PORT);
 
-        let prefix = config
-            .get_value("prefix")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(std::string::ToString::to_string);
+        let prefix = resolved_text(config, "prefix").filter(|prefix| !prefix.is_empty());
 
-        // FIXME: the docs enable DogStatsD with a bare `datadog` and the
-        // validator accepts it, but a bare flag has no argument, so this reads
-        // it as `false`. `get_flag` is the documented reading.
-        let datadog = config
-            .get_value("datadog")
-            .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
-            .unwrap_or(false);
-
-        let dialect = if datadog {
+        let dialect = if config.get_flag("datadog") {
             Dialect::DogStatsd {
                 baggage_promotions: parse_baggage_promotions(config),
             }
@@ -85,6 +67,18 @@ impl StatsdBackendConfig {
             dialect,
         }
     }
+}
+
+/// The text of a directive, with the variables of the environment in it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolved_text(config: &ServerConfigurationBlock, directive: &str) -> Option<String> {
+    let variables: HashMap<String, String> = HashMap::new();
+    config
+        .get_value(directive)?
+        .as_string_with_interpolations(&variables)
 }
 
 /// The `port` directive value as a UDP port, or `None` when it is outside
@@ -106,8 +100,6 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     let Some(baggage_entries) = config.directives.get("baggage") else {
         return Vec::new();
     };
-    // FIXME: only the first `baggage` entry is read, while the validator
-    // checks every entry, so keys in a second `baggage` block are dropped.
     let Some(baggage_block) = baggage_entries.last().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };

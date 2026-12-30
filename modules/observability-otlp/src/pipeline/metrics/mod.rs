@@ -666,12 +666,7 @@ fn attributes_for(
             let Some(value) = tracker.canonicalize(
                 &attribute.attribute_name,
                 &attribute.value,
-                promotions
-                    .iter()
-                    .find(|promotion| {
-                        promotion.effective_attribute_name() == attribute.attribute_name
-                    })
-                    .and_then(|promotion| promotion.max_distinct),
+                attribute.max_distinct,
             ) else {
                 continue;
             };

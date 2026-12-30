@@ -1,11 +1,11 @@
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_single_entry,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use ferric_core::{validate_directive, validate_nested};
-use ferric_observability::baggage::BaggageKeyPromotion;
+use ferric_observability::baggage::validate_baggage;
 
 use crate::config::{Protocol, parse_endpoint};
 
@@ -49,17 +49,7 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
             );
         }
 
-        validate_single_entry(config, "baggage")?;
-        if let Some(baggage_entries) = config.directives.get("baggage") {
-            validator_ctx.used_directives.insert("baggage".to_string());
-            for baggage_entry in baggage_entries {
-                if let Some(children) = &baggage_entry.children {
-                    validate_baggage_block(children, validator_ctx)?;
-                }
-            }
-        }
-
-        Ok(())
+        validate_baggage(config, validator_ctx, true)
     }
 }
 
@@ -191,103 +181,6 @@ fn validate_signal_directives(
     Ok(())
 }
 
-#[inline]
-fn validate_baggage_block(
-    block: &ferric_core::config::ServerConfigurationBlock,
-    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-    if let Some(key_entries) = block.directives.get("key") {
-        for key_entry in key_entries {
-            let [key_arg] = key_entry.args.as_slice() else {
-                let err: ferric_core::config::validator::ConfigurationValidationError = format!(
-                    "Invalid `baggage key` directive: \
-                    expected 1 argument (the baggage key name), got {};",
-                    key_entry.args.len()
-                )
-                .into();
-                return Err(err.with_span(entry_span(key_entry)));
-            };
-            if !matches!(key_arg, ServerConfigurationValue::String(_, _)) {
-                let err: ferric_core::config::validator::ConfigurationValidationError =
-                    "Invalid `baggage key` directive: argument must be a string"
-                        .to_string()
-                        .into();
-                Err(err.with_span(entry_span(key_entry)))?;
-            }
-
-            if let Some(children) = &key_entry.children {
-                let mut sub = std::collections::HashSet::new();
-
-                validate_nested!(children, used(sub), attribute, optional args(1) => [ServerConfigurationValue::String(_, _)]);
-
-                validate_single_entry(children, "signals")?;
-                if let Some(signal_entries) = children.directives.get("signals") {
-                    sub.insert("signals".to_string());
-                    for signal_entry in signal_entries {
-                        for arg in &signal_entry.args {
-                            if let Some(name) = arg.as_str() {
-                                if name != "traces" && name != "logs" && name != "metrics" {
-                                    let err: ferric_core::config::validator::ConfigurationValidationError = format!(
-                                        "Invalid signal name '{name}' in `baggage key` block: must be one of 'traces', 'logs', 'metrics'"
-                                    )
-                                    .into();
-                                    Err(err.with_span(entry_span(signal_entry)))?;
-                                }
-                            } else {
-                                let err: ferric_core::config::validator::ConfigurationValidationError =
-                                    "Invalid `signals` value: must be a string"
-                                        .to_string()
-                                        .into();
-                                Err(err.with_span(entry_span(signal_entry)))?;
-                            }
-                        }
-                    }
-                }
-
-                if let Some(max_entries) = children.directives.get("max_distinct") {
-                    sub.insert("max_distinct".to_string());
-                    for max_entry in max_entries {
-                        let [max_arg] = max_entry.args.as_slice() else {
-                            let err: ferric_core::config::validator::ConfigurationValidationError =
-                                "Invalid `max_distinct` directive: expected exactly 1 argument"
-                                    .to_string()
-                                    .into();
-                            return Err(err.with_span(entry_span(max_entry)));
-                        };
-                        if !matches!(
-                            max_arg,
-                            ServerConfigurationValue::Number(_, _)
-                                | ServerConfigurationValue::Boolean(false, _)
-                        ) {
-                            let err: ferric_core::config::validator::ConfigurationValidationError =
-                                "Invalid `max_distinct` value: must be a number or `false`"
-                                    .to_string()
-                                    .into();
-                            Err(err.with_span(entry_span(max_entry)))?;
-                        }
-                        BaggageKeyPromotion::validate_max_distinct(max_entry)?;
-                        if max_arg.as_boolean().is_some_and(|v| !v) {
-                            validator_ctx.add_best_practice_violation(
-                                "`max_distinct` set to `false`, high cardinality might be allowed.",
-                                max_entry.span.clone(),
-                            );
-                        }
-                    }
-                }
-
-                ferric_core::check_unused_subdirectives!(
-                    children,
-                    sub,
-                    &mut validator_ctx.diagnostics,
-                    validator_ctx.scope.clone()
-                );
-            }
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -403,9 +296,9 @@ mod tests {
         }
     }
 
-    // Requirement: no block or list of signals replaces another one without an error.
+    // Requirement: no `baggage` block replaces another one without an error.
     #[test]
-    fn repeated_signals_and_baggage_are_refused() {
+    fn a_repeated_baggage_block_is_refused() {
         let context = || ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: true,
@@ -422,13 +315,6 @@ mod tests {
             }
         };
         for (count, is_valid) in [(1, true), (2, false)] {
-            let key = ServerConfigurationDirectiveEntry {
-                children: Some(repeated("signals", &text("logs"), count)),
-                ..text("tenant")
-            };
-            let result = validate_baggage_block(&block(vec![("key", key)]), &mut context());
-            assert_eq!(result.is_ok(), is_valid, "signals, {count}");
-
             let baggage = ServerConfigurationDirectiveEntry {
                 children: Some(ServerConfigurationBlock::default()),
                 ..ServerConfigurationDirectiveEntry::default()
@@ -438,28 +324,5 @@ mod tests {
                 OtlpObservabilityConfigurationValidator.validate_block(&config, &mut context());
             assert_eq!(result.is_ok(), is_valid, "baggage, {count}");
         }
-    }
-
-    #[test]
-    fn a_negative_max_distinct_is_refused() {
-        let entry = |args, children| ServerConfigurationDirectiveEntry {
-            args,
-            children,
-            span: None,
-        };
-        let limit = entry(vec![ServerConfigurationValue::Number(-1, None)], None);
-        let key = entry(
-            vec![ServerConfigurationValue::String("tenant".to_owned(), None)],
-            Some(block(vec![("max_distinct", limit)])),
-        );
-        let mut ctx = ConfigurationValidatorContext {
-            used_directives: std::collections::HashSet::new(),
-            is_global: true,
-            scoped_validators: std::rc::Rc::default(),
-            diagnostics: Vec::new(),
-            scope: None,
-        };
-        let error = validate_baggage_block(&block(vec![("key", key)]), &mut ctx).unwrap_err();
-        assert!(error.to_string().contains("`max_distinct`"), "{error}");
     }
 }

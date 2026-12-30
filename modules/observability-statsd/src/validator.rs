@@ -1,11 +1,12 @@
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::config::validator::{
-    ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
+    first_entry_span,
 };
-use ferric_core::{validate_directive, validate_nested};
-use ferric_observability::baggage::BaggageKeyPromotion;
+use ferric_core::validate_directive;
+use ferric_observability::baggage::validate_baggage;
 
-use crate::config::port_from_number;
+use crate::config::{port_from_number, resolved_text};
 
 /// Characters that are not allowed in a `StatsD` metric name or prefix.
 const INVALID_NAME_CHARS: &[char] = &[':', '|', '#', '@', ' ', '\t', '\n', '\r'];
@@ -21,34 +22,35 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
         &self,
         config: &ferric_core::config::ServerConfigurationBlock,
         validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
+    ) -> Result<(), ConfigurationValidationError> {
         validate_directive!(config, validator_ctx.used_directives, host, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, port, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, prefix, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, datadog, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
 
-        if let Some(baggage_entries) = config.directives.get("baggage") {
-            validator_ctx.used_directives.insert("baggage".to_string());
-            for baggage_entry in baggage_entries {
-                if let Some(children) = &baggage_entry.children {
-                    validate_baggage_block(children, validator_ctx)?;
-                }
-            }
+        validate_baggage(config, validator_ctx, false)?;
+        // Promoted baggage keys are only rendered as DogStatsD tags.
+        if config.directives.contains_key("baggage") && !config.get_flag("datadog") {
+            validator_ctx.add_best_practice_violation(
+                "`baggage` promotion is configured but `datadog` is not enabled; promoted baggage keys are only emitted as DogStatsD tags, which require DogStatsD mode",
+                first_entry_span(config, "baggage"),
+            );
+        }
 
-            // Promoted baggage keys are only rendered as DogStatsD tags, which
-            // require DogStatsD mode to be enabled.
-            // FIXME: a bare `datadog` flag reads as disabled here, so it gets
-            // this warning even though the docs say it enables DogStatsD.
-            let datadog_enabled = config
-                .get_value("datadog")
-                .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
-                .unwrap_or(false);
-            if !datadog_enabled {
-                validator_ctx.add_best_practice_violation(
-                    "`baggage` promotion is configured but `datadog` is not enabled; promoted baggage keys are only emitted as DogStatsD tags, which require DogStatsD mode",
-                    baggage_entries.first().and_then(|e| e.span.clone()),
-                );
+        for directive in ["host", "prefix"] {
+            let text = resolved_text(config, directive).unwrap_or_default();
+            if text.contains("{{") {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `{directive}` - `{text}` has a variable without a value; only variables of the environment, such as `{{{{env.NAME}}}}`, are known here"
+                ))
+                .with_span(first_entry_span(config, directive)));
             }
+        }
+        if resolved_text(config, "host").is_some_and(|host| host.is_empty()) {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `host` - must not be empty".to_owned(),
+            )
+            .with_span(first_entry_span(config, "host")));
         }
 
         if let Some(port_value) = config.get_value("port")
@@ -65,7 +67,7 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
         }
 
         if let Some(prefix_value) = config.get_value("prefix")
-            && let Some(prefix) = prefix_value.as_str()
+            && let Some(prefix) = resolved_text(config, "prefix")
             && let Some(bad) = prefix.chars().find(|c| INVALID_NAME_CHARS.contains(c))
         {
             validator_ctx
@@ -81,90 +83,4 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
 
         Ok(())
     }
-}
-
-// FIXME: directives other than `key` directly inside `baggage` are neither
-// validated nor reported as unknown.
-fn validate_baggage_block(
-    block: &ferric_core::config::ServerConfigurationBlock,
-    validator_ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-    if let Some(key_entries) = block.directives.get("key") {
-        for key_entry in key_entries {
-            let [key_arg] = key_entry.args.as_slice() else {
-                validator_ctx.diagnostics.push(validator_ctx.create_diagnostic(
-                    ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                    format!(
-                        "Invalid `baggage key` directive: expected 1 argument (the baggage key name), got {}",
-                        key_entry.args.len()
-                    ),
-                    key_entry.span.clone(),
-                ));
-                continue;
-            };
-            if !matches!(key_arg, ServerConfigurationValue::String(_, _)) {
-                validator_ctx
-                    .diagnostics
-                    .push(validator_ctx.create_diagnostic(
-                        ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                        "Invalid `baggage key` directive: argument must be a string".to_string(),
-                        key_entry.span.clone(),
-                    ));
-                continue;
-            }
-
-            if let Some(children) = &key_entry.children {
-                let mut sub = std::collections::HashSet::new();
-
-                validate_nested!(children, used(sub), attribute, optional args(1) => [ServerConfigurationValue::String(_, _)]);
-
-                if let Some(max_entries) = children.directives.get("max_distinct") {
-                    sub.insert("max_distinct".to_string());
-                    for max_entry in max_entries {
-                        let [max_arg] = max_entry.args.as_slice() else {
-                            validator_ctx.diagnostics.push(
-                                validator_ctx.create_diagnostic(
-                                    ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                    "Invalid `max_distinct` directive: expected exactly 1 argument"
-                                        .to_string(),
-                                    max_entry.span.clone(),
-                                ),
-                            );
-                            continue;
-                        };
-                        if !matches!(
-                            max_arg,
-                            ServerConfigurationValue::Number(_, _)
-                                | ServerConfigurationValue::Boolean(false, _)
-                        ) {
-                            validator_ctx.diagnostics.push(
-                                validator_ctx.create_diagnostic(
-                                    ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                    "Invalid `max_distinct` value: must be a number or `false`"
-                                        .to_string(),
-                                    max_entry.span.clone(),
-                                ),
-                            );
-                        }
-                        BaggageKeyPromotion::validate_max_distinct(max_entry)?;
-                        if max_arg.as_boolean().is_some_and(|v| !v) {
-                            validator_ctx.add_best_practice_violation(
-                                "`max_distinct` set to `false`, high cardinality might be allowed.",
-                                max_entry.span.clone(),
-                            );
-                        }
-                    }
-                }
-
-                ferric_core::check_unused_subdirectives!(
-                    children,
-                    sub,
-                    &mut validator_ctx.diagnostics,
-                    validator_ctx.scope.clone()
-                );
-            }
-        }
-    }
-
-    Ok(())
 }

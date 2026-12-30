@@ -1,4 +1,6 @@
-use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidatorContext, entry_span, validate_single_entry,
+};
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
@@ -60,25 +62,6 @@ impl BaggageKeyPromotion {
         }
     }
 
-    /// Refuses a negative `max_distinct`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error that names the directive if the number is negative.
-    pub fn validate_max_distinct(
-        entry: &ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ConfigurationValidationError> {
-        match entry.get_value() {
-            Some(ServerConfigurationValue::Number(number, _)) if *number < 0 => {
-                Err(ConfigurationValidationError::from(format!(
-                    "Invalid `max_distinct` - must not be negative, got {number}"
-                ))
-                .with_span(entry_span(entry)))
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// The effective attribute name (falls back to the baggage key).
     #[must_use]
     pub fn effective_attribute_name(&self) -> &str {
@@ -91,11 +74,112 @@ impl BaggageKeyPromotion {
     }
 }
 
+/// Checks the `baggage` directive of an observability backend. `has_signals` tells whether its keys
+/// can have a `signals` directive.
+///
+/// # Errors
+///
+/// Returns an error for a `baggage` block that cannot do what it says. Unknown directives are
+/// diagnostics of `ctx`.
+pub fn validate_baggage(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+    has_signals: bool,
+) -> Result<(), ConfigurationValidationError> {
+    validate_single_entry(config, "baggage")?;
+    let entries = config.directives.get("baggage");
+    let Some(entry) = entries.and_then(|entries| entries.first()) else {
+        return Ok(());
+    };
+    ctx.used_directives.insert("baggage".to_owned());
+    let (Some(block), []) = (&entry.children, entry.args.as_slice()) else {
+        return Err(invalid(entry, "baggage", "expected a block and no value"));
+    };
+    let keys = block.directives.get("key");
+    for key in keys.into_iter().flatten() {
+        let [ServerConfigurationValue::String(..)] = key.args.as_slice() else {
+            return Err(invalid(key, "key", "expected one name of a baggage key"));
+        };
+        if let Some(settings) = &key.children {
+            validate_key_settings(settings, ctx, has_signals)?;
+        }
+    }
+    ferric_core::check_unused_subdirectives!(
+        block,
+        [String::from("key")],
+        ctx.diagnostics,
+        ctx.scope
+    );
+    Ok(())
+}
+
+fn validate_key_settings(
+    settings: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+    has_signals: bool,
+) -> Result<(), ConfigurationValidationError> {
+    let entries = |name: &str| settings.directives.get(name).into_iter().flatten();
+
+    for attribute in entries("attribute") {
+        let [ServerConfigurationValue::String(..)] = attribute.args.as_slice() else {
+            return Err(invalid(attribute, "attribute", "expected one name"));
+        };
+    }
+
+    for limit in entries("max_distinct") {
+        match limit.args.as_slice() {
+            [ServerConfigurationValue::Boolean(false, _)] => ctx.add_best_practice_violation(
+                "`max_distinct` set to `false`, high cardinality might be allowed.",
+                limit.span.clone(),
+            ),
+            [ServerConfigurationValue::Number(0.., _)] => {}
+            [ServerConfigurationValue::Number(..)] => {
+                return Err(invalid(limit, "max_distinct", "must not be negative"));
+            }
+            _ => {
+                return Err(invalid(
+                    limit,
+                    "max_distinct",
+                    "expected a number or `false`",
+                ));
+            }
+        }
+    }
+
+    let mut used = vec!["attribute".to_owned(), "max_distinct".to_owned()];
+    if has_signals {
+        used.push("signals".to_owned());
+        validate_single_entry(settings, "signals")?;
+        for signals in entries("signals") {
+            let is_known = |value: &ServerConfigurationValue| {
+                matches!(value.as_str(), Some("traces" | "logs" | "metrics"))
+            };
+            if signals.args.is_empty() || !signals.args.iter().all(is_known) {
+                let problem = "expected one or more of `traces`, `logs` and `metrics`";
+                return Err(invalid(signals, "signals", problem));
+            }
+        }
+    }
+    ferric_core::check_unused_subdirectives!(settings, used, ctx.diagnostics, ctx.scope);
+    Ok(())
+}
+
+fn invalid(
+    entry: &ServerConfigurationDirectiveEntry,
+    directive: &str,
+    problem: &str,
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(format!("Invalid `{directive}` - {problem}"))
+        .with_span(entry_span(entry))
+}
+
 /// A single extracted baggage key-value pair ready to become an attribute.
 #[derive(Debug, Clone)]
 pub struct ExtractedBaggageAttr {
     pub attribute_name: String,
     pub value: String,
+    /// [`BaggageKeyPromotion::max_distinct`] of the key.
+    pub max_distinct: Option<usize>,
 }
 
 /// Tracks distinct baggage values per key and drops the values over a cap, which
@@ -186,8 +270,10 @@ pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
 
 /// Extract promoted baggage attributes from a raw baggage string.
 ///
-/// Only returns key-value pairs for keys that are in `promotions` and match the
-/// given `signal`. Values are URL-decoded.
+/// Returns the attributes of the `promotions` for `signal`, in their order. Values are URL-decoded.
+///
+/// The client chooses the order of its baggage, so the configuration has to decide which of two keys
+/// with one attribute counts: the first one that the client sends.
 #[must_use]
 pub fn extract_promoted_keys(
     raw: &str,
@@ -198,19 +284,27 @@ pub fn extract_promoted_keys(
         return Vec::new();
     }
     let parsed = parse_baggage_string(raw);
-    let mut result = Vec::new();
-    for (key, value) in &parsed {
-        for promo in promotions {
-            if promo.baggage_key == *key && promo.applies_to(signal) {
-                result.push(ExtractedBaggageAttr {
-                    attribute_name: promo.effective_attribute_name().to_string(),
-                    value: value.clone(),
-                });
-                break;
-            }
+    let mut extracted: Vec<ExtractedBaggageAttr> = Vec::new();
+    for promotion in promotions
+        .iter()
+        .filter(|promotion| promotion.applies_to(signal))
+    {
+        let attribute_name = promotion.effective_attribute_name();
+        if extracted
+            .iter()
+            .any(|attribute| attribute.attribute_name == attribute_name)
+        {
+            continue;
+        }
+        if let Some((_, value)) = parsed.iter().find(|(key, _)| *key == promotion.baggage_key) {
+            extracted.push(ExtractedBaggageAttr {
+                attribute_name: attribute_name.to_owned(),
+                value: value.clone(),
+                max_distinct: promotion.max_distinct,
+            });
         }
     }
-    result
+    extracted
 }
 
 #[cfg(test)]
@@ -293,6 +387,123 @@ mod tests {
         assert_eq!(extracted[0].value, "acme");
         assert_eq!(extracted[1].attribute_name, "ferric.user_role");
         assert_eq!(extracted[1].value, "admin");
+    }
+
+    // Requirement: the configuration decides which of two keys with one attribute counts, and the
+    // limit is that of the key that does.
+    #[test]
+    fn keys_with_one_attribute_keep_their_limits() {
+        let promotion = |key: &str, attribute: &str, limit| BaggageKeyPromotion {
+            baggage_key: key.to_owned(),
+            attribute_name: Some(attribute.to_owned()),
+            signals: SignalSet::ALL,
+            max_distinct: Some(limit),
+        };
+        let promotions = [
+            promotion("tenant.id", "tenant", 1),
+            promotion("tenantId", "tenant", 2),
+            promotion("tenantId", "id", 3),
+        ];
+        for (baggage, expected) in [
+            (
+                "tenantId=b,tenant.id=a",
+                vec![("tenant", "a", Some(1)), ("id", "b", Some(3))],
+            ),
+            (
+                "tenantId=b",
+                vec![("tenant", "b", Some(2)), ("id", "b", Some(3))],
+            ),
+            ("other=c", vec![]),
+        ] {
+            let extracted = extract_promoted_keys(baggage, &promotions, SignalSet::METRICS);
+            let extracted: Vec<_> = extracted
+                .iter()
+                .map(|attribute| {
+                    let ExtractedBaggageAttr {
+                        attribute_name,
+                        value,
+                        max_distinct,
+                    } = attribute;
+                    (attribute_name.as_str(), value.as_str(), *max_distinct)
+                })
+                .collect();
+            assert_eq!(extracted, expected, "{baggage}");
+        }
+    }
+
+    // Requirement: a `baggage` block that promotes nothing, or not what it says, is reported.
+    #[test]
+    fn invalid_baggage_blocks_are_reported() {
+        use ServerConfigurationValue::{Boolean, Number, String as Text};
+
+        let text = |text: &str| Text(text.to_owned(), None);
+        let entry = |args, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((name.to_owned(), vec![entry])).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let check = |baggage, has_signals| {
+            let mut ctx = ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            validate_baggage(&block("baggage", baggage), &mut ctx, has_signals)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>(ctx.diagnostics.len())
+        };
+        let key = |settings| {
+            let key = entry(vec![text("tenant.id")], settings);
+            entry(vec![], Some(block("key", key)))
+        };
+        let setting = |name, args| key(Some(block(name, entry(args, None))));
+
+        assert_eq!(check(key(None), false), Ok(0));
+        let typo = block("kye", entry(vec![text("tenant.id")], None));
+        assert_eq!(check(entry(vec![], Some(typo)), false), Ok(1));
+        assert_eq!(check(setting("atribute", vec![text("a")]), false), Ok(1));
+        assert_eq!(check(setting("signals", vec![text("logs")]), false), Ok(1));
+        assert_eq!(check(setting("signals", vec![text("logs")]), true), Ok(0));
+        assert_eq!(
+            check(setting("max_distinct", vec![Number(0, None)]), false),
+            Ok(0)
+        );
+        // A limit that is turned off gets a warning.
+        assert_eq!(
+            check(setting("max_distinct", vec![Boolean(false, None)]), false),
+            Ok(1)
+        );
+
+        for (baggage, culprit) in [
+            (entry(vec![], None), "`baggage`"),
+            (entry(vec![text("a")], key(None).children), "`baggage`"),
+            (
+                entry(vec![], Some(block("key", entry(vec![], None)))),
+                "`key`",
+            ),
+            (setting("attribute", vec![]), "`attribute`"),
+            (
+                setting("max_distinct", vec![Number(-1, None)]),
+                "`max_distinct`",
+            ),
+            (
+                setting("max_distinct", vec![text("many")]),
+                "`max_distinct`",
+            ),
+            (setting("signals", vec![]), "`signals`"),
+            (setting("signals", vec![text("metric")]), "`signals`"),
+        ] {
+            let error = check(baggage, true).unwrap_err();
+            assert!(error.contains(culprit), "{error}");
+        }
     }
 
     #[test]
@@ -437,18 +648,5 @@ mod tests {
         assert_eq!(parse(ServerConfigurationValue::Number(5, None)), Some(5));
         assert_eq!(parse(ServerConfigurationValue::Number(-1, None)), Some(100));
         assert_eq!(parse(ServerConfigurationValue::Boolean(false, None)), None);
-    }
-
-    #[test]
-    fn a_negative_max_distinct_is_refused() {
-        let validate = |number| {
-            BaggageKeyPromotion::validate_max_distinct(&max_distinct_entry(
-                ServerConfigurationValue::Number(number, None),
-            ))
-            .map_err(|error| error.to_string())
-        };
-        let error = validate(-1).unwrap_err();
-        assert!(error.contains("`max_distinct`"), "{error}");
-        assert_eq!(validate(0), Ok(()));
     }
 }

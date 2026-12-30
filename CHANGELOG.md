@@ -817,6 +817,13 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Log files are written under steady load too**: the lines reached the file only when 128 KiB had come together, because events always came before the write that is due every 100 milliseconds.
 - **Rotation settings without effect are errors**: `access_log_rotate_size 0` turned rotation off, `access_log_rotate_keep -1` kept every file, and a number of files to keep did nothing without a size. The same goes for `error_log`, and for a `file` provider with neither `access_log` nor `error_log`.
 - **Ferric does not start without its console log**: if the thread for `console_log` could not be started, Ferric only warned and queued events that nobody wrote.
+- **StatsD: a bare `datadog` is on**: it was read as `false`, so there were no tags, although the documentation shows this form.
+- **StatsD: variables in `host` and `prefix` count**: Ferric ignored a value with a variable, and sent the metrics to `127.0.0.1` or without the prefix. A variable without a value is now a configuration error.
+- **StatsD: servers with IPv6 addresses work**: Ferric sent from an IPv4 socket only, so every metric was dropped.
+- **StatsD: failures have a reason and come again**: Ferric did not log why it found no address for the host, and it logged only the first failed datagram until it ended. It now reports each reason at most once a minute.
+- **StatsD: tag names cannot break a datagram**: `|`, `,`, `:`, `#` and control characters in the names of control plane metadata and baggage attributes become `?`, as in values.
+- **Mistakes in `baggage` are reported**: an unknown directive in the block was ignored, and so were a value and, for StatsD, all blocks but the last. A `baggage` without a block, and `signals` or `attribute` without a value, are errors now. This applies to StatsD, Prometheus and OTLP.
+- **Two baggage keys with one `attribute` have their own limits**: OTLP and StatsD used `max_distinct` of the first key for both, and StatsD wrote the tag twice. The order of the configuration decides now which key counts.
 
 #### CGI, FastCGI and SCGI
 

@@ -3,12 +3,12 @@
 mod config;
 mod validator;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
-use std::net::SocketAddr;
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ferric_core::config::ServerConfigurationBlock;
@@ -18,6 +18,7 @@ use ferric_core::registry::{Registry, RegistryBuilder};
 use ferric_core::shutdown::PerConfiguration;
 use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
+use ferric_observability::log_output::FailureLog;
 use ferric_observability::module::{
     ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
     provider_blocks,
@@ -31,8 +32,6 @@ use crate::config::{Dialect, StatsdBackendConfig};
 
 /// The host and port of a `StatsD` server.
 type Server = (String, NonZeroU16);
-
-static FAILED_DATAGRAM_SEND: Once = Once::new();
 
 /// Maximum length of a UDP datagram carrying `StatsD` metrics. 1432 bytes stays
 /// safely below the typical 1500-byte MTU even with IP and UDP headers.
@@ -87,11 +86,11 @@ fn format_value(value: MetricValue) -> Option<String> {
     Some(rendered)
 }
 
-/// Sanitize a tag value for the `DogStatsD` tag syntax.
+/// Sanitize a tag key or value for the `DogStatsD` tag syntax.
 ///
 /// Control characters and the `DogStatsD` reserved characters (`,`, `#`, `:`, `|`)
 /// are replaced with `?`.
-fn sanitize_tag_value(s: &str) -> String {
+fn sanitize_tag(s: &str) -> String {
     let s = s.trim();
     let cleaned: String = s
         .chars()
@@ -109,15 +108,14 @@ fn sanitize_tag_value(s: &str) -> String {
 type Tags = Vec<(String, String)>;
 
 fn attribute_tags(attributes: &[(&'static str, MetricAttributeValue)]) -> Tags {
-    let render = |value: &MetricAttributeValue| {
-        let rendered: Cow<'_, str> = match value {
-            MetricAttributeValue::String(s) => Cow::Borrowed(s),
-            MetricAttributeValue::StaticStr(s) => Cow::Borrowed(s),
-            MetricAttributeValue::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
-            MetricAttributeValue::I64(i) => Cow::Owned(i.to_string()),
-            MetricAttributeValue::F64(f) => Cow::Owned(f.to_string()),
-        };
-        sanitize_tag_value(&rendered)
+    let render = |value: &MetricAttributeValue| -> String {
+        match value {
+            MetricAttributeValue::String(s) => s.clone(),
+            MetricAttributeValue::StaticStr(s) => (*s).to_owned(),
+            MetricAttributeValue::Bool(b) => b.to_string(),
+            MetricAttributeValue::I64(i) => i.to_string(),
+            MetricAttributeValue::F64(f) => f.to_string(),
+        }
     };
     attributes
         .iter()
@@ -127,10 +125,7 @@ fn attribute_tags(attributes: &[(&'static str, MetricAttributeValue)]) -> Tags {
 
 fn add_metadata_tags(tags: &mut Tags, metadata: Option<&Arc<BTreeMap<String, String>>>) {
     for (key, value) in metadata.into_iter().flat_map(|metadata| metadata.iter()) {
-        tags.push((
-            format!("ferric_control_plane_{key}"),
-            sanitize_tag_value(value),
-        ));
+        tags.push((format!("ferric_control_plane_{key}"), value.clone()));
     }
 }
 
@@ -139,9 +134,9 @@ fn join_tags(tags: &Tags) -> String {
     let mut out = String::new();
     for (key, value) in tags {
         out.push_str(if out.is_empty() { "|#" } else { "," });
-        out.push_str(key);
+        out.push_str(&sanitize_tag(key));
         out.push(':');
-        out.push_str(value);
+        out.push_str(&sanitize_tag(value));
     }
     out
 }
@@ -166,15 +161,10 @@ fn format_tags(
     {
         let extracted = baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::METRICS);
         for attr in extracted {
-            let max_distinct = promotions
-                .iter()
-                .find(|p| p.effective_attribute_name() == attr.attribute_name)
-                .and_then(|p| p.max_distinct);
-            let Some(value) = tracker.canonicalize(&attr.attribute_name, &attr.value, max_distinct)
-            else {
-                continue;
-            };
-            tags.push((attr.attribute_name, sanitize_tag_value(&value)));
+            let value = tracker.canonicalize(&attr.attribute_name, &attr.value, attr.max_distinct);
+            if let Some(value) = value {
+                tags.push((attr.attribute_name, value));
+            }
         }
     }
 
@@ -279,65 +269,118 @@ fn config_with_server(block: &ServerConfigurationBlock) -> (StatsdBackendConfig,
     (config, server)
 }
 
-/// The connection to the server that got the last datagram.
-#[derive(Default)]
-struct Connection(Option<(Server, tokio::net::UdpSocket)>);
+/// Why a server did not get a datagram.
+#[derive(Debug)]
+enum SendError {
+    TooLong { metric: String },
+    Resolve(Server, io::Error),
+    Connect(Server, io::Error),
+    Send(Server, io::Error),
+}
 
-impl Connection {
-    /// Sends a datagram, and connects before that if the server is another one.
-    async fn send(&mut self, server: &Server, metric: &str, datagram: &str) {
-        if datagram.len() > MAX_DATAGRAM_LEN {
-            ferric_core::log_warn!(
-                "StatsD datagram for metric `{}` exceeds {} bytes and was dropped",
-                metric,
-                MAX_DATAGRAM_LEN
-            );
-            return;
-        }
-        if self.0.as_ref().is_none_or(|(current, _)| current != server) {
-            self.0 = connect(server).await.map(|socket| (server.clone(), socket));
-        }
-        let Some((_, socket)) = &self.0 else {
-            return;
-        };
-        if let Err(err) = socket.send(datagram.as_bytes()).await {
-            FAILED_DATAGRAM_SEND.call_once(move || {
-                ferric_core::log_warn!(
-                    "Failed to send StatsD datagram to {} (further errors suppressed): {}",
-                    socket
-                        .peer_addr()
-                        .map_or_else(|_| "<unknown address>".into(), |s| s.to_string()),
-                    err
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (action, (host, port), error) = match self {
+            Self::TooLong { metric } => {
+                return write!(
+                    f,
+                    "The StatsD metric `{metric}` is dropped, as its datagram would exceed \
+                     {MAX_DATAGRAM_LEN} bytes"
                 );
-            });
+            }
+            Self::Resolve(server, error) => ("find the address of", server, error),
+            Self::Connect(server, error) => ("connect to", server, error),
+            Self::Send(server, error) => ("send metrics to", server, error),
+        };
+        write!(
+            f,
+            "Failed to {action} the StatsD server `{host}:{port}`: {error}"
+        )
+    }
+}
+
+impl std::error::Error for SendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLong { .. } => None,
+            Self::Resolve(_, error) | Self::Connect(_, error) | Self::Send(_, error) => Some(error),
         }
     }
 }
 
-/// Logs why there is no connection if it returns `None`.
-async fn connect((host, port): &Server) -> Option<tokio::net::UdpSocket> {
-    let Some(addr) = resolve_target(host, *port).await else {
-        ferric_core::log_warn!(
-            "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
-            host,
-            port
-        );
-        return None;
-    };
-    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0")
+/// The connection to the server that got the last datagram.
+#[derive(Default)]
+struct Connection {
+    socket: Option<(Server, tokio::net::UdpSocket)>,
+    failures: FailureLog,
+}
+
+impl Connection {
+    /// Sends a datagram, and connects before that if the server is another one.
+    async fn send(&mut self, server: &Server, metric: &str, datagram: &str) {
+        if let Err(error) = self.try_send(server, metric, datagram).await {
+            self.failures.report(&error);
+        }
+    }
+
+    async fn try_send(
+        &mut self,
+        server: &Server,
+        metric: &str,
+        datagram: &str,
+    ) -> Result<(), SendError> {
+        if datagram.len() > MAX_DATAGRAM_LEN {
+            return Err(SendError::TooLong {
+                metric: metric.to_owned(),
+            });
+        }
+        let socket = match self.socket.take() {
+            Some((current, socket)) if current == *server => socket,
+            Some(_) | None => connect(server).await?,
+        };
+        let (_, socket) = self.socket.insert((server.clone(), socket));
+        socket
+            .send(datagram.as_bytes())
+            .await
+            .map_err(|error| SendError::Send(server.clone(), error))?;
+        Ok(())
+    }
+}
+
+/// Connects to the first address of the server that this host has a route to.
+async fn connect(server: &Server) -> Result<tokio::net::UdpSocket, SendError> {
+    let (host, port) = server;
+    let addresses = tokio::net::lookup_host((host.as_str(), port.get()))
         .await
-        .inspect_err(|err| {
-            ferric_core::log_warn!("Failed to create UDP socket for StatsD: {}", err);
-        })
-        .ok()?;
-    socket
-        .connect(addr)
-        .await
-        .inspect_err(|err| {
-            ferric_core::log_warn!("Failed to connect to StatsD server at `{}`: {}", addr, err);
-        })
-        .ok()?;
-    Some(socket)
+        .map_err(|error| SendError::Resolve(server.clone(), error))?;
+    let mut last_error = None;
+    for address in addresses {
+        match connect_to(address).await {
+            Ok(socket) => return Ok(socket),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.map_or_else(
+        || {
+            let no_address = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+            SendError::Resolve(server.clone(), no_address)
+        },
+        |error| SendError::Connect(server.clone(), error),
+    ))
+}
+
+/// A socket reaches only addresses of its own family.
+fn local_address_for(address: SocketAddr) -> SocketAddr {
+    match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    }
+}
+
+async fn connect_to(address: SocketAddr) -> io::Result<tokio::net::UdpSocket> {
+    let socket = tokio::net::UdpSocket::bind(local_address_for(address)).await?;
+    socket.connect(address).await?;
+    Ok(socket)
 }
 
 /// How often the servers get the levels. This is the default flush interval of
@@ -462,12 +505,6 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: Level
             connection.send(&server, metric_event.name, &datagram).await;
         }
     }
-}
-
-async fn resolve_target(host: &str, port: NonZeroU16) -> Option<SocketAddr> {
-    tokio::net::lookup_host((host, port.get()))
-        .await
-        .map_or(None, |mut addrs| addrs.next())
 }
 
 struct StatsdObservabilityProvider {
@@ -951,6 +988,39 @@ mod tests {
         assert_eq!(datagram, "ferric.test.counter:1|c|#ferric.host:a?b?c?d?e");
     }
 
+    // Requirement: a tag key from the configuration cannot add a tag or another field.
+    #[test]
+    fn tag_keys_are_sanitized() {
+        let metadata: BTreeMap<_, _> = [("a|b,c:d\ne".to_owned(), "f".to_owned())].into();
+        let mut tags = Tags::new();
+        add_metadata_tags(&mut tags, Some(&Arc::new(metadata)));
+        assert_eq!(join_tags(&tags), "|#ferric_control_plane_a?b?c?d?e:f");
+    }
+
+    // Requirement: a server with an IPv6 address gets metrics like one with an IPv4 address.
+    #[test]
+    fn the_socket_has_the_address_family_of_the_server() {
+        for (server, local) in [("192.0.2.1:1", "0.0.0.0:0"), ("[2001:db8::1]:1", "[::]:0")] {
+            let local_address = local_address_for(server.parse().unwrap());
+            assert_eq!(local_address.to_string(), local);
+        }
+    }
+
+    // Requirement: the log tells why a server gets no metrics, for each server.
+    #[tokio::test]
+    async fn a_failure_names_the_server_and_the_reason() {
+        let server = ("host.invalid".to_owned(), NonZeroU16::MIN);
+        let error = Connection::default()
+            .try_send(&server, "a", "a:1|c")
+            .await
+            .unwrap_err();
+        std::assert_matches!(&error, SendError::Resolve(..));
+        let reason = error.source().unwrap().to_string();
+        let message = error.to_string();
+        assert!(message.contains("host.invalid:1"), "{message}");
+        assert!(message.contains(&reason), "{message}");
+    }
+
     #[test]
     fn baggage_keys_promoted_to_tags_in_datadog_mode() {
         use ferric_observability::baggage::{BaggageKeyPromotion, SignalSet};
@@ -1236,6 +1306,15 @@ mod tests {
     fn validate(
         config: &ServerConfigurationBlock,
     ) -> Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic> {
+        match try_validate(config) {
+            Ok(diagnostics) => diagnostics,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn try_validate(
+        config: &ServerConfigurationBlock,
+    ) -> Result<Vec<ferric_core::config::validator::ConfigurationValidatorDiagnostic>, String> {
         use ferric_core::config::validator::{
             ConfigurationValidator, ConfigurationValidatorContext,
         };
@@ -1249,8 +1328,8 @@ mod tests {
         };
         validator::StatsdObservabilityConfigurationValidator
             .validate_block(config, &mut ctx)
-            .unwrap();
-        ctx.diagnostics
+            .map_err(|error| error.to_string())?;
+        Ok(ctx.diagnostics)
     }
 
     #[test]
@@ -1443,41 +1522,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_refuses_a_negative_max_distinct() {
-        use ferric_core::config::validator::{
-            ConfigurationValidator, ConfigurationValidatorContext,
-        };
-
-        let mut ctx = ConfigurationValidatorContext {
-            used_directives: std::collections::HashSet::new(),
-            is_global: false,
-            scoped_validators: std::rc::Rc::default(),
-            diagnostics: Vec::new(),
-            scope: None,
-        };
-        let config = baggage_key_with(vec![("max_distinct", entry(vec![number(-1)], None))]);
-        let error = validator::StatsdObservabilityConfigurationValidator
-            .validate_block(&config, &mut ctx)
-            .unwrap_err();
-        assert!(error.to_string().contains("`max_distinct`"), "{error}");
-    }
-
-    #[test]
-    fn validate_rejects_non_numeric_max_distinct() {
-        let diagnostics = validate(&baggage_key_with(vec![(
-            "max_distinct",
-            entry(vec![string("many")], None),
-        )]));
-        let [diagnostic] = diagnostics.as_slice() else {
-            panic!("expected 1 diagnostic, got {diagnostics:?}");
-        };
-        std::assert_matches!(
-            diagnostic.kind,
-            ConfigurationValidatorDiagnosticKind::InvalidConfiguration
-        );
-    }
-
-    #[test]
     fn validate_reports_unknown_directive_in_baggage_key() {
         let diagnostics = validate(&baggage_key_with(vec![(
             "unknown",
@@ -1492,21 +1536,59 @@ mod tests {
         );
     }
 
+    // Requirement: `datadog` without a value turns DogStatsD on, as the documentation says.
     #[test]
-    fn validate_rejects_baggage_key_without_name() {
-        let diagnostics = validate(&block(vec![
-            ("datadog", entry(vec![boolean(true)], None)),
-            (
-                "baggage",
-                entry(vec![], Some(block(vec![("key", entry(vec![], None))]))),
-            ),
-        ]));
-        let [diagnostic] = diagnostics.as_slice() else {
-            panic!("expected 1 diagnostic, got {diagnostics:?}");
-        };
-        std::assert_matches!(
-            diagnostic.kind,
-            ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+    fn a_bare_datadog_directive_is_on() {
+        let baggage = baggage_key_with(vec![]).directives["baggage"][0].clone();
+        for (args, is_on) in [
+            (vec![], true),
+            (vec![boolean(true)], true),
+            (vec![boolean(false)], false),
+        ] {
+            let config = block(vec![
+                ("datadog", entry(args, None)),
+                ("baggage", baggage.clone()),
+            ]);
+            let dialect = StatsdBackendConfig::parse_config(&config).dialect;
+            assert_eq!(matches!(dialect, Dialect::DogStatsd { .. }), is_on);
+            // Baggage has no effect without DogStatsD, which is worth a warning.
+            assert_eq!(validate(&config).is_empty(), is_on);
+        }
+    }
+
+    fn variable(name: &str) -> ferric_core::config::ServerConfigurationValue {
+        use ferric_core::config::ServerConfigurationInterpolatedStringPart::Variable;
+        ferric_core::config::ServerConfigurationValue::InterpolatedString(
+            vec![Variable(name.to_owned())],
+            None,
+        )
+    }
+
+    // Requirement: a variable in `host` or `prefix` counts, and one that is unknown is an error
+    // instead of the default.
+    #[test]
+    fn variables_are_resolved() {
+        let config = block(vec![
+            ("host", entry(vec![variable("env.CARGO_PKG_NAME")], None)),
+            ("prefix", entry(vec![variable("env.CARGO_PKG_NAME")], None)),
+        ]);
+        let parsed = StatsdBackendConfig::parse_config(&config);
+        assert_eq!(parsed.host, "ferric-observability-statsd");
+        assert_eq!(
+            parsed.prefix.as_deref(),
+            Some("ferric-observability-statsd")
         );
+        assert!(validate(&config).is_empty());
+
+        for (directive, value) in [
+            ("host", variable("env.FERRIC_NOT_SET")),
+            ("prefix", variable("env.FERRIC_NOT_SET")),
+            ("prefix", variable("request.host")),
+            ("host", string("")),
+        ] {
+            let config = block(vec![(directive, entry(vec![value], None))]);
+            let error = try_validate(&config).unwrap_err();
+            assert!(error.contains(&format!("`{directive}`")), "{error}");
+        }
     }
 }
