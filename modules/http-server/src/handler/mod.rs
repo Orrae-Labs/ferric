@@ -56,9 +56,9 @@ use self::pipeline::{PipelineRun, execute_pipeline_stages};
 use self::request_utils::{
     ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response, check_backslash_in_path,
     convert_control_plane_span_links, emit_error_with_trace, execute_error_pipeline,
-    get_http_nested_boolean, hold_active_request, is_extended_connect, is_http3_tunnel,
-    is_options_star_request, normalize_host_header, normalize_http2_http3_request,
-    remove_connection_fields, sanitize_request_url,
+    get_http_nested_boolean, hold_active_request, is_extended_connect, is_options_star_request,
+    normalize_host_header, normalize_http2_http3_request, remove_connection_fields,
+    sanitize_request_url,
 };
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -1322,13 +1322,6 @@ async fn request_handler_inner(
             Some(error.to_string()),
         );
         return scope.reject_before_routing(error.status().as_u16()).await;
-    }
-    if is_http3_tunnel(&request) {
-        scope.log_refused_connect(
-            "refused CONNECT over HTTP/3, which Ferric does not support",
-            "http3_connect_error",
-        );
-        return scope.reject_before_routing(501).await;
     }
 
     // The one place that decides whether the content of the host is reachable

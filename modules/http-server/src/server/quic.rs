@@ -550,8 +550,7 @@ fn build_http3_options(connection_options: &HttpConnectionOptions) -> Http3Optio
     if let Some(max_field_section_size) = connection_options.h3.max_field_section_size {
         options = options.max_field_section_size(Some(max_field_section_size));
     }
-    // `h3_enable_connect_protocol` has no effect, see `is_http3_tunnel`.
-    options.enable_connect_protocol(false)
+    options.enable_connect_protocol(connection_options.h3.enable_connect_protocol)
 }
 
 /// Serves HTTP/3 on an established QUIC connection until it ends.

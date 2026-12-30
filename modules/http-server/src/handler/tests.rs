@@ -993,27 +993,21 @@ async fn conditions_see_the_client_ip_that_a_trusted_proxy_reports() {
     }
 }
 
-// Requirement: no module sees a CONNECT over HTTP/3, because Ferric cannot
-// tunnel over it. Over HTTP/2 the pipeline runs as before.
+// Requirement: a CONNECT runs through the pipeline, over HTTP/3 as over HTTP/2.
+// The page of the pipeline is no tunnel, so the client must not take it for one.
 #[tokio::test(flavor = "current_thread")]
-async fn connect_over_http3_is_refused() {
+async fn a_page_does_not_answer_a_connect() {
     let server = TestServer::new("*:80 {\ntest_status 200\n}");
-    let connect = |version| {
-        http::Request::connect("example.com:443")
+    for version in [http::Version::HTTP_2, http::Version::HTTP_3] {
+        let request = http::Request::connect("example.com:443")
             .version(version)
             .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-            .unwrap()
-    };
-    let security = ConnectionSecurity::Cleartext;
-    let (status, stages) = server
-        .request(connect(http::Version::HTTP_3), &security, None)
-        .await;
-    assert_eq!((status, stages.len()), (501, 0));
-    let (status, stages) = server
-        .request(connect(http::Version::HTTP_2), &security, None)
-        .await;
-    // The page of the pipeline is no tunnel.
-    assert_eq!((status, stages.len()), (501, 1));
+            .unwrap();
+        let (status, stages) = server
+            .request(request, &ConnectionSecurity::Cleartext, None)
+            .await;
+        assert_eq!((status, stages.len()), (501, 1), "{version:?}");
+    }
 }
 
 // Requirement: a request that the client cancels is logged and counted once,

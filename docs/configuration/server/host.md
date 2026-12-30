@@ -231,9 +231,11 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_qpack_max_table_capacity`  | `<size: integer>` | `0`     | Maximum QPACK table capacity in bytes, for each connection. Range: `0` to `1073741823`.     |
 | `h3_qpack_blocked_streams`     | `<count: integer>`| `0`     | Number of blocked streams.                                                                  |
 | `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
-| `h3_enable_connect_protocol`   | `[bool]`          | `false` | No effect for now, see below.                                                               |
+| `h3_enable_connect_protocol`   | `[bool]`          | `false` | Extended CONNECT (RFC 9220), which clients need for WebSocket over HTTP/3.                  |
 
-Ferric opens no tunnels over HTTP/3 for now. It answers a `CONNECT` request with `501`. It does not offer extended CONNECT (RFC 9220), so a request that uses it anyway, for example for WebSocket, is malformed: Ferric resets its stream with `H3_MESSAGE_ERROR`.
+Both `_enable_connect_protocol` directives are only for upgrades such as WebSocket, which the [reverse proxy](/docs/configuration/proxy/reverse-proxy) passes on. A plain `CONNECT` to the [forward proxy](/docs/configuration/proxy/forward-proxy) works without them. Without `h3_enable_connect_protocol`, a WebSocket request over HTTP/3 is malformed, and Ferric resets its stream with `H3_MESSAGE_ERROR`.
+
+A tunnel over HTTP/3 ends with its QUIC connection, which closes after 30 seconds without a packet. The client has to keep the connection alive (RFC 9114 section 5.1), or the application has to send something more often, such as WebSocket pings.
 
 `h2_max_header_list_size` counts the name and the value of each header, plus 32 bytes per header, as RFC 9113 defines it. Ferric announces the limit to the client. Ferric answers a request with a larger list, or with more than 1,000 headers, with `431 Request Header Fields Too Large`. If the trailers of a request exceed the limit, its stream is reset. Other requests on the connection go on, unless the compressed headers are more than 256 KiB larger than the limit: then Ferric closes the connection.
 
@@ -257,7 +259,7 @@ Enabling HTTP/3 also starts a QUIC listener on the same port. While it runs, Fer
 
 A [reload](/docs/configuration/fundamentals/syntax#hot-reload) can turn HTTP/3 on or off for a port that is in use, for example when you change `protocols` or add `tls`. After HTTP/3 is turned off, Ferric refuses new HTTP/3 connections at once. It frees the UDP port when the requests in progress over HTTP/3 have ended.
 
-Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferric reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. Ferric doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
+Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferric reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. A WebSocket or another tunnel is one of the 100 requests too, but `timeout` doesn't end it. The `tunnel_timeout` of the proxy does if nothing gets through. Ferric doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
 
 ### `url_sanitize`
 

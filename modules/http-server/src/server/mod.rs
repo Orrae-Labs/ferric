@@ -512,6 +512,8 @@ fn resolve_http3_settings(
             "h3_max_field_section_size",
             &H3_SETTING_RANGE,
         )?,
+        enable_connect_protocol: http_config
+            .is_some_and(|config| config.get_flag("h3_enable_connect_protocol")),
     })
 }
 

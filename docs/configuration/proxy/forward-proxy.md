@@ -3,7 +3,7 @@ title: "Configuration: forward proxy"
 description: "Forward proxy, CONNECT tunneling, and IP and domain access control directives."
 ---
 
-Ferric can act as an HTTP forward proxy. Clients send requests to Ferric, and Ferric connects to the external destination. Ferric supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding. Clients can't use CONNECT over HTTP/3, which Ferric answers with `501`.
+Ferric can act as an HTTP forward proxy. Clients send requests to Ferric, and Ferric connects to the external destination. Ferric supports HTTP CONNECT tunneling for HTTPS and WebSocket traffic, and HTTP/1.x absolute URI forwarding. CONNECT works over HTTP/1.1, HTTP/2 and HTTP/3.
 
 ## `forward_proxy`
 
@@ -96,7 +96,7 @@ If the connection fails or the name of the target does not resolve, the client g
 
 When the client or the target ends its side of the tunnel, Ferric passes that on, and the other side can still send. Ferric closes both connections once both sides have ended, or after `tunnel_timeout` without a byte in either direction. Once one side has ended, 60 seconds without a byte are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`.
 
-If one of the two connections breaks off, Ferric resets the other one, and if it closes a silent tunnel, it resets both, so that a transfer that was cut short does not look complete. The target is not reset if the client had ended its side before, because it then has a complete upload. An HTTP/2 client gets a stream reset with `CONNECT_ERROR`. For an HTTP/1.x client, Ferric closes the connection.
+If one of the two connections breaks off, Ferric resets the other one, and if it closes a silent tunnel, it resets both, so that a transfer that was cut short does not look complete. The target is not reset if the client had ended its side before, because it then has a complete upload. An HTTP/2 client gets a stream reset with `CONNECT_ERROR`, and an HTTP/3 client one with `H3_CONNECT_ERROR`. For an HTTP/1.x client, Ferric closes the connection.
 
 Only the forward proxy opens a tunnel for such a request. If another module answers it with a success, such as `status 200`, the client gets `501`, and Ferric logs a warning.
 

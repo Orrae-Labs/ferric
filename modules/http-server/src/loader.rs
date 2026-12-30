@@ -1165,7 +1165,7 @@ fn register_http_server_h2_h3_directives(
         registry,
         "h3_enable_connect_protocol",
         "h3_enable_connect_protocol [bool]",
-        "This directive has no effect for now, because Ferric does not support tunnels over HTTP/3.",
+        "This directive specifies whether the HTTP/3 extended CONNECT protocol is enabled. Default: disabled",
         false,
         None,
         http,

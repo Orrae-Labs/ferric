@@ -1,6 +1,11 @@
 //! WebSocket and other upgrades, when the client and the backend speak
 //! different versions of HTTP.
 
+#![expect(
+    unreachable_pub,
+    reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
+)]
+
 use std::future::poll_fn;
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -17,8 +22,7 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::support::{
-    Ferric, RawBackend, block_on, connect, free_port, get, http3_client, read_head, wait_until,
-    websocket_accept,
+    Ferric, RawBackend, block_on, connect, free_port, get, read_head, wait_until, websocket_accept,
 };
 use super::{GLOBAL, Lab, upstream};
 
@@ -27,10 +31,10 @@ const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 
 /// More than every window and buffer on the way.
-const LARGE: usize = 3_000_000;
+pub const LARGE: usize = 3_000_000;
 
 /// The body of a message whose bytes tell their place.
-fn pattern(length: usize) -> Vec<u8> {
+pub fn pattern(length: usize) -> Vec<u8> {
     (0_u8..251).cycle().take(length).collect()
 }
 
@@ -86,13 +90,13 @@ struct Asked {
 }
 
 /// An HTTP/2 backend. The path of an extended CONNECT says what it does.
-struct TunnelBackend {
-    address: SocketAddr,
+pub struct TunnelBackend {
+    pub address: SocketAddr,
     asked: Arc<Mutex<Vec<Asked>>>,
 }
 
 impl TunnelBackend {
-    fn start(tls: Option<rustls::ServerConfig>, does_extended_connect: bool) -> Self {
+    pub fn start(tls: Option<rustls::ServerConfig>, does_extended_connect: bool) -> Self {
         Self::with_max_streams(tls, does_extended_connect, None)
     }
 
@@ -240,11 +244,11 @@ fn http2_edge_config(port: u16, proxy: &str) -> String {
     )
 }
 
-type Tunnel = (Response<RecvStream>, SendStream<Bytes>);
+pub type Tunnel = (Response<RecvStream>, SendStream<Bytes>);
 
 /// Asks the edge for a tunnel over HTTP/2.
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-async fn open(port: u16, protocol: &'static str, path: &str) -> Tunnel {
+pub async fn open(port: u16, protocol: &'static str, path: &str) -> Tunnel {
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -493,7 +497,7 @@ fn an_http2_websocket_reaches_an_http1_backend() {
 }
 
 #[expect(clippy::expect_used, reason = "a failed step must fail the test")]
-fn websocket_key(head: &str) -> &str {
+pub fn websocket_key(head: &str) -> &str {
     head.lines()
         .find_map(|line| {
             let (name, value) = line.split_once(": ")?;
@@ -501,45 +505,6 @@ fn websocket_key(head: &str) -> &str {
                 .then_some(value)
         })
         .expect("no key")
-}
-
-// Requirement: Ferric opens no tunnel over HTTP/3, whatever the configuration
-// says, and goes on with other requests. The client library cannot send a CONNECT
-// without a protocol, so a test of the request handler covers that.
-#[test]
-fn a_tunnel_over_http3_is_refused() {
-    let lab = Lab::new();
-    let backend = TunnelBackend::start(None, true);
-    let port = free_port();
-    let config = format!(
-        "{GLOBAL}\nlocalhost:{port} {{\nconsole_log\ntls \"{}\" \"{}\"\nhttp {{\n\
-         protocols h1 h3\nh3_enable_connect_protocol\n}}\n\
-         proxy {{\nhttp2_only true\nupstream \"http://{}\"\n}}\n}}\n",
-        lab.server.cert.display(),
-        lab.server.key.display(),
-        backend.address,
-    );
-    let _edge = Ferric::start(lab.path(), "edge", port, &config);
-    block_on(async {
-        let mut client = http3_client(lab.ca.roots(), port).await;
-        let request = Request::connect(format!("https://localhost:{port}/chat"))
-            .extension(h3::ext::Protocol::CONNECT_UDP)
-            .body(())
-            .unwrap();
-        let mut stream = client.send_request(request).await.unwrap();
-        let response = stream.recv_response().await;
-        assert!(response.is_err(), "{response:?}");
-
-        let request = Request::get(format!("https://localhost:{port}/"))
-            .body(())
-            .unwrap();
-        let mut stream = client.send_request(request).await.unwrap();
-        stream.finish().await.unwrap();
-        assert_eq!(stream.recv_response().await.unwrap().status(), 200);
-    });
-    let asked = backend.take_asked();
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(asked[0].method, Method::GET);
 }
 
 // Requirement: only an open tunnel is a success for an HTTP/2 client.

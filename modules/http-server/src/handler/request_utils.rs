@@ -90,23 +90,13 @@ fn join_cookies(headers: &mut HeaderMap) {
     }
 }
 
-/// Whether a request is an extended CONNECT (RFC 8441), also after it was
-/// turned into an upgrade.
+/// Whether a request is an extended CONNECT (RFC 8441, RFC 9220), also
+/// after it was turned into an upgrade.
 pub(super) fn is_extended_connect(request: &HttpRequest) -> bool {
     request
         .extensions()
         .get::<zincio_http::Protocol>()
         .is_some()
-}
-
-/// Whether a request asks for a tunnel over HTTP/3, with CONNECT or extended
-/// CONNECT.
-///
-/// FIXME: `zincio-http` 0.4.17 does not end tunnels over HTTP/3 correctly, so
-/// Ferric refuses them.
-pub(super) fn is_http3_tunnel(request: &HttpRequest) -> bool {
-    request.version() == http::Version::HTTP_3
-        && (request.method() == http::Method::CONNECT || is_extended_connect(request))
 }
 
 /// Why the `Host` header of a request is refused.

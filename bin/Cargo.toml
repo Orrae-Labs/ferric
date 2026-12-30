@@ -40,6 +40,9 @@ tokio = { version = "1", default-features = false, features = [
     "time",
 ] }
 tokio-rustls = { version = "0.26", default-features = false }
+zincio-http = { path = "../vendor/zincio-http", default-features = false, features = [
+    "h3",
+] }
 
 [features]
 fips = ["ferric-entrypoint/fips"]

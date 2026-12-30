@@ -14,6 +14,7 @@ mod framing;
 mod http1;
 mod http2;
 mod http3_reload;
+mod http3_tunnel;
 mod intercept;
 mod multiplex;
 mod reload;
