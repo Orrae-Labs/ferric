@@ -1390,3 +1390,23 @@ async fn accepting_on_an_endpoint_that_ended_fails() {
     );
     soon(server.wait_idle()).await;
 }
+
+// Requirement: a handle to a connection that has ended does not keep the socket of its endpoint.
+#[tokio::test]
+async fn an_ended_connection_releases_the_socket() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let address = endpoint.local_addr().unwrap();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    let _stream = client.open_uni().await.unwrap();
+    endpoint.close(0u32.into(), b"");
+    soon(endpoint.wait_idle()).await;
+    drop(endpoint);
+    soon(async {
+        while UdpSocket::bind(address).is_err() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    drop((client, server));
+}

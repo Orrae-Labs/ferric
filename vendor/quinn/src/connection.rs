@@ -260,6 +260,15 @@ impl ConnectionDriver {
     }
 }
 
+impl Drop for ConnectionDriver {
+    fn drop(&mut self) {
+        // Handles to the connection and its streams can live on. They must not keep the socket of
+        // the endpoint open.
+        let output = self.conn.state.lock().output.take();
+        drop(output);
+    }
+}
+
 impl Future for ConnectionDriver {
     type Output = Result<(), io::Error>;
 
@@ -964,8 +973,7 @@ impl ConnectionRef {
                 blocked_readers: FxHashMap::default(),
                 stopped: FxHashMap::default(),
                 error: None,
-                io_poller: socket.clone().create_io_poller(),
-                socket,
+                output: Some(Output::new(socket)),
                 runtime,
                 send_buffer: Vec::new(),
                 buffered_transmit: None,
@@ -1063,23 +1071,38 @@ pub(crate) struct State {
     pub(crate) stopped: FxHashMap<StreamId, Arc<Notify>>,
     /// Always set to Some before the connection becomes drained
     pub(crate) error: Option<ConnectionError>,
-    socket: Arc<dyn AsyncUdpSocket>,
-    io_poller: Pin<Box<dyn UdpPoller>>,
+    /// Where to send; `None` once nothing drives the connection any more
+    output: Option<Output>,
     runtime: Arc<dyn Runtime>,
     send_buffer: Vec<u8>,
     /// We buffer a transmit when the underlying I/O would block
     buffered_transmit: Option<proto::Transmit>,
 }
 
+/// A socket, and what tells when it can send
+struct Output {
+    socket: Arc<dyn AsyncUdpSocket>,
+    poller: Pin<Box<dyn UdpPoller>>,
+}
+
+impl Output {
+    fn new(socket: Arc<dyn AsyncUdpSocket>) -> Self {
+        Self {
+            poller: socket.clone().create_io_poller(),
+            socket,
+        }
+    }
+}
+
 impl State {
     fn drive_transmit(&mut self, cx: &mut Context) -> io::Result<bool> {
+        let Some(Output { socket, poller }) = &mut self.output else {
+            return Ok(false);
+        };
         let now = self.runtime.now();
         let mut transmits = 0;
 
-        let max_datagrams = self
-            .socket
-            .max_transmit_segments()
-            .min(MAX_TRANSMIT_SEGMENTS);
+        let max_datagrams = socket.max_transmit_segments().min(MAX_TRANSMIT_SEGMENTS);
 
         loop {
             // Retry the last transmit, or get a new one.
@@ -1100,13 +1123,13 @@ impl State {
                 }
             };
 
-            if self.io_poller.as_mut().poll_writable(cx)?.is_pending() {
+            if poller.as_mut().poll_writable(cx)?.is_pending() {
                 // Retry after a future wakeup
                 self.buffered_transmit = Some(t);
                 return Ok(false);
             }
 
-            let retry = match self.socket.try_send(&udp_transmit(&t, &self.send_buffer)) {
+            let retry = match socket.try_send(&udp_transmit(&t, &self.send_buffer)) {
                 Ok(()) => false,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => true,
                 Err(e) => return Err(e),
@@ -1148,8 +1171,7 @@ impl State {
         loop {
             match self.conn_events.poll_recv(cx) {
                 Poll::Ready(Some(ConnectionEvent::Rebind(socket))) => {
-                    self.socket = socket;
-                    self.io_poller = self.socket.clone().create_io_poller();
+                    self.output = Some(Output::new(socket));
                     self.inner.local_address_changed();
                 }
                 Poll::Ready(Some(ConnectionEvent::Proto(event))) => {
