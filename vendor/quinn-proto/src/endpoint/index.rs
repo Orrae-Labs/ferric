@@ -133,21 +133,21 @@ impl ConnectionIndex {
         datagram: &PartialDecode,
     ) -> Option<RouteDatagramTo> {
         if !datagram.dst_cid().is_empty()
-            && let Some(&ch) = self.connection_ids.get(datagram.dst_cid())
+            && let Some(&handle) = self.connection_ids.get(datagram.dst_cid())
         {
-            return Some(RouteDatagramTo::Connection(ch));
+            return Some(RouteDatagramTo::Connection(handle));
         }
         if (datagram.is_initial() || datagram.is_0rtt())
-            && let Some(&ch) = self.connection_ids_initial.get(datagram.dst_cid())
+            && let Some(&handle) = self.connection_ids_initial.get(datagram.dst_cid())
         {
-            return Some(ch);
+            return Some(handle);
         }
         if datagram.dst_cid().is_empty() {
-            if let Some(&ch) = self.incoming_connection_remotes.get(addresses) {
-                return Some(RouteDatagramTo::Connection(ch));
+            if let Some(&handle) = self.incoming_connection_remotes.get(addresses) {
+                return Some(RouteDatagramTo::Connection(handle));
             }
-            if let Some(&ch) = self.outgoing_connection_remotes.get(&addresses.remote) {
-                return Some(RouteDatagramTo::Connection(ch));
+            if let Some(&handle) = self.outgoing_connection_remotes.get(&addresses.remote) {
+                return Some(RouteDatagramTo::Connection(handle));
             }
         }
         let token = datagram.data().last_chunk::<RESET_TOKEN_SIZE>()?;
@@ -172,12 +172,12 @@ impl ResetTokenTable {
         &mut self,
         remote: SocketAddr,
         token: ResetToken,
-        ch: ConnectionHandle,
+        handle: ConnectionHandle,
     ) -> bool {
         self.0
             .entry(remote)
             .or_default()
-            .insert(token, ch)
+            .insert(token, handle)
             .is_some()
     }
 

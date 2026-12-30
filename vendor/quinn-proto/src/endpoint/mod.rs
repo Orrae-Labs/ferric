@@ -117,20 +117,24 @@ impl Endpoint {
     )]
     pub fn handle_event(
         &mut self,
-        ch: ConnectionHandle,
+        handle: ConnectionHandle,
         event: EndpointEvent,
     ) -> Option<ConnectionEvent> {
         use EndpointEventInner::{Drained, NeedIdentifiers, ResetToken, RetireConnectionId};
         match event.0 {
             NeedIdentifiers { now, count } => {
-                return self.send_new_identifiers(now, ch, count);
+                return self.send_new_identifiers(now, handle, count);
             }
             ResetToken(remote, token) => {
-                let meta = self.connections.get_mut(ch.0)?;
+                let meta = self.connections.get_mut(handle.0)?;
                 if let Some(old) = meta.reset_token.replace((remote, token)) {
                     self.index.connection_reset_tokens.remove(old.0, old.1);
                 }
-                if self.index.connection_reset_tokens.insert(remote, token, ch) {
+                if self
+                    .index
+                    .connection_reset_tokens
+                    .insert(remote, token, handle)
+                {
                     warn!("duplicate reset token");
                 }
             }
@@ -139,22 +143,27 @@ impl Endpoint {
                 sequence,
                 allow_more_cids,
             } => {
-                if let Some(cid) = self.connections.get_mut(ch.0)?.loc_cids.remove(&sequence) {
+                if let Some(cid) = self
+                    .connections
+                    .get_mut(handle.0)?
+                    .loc_cids
+                    .remove(&sequence)
+                {
                     trace!("peer retired CID {}: {}", sequence, cid);
                     self.index.retire(cid);
                     if allow_more_cids {
-                        return self.send_new_identifiers(now, ch, 1);
+                        return self.send_new_identifiers(now, handle, 1);
                     }
                 }
             }
             Drained => {
-                if let Some(conn) = self.connections.try_remove(ch.0) {
+                if let Some(conn) = self.connections.try_remove(handle.0) {
                     self.index.remove(&conn);
                 } else {
                     // This indicates a bug in downstream code, which could cause spurious
                     // connection loss instead of this error if the CID was (re)allocated prior to
                     // the illegal call.
-                    error!(id = ch.0, "unknown connection drained");
+                    error!(id = handle.0, "unknown connection drained");
                 }
             }
         }
@@ -234,8 +243,8 @@ impl Endpoint {
 
                     None
                 }
-                RouteDatagramTo::Connection(ch) => Some(DatagramEvent::ConnectionEvent(
-                    ch,
+                RouteDatagramTo::Connection(handle) => Some(DatagramEvent::ConnectionEvent(
+                    handle,
                     ConnectionEvent(ConnectionEventInner::Datagram(event)),
                 )),
             }
@@ -392,8 +401,8 @@ impl Endpoint {
         let remote_id = (config.initial_dst_cid_provider)();
         trace!(initial_dcid = %remote_id);
 
-        let ch = ConnectionHandle(self.connections.vacant_key());
-        let loc_cid = self.new_cid(ch);
+        let handle = ConnectionHandle(self.connections.vacant_key());
+        let loc_cid = self.new_cid(handle);
         let params = TransportParameters::new(
             &config.transport,
             &self.config,
@@ -411,7 +420,7 @@ impl Endpoint {
             })?;
 
         let conn = self.add_connection(
-            ch,
+            handle,
             NewConnection {
                 version: config.version,
                 init_cid: remote_id,
@@ -430,23 +439,23 @@ impl Endpoint {
                 },
             },
         );
-        Ok((ch, conn))
+        Ok((handle, conn))
     }
 
     fn send_new_identifiers(
         &mut self,
         now: Instant,
-        ch: ConnectionHandle,
+        handle: ConnectionHandle,
         num: u64,
     ) -> Option<ConnectionEvent> {
-        if !self.connections.contains(ch.0) {
-            error!(id = ch.0, "unknown connection asked for connection IDs");
+        if !self.connections.contains(handle.0) {
+            error!(id = handle.0, "unknown connection asked for connection IDs");
             return None;
         }
         let mut ids = vec![];
         for _ in 0..num {
-            let id = self.new_cid(ch);
-            let meta = self.connections.get_mut(ch.0)?;
+            let id = self.new_cid(handle);
+            let meta = self.connections.get_mut(handle.0)?;
             let sequence = meta.cids_issued;
             meta.cids_issued += 1;
             meta.loc_cids.insert(sequence, id);
@@ -461,8 +470,8 @@ impl Endpoint {
         )))
     }
 
-    /// Generate a connection ID for `ch`
-    fn new_cid(&mut self, ch: ConnectionHandle) -> ConnectionId {
+    /// Generate a connection ID for `handle`
+    fn new_cid(&mut self, handle: ConnectionHandle) -> ConnectionId {
         loop {
             let cid = self.local_cid_generator.generate_cid();
             if cid.is_empty() {
@@ -471,13 +480,13 @@ impl Endpoint {
                 return cid;
             }
             if let hash_map::Entry::Vacant(e) = self.index.connection_ids.entry(cid) {
-                e.insert(ch);
+                e.insert(handle);
                 break cid;
             }
         }
     }
 
-    fn add_connection(&mut self, ch: ConnectionHandle, new: NewConnection) -> Connection {
+    fn add_connection(&mut self, handle: ConnectionHandle, new: NewConnection) -> Connection {
         let mut rng_seed = [0; 32];
         self.rng.fill_bytes(&mut rng_seed);
         let (init_cid, loc_cid, addresses) = (new.init_cid, new.loc_cid, new.addresses);
@@ -511,9 +520,9 @@ impl Endpoint {
             side,
             reset_token: None,
         });
-        debug_assert_eq!(id, ch.0, "connection handle allocation out of sync");
+        debug_assert_eq!(id, handle.0, "connection handle allocation out of sync");
 
-        self.index.insert_conn(addresses, loc_cid, ch, side);
+        self.index.insert_conn(addresses, loc_cid, handle, side);
 
         conn
     }

@@ -175,8 +175,8 @@ impl Endpoint {
             return Err(error);
         }
 
-        let ch = ConnectionHandle(self.connections.vacant_key());
-        let loc_cid = self.new_cid(ch);
+        let handle = ConnectionHandle(self.connections.vacant_key());
+        let loc_cid = self.new_cid(handle);
         let mut params = TransportParameters::new(
             &server_config.transport,
             &self.config,
@@ -190,7 +190,7 @@ impl Endpoint {
         params.retry_src_cid = incoming.token.retry_src_cid;
         let mut pref_addr_cid = None;
         if server_config.has_preferred_address() {
-            let cid = self.new_cid(ch);
+            let cid = self.new_cid(handle);
             pref_addr_cid = Some(cid);
             params.preferred_address = Some(PreferredAddress {
                 address_v4: server_config.preferred_address_v4,
@@ -203,7 +203,7 @@ impl Endpoint {
         let tls = server_config.crypto.clone().start_session(&params);
         let transport_config = server_config.transport.clone();
         let mut conn = self.add_connection(
-            ch,
+            handle,
             NewConnection {
                 version,
                 init_cid: dst_cid,
@@ -220,7 +220,7 @@ impl Endpoint {
                 },
             },
         );
-        self.index.insert_initial(dst_cid, ch);
+        self.index.insert_initial(dst_cid, handle);
 
         match conn.handle_first_packet(
             Arrival {
@@ -234,17 +234,17 @@ impl Endpoint {
             incoming.rest,
         ) {
             Ok(()) => {
-                trace!(id = ch.0, icid = %dst_cid, "new connection");
+                trace!(id = handle.0, icid = %dst_cid, "new connection");
 
                 for event in incoming_buffer.datagrams {
                     conn.handle_event(ConnectionEvent(ConnectionEventInner::Datagram(event)));
                 }
 
-                Ok((ch, conn))
+                Ok((handle, conn))
             }
             Err(e) => {
                 debug!("handshake failed: {}", e);
-                self.handle_event(ch, EndpointEvent(EndpointEventInner::Drained));
+                self.handle_event(handle, EndpointEvent(EndpointEventInner::Drained));
                 let response = if let ConnectionError::TransportError(e) = &e {
                     Some(self.initial_close(
                         version,
