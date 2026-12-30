@@ -1,16 +1,23 @@
 use std::{
-    future::{Future, poll_fn},
+    future::poll_fn,
     io,
     pin::Pin,
     task::{Context, Poll, ready},
 };
 
 use bytes::Bytes;
-use proto::{Chunk, Chunks, ClosedStream, ConnectionError, ReadableError, StreamId};
-use thiserror::Error;
+use proto::{Chunk, Chunks, ClosedStream, StreamId};
 use tokio::io::ReadBuf;
 
 use crate::{VarInt, connection::StreamHandle};
+
+mod error;
+mod futures;
+mod read_to_end;
+
+pub use error::{ReadError, ReadExactError, ReadToEndError, ResetError};
+use futures::{Read, ReadChunk, ReadChunks, ReadExact};
+use read_to_end::{ReadToEnd, ReadToEndBuffer};
 
 /// A stream that can only be used to receive data
 ///
@@ -459,83 +466,6 @@ impl<T> From<(Option<T>, Option<proto::ReadError>)> for ReadStatus<T> {
     }
 }
 
-/// Future produced by [`RecvStream::read_to_end()`].
-///
-/// [`RecvStream::read_to_end()`]: crate::RecvStream::read_to_end
-struct ReadToEnd<'a> {
-    stream: &'a mut RecvStream,
-    buffer: ReadToEndBuffer,
-}
-
-impl Future for ReadToEnd<'_> {
-    type Output = Result<Vec<u8>, ReadToEndError>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        loop {
-            match ready!(self.stream.poll_read_chunk(cx, usize::MAX, false))? {
-                Some(chunk) => self.buffer.push(chunk)?,
-                None => return Poll::Ready(self.buffer.finish()),
-            }
-        }
-    }
-}
-
-struct ReadToEndBuffer {
-    read: Vec<(Bytes, u64)>,
-    start: u64,
-    end: u64,
-    size_limit: usize,
-}
-
-impl ReadToEndBuffer {
-    const fn new(size_limit: usize) -> Self {
-        Self {
-            read: Vec::new(),
-            start: u64::MAX,
-            end: 0,
-            size_limit,
-        }
-    }
-
-    fn push(&mut self, chunk: Chunk) -> Result<(), ReadToEndError> {
-        self.start = self.start.min(chunk.offset);
-        self.end = self.end.max(chunk.bytes.len() as u64 + chunk.offset);
-        if (self.end - self.start) > self.size_limit as u64 {
-            return Err(ReadToEndError::TooLong);
-        }
-        self.read.push((chunk.bytes, chunk.offset));
-        Ok(())
-    }
-
-    fn finish(&mut self) -> Result<Vec<u8>, ReadToEndError> {
-        if self.end == 0 {
-            return Ok(Vec::new());
-        }
-        // `push` checked the length, and each chunk lies between `start` and `end`, so that
-        // none of the errors below can happen.
-        let len = usize::try_from(self.end - self.start).map_err(|_| ReadToEndError::TooLong)?;
-        let mut buffer = vec![0; len];
-        for (data, offset) in self.read.drain(..) {
-            usize::try_from(offset - self.start)
-                .ok()
-                .and_then(|start| buffer.get_mut(start..)?.get_mut(..data.len()))
-                .ok_or(ReadToEndError::TooLong)?
-                .copy_from_slice(&data);
-        }
-        Ok(buffer)
-    }
-}
-
-/// Errors from [`RecvStream::read_to_end`]
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ReadToEndError {
-    /// An error occurred during reading
-    #[error("read error: {0}")]
-    Read(#[from] ReadError),
-    /// The stream is larger than the user-supplied limit
-    #[error("stream too long")]
-    TooLong,
-}
-
 #[cfg(feature = "futures-io")]
 impl futures_io::AsyncRead for RecvStream {
     fn poll_read(
@@ -581,258 +511,5 @@ impl Drop for RecvStream {
         // Ignore ClosedStream errors
         drop(conn.inner.recv_stream(self.stream.id).stop(0u32.into()));
         conn.wake();
-    }
-}
-
-/// Errors that arise from reading from a stream.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ReadError {
-    /// The peer abandoned transmitting data on this stream
-    ///
-    /// Carries an application-defined error code.
-    #[error("stream reset by peer: error {0}")]
-    Reset(VarInt),
-    /// The connection was lost
-    #[error("connection lost")]
-    ConnectionLost(#[from] ConnectionError),
-    /// The stream has already been stopped, finished, or reset
-    #[error("closed stream")]
-    ClosedStream,
-    /// Attempted an ordered read following an unordered read
-    ///
-    /// Performing an unordered read allows discontinuities to arise in the receive buffer of a
-    /// stream which cannot be recovered, making further ordered reads impossible.
-    #[error("ordered read after unordered read")]
-    IllegalOrderedRead,
-    /// This was a 0-RTT stream and the server rejected it
-    ///
-    /// Can only occur on clients for 0-RTT streams, which can be opened using
-    /// [`Connecting::into_0rtt()`].
-    ///
-    /// [`Connecting::into_0rtt()`]: crate::Connecting::into_0rtt()
-    #[error("0-RTT rejected")]
-    ZeroRttRejected,
-}
-
-impl From<ReadableError> for ReadError {
-    fn from(error: ReadableError) -> Self {
-        match error {
-            ReadableError::ClosedStream => Self::ClosedStream,
-            ReadableError::IllegalOrderedRead => Self::IllegalOrderedRead,
-        }
-    }
-}
-
-impl From<ResetError> for ReadError {
-    fn from(error: ResetError) -> Self {
-        match error {
-            ResetError::ConnectionLost(e) => Self::ConnectionLost(e),
-            ResetError::ZeroRttRejected => Self::ZeroRttRejected,
-        }
-    }
-}
-
-impl From<ReadError> for io::Error {
-    fn from(error: ReadError) -> Self {
-        use ReadError::{ClosedStream, ConnectionLost, IllegalOrderedRead, Reset, ZeroRttRejected};
-        let kind = match error {
-            Reset { .. } | ZeroRttRejected => io::ErrorKind::ConnectionReset,
-            ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,
-            IllegalOrderedRead => io::ErrorKind::InvalidInput,
-        };
-        Self::new(kind, error)
-    }
-}
-
-/// Errors that arise while waiting for a stream to be reset
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ResetError {
-    /// The connection was lost
-    #[error("connection lost")]
-    ConnectionLost(#[from] ConnectionError),
-    /// This was a 0-RTT stream and the server rejected it
-    ///
-    /// Can only occur on clients for 0-RTT streams, which can be opened using
-    /// [`Connecting::into_0rtt()`].
-    ///
-    /// [`Connecting::into_0rtt()`]: crate::Connecting::into_0rtt()
-    #[error("0-RTT rejected")]
-    ZeroRttRejected,
-}
-
-impl From<ResetError> for io::Error {
-    fn from(error: ResetError) -> Self {
-        use ResetError::{ConnectionLost, ZeroRttRejected};
-        let kind = match error {
-            ZeroRttRejected => io::ErrorKind::ConnectionReset,
-            ConnectionLost(_) => io::ErrorKind::NotConnected,
-        };
-        Self::new(kind, error)
-    }
-}
-
-/// Future produced by [`RecvStream::read()`].
-///
-/// [`RecvStream::read()`]: crate::RecvStream::read
-struct Read<'a> {
-    stream: &'a mut RecvStream,
-    buf: ReadBuf<'a>,
-}
-
-impl Future for Read<'_> {
-    type Output = Result<Option<usize>, ReadError>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        ready!(this.stream.poll_read_buf(cx, &mut this.buf))?;
-        match this.buf.filled().len() {
-            0 if this.buf.capacity() != 0 => Poll::Ready(Ok(None)),
-            n => Poll::Ready(Ok(Some(n))),
-        }
-    }
-}
-
-/// Future produced by [`RecvStream::read_exact()`].
-///
-/// [`RecvStream::read_exact()`]: crate::RecvStream::read_exact
-struct ReadExact<'a> {
-    stream: &'a mut RecvStream,
-    buf: ReadBuf<'a>,
-}
-
-impl Future for ReadExact<'_> {
-    type Output = Result<(), ReadExactError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let mut remaining = this.buf.remaining();
-        while remaining > 0 {
-            ready!(this.stream.poll_read_buf(cx, &mut this.buf))?;
-            let new = this.buf.remaining();
-            if new == remaining {
-                return Poll::Ready(Err(ReadExactError::FinishedEarly(this.buf.filled().len())));
-            }
-            remaining = new;
-        }
-        Poll::Ready(Ok(()))
-    }
-}
-
-/// Errors that arise from reading from a stream.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ReadExactError {
-    /// The stream finished before all bytes were read
-    #[error("stream finished early ({0} bytes read)")]
-    FinishedEarly(usize),
-    /// A read error occurred
-    #[error(transparent)]
-    ReadError(#[from] ReadError),
-}
-
-/// Future produced by [`RecvStream::read_chunk()`].
-///
-/// [`RecvStream::read_chunk()`]: crate::RecvStream::read_chunk
-struct ReadChunk<'a> {
-    stream: &'a mut RecvStream,
-    max_length: usize,
-    ordered: bool,
-}
-
-impl Future for ReadChunk<'_> {
-    type Output = Result<Option<Chunk>, ReadError>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let (max_length, ordered) = (self.max_length, self.ordered);
-        self.stream.poll_read_chunk(cx, max_length, ordered)
-    }
-}
-
-/// Future produced by [`RecvStream::read_chunks()`].
-///
-/// [`RecvStream::read_chunks()`]: crate::RecvStream::read_chunks
-struct ReadChunks<'a> {
-    stream: &'a mut RecvStream,
-    bufs: &'a mut [Bytes],
-}
-
-impl Future for ReadChunks<'_> {
-    type Output = Result<Option<usize>, ReadError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        this.stream.poll_read_chunks(cx, this.bufs)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_to_end_reordered_limit() {
-        let mut buffer = ReadToEndBuffer::new(4);
-        buffer
-            .push(Chunk {
-                offset: 4,
-                bytes: Bytes::from_static(b"efgh"),
-            })
-            .unwrap();
-        assert_eq!(
-            buffer.push(Chunk {
-                offset: 0,
-                bytes: Bytes::from_static(b"abcd")
-            }),
-            Err(ReadToEndError::TooLong)
-        );
-        assert_eq!(buffer.read.len(), 1);
-    }
-
-    #[test]
-    fn read_to_end_reordered_exact_limit_after_prefix() {
-        let mut buffer = ReadToEndBuffer::new(8);
-        // A previously consumed prefix must not count against the remaining-data limit.
-        buffer
-            .push(Chunk {
-                offset: 104,
-                bytes: Bytes::from_static(b"efgh"),
-            })
-            .unwrap();
-        buffer
-            .push(Chunk {
-                offset: 100,
-                bytes: Bytes::from_static(b"abcd"),
-            })
-            .unwrap();
-        assert_eq!(buffer.finish().unwrap(), b"abcdefgh");
-    }
-
-    #[test]
-    fn read_to_end_gaps_and_empty() {
-        assert_eq!(ReadToEndBuffer::new(0).finish(), Ok(Vec::new()));
-        let mut buffer = ReadToEndBuffer::new(5);
-        buffer
-            .push(Chunk {
-                offset: 14,
-                bytes: Bytes::from_static(b"e"),
-            })
-            .unwrap();
-        buffer
-            .push(Chunk {
-                offset: 10,
-                bytes: Bytes::from_static(b"a"),
-            })
-            .unwrap();
-        assert_eq!(buffer.finish().unwrap(), b"a\0\0\0e");
-        let mut buffer = ReadToEndBuffer::new(4);
-        buffer
-            .push(Chunk {
-                offset: 10,
-                bytes: Bytes::from_static(b"a"),
-            })
-            .unwrap();
-        assert_eq!(
-            buffer.push(Chunk {
-                offset: 14,
-                bytes: Bytes::from_static(b"e")
-            }),
-            Err(ReadToEndError::TooLong)
-        );
     }
 }

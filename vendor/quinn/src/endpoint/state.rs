@@ -43,7 +43,7 @@ impl State {
         respond(&transmit, &response_buffer, &*self.socket);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "runtime-tokio"))]
     pub(crate) fn waiting_attempts(&self) -> usize {
         self.receiver.connections.incoming.len()
     }
