@@ -58,7 +58,7 @@ pub struct RecvStream {
 }
 
 impl RecvStream {
-    pub(crate) fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
+    pub(crate) const fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
         Self {
             conn,
             stream,
@@ -73,6 +73,10 @@ impl RecvStream {
     /// Yields the number of bytes read into `buf` on success, or `None` if the stream was finished.
     ///
     /// This operation is cancel-safe.
+    ///
+    /// # Errors
+    ///
+    /// If the peer reset the stream, if the connection is lost, or if the server refused 0-RTT.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, ReadError> {
         Read {
             stream: self,
@@ -86,6 +90,10 @@ impl RecvStream {
     /// See [`read()`] for details. This operation is *not* cancel-safe.
     ///
     /// [`read()`]: RecvStream::read
+    ///
+    /// # Errors
+    ///
+    /// If the stream ends before `buf` is full, and as [`read()`](Self::read).
     pub async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), ReadExactError> {
         ReadExact {
             stream: self,
@@ -169,6 +177,10 @@ impl RecvStream {
     /// to peer writes, and hence cannot be used as framing.
     ///
     /// This operation is cancel-safe.
+    ///
+    /// # Errors
+    ///
+    /// As [`read()`](Self::read), and for an ordered read after an unordered one.
     pub async fn read_chunk(
         &mut self,
         max_length: usize,
@@ -188,7 +200,7 @@ impl RecvStream {
     /// is returned, it implies that EOF has been reached.
     ///
     /// If no data is available for reading, the method returns `Poll::Pending`
-    /// and arranges for the current task (via cx.waker()) to receive a notification
+    /// and arranges for the current task (via `cx.waker()`) to receive a notification
     /// when the stream becomes readable or is closed.
     fn poll_read_chunk(
         &mut self,
@@ -212,6 +224,10 @@ impl RecvStream {
     /// do not correspond to peer writes, and hence cannot be used as framing.
     ///
     /// This operation is cancel-safe.
+    ///
+    /// # Errors
+    ///
+    /// As [`read()`](Self::read).
     pub async fn read_chunks(&mut self, bufs: &mut [Bytes]) -> Result<Option<usize>, ReadError> {
         ReadChunks { stream: self, bufs }.await
     }
@@ -228,20 +244,17 @@ impl RecvStream {
 
         self.poll_read_generic(cx, true, |chunks| {
             let mut read = 0;
-            loop {
-                if read >= bufs.len() {
-                    // We know `read > 0` because `bufs` cannot be empty here
-                    return ReadStatus::Readable(read);
-                }
-
+            for buf in &mut *bufs {
                 match chunks.next(usize::MAX) {
                     Ok(Some(chunk)) => {
-                        bufs[read] = chunk.bytes;
+                        *buf = chunk.bytes;
                         read += 1;
                     }
                     res => return (if read == 0 { None } else { Some(read) }, res.err()).into(),
                 }
             }
+            // We know `read > 0` because `bufs` cannot be empty here
+            ReadStatus::Readable(read)
         })
     }
 
@@ -257,6 +270,10 @@ impl RecvStream {
     /// This operation is *not* cancel-safe.
     ///
     /// [`ReadToEndError::TooLong`]: crate::ReadToEndError::TooLong
+    ///
+    /// # Errors
+    ///
+    /// If the stream is longer than `size_limit`, and as [`read()`](Self::read).
     pub async fn read_to_end(&mut self, size_limit: usize) -> Result<Vec<u8>, ReadToEndError> {
         ReadToEnd {
             stream: self,
@@ -269,6 +286,10 @@ impl RecvStream {
     ///
     /// Discards unread data and notifies the peer to stop transmitting. Once stopped, further
     /// attempts to operate on a stream will yield `ClosedStream` errors.
+    ///
+    /// # Errors
+    ///
+    /// If the stream was stopped, or read to its end, before.
     pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let mut conn = self.conn.state.lock();
         if self.is_0rtt && conn.check_0rtt().is_err() {
@@ -280,6 +301,7 @@ impl RecvStream {
         // Clean up shared state that might be left over from a cancalled read
         // operation, so `drop` doesn't have to
         conn.blocked_readers.remove(&self.stream);
+        drop(conn);
         Ok(())
     }
 
@@ -287,12 +309,14 @@ impl RecvStream {
     ///
     /// In which case any non-idempotent request should be considered dangerous at the application
     /// level. Because read data is subject to replay attacks.
-    pub fn is_0rtt(&self) -> bool {
+    #[must_use]
+    pub const fn is_0rtt(&self) -> bool {
         self.is_0rtt
     }
 
     /// Get the identity of this stream
-    pub fn id(&self) -> StreamId {
+    #[must_use]
+    pub const fn id(&self) -> StreamId {
         self.stream
     }
 
@@ -304,6 +328,10 @@ impl RecvStream {
     /// which it is no longer meaningful for the stream to be reset.
     ///
     /// This operation is cancel-safe.
+    ///
+    /// # Errors
+    ///
+    /// If the connection is lost, or if the server refused 0-RTT.
     pub async fn received_reset(&mut self) -> Result<Option<VarInt>, ResetError> {
         poll_fn(|cx| {
             let mut conn = self.conn.state.lock();
@@ -345,6 +373,10 @@ impl RecvStream {
     /// the detailed read semantics for the calling function with a particular return type.
     /// The closure can read from the passed `&mut Chunks` and has to return the status after
     /// reading: the amount of data read, and the status after the final read call.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held until the wake-up is registered, so that none is missed"
+    )]
     fn poll_read_generic<T, U>(
         &mut self,
         cx: &mut Context,
@@ -354,7 +386,7 @@ impl RecvStream {
     where
         T: FnMut(&mut Chunks) -> ReadStatus<U>,
     {
-        use proto::ReadError::*;
+        use proto::ReadError::{Blocked, Reset};
         if self.all_data_read {
             return Poll::Ready(Ok(None));
         }
@@ -366,17 +398,16 @@ impl RecvStream {
 
         // If we stored an error during a previous call, return it now. This can happen if a
         // `read_fn` both wants to return data and also returns an error in its final stream status.
-        let status = match self.reset {
-            Some(code) => ReadStatus::Failed(None, Reset(code)),
-            None => {
-                let mut recv = conn.inner.recv_stream(self.stream);
-                let mut chunks = recv.read(ordered)?;
-                let status = read_fn(&mut chunks);
-                if chunks.finalize().should_transmit() {
-                    conn.wake();
-                }
-                status
+        let status = if let Some(code) = self.reset {
+            ReadStatus::Failed(None, Reset(code))
+        } else {
+            let mut recv = conn.inner.recv_stream(self.stream);
+            let mut chunks = recv.read(ordered)?;
+            let status = read_fn(&mut chunks);
+            if chunks.finalize().should_transmit() {
+                conn.wake();
             }
+            status
         };
 
         match status {
@@ -385,16 +416,17 @@ impl RecvStream {
                 self.all_data_read = true;
                 Poll::Ready(Ok(read))
             }
-            ReadStatus::Failed(read, Blocked) => match read {
-                Some(val) => Poll::Ready(Ok(Some(val))),
-                None => {
+            ReadStatus::Failed(read, Blocked) => {
+                if read.is_some() {
+                    Poll::Ready(Ok(read))
+                } else {
                     if let Some(ref x) = conn.error {
                         return Poll::Ready(Err(ReadError::ConnectionLost(x.clone())));
                     }
                     conn.blocked_readers.insert(self.stream, cx.waker().clone());
                     Poll::Pending
                 }
-            },
+            }
             ReadStatus::Failed(read, Reset(error_code)) => match read {
                 None => {
                     self.all_data_read = true;
@@ -439,7 +471,7 @@ impl Future for ReadToEnd<'_> {
         loop {
             match ready!(self.stream.poll_read_chunk(cx, usize::MAX, false))? {
                 Some(chunk) => self.buffer.push(chunk)?,
-                None => return Poll::Ready(Ok(self.buffer.finish())),
+                None => return Poll::Ready(self.buffer.finish()),
             }
         }
     }
@@ -453,7 +485,7 @@ struct ReadToEndBuffer {
 }
 
 impl ReadToEndBuffer {
-    fn new(size_limit: usize) -> Self {
+    const fn new(size_limit: usize) -> Self {
         Self {
             read: Vec::new(),
             start: u64::MAX,
@@ -472,16 +504,22 @@ impl ReadToEndBuffer {
         Ok(())
     }
 
-    fn finish(&mut self) -> Vec<u8> {
+    fn finish(&mut self) -> Result<Vec<u8>, ReadToEndError> {
         if self.end == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let mut buffer = vec![0; (self.end - self.start) as usize];
+        // `push` checked the length, and each chunk lies between `start` and `end`, so that
+        // none of the errors below can happen.
+        let len = usize::try_from(self.end - self.start).map_err(|_| ReadToEndError::TooLong)?;
+        let mut buffer = vec![0; len];
         for (data, offset) in self.read.drain(..) {
-            let offset = (offset - self.start) as usize;
-            buffer[offset..offset + data.len()].copy_from_slice(&data);
+            usize::try_from(offset - self.start)
+                .ok()
+                .and_then(|start| buffer.get_mut(start..)?.get_mut(..data.len()))
+                .ok_or(ReadToEndError::TooLong)?
+                .copy_from_slice(&data);
         }
-        buffer
+        Ok(buffer)
     }
 }
 
@@ -545,7 +583,7 @@ impl Drop for RecvStream {
         }
 
         // Ignore ClosedStream errors
-        let _ = conn.inner.recv_stream(self.stream).stop(0u32.into());
+        drop(conn.inner.recv_stream(self.stream).stop(0u32.into()));
         conn.wake();
     }
 }
@@ -600,7 +638,7 @@ impl From<ResetError> for ReadError {
 
 impl From<ReadError> for io::Error {
     fn from(x: ReadError) -> Self {
-        use ReadError::*;
+        use ReadError::{ClosedStream, ConnectionLost, IllegalOrderedRead, Reset, ZeroRttRejected};
         let kind = match x {
             Reset { .. } | ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,
@@ -628,7 +666,7 @@ pub enum ResetError {
 
 impl From<ResetError> for io::Error {
     fn from(x: ResetError) -> Self {
-        use ResetError::*;
+        use ResetError::{ConnectionLost, ZeroRttRejected};
         let kind = match x {
             ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) => io::ErrorKind::NotConnected,
@@ -766,12 +804,12 @@ mod tests {
                 bytes: Bytes::from_static(b"abcd"),
             })
             .unwrap();
-        assert_eq!(buffer.finish(), b"abcdefgh");
+        assert_eq!(buffer.finish().unwrap(), b"abcdefgh");
     }
 
     #[test]
     fn read_to_end_gaps_and_empty() {
-        assert!(ReadToEndBuffer::new(0).finish().is_empty());
+        assert_eq!(ReadToEndBuffer::new(0).finish(), Ok(Vec::new()));
         let mut buffer = ReadToEndBuffer::new(5);
         buffer
             .push(Chunk {
@@ -785,7 +823,7 @@ mod tests {
                 bytes: Bytes::from_static(b"a"),
             })
             .unwrap();
-        assert_eq!(buffer.finish(), b"a\0\0\0e");
+        assert_eq!(buffer.finish().unwrap(), b"a\0\0\0e");
         let mut buffer = ReadToEndBuffer::new(4);
         buffer
             .push(Chunk {

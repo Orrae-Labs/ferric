@@ -35,10 +35,12 @@ path = "src/lib.rs"
 [[test]]
 name = "many_connections"
 path = "tests/many_connections.rs"
+required-features = ["runtime-tokio"]
 
 [[test]]
 name = "post_quantum"
 path = "tests/post_quantum.rs"
+required-features = ["runtime-tokio"]
 
 [dependencies.bytes]
 version = "1"
@@ -117,3 +119,6 @@ version = "0.6"
 [dependencies.parking_lot]
 version = "0.12"
 
+
+[lints]
+workspace = true

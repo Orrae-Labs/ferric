@@ -19,38 +19,71 @@ use crate::{
 pub struct Incoming(Option<State>);
 
 impl Incoming {
-    pub(crate) fn new(inner: proto::Incoming, endpoint: EndpointRef) -> Self {
+    pub(crate) const fn new(inner: proto::Incoming, endpoint: EndpointRef) -> Self {
         Self(Some(State { inner, endpoint }))
     }
 
+    /// Takes the attempt out, so that `Drop` does not refuse it
+    #[expect(
+        clippy::expect_used,
+        reason = "the methods that take the state consume `self`, so it is there until then"
+    )]
+    const fn take(&mut self) -> State {
+        self.0.take().expect("the state is there until a decision")
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "the methods that take the state consume `self`, so it is there until then"
+    )]
+    const fn inner(&self) -> &proto::Incoming {
+        &self
+            .0
+            .as_ref()
+            .expect("the state is there until a decision")
+            .inner
+    }
+
     /// Attempt to accept this incoming connection (an error may still occur)
+    ///
+    /// # Errors
+    ///
+    /// If the first packet is not valid, or if the endpoint takes no more connections.
     pub fn accept(mut self) -> Result<Connecting, ConnectionError> {
-        let state = self.0.take().unwrap();
+        let state = self.take();
         state.endpoint.accept(state.inner, None)
     }
 
     /// Accept this incoming connection using a custom configuration
     ///
     /// See [`accept()`][Incoming::accept] for more details.
+    ///
+    /// # Errors
+    ///
+    /// As [`accept()`](Self::accept).
     pub fn accept_with(
         mut self,
         server_config: Arc<ServerConfig>,
     ) -> Result<Connecting, ConnectionError> {
-        let state = self.0.take().unwrap();
+        let state = self.take();
         state.endpoint.accept(state.inner, Some(server_config))
     }
 
     /// Reject this incoming connection attempt
     pub fn refuse(mut self) {
-        let state = self.0.take().unwrap();
+        let state = self.take();
         state.endpoint.refuse(state.inner);
     }
 
     /// Respond with a retry packet, requiring the client to retry with address validation
     ///
     /// Errors if `may_retry()` is false.
+    ///
+    /// # Errors
+    ///
+    /// If [`may_retry()`](Self::may_retry) is false; the error gives the attempt back.
     pub fn retry(mut self) -> Result<(), RetryError> {
-        let state = self.0.take().unwrap();
+        let state = self.take();
         state.endpoint.retry(state.inner).map_err(|e| {
             RetryError(Box::new(Self(Some(State {
                 inner: e.into_incoming(),
@@ -61,18 +94,18 @@ impl Incoming {
 
     /// Ignore this incoming connection attempt, not sending any packet in response
     pub fn ignore(mut self) {
-        let state = self.0.take().unwrap();
+        let state = self.take();
         state.endpoint.ignore(state.inner);
     }
 
     /// The local IP address which was used when the peer established the connection
     pub fn local_ip(&self) -> Option<IpAddr> {
-        self.0.as_ref().unwrap().inner.local_ip()
+        self.inner().local_ip()
     }
 
     /// The peer's UDP address
     pub fn remote_address(&self) -> SocketAddr {
-        self.0.as_ref().unwrap().inner.remote_address()
+        self.inner().remote_address()
     }
 
     /// Whether the socket address that is initiating this connection has been validated
@@ -83,7 +116,7 @@ impl Incoming {
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
     pub fn remote_address_validated(&self) -> bool {
-        self.0.as_ref().unwrap().inner.remote_address_validated()
+        self.inner().remote_address_validated()
     }
 
     /// Whether it is legal to respond with a retry packet
@@ -91,12 +124,12 @@ impl Incoming {
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
     pub fn may_retry(&self) -> bool {
-        self.0.as_ref().unwrap().inner.may_retry()
+        self.inner().may_retry()
     }
 
     /// The original destination CID when initiating the connection
     pub fn orig_dst_cid(&self) -> ConnectionId {
-        *self.0.as_ref().unwrap().inner.orig_dst_cid()
+        *self.inner().orig_dst_cid()
     }
 }
 
@@ -122,6 +155,7 @@ pub struct RetryError(Box<Incoming>);
 
 impl RetryError {
     /// Get the [`Incoming`]
+    #[must_use]
     pub fn into_incoming(self) -> Incoming {
         *self.0
     }

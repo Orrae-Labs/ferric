@@ -40,12 +40,24 @@
 
 use std::sync::Arc;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod connection;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod endpoint;
 mod incoming;
 mod recv_stream;
 mod runtime;
 mod send_stream;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod work_limiter;
 
 pub(crate) use std::time::{Duration, Instant};
@@ -75,9 +87,15 @@ pub use crate::runtime::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller, default
 pub use crate::send_stream::{SendStream, StoppedError, WriteError};
 
 #[cfg(test)]
+#[cfg(feature = "runtime-tokio")]
 mod tests;
 #[cfg(test)]
+#[cfg(feature = "runtime-tokio")]
 #[path = "../tests/tls/mod.rs"]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod tls;
 
 #[derive(Debug)]
@@ -90,17 +108,18 @@ enum ConnectionEvent {
     Rebind(Arc<dyn AsyncUdpSocket>),
 }
 
+/// Describes `t`, whose bytes are the first ones of `buffer`, for the socket
 fn udp_transmit<'a>(t: &proto::Transmit, buffer: &'a [u8]) -> udp::Transmit<'a> {
     udp::Transmit {
         destination: t.destination,
         ecn: t.ecn.map(udp_ecn),
-        contents: buffer,
+        contents: buffer.get(..t.size).unwrap_or(buffer),
         segment_size: t.segment_size,
         src_ip: t.src_ip,
     }
 }
 
-fn udp_ecn(ecn: proto::EcnCodepoint) -> udp::EcnCodepoint {
+const fn udp_ecn(ecn: proto::EcnCodepoint) -> udp::EcnCodepoint {
     match ecn {
         proto::EcnCodepoint::Ect0 => udp::EcnCodepoint::Ect0,
         proto::EcnCodepoint::Ect1 => udp::EcnCodepoint::Ect1,

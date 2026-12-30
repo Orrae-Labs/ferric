@@ -70,12 +70,16 @@ impl Endpoint {
     ///
     /// Some environments may not allow creation of dual-stack sockets, in which case an IPv6
     /// client will only be able to connect to IPv6 servers. An IPv4 client is never dual-stack.
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot be bound or set up, or outside of an async runtime.
     pub fn client(addr: SocketAddr) -> io::Result<Self> {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-        if addr.is_ipv6() {
-            if let Err(e) = socket.set_only_v6(false) {
-                tracing::debug!(%e, "unable to make socket dual-stack");
-            }
+        if addr.is_ipv6()
+            && let Err(e) = socket.set_only_v6(false)
+        {
+            tracing::debug!(%e, "unable to make socket dual-stack");
         }
         socket.bind(&addr.into())?;
         let runtime =
@@ -89,6 +93,7 @@ impl Endpoint {
     }
 
     /// Returns relevant stats from this Endpoint
+    #[must_use]
     pub fn stats(&self) -> EndpointStats {
         self.inner.state.lock().stats
     }
@@ -99,6 +104,10 @@ impl Endpoint {
     /// IPv6 address on Windows will not by default be able to communicate with IPv4
     /// addresses. Portable applications should bind an address that matches the family they wish to
     /// communicate within.
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot be bound or set up, or outside of an async runtime.
     pub fn server(config: ServerConfig, addr: SocketAddr) -> io::Result<Self> {
         let socket = std::net::UdpSocket::bind(addr)?;
         let runtime =
@@ -112,6 +121,10 @@ impl Endpoint {
     }
 
     /// Construct an endpoint with arbitrary configuration and socket
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot be set up.
     pub fn new(
         config: EndpointConfig,
         server_config: Option<ServerConfig>,
@@ -126,6 +139,10 @@ impl Endpoint {
     ///
     /// Useful when `socket` has additional state (e.g. sidechannels) attached for which shared
     /// ownership is needed.
+    ///
+    /// # Errors
+    ///
+    /// If the local address of the socket is not known.
     pub fn new_with_abstract_socket(
         config: EndpointConfig,
         server_config: Option<ServerConfig>,
@@ -167,6 +184,7 @@ impl Endpoint {
     /// can be `await`ed to obtain the final [`Connection`](crate::Connection), or used to e.g.
     /// filter connection attempts or force address validation, or converted into an intermediate
     /// `Connecting` future which can be used to e.g. send 0.5-RTT data.
+    #[must_use]
     pub fn accept(&self) -> Accept<'_> {
         Accept {
             endpoint: self,
@@ -187,6 +205,10 @@ impl Endpoint {
     ///
     /// May fail immediately due to configuration errors, or in the future if the connection could
     /// not be established.
+    ///
+    /// # Errors
+    ///
+    /// If there is no default configuration, and as [`connect_with()`](Self::connect_with).
     pub fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Connecting, ConnectError> {
         let config = match &self.default_client_config {
             Some(config) => config.clone(),
@@ -201,6 +223,11 @@ impl Endpoint {
     /// See [`connect()`] for details.
     ///
     /// [`connect()`]: Endpoint::connect
+    ///
+    /// # Errors
+    ///
+    /// If the endpoint is closing, if it cannot reach `addr`, or if the TLS library refuses
+    /// `server_name` or `config`.
     pub fn connect_with(
         &self,
         config: ClientConfig,
@@ -208,7 +235,7 @@ impl Endpoint {
         server_name: &str,
     ) -> Result<Connecting, ConnectError> {
         let mut endpoint = self.inner.state.lock();
-        if endpoint.driver_lost || endpoint.recv_state.connections.close.is_some() {
+        if endpoint.driver_lost || endpoint.receiver.connections.close.is_some() {
             return Err(ConnectError::EndpointStopping);
         }
         if addr.is_ipv6() && !endpoint.ipv6 {
@@ -227,14 +254,18 @@ impl Endpoint {
         let socket = endpoint.socket.clone();
         endpoint.stats.outgoing_handshakes += 1;
         Ok(endpoint
-            .recv_state
+            .receiver
             .connections
-            .insert(ch, conn, socket, self.runtime.clone()))
+            .insert(ch, conn, socket, &self.runtime))
     }
 
     /// Switch to a new UDP socket
     ///
     /// See [`Endpoint::rebind_abstract()`] for details.
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot be set up.
     pub fn rebind(&self, socket: std::net::UdpSocket) -> io::Result<()> {
         self.rebind_abstract(self.runtime.wrap_udp_socket(socket)?)
     }
@@ -245,6 +276,14 @@ impl Endpoint {
     /// connections and connections to servers unreachable from the new address will be lost.
     ///
     /// On error, the old UDP socket is retained.
+    ///
+    /// # Errors
+    ///
+    /// If the local address of the socket is not known.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "no connection may start with the old socket before all others have the new one"
+    )]
     pub fn rebind_abstract(&self, socket: Arc<dyn AsyncUdpSocket>) -> io::Result<()> {
         let addr = socket.local_addr()?;
         let mut inner = self.inner.state.lock();
@@ -252,9 +291,8 @@ impl Endpoint {
         inner.ipv6 = addr.is_ipv6();
 
         // Update connection socket references
-        for sender in inner.recv_state.connections.senders.values() {
-            // Ignoring errors from dropped connections
-            let _ = sender.send(ConnectionEvent::Rebind(inner.socket.clone()));
+        for sender in inner.receiver.connections.senders.values() {
+            notify(sender, ConnectionEvent::Rebind(inner.socket.clone()));
         }
         if let Some(driver) = inner.driver.take() {
             // Ensure the driver can register for wake-ups from the new socket
@@ -272,15 +310,20 @@ impl Endpoint {
             .state
             .lock()
             .inner
-            .set_server_config(server_config.map(Arc::new))
+            .set_server_config(server_config.map(Arc::new));
     }
 
     /// Get the local `SocketAddr` the underlying socket is bound to
+    ///
+    /// # Errors
+    ///
+    /// If the socket does not tell its address.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.state.lock().socket.local_addr()
     }
 
     /// Get the number of connections that are currently open
+    #[must_use]
     pub fn open_connections(&self) -> usize {
         self.inner.state.lock().inner.open_connections()
     }
@@ -290,16 +333,22 @@ impl Endpoint {
     /// See [`Connection::close()`] for details.
     ///
     /// [`Connection::close()`]: crate::Connection::close
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "no connection may start before all others were told to close"
+    )]
     pub fn close(&self, error_code: VarInt, reason: &[u8]) {
         let reason = Bytes::copy_from_slice(reason);
         let mut endpoint = self.inner.state.lock();
-        endpoint.recv_state.connections.close = Some((error_code, reason.clone()));
-        for sender in endpoint.recv_state.connections.senders.values() {
-            // Ignoring errors from dropped connections
-            let _ = sender.send(ConnectionEvent::Close {
-                error_code,
-                reason: reason.clone(),
-            });
+        endpoint.receiver.connections.close = Some((error_code, reason.clone()));
+        for sender in endpoint.receiver.connections.senders.values() {
+            notify(
+                sender,
+                ConnectionEvent::Close {
+                    error_code,
+                    reason: reason.clone(),
+                },
+            );
         }
         self.inner.shared.incoming.notify_waiters();
     }
@@ -318,7 +367,7 @@ impl Endpoint {
         loop {
             {
                 let endpoint = &mut *self.inner.state.lock();
-                if endpoint.recv_state.connections.is_empty() {
+                if endpoint.receiver.connections.is_empty() {
                     break;
                 }
                 // Construct future while lock is held to avoid race
@@ -371,12 +420,12 @@ impl Future for EndpointDriver {
         keep_going |= endpoint.drive_recv(cx, now)?;
         keep_going |= endpoint.handle_events(cx, &self.0.shared);
 
-        if !endpoint.recv_state.incoming.is_empty() {
+        if !endpoint.receiver.incoming.is_empty() {
             self.0.shared.incoming.notify_waiters();
         }
 
         if self.0.shared.ref_count.load(Ordering::Relaxed) == 0
-            && endpoint.recv_state.connections.is_empty()
+            && endpoint.receiver.connections.is_empty()
         {
             Poll::Ready(Ok(()))
         } else {
@@ -399,7 +448,7 @@ impl Drop for EndpointDriver {
         self.0.shared.incoming.notify_waiters();
         // Drop all outgoing channels, signaling the termination of the endpoint to the associated
         // connections.
-        endpoint.recv_state.connections.senders.clear();
+        endpoint.receiver.connections.senders.clear();
     }
 }
 
@@ -427,13 +476,15 @@ impl EndpointInner {
                 let socket = state.socket.clone();
                 let runtime = state.runtime.clone();
                 Ok(state
-                    .recv_state
+                    .receiver
                     .connections
-                    .insert(handle, conn, socket, runtime))
+                    .insert(handle, conn, socket, &runtime))
             }
             Err(error) => {
+                let socket = state.socket.clone();
+                drop(state);
                 if let Some(transmit) = error.response {
-                    respond(transmit, &response_buffer, &*state.socket);
+                    respond(&transmit, &response_buffer, &*socket);
                 }
                 Err(error.cause)
             }
@@ -445,14 +496,16 @@ impl EndpointInner {
         state.stats.refused_handshakes += 1;
         let mut response_buffer = Vec::new();
         let transmit = state.inner.refuse(incoming, &mut response_buffer);
-        respond(transmit, &response_buffer, &*state.socket);
+        respond(&transmit, &response_buffer, &*state.socket);
     }
 
     pub(crate) fn retry(&self, incoming: proto::Incoming) -> Result<(), proto::RetryError> {
         let mut state = self.state.lock();
         let mut response_buffer = Vec::new();
         let transmit = state.inner.retry(incoming, &mut response_buffer)?;
-        respond(transmit, &response_buffer, &*state.socket);
+        let socket = state.socket.clone();
+        drop(state);
+        respond(&transmit, &response_buffer, &*socket);
         Ok(())
     }
 
@@ -466,11 +519,11 @@ impl EndpointInner {
 #[derive(Debug)]
 pub(crate) struct State {
     socket: Arc<dyn AsyncUdpSocket>,
-    /// During an active migration, abandoned_socket receives traffic
+    /// During an active migration, `abandoned_socket` receives traffic
     /// until the first packet arrives on the new socket.
     prev_socket: Option<Arc<dyn AsyncUdpSocket>>,
     inner: proto::Endpoint,
-    recv_state: RecvState,
+    receiver: RecvState,
     driver: Option<Waker>,
     ipv6: bool,
     events: mpsc::UnboundedReceiver<(ConnectionHandle, EndpointEvent)>,
@@ -490,20 +543,20 @@ pub(crate) struct Shared {
 impl State {
     fn drive_recv(&mut self, cx: &mut Context, now: Instant) -> Result<bool, io::Error> {
         let get_time = || self.runtime.now();
-        self.recv_state.recv_limiter.start_cycle(get_time);
+        self.receiver.recv_limiter.start_cycle(get_time);
         if let Some(socket) = &self.prev_socket {
             // We don't care about the `PollProgress` from old sockets.
             let poll_res =
-                self.recv_state
+                self.receiver
                     .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime, now);
             if poll_res.is_err() {
                 self.prev_socket = None;
             }
-        };
+        }
         let poll_res =
-            self.recv_state
+            self.receiver
                 .poll_socket(cx, &mut self.inner, &*self.socket, &*self.runtime, now);
-        self.recv_state.recv_limiter.finish_cycle(get_time);
+        self.receiver.recv_limiter.finish_cycle(get_time);
         let poll_res = poll_res?;
         if poll_res.received_connection_packet {
             // Traffic has arrived on self.socket, therefore there is no need for the abandoned
@@ -517,29 +570,22 @@ impl State {
         for _ in 0..IO_LOOP_BOUND {
             let (ch, event) = match self.events.poll_recv(cx) {
                 Poll::Ready(Some(x)) => x,
-                Poll::Ready(None) => unreachable!("EndpointInner owns one sender"),
-                Poll::Pending => {
-                    return false;
-                }
+                // It does not end, as `receiver.connections` owns a sender
+                Poll::Ready(None) | Poll::Pending => return false,
             };
 
             if event.is_drained() {
-                self.recv_state.connections.senders.remove(&ch);
-                if self.recv_state.connections.is_empty() {
+                self.receiver.connections.senders.remove(&ch);
+                if self.receiver.connections.is_empty() {
                     shared.idle.notify_waiters();
                 }
             }
             let Some(event) = self.inner.handle_event(ch, event) else {
                 continue;
             };
-            // Ignoring errors from dropped connections that haven't yet been cleaned up
-            let _ = self
-                .recv_state
+            self.receiver
                 .connections
-                .senders
-                .get_mut(&ch)
-                .unwrap()
-                .send(ConnectionEvent::Proto(event));
+                .notify(ch, ConnectionEvent::Proto(event));
         }
 
         true
@@ -548,13 +594,13 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for incoming in self.recv_state.incoming.drain(..) {
+        for incoming in self.receiver.incoming.drain(..) {
             self.inner.ignore(incoming);
         }
     }
 }
 
-fn respond(transmit: proto::Transmit, response_buffer: &[u8], socket: &dyn AsyncUdpSocket) {
+fn respond(transmit: &proto::Transmit, response_buffer: &[u8], socket: &dyn AsyncUdpSocket) {
     // Send if there's kernel buffer space; otherwise, drop it
     //
     // As an endpoint-generated packet, we know this is an
@@ -575,11 +621,11 @@ fn respond(transmit: proto::Transmit, response_buffer: &[u8], socket: &dyn Async
     // to transmit. This is morally equivalent to the packet getting
     // lost due to congestion further along the link, which
     // similarly relies on peer retries for recovery.
-    _ = socket.try_send(&udp_transmit(&transmit, &response_buffer[..transmit.size]));
+    drop(socket.try_send(&udp_transmit(transmit, response_buffer)));
 }
 
 #[inline]
-fn proto_ecn(ecn: udp::EcnCodepoint) -> proto::EcnCodepoint {
+const fn proto_ecn(ecn: udp::EcnCodepoint) -> proto::EcnCodepoint {
     match ecn {
         udp::EcnCodepoint::Ect0 => proto::EcnCodepoint::Ect0,
         udp::EcnCodepoint::Ect1 => proto::EcnCodepoint::Ect1,
@@ -591,7 +637,7 @@ fn proto_ecn(ecn: udp::EcnCodepoint) -> proto::EcnCodepoint {
 struct ConnectionSet {
     /// Senders for communicating with the endpoint's connections
     senders: FxHashMap<ConnectionHandle, mpsc::UnboundedSender<ConnectionEvent>>,
-    /// Stored to give out clones to new ConnectionInners
+    /// Stored to give out clones to new `ConnectionInners`
     sender: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
     /// Set if the endpoint has been manually closed
     close: Option<(VarInt, Bytes)>,
@@ -603,18 +649,27 @@ impl ConnectionSet {
         handle: ConnectionHandle,
         conn: proto::Connection,
         socket: Arc<dyn AsyncUdpSocket>,
-        runtime: Arc<dyn Runtime>,
+        runtime: &Arc<dyn Runtime>,
     ) -> Connecting {
         let (send, recv) = mpsc::unbounded_channel();
         if let Some((error_code, ref reason)) = self.close {
-            send.send(ConnectionEvent::Close {
-                error_code,
-                reason: reason.clone(),
-            })
-            .unwrap();
+            notify(
+                &send,
+                ConnectionEvent::Close {
+                    error_code,
+                    reason: reason.clone(),
+                },
+            );
         }
         self.senders.insert(handle, send);
         Connecting::new(handle, conn, self.sender.clone(), recv, socket, runtime)
+    }
+
+    /// Passes `event` to the connection of `handle`
+    fn notify(&self, handle: ConnectionHandle, event: ConnectionEvent) {
+        if let Some(sender) = self.senders.get(&handle) {
+            notify(sender, event);
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -622,7 +677,14 @@ impl ConnectionSet {
     }
 }
 
-fn ensure_ipv6(x: SocketAddr) -> SocketAddrV6 {
+/// Passes `event` to a connection
+///
+/// A connection that was dropped and not yet cleaned up does not need it.
+fn notify(sender: &mpsc::UnboundedSender<ConnectionEvent>, event: ConnectionEvent) {
+    drop(sender.send(event));
+}
+
+const fn ensure_ipv6(x: SocketAddr) -> SocketAddrV6 {
     match x {
         SocketAddr::V6(x) => x,
         SocketAddr::V4(x) => SocketAddrV6::new(x.ip().to_ipv6_mapped(), x.port(), 0, 0),
@@ -640,19 +702,23 @@ pin_project! {
 
 impl Future for Accept<'_> {
     type Output = Option<Incoming>;
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held until the wake-up is registered, so that none is missed"
+    )]
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         let mut endpoint = this.endpoint.inner.state.lock();
         if endpoint.driver_lost {
             return Poll::Ready(None);
         }
-        if let Some(incoming) = endpoint.recv_state.incoming.pop_front() {
+        if let Some(incoming) = endpoint.receiver.incoming.pop_front() {
             // Release the mutex lock on endpoint so cloning it doesn't deadlock
             drop(endpoint);
             let incoming = Incoming::new(incoming, this.endpoint.inner.clone());
             return Poll::Ready(Some(incoming));
         }
-        if endpoint.recv_state.connections.close.is_some() {
+        if endpoint.receiver.connections.close.is_some() {
             return Poll::Ready(None);
         }
         loop {
@@ -679,7 +745,7 @@ impl EndpointRef {
         runtime: Arc<dyn Runtime>,
     ) -> Self {
         let (sender, events) = mpsc::unbounded_channel();
-        let recv_state = RecvState::new(sender, socket.max_receive_segments(), &inner);
+        let receiver = RecvState::new(sender, socket.max_receive_segments(), &inner);
         Self(Arc::new(EndpointInner {
             shared: Shared {
                 incoming: Notify::new(),
@@ -694,7 +760,7 @@ impl EndpointRef {
                 events,
                 driver: None,
                 driver_lost: false,
-                recv_state,
+                receiver,
                 runtime,
                 stats: EndpointStats::default(),
             }),
@@ -779,17 +845,19 @@ impl RecvState {
                 .chunks_mut(self.recv_buf.len() / BATCH_SIZE)
                 .map(IoSliceMut::new);
 
-            // expect() safe as self.recv_buf is chunked into BATCH_SIZE items
-            // and iovs will be of size BATCH_SIZE, thus from_fn is called
-            // exactly BATCH_SIZE times.
-            std::array::from_fn(|_| bufs.next().expect("BATCH_SIZE elements"))
+            // There are BATCH_SIZE chunks, so none of the buffers is empty
+            std::array::from_fn(|_| bufs.next().unwrap_or_else(|| IoSliceMut::new(&mut [])))
         };
         loop {
             match socket.poll_recv(cx, &mut iovs, &mut metas) {
                 Poll::Ready(Ok(msgs)) => {
                     self.recv_limiter.record_work(msgs);
                     for (meta, buf) in metas.iter().zip(iovs.iter()).take(msgs) {
-                        let mut data: BytesMut = buf[0..meta.len].into();
+                        let Some(received) = buf.get(..meta.len) else {
+                            tracing::error!("the socket reported more bytes than its buffer has");
+                            continue;
+                        };
+                        let mut data = BytesMut::from(received);
                         while !data.is_empty() {
                             let buf = data.split_to(meta.stride.min(data.len()));
                             let mut response_buffer = Vec::new();
@@ -807,21 +875,16 @@ impl RecvState {
                                     } else {
                                         let transmit =
                                             endpoint.refuse(incoming, &mut response_buffer);
-                                        respond(transmit, &response_buffer, socket);
+                                        respond(&transmit, &response_buffer, socket);
                                     }
                                 }
                                 Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-                                    // Ignoring errors from dropped connections that haven't yet been cleaned up
                                     received_connection_packet = true;
-                                    let _ = self
-                                        .connections
-                                        .senders
-                                        .get_mut(&handle)
-                                        .unwrap()
-                                        .send(ConnectionEvent::Proto(event));
+                                    self.connections
+                                        .notify(handle, ConnectionEvent::Proto(event));
                                 }
                                 Some(DatagramEvent::Response(transmit)) => {
-                                    respond(transmit, &response_buffer, socket);
+                                    respond(&transmit, &response_buffer, socket);
                                 }
                                 None => {}
                             }

@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+    task::{Context, Poll, Wake, Waker},
 };
 
 use crate::runtime::TokioRuntime;
@@ -31,6 +31,8 @@ use super::{Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig, t
 
 #[test]
 fn handshake_timeout() {
+    const IDLE_TIMEOUT: Duration = Duration::from_millis(500);
+
     let _guard = subscribe();
     let runtime = rt_threaded();
     let client = {
@@ -41,7 +43,6 @@ fn handshake_timeout() {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
 
     let mut client_config = tls::client_config(cert.cert.into());
-    const IDLE_TIMEOUT: Duration = Duration::from_millis(500);
     let mut transport_config = crate::TransportConfig::default();
     transport_config
         .max_idle_timeout(Some(IDLE_TIMEOUT.try_into().unwrap()))
@@ -86,7 +87,7 @@ async fn close_endpoint() {
         .unwrap();
 
     tokio::spawn(async move {
-        let _ = conn.await;
+        drop(conn.await);
     });
 
     let conn = endpoint
@@ -112,7 +113,13 @@ fn local_addr() {
     let runtime = rt_basic();
     let ep = {
         let _guard = runtime.enter();
-        Endpoint::new(Default::default(), None, socket, Arc::new(TokioRuntime)).unwrap()
+        Endpoint::new(
+            EndpointConfig::default(),
+            None,
+            socket,
+            Arc::new(TokioRuntime),
+        )
+        .unwrap()
     };
     assert_eq!(
         addr,
@@ -123,6 +130,8 @@ fn local_addr() {
 
 #[test]
 fn read_after_close() {
+    const MSG: &[u8] = b"goodbye!";
+
     let _guard = subscribe();
     let runtime = rt_basic();
     let endpoint = {
@@ -130,7 +139,6 @@ fn read_after_close() {
         endpoint()
     };
 
-    const MSG: &[u8] = b"goodbye!";
     let endpoint2 = endpoint.clone();
     runtime.spawn(async move {
         let new_conn = endpoint2
@@ -297,16 +305,17 @@ impl EndpointFactory {
 
 #[tokio::test]
 async fn zero_rtt() {
+    const MSG0: &[u8] = b"zero";
+    const MSG1: &[u8] = b"one";
+
     let _guard = subscribe();
     let endpoint = endpoint();
 
-    const MSG0: &[u8] = b"zero";
-    const MSG1: &[u8] = b"one";
     let endpoint2 = endpoint.clone();
     tokio::spawn(async move {
         for _ in 0..2 {
             let incoming = endpoint2.accept().await.unwrap().accept().unwrap();
-            let (connection, established) = incoming.into_0rtt().unwrap_or_else(|_| unreachable!());
+            let (connection, established) = incoming.into_0rtt().unwrap();
             let c = connection.clone();
             tokio::spawn(async move {
                 while let Ok(mut x) = c.accept_uni().await {
@@ -323,7 +332,7 @@ async fn zero_rtt() {
             let mut s = connection.open_uni().await.expect("open_uni");
             s.write_all(MSG1).await.expect("write");
             // The peer might close the connection before ACKing
-            let _ = s.finish();
+            drop(s.finish());
         }
     });
 
@@ -376,7 +385,7 @@ async fn zero_rtt() {
 
 #[test]
 fn echo_v6() {
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
         nr_streams: 1,
@@ -388,7 +397,7 @@ fn echo_v6() {
 
 #[test]
 fn echo_v4() {
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         nr_streams: 1,
@@ -400,7 +409,7 @@ fn echo_v4() {
 
 #[test]
 fn echo_dualstack() {
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         nr_streams: 1,
@@ -411,9 +420,9 @@ fn echo_dualstack() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "takes long"]
 fn stress_receive_window() {
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         nr_streams: 50,
@@ -424,11 +433,11 @@ fn stress_receive_window() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "takes long"]
 fn stress_stream_receive_window() {
     // Note that there is no point in running this with too many streams,
     // since the window is only active within a stream.
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         nr_streams: 2,
@@ -439,9 +448,9 @@ fn stress_stream_receive_window() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "takes long"]
 fn stress_both_windows() {
-    run_echo(EchoArgs {
+    run_echo(&EchoArgs {
         client_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         server_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         nr_streams: 50,
@@ -451,7 +460,10 @@ fn stress_both_windows() {
     });
 }
 
-fn run_echo(args: EchoArgs) {
+fn run_echo(args: &EchoArgs) {
+    /// This is just an arbitrary number to generate deterministic test data
+    const SEED: u64 = 0x1234_5678;
+
     let _guard = subscribe();
     let runtime = rt_basic();
     let handle = {
@@ -481,7 +493,7 @@ fn run_echo(args: EchoArgs) {
             let _guard = runtime.enter();
             let _guard = error_span!("server").entered();
             Endpoint::new(
-                Default::default(),
+                EndpointConfig::default(),
                 Some(server_config),
                 server_sock,
                 Arc::new(TokioRuntime),
@@ -534,9 +546,6 @@ fn run_echo(args: EchoArgs) {
                     .await
                     .expect("connect");
 
-                /// This is just an arbitrary number to generate deterministic test data
-                const SEED: u64 = 0x12345678;
-
                 for i in 0..args.nr_streams {
                     println!("Opening stream {i}");
                     let (mut send, mut recv) = new_conn.open_bi().await.expect("stream open");
@@ -548,7 +557,7 @@ fn run_echo(args: EchoArgs) {
                     };
                     let recv_task = async { recv.read_to_end(usize::MAX).await.expect("read") };
 
-                    let (_, data) = tokio::join!(send_task, recv_task);
+                    let ((), data) = tokio::join!(send_task, recv_task);
 
                     assert_eq!(data[..], msg[..], "Data mismatch");
                 }
@@ -596,7 +605,7 @@ async fn echo((mut send, mut recv): (SendStream, RecvStream)) {
         }
     }
 
-    let _ = send.finish();
+    drop(send.finish());
 }
 
 fn gen_data(size: usize, seed: u64) -> Vec<u8> {
@@ -639,6 +648,8 @@ fn rt_threaded() -> Runtime {
 
 #[tokio::test]
 async fn rebind_recv() {
+    const MSG: &[u8; 5] = b"hello";
+
     let _guard = subscribe();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -664,8 +675,6 @@ async fn rebind_recv() {
         .unwrap()
     };
     let server_addr = server.local_addr().unwrap();
-
-    const MSG: &[u8; 5] = b"hello";
 
     let write_send = Arc::new(tokio::sync::Notify::new());
     let write_recv = write_send.clone();
@@ -935,19 +944,19 @@ async fn stream_drop_removes_blocked_reader() {
                 assert!(matches!(read_fut.as_mut().poll(&mut cx), Poll::Pending));
             }
 
-            if !drop_stream {
-                assert_eq!(wake_counter.wakes(), 0);
-                // We have a blocked reader, closing the connection should wake it. We use this as
-                // a proxy to assert that the stream is in conn.blocked_readers.
-                conn.close(0u32.into(), b"done");
-                assert_eq!(wake_counter.wakes(), 1);
-            } else {
+            if drop_stream {
                 // dropping the stream should remove it from conn.blocked_readers, so we don't
                 // expect any wakeups
                 drop(stream);
                 assert_eq!(wake_counter.wakes(), 0, "no wakeups should have occurred");
                 conn.close(0u32.into(), b"done");
                 assert_eq!(wake_counter.wakes(), 0, "no wakeups should have occurred");
+            } else {
+                assert_eq!(wake_counter.wakes(), 0);
+                // We have a blocked reader, closing the connection should wake it. We use this as
+                // a proxy to assert that the stream is in conn.blocked_readers.
+                conn.close(0u32.into(), b"done");
+                assert_eq!(wake_counter.wakes(), 1);
             }
         });
 
@@ -1021,43 +1030,13 @@ impl WakeCounter {
     }
 }
 
+impl Wake for WakeCounter {
+    fn wake(self: Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 fn new_count_waker() -> (Waker, Arc<WakeCounter>) {
-    // instance of WakeCounter
     let counter = Arc::new(WakeCounter::default());
-
-    // convert
-    let waker = unsafe { Waker::from_raw(raw_waker(counter.clone())) };
-    (waker, counter)
-}
-
-fn raw_waker(counter: Arc<WakeCounter>) -> RawWaker {
-    // Store an Arc<WakeCounter> behind the raw pointer.
-    let ptr = Arc::into_raw(counter) as *const ();
-    RawWaker::new(ptr, &VTABLE)
-}
-
-static VTABLE: RawWakerVTable =
-    RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
-
-unsafe fn clone_waker(data: *const ()) -> RawWaker {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    let cloned = arc.clone();
-    std::mem::forget(arc);
-    raw_waker(cloned)
-}
-
-unsafe fn wake_waker(data: *const ()) {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    arc.wakes.fetch_add(1, Ordering::SeqCst);
-    // arc drops here
-}
-
-unsafe fn wake_by_ref_waker(data: *const ()) {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    arc.wakes.fetch_add(1, Ordering::SeqCst);
-    std::mem::forget(arc);
-}
-
-unsafe fn drop_waker(data: *const ()) {
-    drop(Arc::<WakeCounter>::from_raw(data as *const WakeCounter));
+    (Waker::from(counter.clone()), counter)
 }

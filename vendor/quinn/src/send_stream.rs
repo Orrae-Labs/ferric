@@ -38,7 +38,7 @@ pub struct SendStream {
 }
 
 impl SendStream {
-    pub(crate) fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
+    pub(crate) const fn new(conn: ConnectionRef, stream: StreamId, is_0rtt: bool) -> Self {
         Self {
             conn,
             stream,
@@ -56,6 +56,11 @@ impl SendStream {
     /// # Cancel safety
     ///
     /// This method is cancellation safe. If this does not resolve, no bytes were written.
+    ///
+    /// # Errors
+    ///
+    /// If the peer stopped the stream, if the connection is lost, if the stream was finished or
+    /// reset, or if the server refused 0-RTT.
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, WriteError> {
         poll_fn(|cx| self.execute_poll(cx, |s| s.write(buf))).await
     }
@@ -69,10 +74,14 @@ impl SendStream {
     ///
     /// This method is *not* cancellation safe. Even if this does not resolve, some prefix of `buf`
     /// may have been written when previously polled.
+    ///
+    /// # Errors
+    ///
+    /// As [`write()`](Self::write).
     pub async fn write_all(&mut self, mut buf: &[u8]) -> Result<(), WriteError> {
         while !buf.is_empty() {
             let written = self.write(buf).await?;
-            buf = &buf[written..];
+            buf = buf.get(written..).unwrap_or_default();
         }
         Ok(())
     }
@@ -96,6 +105,10 @@ impl SendStream {
     /// # Cancel safety
     ///
     /// This method is cancellation safe. If this does not resolve, no bytes were written.
+    ///
+    /// # Errors
+    ///
+    /// As [`write()`](Self::write).
     pub async fn write_chunks(&mut self, bufs: &mut [Bytes]) -> Result<Written, WriteError> {
         poll_fn(|cx| self.execute_poll(cx, |s| s.write_chunks(bufs))).await
     }
@@ -110,6 +123,10 @@ impl SendStream {
     ///
     /// This method is *not* cancellation safe. Even if this does not resolve, some bytes may have
     /// been written when previously polled.
+    ///
+    /// # Errors
+    ///
+    /// As [`write()`](Self::write).
     pub async fn write_chunk(&mut self, buf: Bytes) -> Result<(), WriteError> {
         self.write_all_chunks(&mut [buf]).await?;
         Ok(())
@@ -126,19 +143,23 @@ impl SendStream {
     ///
     /// This method is *not* cancellation safe. Even if this does not resolve, some bytes may have
     /// been written when previously polled.
+    ///
+    /// # Errors
+    ///
+    /// As [`write()`](Self::write).
     pub async fn write_all_chunks(&mut self, mut bufs: &mut [Bytes]) -> Result<(), WriteError> {
         while !bufs.is_empty() {
             let written = self.write_chunks(bufs).await?;
-            bufs = &mut bufs[written.chunks..];
+            bufs = bufs.get_mut(written.chunks..).unwrap_or_default();
         }
         Ok(())
     }
 
-    fn execute_poll<F, R>(&mut self, cx: &mut Context, write_fn: F) -> Poll<Result<R, WriteError>>
+    fn execute_poll<F, R>(&self, cx: &mut Context, write_fn: F) -> Poll<Result<R, WriteError>>
     where
         F: FnOnce(&mut proto::SendStream) -> Result<R, proto::WriteError>,
     {
-        use proto::WriteError::*;
+        use proto::WriteError::{Blocked, ClosedStream, Stopped};
         let mut conn = self.conn.state.lock();
         if self.is_0rtt {
             conn.check_0rtt()
@@ -163,6 +184,7 @@ impl SendStream {
         };
 
         conn.wake();
+        drop(conn);
         Poll::Ready(Ok(result))
     }
 
@@ -177,17 +199,22 @@ impl SendStream {
     /// May fail if [`finish()`](Self::finish) or [`reset()`](Self::reset) was previously
     /// called. This error is harmless and serves only to indicate that the caller may have
     /// incorrect assumptions about the stream's state.
+    ///
+    /// # Errors
+    ///
+    /// If the stream was finished or reset before.
     pub fn finish(&mut self) -> Result<(), ClosedStream> {
         let mut conn = self.conn.state.lock();
-        match conn.inner.send_stream(self.stream).finish() {
-            Ok(()) => {
-                conn.wake();
-                Ok(())
-            }
+        let result = conn.inner.send_stream(self.stream).finish();
+        if result.is_ok() {
+            conn.wake();
+        }
+        drop(conn);
+        match result {
+            // A stop is harmless. If the application needs to know about stopped streams at this
+            // point, it should call `stopped`.
+            Ok(()) | Err(FinishError::Stopped(_)) => Ok(()),
             Err(FinishError::ClosedStream) => Err(ClosedStream::default()),
-            // Harmless. If the application needs to know about stopped streams at this point, it
-            // should call `stopped`.
-            Err(FinishError::Stopped(_)) => Ok(()),
         }
     }
 
@@ -200,6 +227,10 @@ impl SendStream {
     /// May fail if [`finish()`](Self::finish) or [`reset()`](Self::reset) was previously
     /// called. This error is harmless and serves only to indicate that the caller may have
     /// incorrect assumptions about the stream's state.
+    ///
+    /// # Errors
+    ///
+    /// If the stream was reset, or its end was acknowledged, before.
     pub fn reset(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let mut conn = self.conn.state.lock();
         if self.is_0rtt && conn.check_0rtt().is_err() {
@@ -207,6 +238,7 @@ impl SendStream {
         }
         conn.inner.send_stream(self.stream).reset(error_code)?;
         conn.wake();
+        drop(conn);
         Ok(())
     }
 
@@ -217,13 +249,24 @@ impl SendStream {
     /// the priority of a stream with pending data may only take effect after that data has been
     /// transmitted. Using many different priority levels per connection may have a negative
     /// impact on performance.
+    ///
+    /// # Errors
+    ///
+    /// If the stream was reset, or its end was acknowledged, before.
     pub fn set_priority(&self, priority: i32) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock();
-        conn.inner.send_stream(self.stream).set_priority(priority)?;
-        Ok(())
+        self.conn
+            .state
+            .lock()
+            .inner
+            .send_stream(self.stream)
+            .set_priority(priority)
     }
 
     /// Get the priority of the send stream
+    ///
+    /// # Errors
+    ///
+    /// If the stream was reset, or its end was acknowledged, before.
     pub fn priority(&self) -> Result<i32, ClosedStream> {
         let mut conn = self.conn.state.lock();
         conn.inner.send_stream(self.stream).priority()
@@ -239,6 +282,10 @@ impl SendStream {
     /// For a variety of reasons, the peer may not send acknowledgements immediately upon receiving
     /// data. As such, relying on `stopped` to know when the peer has read a stream to completion
     /// may introduce more latency than using an application-level response of some sort.
+    ///
+    /// # Errors
+    ///
+    /// If the connection is lost, or if the server refused 0-RTT.
     pub fn stopped(
         &self,
     ) -> impl Future<Output = Result<Option<VarInt>, StoppedError>> + Send + Sync + 'static {
@@ -261,24 +308,27 @@ impl SendStream {
                     }
 
                     notify = conn.stopped.entry(stream).or_default().clone();
-                    notify.notified()
+                    let notified = notify.notified();
+                    drop(conn);
+                    notified
                 }
-                .await
+                .await;
             }
         }
     }
 
     /// Get the identity of this stream
-    pub fn id(&self) -> StreamId {
+    #[must_use]
+    pub const fn id(&self) -> StreamId {
         self.stream
     }
 
     /// Attempt to write bytes from buf into the stream.
     ///
-    /// On success, returns Poll::Ready(Ok(num_bytes_written)).
+    /// On success, returns `Poll::Ready(Ok(num_bytes_written))`.
     ///
-    /// If the stream is not ready for writing, the method returns Poll::Pending and arranges
-    /// for the current task (via cx.waker().wake_by_ref()) to receive a notification when the
+    /// If the stream is not ready for writing, the method returns `Poll::Pending` and arranges
+    /// for the current task (via `cx.waker().wake_by_ref()`) to receive a notification when the
     /// stream becomes writable or is closed.
     pub fn poll_write(
         self: Pin<&mut Self>,
@@ -406,7 +456,7 @@ impl From<StoppedError> for WriteError {
 
 impl From<WriteError> for io::Error {
     fn from(x: WriteError) -> Self {
-        use WriteError::*;
+        use WriteError::{ClosedStream, ConnectionLost, Stopped, ZeroRttRejected};
         let kind = match x {
             Stopped(_) | ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,
@@ -433,7 +483,7 @@ pub enum StoppedError {
 
 impl From<StoppedError> for io::Error {
     fn from(x: StoppedError) -> Self {
-        use StoppedError::*;
+        use StoppedError::{ConnectionLost, ZeroRttRejected};
         let kind = match x {
             ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) => io::ErrorKind::NotConnected,

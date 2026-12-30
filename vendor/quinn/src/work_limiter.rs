@@ -21,7 +21,7 @@ pub(crate) struct WorkLimiter {
     mode: Mode,
     /// The current cycle number
     cycle: u16,
-    /// The time the cycle started - only used in measurement mode
+    /// The time the cycle started - only set in a cycle that is measured
     start_time: Option<Instant>,
     /// How many work items have been completed in the cycle
     completed: usize,
@@ -34,7 +34,7 @@ pub(crate) struct WorkLimiter {
 }
 
 impl WorkLimiter {
-    pub(crate) fn new(desired_cycle_time: Duration) -> Self {
+    pub(crate) const fn new(desired_cycle_time: Duration) -> Self {
         Self {
             mode: Mode::Measure,
             cycle: 0,
@@ -49,7 +49,7 @@ impl WorkLimiter {
     /// Starts one work cycle
     pub(crate) fn start_cycle(&mut self, now: impl Fn() -> Instant) {
         self.completed = 0;
-        if let Mode::Measure = self.mode {
+        if self.mode == Mode::Measure {
             self.start_time = Some(now());
         }
     }
@@ -57,17 +57,17 @@ impl WorkLimiter {
     /// Returns whether more work can be performed inside the `desired_cycle_time`
     ///
     /// Requires that previous work was tracked using `record_work`.
-    pub(crate) fn allow_work(&mut self, now: impl Fn() -> Instant) -> bool {
-        match self.mode {
-            Mode::Measure => (now() - self.start_time.unwrap()) < self.desired_cycle_time,
-            Mode::HistoricData => self.completed < self.allowed,
-        }
+    pub(crate) fn allow_work(&self, now: impl Fn() -> Instant) -> bool {
+        self.start_time
+            .map_or(self.completed < self.allowed, |start_time| {
+                now() - start_time < self.desired_cycle_time
+            })
     }
 
     /// Records that `work` additional work items have been completed inside the cycle
     ///
     /// Must be called between `start_cycle` and `finish_cycle`.
-    pub(crate) fn record_work(&mut self, work: usize) {
+    pub(crate) const fn record_work(&mut self, work: usize) {
         self.completed += work;
     }
 
@@ -84,10 +84,8 @@ impl WorkLimiter {
             return;
         }
 
-        if let Mode::Measure = self.mode {
-            let elapsed = now() - self.start_time.unwrap();
-
-            let time_per_work_item_nanos = (elapsed.as_nanos()) as f64 / self.completed as f64;
+        if let Some(start_time) = self.start_time.take() {
+            let time_per_work_item_nanos = nanos(now() - start_time) / count(self.completed);
 
             // Calculate the time per work item. We set this to at least 1ns to avoid
             // dividing by 0 when calculating the allowed amount of work items.
@@ -96,15 +94,17 @@ impl WorkLimiter {
                 time_per_work_item_nanos
             } else {
                 // Smoothed estimate
-                (7.0 * self.smoothed_time_per_work_item_nanos + time_per_work_item_nanos) / 8.0
+                7.0f64.mul_add(
+                    self.smoothed_time_per_work_item_nanos,
+                    time_per_work_item_nanos,
+                ) / 8.0
             }
             .max(1.0);
 
             // Allow at least 1 work item in order to make progress
-            self.allowed = (((self.desired_cycle_time.as_nanos()) as f64
-                / self.smoothed_time_per_work_item_nanos) as usize)
-                .max(1);
-            self.start_time = None;
+            self.allowed =
+                whole(nanos(self.desired_cycle_time) / self.smoothed_time_per_work_item_nanos)
+                    .max(1);
         }
 
         self.cycle = self.cycle.wrapping_add(1);
@@ -113,6 +113,33 @@ impl WorkLimiter {
             _ => Mode::HistoricData,
         };
     }
+}
+
+/// The length of `duration` in nanoseconds
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a cycle is far shorter than the 52 days from which on nanoseconds are rounded"
+)]
+const fn nanos(duration: Duration) -> f64 {
+    duration.as_nanos() as f64
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a number of work items stays far below 2^52, and an estimate does not need more"
+)]
+const fn count(work: usize) -> f64 {
+    work as f64
+}
+
+/// The whole number of work items below `estimate`
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the fraction is to go, and the cast saturates at 0 and at `usize::MAX`"
+)]
+const fn whole(estimate: f64) -> usize {
+    estimate as usize
 }
 
 /// We take a measurement sample once every `SAMPLING_INTERVAL` cycles
@@ -139,6 +166,9 @@ mod tests {
             (CYCLE_TIME.as_nanos() / BATCH_TIME.as_nanos()) as usize;
         const EXPECTED_ALLOWED_WORK_ITEMS: usize = EXPECTED_INITIAL_BATCHES * BATCH_WORK_ITEMS;
 
+        const BATCH_SIZES: [usize; 4] = [1, 2, 3, 5];
+        const BATCH_WORK_ITEMS_2: usize = 96;
+
         let mut limiter = WorkLimiter::new(CYCLE_TIME);
         reset_time();
 
@@ -157,7 +187,6 @@ mod tests {
         let initial_time_per_work_item = limiter.smoothed_time_per_work_item_nanos;
 
         // The next cycles are using historic data
-        const BATCH_SIZES: [usize; 4] = [1, 2, 3, 5];
         for &batch_size in &BATCH_SIZES {
             limiter.start_cycle(get_time);
             let mut allowed_work = 0;
@@ -179,14 +208,13 @@ mod tests {
 
         // We now do more work per cycle, and expect the estimate of allowed
         // work items to go up
-        const BATCH_WORK_ITEMS_2: usize = 96;
-        const TIME_PER_WORK_ITEMS_2_NANOS: f64 =
-            CYCLE_TIME.as_nanos() as f64 / (EXPECTED_INITIAL_BATCHES * BATCH_WORK_ITEMS_2) as f64;
+        let time_per_work_items_2_nanos =
+            nanos(CYCLE_TIME) / count(EXPECTED_INITIAL_BATCHES * BATCH_WORK_ITEMS_2);
 
         let expected_updated_time_per_work_item =
-            (initial_time_per_work_item * 7.0 + TIME_PER_WORK_ITEMS_2_NANOS) / 8.0;
+            initial_time_per_work_item.mul_add(7.0, time_per_work_items_2_nanos) / 8.0;
         let expected_updated_allowed_work_items =
-            (CYCLE_TIME.as_nanos() as f64 / expected_updated_time_per_work_item) as usize;
+            whole(nanos(CYCLE_TIME) / expected_updated_time_per_work_item);
 
         limiter.start_cycle(get_time);
         let mut initial_batches = 0;
@@ -209,7 +237,7 @@ mod tests {
     fn reset_time() {
         TIME.with(|t| {
             *t.borrow_mut() = Instant::now();
-        })
+        });
     }
 
     fn get_time() -> Instant {
@@ -219,6 +247,6 @@ mod tests {
     fn advance_time(duration: Duration) {
         TIME.with(|t| {
             *t.borrow_mut() += duration;
-        })
+        });
     }
 }

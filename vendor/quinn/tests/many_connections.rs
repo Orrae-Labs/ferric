@@ -1,29 +1,38 @@
+#![expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod tls;
 
 use std::{
     convert::TryInto,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
 use crc::Crc;
-use quinn::{ConnectionError, ReadError, StoppedError, TransportConfig, WriteError};
+use parking_lot::Mutex;
+use quinn::{ConnectionError, ReadToEndError, StoppedError, TransportConfig, WriteError};
 use rand::{self, Rng};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio::runtime::Builder;
 
 struct Shared {
-    errors: Vec<ConnectionError>,
+    errors: Vec<String>,
 }
 
 #[test]
-#[ignore]
 fn connect_n_nodes_to_1_and_send_1mb_data() {
-    let _ = tracing_subscriber::FmtSubscriber::builder()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
+    // Fails when another test has set one
+    drop(
+        tracing_subscriber::FmtSubscriber::builder()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init(),
+    );
 
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -49,11 +58,11 @@ fn connect_n_nodes_to_1_and_send_1mb_data() {
                     read_from_peer(stream).await?;
                     conn.close(0u32.into(), &[]);
                 }
-                Ok(())
+                Ok::<_, ReadToEndError>(())
             };
             tokio::spawn(async move {
                 if let Err(e) = task.await {
-                    shared.lock().unwrap().errors.push(e);
+                    shared.lock().errors.push(e.to_string());
                 }
             });
         }
@@ -75,43 +84,28 @@ fn connect_n_nodes_to_1_and_send_1mb_data() {
         };
         runtime.spawn(async move {
             if let Err(e) = task.await {
-                use quinn::ConnectionError::*;
-                match e {
-                    WriteError::ConnectionLost(ApplicationClosed { .. })
-                    | WriteError::ConnectionLost(Reset) => {}
-                    WriteError::ConnectionLost(e) => shared.lock().unwrap().errors.push(e),
-                    _ => panic!("unexpected write error"),
+                match &e {
+                    WriteError::ConnectionLost(
+                        ConnectionError::ApplicationClosed(_) | ConnectionError::Reset,
+                    ) => {}
+                    WriteError::ConnectionLost(_)
+                    | WriteError::Stopped(_)
+                    | WriteError::ClosedStream
+                    | WriteError::ZeroRttRejected => shared.lock().errors.push(e.to_string()),
                 }
             }
         });
     }
 
     runtime.block_on(endpoint.wait_idle());
-    let shared = shared.lock().unwrap();
-    if !shared.errors.is_empty() {
-        panic!("some connections failed: {:?}", shared.errors);
-    }
+    assert_eq!(shared.lock().errors, Vec::<String>::new());
 }
 
-async fn read_from_peer(mut stream: quinn::RecvStream) -> Result<(), quinn::ConnectionError> {
+async fn read_from_peer(mut stream: quinn::RecvStream) -> Result<(), ReadToEndError> {
     let crc = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
-    match stream.read_to_end(1024 * 1024 * 5).await {
-        Ok(data) => {
-            assert!(hash_correct(&data, &crc));
-            Ok(())
-        }
-        Err(e) => {
-            use ReadError::*;
-            use quinn::ReadToEndError::*;
-            match e {
-                TooLong | Read(ClosedStream) | Read(ZeroRttRejected) | Read(IllegalOrderedRead) => {
-                    unreachable!()
-                }
-                Read(Reset(error_code)) => panic!("unexpected stream reset: {error_code}"),
-                Read(ConnectionLost(e)) => Err(e),
-            }
-        }
-    }
+    let data = stream.read_to_end(1024 * 1024 * 5).await?;
+    assert!(hash_correct(&data, &crc));
+    Ok(())
 }
 
 async fn write_to_peer(conn: quinn::Connection, data: Vec<u8>) -> Result<(), WriteError> {
@@ -120,8 +114,7 @@ async fn write_to_peer(conn: quinn::Connection, data: Vec<u8>) -> Result<(), Wri
     s.finish().unwrap();
     // Wait for the stream to be fully received
     match s.stopped().await {
-        Ok(_) => Ok(()),
-        Err(StoppedError::ConnectionLost(ConnectionError::ApplicationClosed { .. })) => Ok(()),
+        Ok(_) | Err(StoppedError::ConnectionLost(ConnectionError::ApplicationClosed(_))) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
@@ -157,24 +150,16 @@ fn gen_cert() -> (CertificateDer<'static>, PrivatePkcs8KeyDer<'static>) {
 
 /// Constructs a buffer with random bytes of given size prefixed with a hash of this data.
 fn random_data_with_hash(size: usize, crc: &Crc<u32>) -> Vec<u8> {
-    let mut data = random_vec(size + 4);
-    let hash = crc.checksum(&data[4..]);
-    // write hash in big endian
-    data[0] = (hash >> 24) as u8;
-    data[1] = ((hash >> 16) & 0xff) as u8;
-    data[2] = ((hash >> 8) & 0xff) as u8;
-    data[3] = (hash & 0xff) as u8;
+    let random = random_vec(size);
+    let mut data = crc.checksum(&random).to_be_bytes().to_vec();
+    data.extend(random);
     data
 }
 
 /// Checks if given data buffer hash is correct. Hash itself is a 4 byte prefix in the data.
 fn hash_correct(data: &[u8], crc: &Crc<u32>) -> bool {
-    let encoded_hash = ((data[0] as u32) << 24)
-        | ((data[1] as u32) << 16)
-        | ((data[2] as u32) << 8)
-        | data[3] as u32;
-    let actual_hash = crc.checksum(&data[4..]);
-    encoded_hash == actual_hash
+    data.split_first_chunk()
+        .is_some_and(|(hash, data)| u32::from_be_bytes(*hash) == crc.checksum(data))
 }
 
 fn random_vec(size: usize) -> Vec<u8> {

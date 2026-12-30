@@ -20,6 +20,10 @@ pub trait Runtime: Send + Sync + Debug + 'static {
     #[track_caller]
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>);
     /// Convert `t` into the socket type used by this runtime
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot be set up.
     fn wrap_udp_socket(&self, t: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>>;
     /// Look up the current time
     ///
@@ -55,6 +59,10 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     ///
     /// If this returns [`io::ErrorKind::WouldBlock`], [`UdpPoller::poll_writable`] must be called
     /// to register the calling task to be woken when a send should be attempted again.
+    ///
+    /// # Errors
+    ///
+    /// If the socket cannot send now ([`io::ErrorKind::WouldBlock`]), or not at all.
     fn try_send(&self, transmit: &Transmit) -> io::Result<()>;
 
     /// Receive UDP datagrams, or register to be woken if receiving may succeed in the future
@@ -66,6 +74,10 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     ) -> Poll<io::Result<usize>>;
 
     /// Look up the local IP address and port used by this socket
+    ///
+    /// # Errors
+    ///
+    /// If the operating system does not tell the address.
     fn local_addr(&self) -> io::Result<SocketAddr>;
 
     /// Maximum number of datagrams that a [`Transmit`] may encode
@@ -101,63 +113,11 @@ pub trait UdpPoller: Send + Sync + Debug + 'static {
     fn poll_writable(self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>>;
 }
 
-pin_project_lite::pin_project! {
-    /// Helper adapting a function `MakeFut` that constructs a single-use future `Fut` into a
-    /// [`UdpPoller`] that may be reused indefinitely
-    struct UdpPollHelper<MakeFut, Fut> {
-        make_fut: MakeFut,
-        #[pin]
-        fut: Option<Fut>,
-    }
-}
-
-impl<MakeFut, Fut> UdpPollHelper<MakeFut, Fut> {
-    /// Construct a [`UdpPoller`] that calls `make_fut` to get the future to poll, storing it until
-    /// it yields [`Poll::Ready`], then creating a new one on the next
-    /// [`poll_writable`](UdpPoller::poll_writable)
-    #[cfg(feature = "runtime-tokio")]
-    fn new(make_fut: MakeFut) -> Self {
-        Self {
-            make_fut,
-            fut: None,
-        }
-    }
-}
-
-impl<MakeFut, Fut> UdpPoller for UdpPollHelper<MakeFut, Fut>
-where
-    MakeFut: Fn() -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = io::Result<()>> + Send + Sync + 'static,
-{
-    fn poll_writable(self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
-        let mut this = self.project();
-        if this.fut.is_none() {
-            this.fut.set(Some((this.make_fut)()));
-        }
-        // We're forced to `unwrap` here because `Fut` may be `!Unpin`, which means we can't safely
-        // obtain an `&mut Fut` after storing it in `self.fut` when `self` is already behind `Pin`,
-        // and if we didn't store it then we wouldn't be able to keep it alive between
-        // `poll_writable` calls.
-        let result = this.fut.as_mut().as_pin_mut().unwrap().poll(cx);
-        if result.is_ready() {
-            // Polling an arbitrary `Future` after it becomes ready is a logic error, so arrange for
-            // a new `Future` to be created on the next call.
-            this.fut.set(None);
-        }
-        result
-    }
-}
-
-impl<MakeFut, Fut> Debug for UdpPollHelper<MakeFut, Fut> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UdpPollHelper").finish_non_exhaustive()
-    }
-}
-
 /// Automatically select an appropriate runtime from those enabled at compile time
 ///
 /// If `runtime-tokio` is enabled and this function is called from within a Tokio runtime context,
 /// then `TokioRuntime` is returned. Otherwise, `None` is returned.
+#[must_use]
 pub fn default_runtime() -> Option<Arc<dyn Runtime>> {
     #[cfg(feature = "runtime-tokio")]
     {

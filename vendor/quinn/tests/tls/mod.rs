@@ -21,7 +21,7 @@ fn provider() -> Arc<CryptoProvider> {
 }
 
 /// A server that shows `cert` and accepts 0-RTT
-pub fn server_config(
+pub(crate) fn server_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 ) -> proto::ServerConfig {
@@ -36,7 +36,7 @@ pub fn server_config(
 }
 
 /// A client that trusts `cert` and sends 0-RTT when it can
-pub fn client_config(cert: CertificateDer<'static>) -> proto::ClientConfig {
+pub(crate) fn client_config(cert: CertificateDer<'static>) -> proto::ClientConfig {
     let mut roots = RootCertStore::empty();
     roots.add(cert).unwrap();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())

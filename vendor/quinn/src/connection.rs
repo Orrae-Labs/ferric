@@ -27,6 +27,7 @@ use crate::{
     send_stream::SendStream,
     udp_transmit,
 };
+use proto::SendDatagramError::{Blocked, Disabled, TooLarge, UnsupportedByPeer};
 use proto::{
     ConnectionError, ConnectionHandle, ConnectionStats, Dir, EndpointEvent, Side, StreamEvent,
     StreamId, congestion::Controller,
@@ -47,17 +48,19 @@ impl Connecting {
         endpoint_events: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
         conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
         socket: Arc<dyn AsyncUdpSocket>,
-        runtime: Arc<dyn Runtime>,
+        runtime: &Arc<dyn Runtime>,
     ) -> Self {
         let (on_handshake_data_send, on_handshake_data_recv) = oneshot::channel();
         let (on_connected_send, on_connected_recv) = oneshot::channel();
         let conn = ConnectionRef::new(
             handle,
             conn,
-            endpoint_events,
-            conn_events,
-            on_handshake_data_send,
-            on_connected_send,
+            Channels {
+                conn_events,
+                endpoint_events,
+                on_handshake_data: on_handshake_data_send,
+                on_connected: on_connected_send,
+            },
             socket,
             runtime.clone(),
         );
@@ -123,19 +126,18 @@ impl Connecting {
     /// On incoming connections, this enables transmission of 0.5-RTT data, which may be sent
     /// before TLS client authentication has occurred, and should therefore not be used to send
     /// data for which client authentication is being used.
+    ///
+    /// # Errors
+    ///
+    /// Gives `self` back for a client that has no keys for 0-RTT.
     pub fn into_0rtt(mut self) -> Result<(Connection, ZeroRttAccepted), Self> {
-        // This lock borrows `self` and would normally be dropped at the end of this scope, so we'll
-        // have to release it explicitly before returning `self` by value.
-        let conn = (self.conn.as_mut().unwrap()).state.lock();
-
-        let is_ok = conn.inner.has_0rtt() || conn.inner.side().is_server();
-        drop(conn);
-
-        if is_ok {
-            let conn = self.conn.take().unwrap();
-            Ok((Connection(conn), ZeroRttAccepted(self.connected)))
-        } else {
-            Err(self)
+        let is_ok = {
+            let state = self.conn().state.lock();
+            state.inner.has_0rtt() || state.inner.side().is_server()
+        };
+        match self.conn.take() {
+            Some(conn) if is_ok => Ok((Connection(conn), ZeroRttAccepted(self.connected))),
+            conn => Err(Self { conn, ..self }),
         }
     }
 
@@ -145,25 +147,25 @@ impl Connecting {
     /// [`Session`](proto::crypto::Session). For the default `rustls` session, the return value can
     /// be [`downcast`](Box::downcast) to a
     /// [`crypto::rustls::HandshakeData`](crate::crypto::rustls::HandshakeData).
+    ///
+    /// # Errors
+    ///
+    /// The reason of the end, if the connection ends before the handshake data is there.
     pub async fn handshake_data(&mut self) -> Result<Box<dyn Any>, ConnectionError> {
         // Taking &mut self allows us to use a single oneshot channel rather than dealing with
         // potentially many tasks waiting on the same event. It's a bit of a hack, but keeps things
         // simple.
         if let Some(x) = self.handshake_data_ready.take() {
-            let _ = x.await;
+            // The sender goes away without a message only together with the connection, whose
+            // error then tells more.
+            drop(x.await);
         }
-        let conn = self.conn.as_ref().unwrap();
-        let inner = conn.state.lock();
-        inner
+        let state = self.conn().state.lock();
+        state
             .inner
             .crypto_session()
             .handshake_data()
-            .ok_or_else(|| {
-                inner
-                    .error
-                    .clone()
-                    .expect("spurious handshake data ready notification")
-            })
+            .ok_or_else(|| state.close_reason())
     }
 
     /// The local IP address which was used when the peer established
@@ -177,37 +179,40 @@ impl Connecting {
     /// supported platforms when using [`quinn_udp`](udp) for I/O, which is the default.
     ///
     /// Will panic if called after `poll` has returned `Ready`.
+    #[must_use]
     pub fn local_ip(&self) -> Option<IpAddr> {
-        let conn = self.conn.as_ref().unwrap();
-        let inner = conn.state.lock();
-
-        inner.inner.local_ip()
+        self.conn().state.lock().inner.local_ip()
     }
 
     /// The peer's UDP address
     ///
     /// Will panic if called after `poll` has returned `Ready`.
+    #[must_use]
     pub fn remote_address(&self) -> SocketAddr {
-        let conn_ref: &ConnectionRef = self.conn.as_ref().expect("used after yielding Ready");
-        conn_ref.state.lock().inner.remote_address()
+        self.conn().state.lock().inner.remote_address()
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "only `poll` empties it, and a future that is done must not be used again"
+    )]
+    const fn conn(&self) -> &ConnectionRef {
+        self.conn.as_ref().expect("used after yielding Ready")
     }
 }
 
 impl Future for Connecting {
     type Output = Result<Connection, ConnectionError>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        // A second poll after `Ready` panics here, as the receiver does not allow it either
         Pin::new(&mut self.connected).poll(cx).map(|_| {
-            let conn = self.conn.take().unwrap();
-            let inner = conn.state.lock();
-            if inner.connected {
-                drop(inner);
-                Ok(Connection(conn))
-            } else {
-                Err(inner
-                    .error
-                    .clone()
-                    .expect("connected signaled without connection success or error"))
+            {
+                let state = self.conn().state.lock();
+                if !state.connected {
+                    return Err(state.close_reason());
+                }
             }
+            self.conn.take().map(Connection).ok_or_else(internal_error)
         })
     }
 }
@@ -281,7 +286,8 @@ impl Future for ConnectionDriver {
             return Poll::Pending;
         }
         if conn.error.is_none() {
-            unreachable!("drained connections always have an error");
+            // A drained connection always has an error; if not, nobody must wait forever
+            conn.terminate(internal_error(), &self.conn.shared);
         }
         Poll::Ready(Ok(()))
     }
@@ -295,7 +301,7 @@ impl Future for ConnectionDriver {
 /// connection explicitly by calling [`Connection::close()`].
 ///
 /// Closing the connection immediately abandons efforts to deliver data to the peer.  Upon
-/// receiving CONNECTION_CLOSE the peer *may* drop any stream data not yet delivered to the
+/// receiving `CONNECTION_CLOSE` the peer *may* drop any stream data not yet delivered to the
 /// application. [`Connection::close()`] describes in more detail how to gracefully close a
 /// connection without losing application data.
 ///
@@ -311,10 +317,16 @@ impl Connection {
     /// Streams are cheap and instantaneous to open unless blocked by flow control. As a
     /// consequence, the peer won't be notified that a stream has been opened until the stream is
     /// actually used.
+    #[must_use]
     pub fn open_uni(&self) -> OpenUni<'_> {
         OpenUni {
             conn: &self.0,
-            notify: self.0.shared.stream_budget_available[Dir::Uni as usize].notified(),
+            notify: self
+                .0
+                .shared
+                .stream_budget_available
+                .of(Dir::Uni)
+                .notified(),
         }
     }
 
@@ -328,18 +340,20 @@ impl Connection {
     /// [`open_bi()`]: crate::Connection::open_bi
     /// [`SendStream`]: crate::SendStream
     /// [`RecvStream`]: crate::RecvStream
+    #[must_use]
     pub fn open_bi(&self) -> OpenBi<'_> {
         OpenBi {
             conn: &self.0,
-            notify: self.0.shared.stream_budget_available[Dir::Bi as usize].notified(),
+            notify: self.0.shared.stream_budget_available.of(Dir::Bi).notified(),
         }
     }
 
     /// Accept the next incoming uni-directional stream
+    #[must_use]
     pub fn accept_uni(&self) -> AcceptUni<'_> {
         AcceptUni {
             conn: &self.0,
-            notify: self.0.shared.stream_incoming[Dir::Uni as usize].notified(),
+            notify: self.0.shared.stream_incoming.of(Dir::Uni).notified(),
         }
     }
 
@@ -353,14 +367,16 @@ impl Connection {
     /// [`open_bi()`]: crate::Connection::open_bi
     /// [`SendStream`]: crate::SendStream
     /// [`RecvStream`]: crate::RecvStream
+    #[must_use]
     pub fn accept_bi(&self) -> AcceptBi<'_> {
         AcceptBi {
             conn: &self.0,
-            notify: self.0.shared.stream_incoming[Dir::Bi as usize].notified(),
+            notify: self.0.shared.stream_incoming.of(Dir::Bi).notified(),
         }
     }
 
     /// Receive an application datagram
+    #[must_use]
     pub fn read_datagram(&self) -> ReadDatagram<'_> {
         ReadDatagram {
             conn: &self.0,
@@ -373,6 +389,10 @@ impl Connection {
     /// Despite the return type's name, closed connections are often not an error condition at the
     /// application layer. Cases that might be routine include [`ConnectionError::LocallyClosed`]
     /// and [`ConnectionError::ApplicationClosed`].
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held until the wake-up is registered, so that none is missed"
+    )]
     pub async fn closed(&self) -> ConnectionError {
         {
             let conn = self.0.state.lock();
@@ -385,18 +405,13 @@ impl Connection {
             self.0.shared.closed.notified()
         }
         .await;
-        self.0
-            .state
-            .lock()
-            .error
-            .as_ref()
-            .expect("closed without an error")
-            .clone()
+        self.0.state.lock().close_reason()
     }
 
     /// If the connection is closed, the reason why.
     ///
     /// Returns `None` if the connection is still open.
+    #[must_use]
     pub fn close_reason(&self) -> Option<ConnectionError> {
         self.0.state.lock().error.clone()
     }
@@ -405,7 +420,7 @@ impl Connection {
     ///
     /// Pending operations will fail immediately with [`ConnectionError::LocallyClosed`]. No
     /// more data is sent to the peer and the peer may drop buffered data upon receiving
-    /// the CONNECTION_CLOSE frame.
+    /// the `CONNECTION_CLOSE` frame.
     ///
     /// `error_code` and `reason` are not interpreted, and are provided directly to the peer.
     ///
@@ -416,7 +431,7 @@ impl Connection {
     ///
     /// Only the peer last receiving application data can be certain that all data is
     /// delivered. The only reliable action it can then take is to close the connection,
-    /// potentially with a custom error code. The delivery of the final CONNECTION_CLOSE
+    /// potentially with a custom error code. The delivery of the final `CONNECTION_CLOSE`
     /// frame is very likely if both endpoints stay online long enough, and
     /// [`Endpoint::wait_idle()`] can be used to provide sufficient time. Otherwise, the
     /// remote peer will time out the connection, provided that the idle timeout is not
@@ -424,7 +439,7 @@ impl Connection {
     ///
     /// The sending side can not guarantee all stream data is delivered to the remote
     /// application. It only knows the data is delivered to the QUIC stack of the remote
-    /// endpoint. Once the local side sends a CONNECTION_CLOSE frame in response to calling
+    /// endpoint. Once the local side sends a `CONNECTION_CLOSE` frame in response to calling
     /// [`close()`] the remote endpoint may drop any data it received but is as yet
     /// undelivered to the application, including data that was acknowledged as received to
     /// the local endpoint.
@@ -445,22 +460,26 @@ impl Connection {
     ///
     /// Previously queued datagrams which are still unsent may be discarded to make space for this
     /// datagram, in order of oldest to newest.
+    ///
+    /// # Errors
+    ///
+    /// If the datagram is too large, if one of the sides does not support datagrams, or if the
+    /// connection is lost.
     pub fn send_datagram(&self, data: Bytes) -> Result<(), SendDatagramError> {
         let conn = &mut *self.0.state.lock();
         if let Some(ref x) = conn.error {
             return Err(SendDatagramError::ConnectionLost(x.clone()));
         }
-        use proto::SendDatagramError::*;
         match conn.inner.datagrams().send(data, true) {
             Ok(()) => {
                 conn.wake();
                 Ok(())
             }
             Err(e) => Err(match e {
-                Blocked(..) => unreachable!(),
+                // Only for a send that waits for space; this one drops older datagrams instead
+                Blocked(_) | TooLarge => SendDatagramError::TooLarge,
                 UnsupportedByPeer => SendDatagramError::UnsupportedByPeer,
                 Disabled => SendDatagramError::Disabled,
-                TooLarge => SendDatagramError::TooLarge,
             }),
         }
     }
@@ -492,6 +511,7 @@ impl Connection {
     /// Not necessarily the maximum size of received datagrams.
     ///
     /// [`send_datagram()`]: Connection::send_datagram
+    #[must_use]
     pub fn max_datagram_size(&self) -> Option<usize> {
         self.0.state.lock().inner.datagrams().max_size()
     }
@@ -500,11 +520,13 @@ impl Connection {
     ///
     /// When greater than zero, calling [`send_datagram()`](Self::send_datagram) with a datagram of
     /// at most this size is guaranteed not to cause older datagrams to be dropped.
+    #[must_use]
     pub fn datagram_send_buffer_space(&self) -> usize {
         self.0.state.lock().inner.datagrams().send_buffer_space()
     }
 
     /// The side of the connection (client or server)
+    #[must_use]
     pub fn side(&self) -> Side {
         self.0.state.lock().inner.side()
     }
@@ -513,6 +535,7 @@ impl Connection {
     ///
     /// If `ServerConfig::migration` is `true`, clients may change addresses at will, e.g. when
     /// switching to a cellular internet connection.
+    #[must_use]
     pub fn remote_address(&self) -> SocketAddr {
         self.0.state.lock().inner.remote_address()
     }
@@ -526,26 +549,31 @@ impl Connection {
     /// This will return `None` for clients, or when the platform does not expose this
     /// information. See [`quinn_udp::RecvMeta::dst_ip`](udp::RecvMeta::dst_ip) for a list of
     /// supported platforms when using [`quinn_udp`](udp) for I/O, which is the default.
+    #[must_use]
     pub fn local_ip(&self) -> Option<IpAddr> {
         self.0.state.lock().inner.local_ip()
     }
 
     /// Current best estimate of this connection's latency (round-trip-time)
+    #[must_use]
     pub fn rtt(&self) -> Duration {
         self.0.state.lock().inner.rtt()
     }
 
     /// Minimum RTT seen on this path, ignoring ack delay
+    #[must_use]
     pub fn min_rtt(&self) -> Duration {
         self.0.state.lock().inner.min_rtt()
     }
 
     /// Returns connection statistics
+    #[must_use]
     pub fn stats(&self) -> ConnectionStats {
         self.0.state.lock().inner.stats()
     }
 
     /// Current state of the congestion control algorithm, for debugging purposes
+    #[must_use]
     pub fn congestion_state(&self) -> Box<dyn Controller> {
         self.0.state.lock().inner.congestion_state().clone_box()
     }
@@ -557,6 +585,7 @@ impl Connection {
     /// the returned value.
     ///
     /// [`Connection::handshake_data()`]: crate::Connecting::handshake_data
+    #[must_use]
     pub fn handshake_data(&self) -> Option<Box<dyn Any>> {
         self.0.state.lock().inner.crypto_session().handshake_data()
     }
@@ -566,6 +595,7 @@ impl Connection {
     /// The dynamic type returned is determined by the configured
     /// [`Session`](proto::crypto::Session). For the default `rustls` session, the return value can
     /// be [`downcast`](Box::downcast) to a <code>Vec<[rustls::pki_types::CertificateDer]></code>
+    #[must_use]
     pub fn peer_identity(&self) -> Option<Box<dyn Any>> {
         self.0.state.lock().inner.crypto_session().peer_identity()
     }
@@ -574,6 +604,7 @@ impl Connection {
     ///
     /// Peer addresses and connection IDs can change, but this value will remain
     /// fixed for the lifetime of the connection.
+    #[must_use]
     pub fn stable_id(&self) -> usize {
         self.0.stable_id()
     }
@@ -582,7 +613,7 @@ impl Connection {
     ///
     /// This primarily exists for testing purposes.
     pub fn force_key_update(&self) {
-        self.0.state.lock().inner.force_key_update()
+        self.0.state.lock().inner.force_key_update();
     }
 
     /// Derive keying material from this connection's TLS session secrets.
@@ -593,6 +624,10 @@ impl Connection {
     /// strong and pseudorandom, and are suitable for use as keying material.
     ///
     /// See [RFC5705](https://tools.ietf.org/html/rfc5705) for more information.
+    ///
+    /// # Errors
+    ///
+    /// If `output` has a length that the TLS library does not support.
     pub fn export_keying_material(
         &self,
         output: &mut [u8],
@@ -704,7 +739,7 @@ fn poll_open<'a>(
             Poll::Pending => return Poll::Pending,
             // Spurious wakeup, get a new future
             Poll::Ready(()) => {
-                notify.set(conn.shared.stream_budget_available[dir as usize].notified())
+                notify.set(conn.shared.stream_budget_available.of(dir).notified());
             }
         }
     }
@@ -751,6 +786,10 @@ impl Future for AcceptBi<'_> {
     }
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the lock is held until the wake-up is registered, so that none is missed"
+)]
 fn poll_accept<'a>(
     ctx: &mut Context<'_>,
     conn: &'a ConnectionRef,
@@ -773,7 +812,7 @@ fn poll_accept<'a>(
             // `state` lock ensures we didn't race with readiness
             Poll::Pending => return Poll::Pending,
             // Spurious wakeup, get a new future
-            Poll::Ready(()) => notify.set(conn.shared.stream_incoming[dir as usize].notified()),
+            Poll::Ready(()) => notify.set(conn.shared.stream_incoming.of(dir).notified()),
         }
     }
 }
@@ -789,6 +828,10 @@ pin_project! {
 
 impl Future for ReadDatagram<'_> {
     type Output = Result<Bytes, ConnectionError>;
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held until the wake-up is registered, so that none is missed"
+    )]
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         let mut state = this.conn.state.lock();
@@ -824,18 +867,21 @@ pin_project! {
 
 impl Future for SendDatagram<'_> {
     type Output = Result<(), SendDatagramError>;
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock is held until the wake-up is registered, so that none is missed"
+    )]
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         let mut state = this.conn.state.lock();
         if let Some(ref e) = state.error {
             return Poll::Ready(Err(SendDatagramError::ConnectionLost(e.clone())));
         }
-        use proto::SendDatagramError::*;
-        match state
-            .inner
-            .datagrams()
-            .send(this.data.take().unwrap(), false)
-        {
+        let Some(data) = this.data.take() else {
+            // Polled again after it was done, which a future does not have to support
+            return Poll::Pending;
+        };
+        match state.inner.datagrams().send(data, false) {
             Ok(()) => {
                 state.wake();
                 Poll::Ready(Ok(()))
@@ -861,21 +907,31 @@ impl Future for SendDatagram<'_> {
     }
 }
 
+/// The channels between a connection, its endpoint and its [`Connecting`]
+struct Channels {
+    conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
+    endpoint_events: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
+    on_handshake_data: oneshot::Sender<()>,
+    on_connected: oneshot::Sender<bool>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ConnectionRef(Arc<ConnectionInner>);
 
 impl ConnectionRef {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         handle: ConnectionHandle,
         conn: proto::Connection,
-        endpoint_events: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
-        conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
-        on_handshake_data: oneshot::Sender<()>,
-        on_connected: oneshot::Sender<bool>,
+        channels: Channels,
         socket: Arc<dyn AsyncUdpSocket>,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
+        let Channels {
+            conn_events,
+            endpoint_events,
+            on_handshake_data,
+            on_connected,
+        } = channels;
         Self(Arc::new(ConnectionInner {
             state: Mutex::new(State {
                 inner: conn,
@@ -903,7 +959,7 @@ impl ConnectionRef {
     }
 
     fn stable_id(&self) -> usize {
-        &*self.0 as *const _ as usize
+        &raw const *self.0 as usize
     }
 }
 
@@ -945,13 +1001,29 @@ pub(crate) struct ConnectionInner {
     pub(crate) shared: Shared,
 }
 
+/// One [`Notify`] for each direction of streams
+#[derive(Debug, Default)]
+struct NotifyPerDir {
+    bi: Notify,
+    uni: Notify,
+}
+
+impl NotifyPerDir {
+    const fn of(&self, dir: Dir) -> &Notify {
+        match dir {
+            Dir::Bi => &self.bi,
+            Dir::Uni => &self.uni,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     /// Notified when new streams may be locally initiated due to an increase in stream ID flow
     /// control budget
-    stream_budget_available: [Notify; 2],
+    stream_budget_available: NotifyPerDir,
     /// Notified when the peer has initiated a new stream
-    stream_incoming: [Notify; 2],
+    stream_incoming: NotifyPerDir,
     datagram_received: Notify,
     datagrams_unblocked: Notify,
     closed: Notify,
@@ -995,24 +1067,20 @@ impl State {
 
         loop {
             // Retry the last transmit, or get a new one.
-            let t = match self.buffered_transmit.take() {
-                Some(t) => t,
-                None => {
-                    self.send_buffer.clear();
-                    self.send_buffer.reserve(self.inner.current_mtu() as usize);
-                    match self
-                        .inner
-                        .poll_transmit(now, max_datagrams, &mut self.send_buffer)
-                    {
-                        Some(t) => {
-                            transmits += match t.segment_size {
-                                None => 1,
-                                Some(s) => t.size.div_ceil(s), // round up
-                            };
-                            t
-                        }
-                        None => break,
+            let t = if let Some(t) = self.buffered_transmit.take() {
+                t
+            } else {
+                self.send_buffer.clear();
+                self.send_buffer.reserve(self.inner.current_mtu() as usize);
+                match self
+                    .inner
+                    .poll_transmit(now, max_datagrams, &mut self.send_buffer)
+                {
+                    Some(t) => {
+                        transmits += t.segment_size.map_or(1, |s| t.size.div_ceil(s));
+                        t
                     }
+                    None => break,
                 }
             };
 
@@ -1022,11 +1090,7 @@ impl State {
                 return Ok(false);
             }
 
-            let len = t.size;
-            let retry = match self
-                .socket
-                .try_send(&udp_transmit(&t, &self.send_buffer[..len]))
-            {
+            let retry = match self.socket.try_send(&udp_transmit(&t, &self.send_buffer)) {
                 Ok(()) => false,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => true,
                 Err(e) => return Err(e),
@@ -1055,7 +1119,7 @@ impl State {
     fn forward_endpoint_events(&mut self) {
         while let Some(event) = self.inner.poll_endpoint_events() {
             // If the endpoint driver is gone, noop.
-            let _ = self.endpoint_events.send((self.handle, event));
+            drop(self.endpoint_events.send((self.handle, event)));
         }
     }
 
@@ -1094,18 +1158,21 @@ impl State {
 
     fn forward_app_events(&mut self, shared: &Shared) {
         while let Some(event) = self.inner.poll() {
-            use proto::Event::*;
+            use proto::Event::{
+                Connected, ConnectionLost, DatagramReceived, DatagramsUnblocked,
+                HandshakeDataReady, Stream,
+            };
             match event {
                 HandshakeDataReady => {
                     if let Some(x) = self.on_handshake_data.take() {
-                        let _ = x.send(());
+                        signal(x, ());
                     }
                 }
                 Connected => {
                     self.connected = true;
                     if let Some(x) = self.on_connected.take() {
                         // We don't care if the on-connected future was dropped
-                        let _ = x.send(self.inner.accepted_0rtt());
+                        signal(x, self.inner.accepted_0rtt());
                     }
                     if self.inner.side().is_client() && !self.inner.accepted_0rtt() {
                         // Wake up rejected 0-RTT streams so they can fail immediately with
@@ -1120,10 +1187,10 @@ impl State {
                 }
                 Stream(StreamEvent::Writable { id }) => wake_stream(id, &mut self.blocked_writers),
                 Stream(StreamEvent::Opened { dir: Dir::Uni }) => {
-                    shared.stream_incoming[Dir::Uni as usize].notify_waiters();
+                    shared.stream_incoming.of(Dir::Uni).notify_waiters();
                 }
                 Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
-                    shared.stream_incoming[Dir::Bi as usize].notify_waiters();
+                    shared.stream_incoming.of(Dir::Bi).notify_waiters();
                 }
                 DatagramReceived => {
                     shared.datagram_received.notify_waiters();
@@ -1134,7 +1201,7 @@ impl State {
                 Stream(StreamEvent::Readable { id }) => wake_stream(id, &mut self.blocked_readers),
                 Stream(StreamEvent::Available { dir }) => {
                     // Might mean any number of streams are ready, so we wake up everyone
-                    shared.stream_budget_available[dir as usize].notify_waiters();
+                    shared.stream_budget_available.of(dir).notify_waiters();
                 }
                 Stream(StreamEvent::Finished { id }) => wake_stream_notify(id, &mut self.stopped),
                 Stream(StreamEvent::Stopped { id, .. }) => {
@@ -1161,24 +1228,18 @@ impl State {
             return true;
         }
 
-        match &mut self.timer {
-            // Avoid resetting the timer when the deadline is unchanged.
-            Some(delay) if self.timer_deadline != Some(deadline) => {
-                delay.as_mut().reset(deadline);
+        // Avoid resetting the timer when the deadline is unchanged.
+        let is_same = self.timer_deadline.replace(deadline) == Some(deadline);
+        let delay = match &mut self.timer {
+            Some(delay) => {
+                if !is_same {
+                    delay.as_mut().reset(deadline);
+                }
+                delay
             }
-            None => {
-                self.timer = Some(self.runtime.new_timer(deadline));
-            }
-            _ => {}
-        }
-        self.timer_deadline = Some(deadline);
-
-        let delay = self
-            .timer
-            .as_mut()
-            .expect("timer must exist in this state")
-            .as_mut();
-        if delay.poll(cx).is_pending() {
+            none @ None => none.insert(self.runtime.new_timer(deadline)),
+        };
+        if delay.as_mut().poll(cx).is_pending() {
             return false;
         }
 
@@ -1197,20 +1258,20 @@ impl State {
 
     /// Used to wake up all blocked futures when the connection becomes closed for any reason
     fn terminate(&mut self, reason: ConnectionError, shared: &Shared) {
-        self.error = Some(reason.clone());
+        self.error = Some(reason);
         if let Some(x) = self.on_handshake_data.take() {
-            let _ = x.send(());
+            signal(x, ());
         }
         wake_all(&mut self.blocked_writers);
         wake_all(&mut self.blocked_readers);
-        shared.stream_budget_available[Dir::Uni as usize].notify_waiters();
-        shared.stream_budget_available[Dir::Bi as usize].notify_waiters();
-        shared.stream_incoming[Dir::Uni as usize].notify_waiters();
-        shared.stream_incoming[Dir::Bi as usize].notify_waiters();
+        shared.stream_budget_available.of(Dir::Uni).notify_waiters();
+        shared.stream_budget_available.of(Dir::Bi).notify_waiters();
+        shared.stream_incoming.of(Dir::Uni).notify_waiters();
+        shared.stream_incoming.of(Dir::Bi).notify_waiters();
         shared.datagram_received.notify_waiters();
         shared.datagrams_unblocked.notify_waiters();
         if let Some(x) = self.on_connected.take() {
-            let _ = x.send(false);
+            signal(x, false);
         }
         wake_all_notify(&mut self.stopped);
         shared.closed.notify_waiters();
@@ -1225,6 +1286,11 @@ impl State {
     /// Close for a reason other than the application's explicit request
     pub(crate) fn implicit_close(&mut self, shared: &Shared) {
         self.close(0u32.into(), Bytes::new(), shared);
+    }
+
+    /// Why the connection ended; only for a connection that has ended
+    fn close_reason(&self) -> ConnectionError {
+        self.error.clone().unwrap_or_else(internal_error)
     }
 
     pub(crate) fn check_0rtt(&self) -> Result<(), ()> {
@@ -1243,17 +1309,34 @@ impl Drop for State {
     fn drop(&mut self) {
         if !self.inner.is_drained() {
             // Ensure the endpoint can tidy up
-            let _ = self
-                .endpoint_events
-                .send((self.handle, proto::EndpointEvent::drained()));
+            drop(
+                self.endpoint_events
+                    .send((self.handle, proto::EndpointEvent::drained())),
+            );
         }
     }
 }
 
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("State").field("inner", &self.inner).finish()
+        f.debug_struct("State")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
     }
+}
+
+/// The error for a connection that ended without one, which would be a bug in this crate
+fn internal_error() -> ConnectionError {
+    ConnectionError::TransportError(proto::TransportError {
+        code: proto::TransportErrorCode::INTERNAL_ERROR,
+        frame: None,
+        reason: "connection ended without an error".to_string(),
+    })
+}
+
+/// Sends `message` to a future that the application may have dropped, which is fine
+fn signal<T>(sender: oneshot::Sender<T>, message: T) {
+    drop(sender.send(message));
 }
 
 fn wake_stream(stream_id: StreamId, wakers: &mut FxHashMap<StreamId, Waker>) {
@@ -1263,19 +1346,21 @@ fn wake_stream(stream_id: StreamId, wakers: &mut FxHashMap<StreamId, Waker>) {
 }
 
 fn wake_all(wakers: &mut FxHashMap<StreamId, Waker>) {
-    wakers.drain().for_each(|(_, waker)| waker.wake())
+    for (_, waker) in wakers.drain() {
+        waker.wake();
+    }
 }
 
 fn wake_stream_notify(stream_id: StreamId, wakers: &mut FxHashMap<StreamId, Arc<Notify>>) {
     if let Some(notify) = wakers.remove(&stream_id) {
-        notify.notify_waiters()
+        notify.notify_waiters();
     }
 }
 
 fn wake_all_notify(wakers: &mut FxHashMap<StreamId, Arc<Notify>>) {
-    wakers
-        .drain()
-        .for_each(|(_, notify)| notify.notify_waiters())
+    for (_, notify) in wakers.drain() {
+        notify.notify_waiters();
+    }
 }
 
 /// Errors that can arise when sending a datagram

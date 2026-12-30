@@ -1,3 +1,9 @@
+#![expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod tls;
 
 use std::{
@@ -25,10 +31,13 @@ async fn post_quantum_key_exchange_large_mtu() {
 }
 
 async fn check_post_quantum_key_exchange(min_mtu: u16) {
-    let _ = tracing_subscriber::FmtSubscriber::builder()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
+    // Fails when another test has set one
+    drop(
+        tracing_subscriber::FmtSubscriber::builder()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init(),
+    );
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
 
@@ -49,7 +58,7 @@ async fn check_post_quantum_key_exchange(min_mtu: u16) {
                 .unwrap()
                 .negotiated_key_exchange_group,
             Some(NamedGroup::X25519MLKEM768)
-        )
+        );
     });
 
     let endpoint =
@@ -63,7 +72,7 @@ async fn check_post_quantum_key_exchange(min_mtu: u16) {
     info!("[client] connected: addr={}", connection.remote_address());
 
     // Waiting for a stream will complete with an error when the server closes the connection
-    let _ = connection.accept_uni().await;
+    drop(connection.accept_uni().await);
 
     // Make sure the server has a chance to clean up
     endpoint.wait_idle().await;
