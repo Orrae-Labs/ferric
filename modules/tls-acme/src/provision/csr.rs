@@ -28,15 +28,15 @@ pub(super) async fn generate_csr(
         CertKeySpec::DefaultRsa(key_size) => {
             KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, key_size)?
         }
-        CertKeySpec::NonRsa(algo)
-        | CertKeySpec::Rsa {
+        CertKeySpec::NonRsa(algo) => KeyPair::generate_for(algo.rcgen())?,
+        CertKeySpec::Rsa {
             algo,
             key_size: None,
-        } => KeyPair::generate_for(algo)?,
+        } => KeyPair::generate_for(algo.rcgen())?,
         CertKeySpec::Rsa {
             algo,
             key_size: Some(key_size),
-        } => KeyPair::generate_rsa_for(algo, key_size)?,
+        } => KeyPair::generate_rsa_for(algo.rcgen(), key_size)?,
     };
     let csr = params.serialize_request(&key)?;
 

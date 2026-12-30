@@ -53,7 +53,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::challenge::ConfiguredChallenge;
 use crate::config::{AcmeConfigOrOnDemand, parse_acme_config};
-use crate::on_demand::{OnDemandRequest, check_ask_endpoint, get_cached_domains};
+use crate::on_demand::{OnDemandRequest, get_cached_domains};
 use crate::provision::ProvisionOutcome;
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
 
@@ -922,7 +922,10 @@ async fn is_issuance_allowed(
     on_demand_data: &crate::config::AcmeOnDemandConfigData,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> bool {
-    match check_ask_endpoint(sni_hostname, on_demand_data.on_demand_ask.as_ref()).await {
+    let Some(ask) = &on_demand_data.on_demand_ask else {
+        return true;
+    };
+    match ask.is_allowed(sni_hostname).await {
         Ok(true) => true,
         Ok(false) => {
             emit_log(
@@ -1141,7 +1144,7 @@ const ACME_DIRECTIVES: &[(&str, &str, &str)] = &[
     (
         "challenge",
         "challenge <type>",
-        "This directive specifies the ACME challenge type. Supported: http-01, dns-01.",
+        "This directive specifies the ACME challenge type. Supported: http-01, tls-alpn-01, dns-01.",
     ),
     (
         "contact",
@@ -1479,7 +1482,7 @@ mod tests {
 
     fn on_demand_config(
         block: OnDemandBlock,
-        ask_url: String,
+        ask_url: &str,
     ) -> crate::config::AcmeOnDemandConfigData {
         let template = crate::cache::tests::test_config(&[], crate::config::CertKeySpec::Default);
         crate::config::AcmeOnDemandConfigData {
@@ -1494,11 +1497,7 @@ mod tests {
             profile: None,
             directory: template.directory,
             eab_key: None,
-            on_demand_ask: Some(crate::config::AskEndpoint {
-                url: ask_url,
-                auth: None,
-                no_verification: false,
-            }),
+            on_demand_ask: Some(Arc::new(crate::on_demand::tests::ask_client(ask_url))),
             error_message: template.error_message,
             cert_key: template.cert_key,
             ocsp_handle: None,
@@ -1538,10 +1537,10 @@ mod tests {
         );
         let removed = on_demand_block("*.example.com", 9443);
         let context = on_demand_context(vec![
-            on_demand_config(wildcard.clone(), format!("http://{address}/allow")),
-            on_demand_config(strict.clone(), format!("http://{address}/deny")),
-            on_demand_config(other_port.clone(), format!("http://{address}/deny")),
-            on_demand_config(bound.clone(), format!("http://{address}/deny")),
+            on_demand_config(wildcard.clone(), &format!("http://{address}/allow")),
+            on_demand_config(strict.clone(), &format!("http://{address}/deny")),
+            on_demand_config(other_port.clone(), &format!("http://{address}/deny")),
+            on_demand_config(bound.clone(), &format!("http://{address}/deny")),
         ]);
         let requests = RequestLog::new([]);
         let request = |block: &OnDemandBlock| {
@@ -1575,8 +1574,8 @@ mod tests {
         let denied = on_demand_block("*.example.com", 443);
         let allowed = on_demand_block("*.example.com", 443);
         let context = on_demand_context(vec![
-            on_demand_config(denied.clone(), format!("http://{address}/deny")),
-            on_demand_config(allowed.clone(), format!("http://{address}/allow")),
+            on_demand_config(denied.clone(), &format!("http://{address}/deny")),
+            on_demand_config(allowed.clone(), &format!("http://{address}/allow")),
         ]);
         let requests = RequestLog::new([]);
 
@@ -1603,7 +1602,7 @@ mod tests {
         let block = on_demand_block("*.example.com", 443);
         let context = on_demand_context(vec![on_demand_config(
             block.clone(),
-            format!("http://{address}/ask"),
+            &format!("http://{address}/ask"),
         )]);
         let accepted = context.accepted.clone();
         let (tx, rx) = async_channel::bounded(8);
@@ -1644,7 +1643,7 @@ mod tests {
     async fn on_demand_requests_do_not_wait_for_the_provisioning_cycle() {
         let address = start_ask_endpoint().await.unwrap();
         let block = on_demand_block("*.example.com", 443);
-        let on_demand_config = on_demand_config(block.clone(), format!("http://{address}/allow"));
+        let on_demand_config = on_demand_config(block.clone(), &format!("http://{address}/allow"));
         let resolvers = on_demand_config.sni_resolver_lock.clone();
         let shared = on_demand_context(vec![]).shared;
         let configs = Arc::new(RwLock::new(Vec::new()));

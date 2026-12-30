@@ -257,14 +257,11 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
     let mut sorted_domains = config.domains.clone();
     sorted_domains.sort_unstable();
     let domains_joined = sorted_domains.join(",");
-    // FIXME: rcgen's `Debug` prints "Unknown" for every ML-DSA algorithm, so
-    // ML-DSA-44, -65 and -87 share one certificate cache key. Changing it renames
-    // existing cache entries.
     let (algo_part, rsa_key_size) = match config.cert_key {
         CertKeySpec::Default => (String::new(), None),
         CertKeySpec::DefaultRsa(key_size) => (String::new(), Some(key_size)),
-        CertKeySpec::NonRsa(algo) => (format!(";{algo:?}"), None),
-        CertKeySpec::Rsa { algo, key_size } => (format!(";{algo:?}"), key_size),
+        CertKeySpec::NonRsa(algo) => (format!(";{}", algo.name()), None),
+        CertKeySpec::Rsa { algo, key_size } => (format!(";{}", algo.name()), key_size),
     };
     format!(
         "certificate_{}",
@@ -359,6 +356,7 @@ pub fn get_hostname_lock_key(port: u16, sni_hostname: Option<&str>) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config::{NonRsaAlgorithm, RsaAlgorithm};
 
     #[expect(
         clippy::redundant_pub_crate,
@@ -416,8 +414,8 @@ pub(crate) mod tests {
         )
     }
 
-    // Requirement: existing certificate cache entries keep their names, so the
-    // hashed input stays `<domains>[;<algorithm>][;<RSA bits>]`.
+    // Requirement: certificates with different keys have different cache entries.
+    // The hashed input is `<domains>[;<algorithm>][;<RSA bits>]`.
     #[test]
     fn certificate_cache_key_input_per_key_spec() {
         let cases = [
@@ -427,19 +425,27 @@ pub(crate) mod tests {
                 "example.com;2048",
             ),
             (
-                CertKeySpec::NonRsa(&rcgen::PKCS_ECDSA_P384_SHA384),
+                CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384),
                 "example.com;PKCS_ECDSA_P384_SHA384",
             ),
             (
+                CertKeySpec::NonRsa(NonRsaAlgorithm::MlDsa44),
+                "example.com;PKCS_ML_DSA_44",
+            ),
+            (
+                CertKeySpec::NonRsa(NonRsaAlgorithm::MlDsa65),
+                "example.com;PKCS_ML_DSA_65",
+            ),
+            (
                 CertKeySpec::Rsa {
-                    algo: &rcgen::PKCS_RSA_SHA256,
+                    algo: RsaAlgorithm::Sha256,
                     key_size: None,
                 },
                 "example.com;PKCS_RSA_SHA256",
             ),
             (
                 CertKeySpec::Rsa {
-                    algo: &rcgen::PKCS_RSA_SHA512,
+                    algo: RsaAlgorithm::Sha512,
                     key_size: Some(rcgen::RsaKeySize::_4096),
                 },
                 "example.com;PKCS_RSA_SHA512;4096",

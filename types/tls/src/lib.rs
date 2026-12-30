@@ -32,6 +32,8 @@ pub mod client;
 pub mod config;
 /// TLS directive registration for the configuration system.
 pub mod directives;
+/// HTTP endpoints that TLS providers ask about a hostname.
+pub mod endpoint;
 /// Unified TLS observability helpers shared by every TLS provider.
 #[cfg(feature = "observability")]
 pub mod observability;

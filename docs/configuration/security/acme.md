@@ -189,7 +189,7 @@ example.com {
 ### Cache keys
 
 - Account cache key: hash of `contact emails + directory URL`.
-- Certificate cache key: hash of `sorted domains + profile name`.
+- Certificate cache key: hash of `sorted domains + profile name + key_algo + key_size`.
 - Challenge keys: hash of the challenge `token` (`challenge_http_*`) or identifier (`challenge_tls_*`).
 - Lock keys: `lock_` plus the paired `certificate_*`, `account_*`, or `hostname_*` key, so `ls lock_*` groups all locks.
 
@@ -241,7 +241,7 @@ example.com {
 }
 ```
 
-The HMAC secret must be base64url-encoded without padding.
+The HMAC secret must be base64url-encoded. An `eab` with another value, or with a variable that is not set, is a configuration error.
 
 ## Fallback providers
 
@@ -269,7 +269,7 @@ example.com {
 }
 ```
 
-Each `fallback` block accepts `directory`, `contact`, `eab`, and `profile`. It inherits the primary provider settings, so specify only the fields that differ.
+Each `fallback` block accepts `directory`, `contact`, `eab`, and `profile`. Without a `contact`, it uses that of the primary provider. It does not inherit the other settings, because they belong to one CA. Without a `directory`, it uses Let's Encrypt production.
 
 ## Save certificates
 
@@ -304,7 +304,7 @@ openssl s_client -connect example.com -status -servername example.com </dev/null
 
 - Ferric never logs private keys or exposes them in error messages.
 - When Ferric saves keys to disk, other users cannot read them on Unix. New key files get `0600` permissions.
-- In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error. Without it, clients can request certificates for arbitrary hostnames.
+- In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` that is not an `https://` or `http://` URL, or with a variable that is not set, is a configuration error. Without it, clients can request certificates for arbitrary hostnames.
 - The approval endpoint must answer within 10 seconds. Ferric asks it about up to 16 hostnames at the same time. After a refusal or an error, Ferric waits one minute before it asks about the hostname again.
 
 ## Observability

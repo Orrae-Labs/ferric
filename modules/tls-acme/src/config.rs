@@ -12,15 +12,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine;
-use ferric_core::config::ServerConfigurationBlock;
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
+    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+};
 use ferric_dns::DnsClient;
+use ferric_tls::endpoint::{AskEndpoint, HttpEndpoint, InvalidEndpoint};
 use instant_acme::ExternalAccountKey;
 use rustls::ClientConfig;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
-use crate::on_demand::OnDemandBlock;
+use crate::on_demand::{AskClient, OnDemandBlock};
 use crate::provision::renewal::RenewalState;
 use crate::resolver::{OcspHandle, get_ocsp_handle_if_enabled};
 
@@ -56,22 +60,95 @@ pub struct AcmeProviderConfig {
 }
 
 impl AcmeProviderConfig {
-    /// Builds a provider config from a configuration block.
-    #[must_use]
-    pub fn from_block(block: &ServerConfigurationBlock) -> Self {
-        let directory = resolve_directory(block);
-        let contact = last_value(block, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
-        let eab_key = parse_eab(block);
+    /// Builds a provider config from a configuration block. Without a `contact`
+    /// in it, the account has `inherited_contact`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `directory` is not an HTTP or HTTPS URL, or `eab`
+    /// is not a usable key.
+    pub fn from_block(
+        block: &ServerConfigurationBlock,
+        inherited_contact: &[String],
+    ) -> Result<Self, AcmeConfigError> {
+        let directory = HttpEndpoint::from_directive(block, "directory")
+            .map_err(AcmeConfigError::Endpoint)?
+            .map_or_else(
+                || LETS_ENCRYPT_PRODUCTION.to_string(),
+                |directory| directory.uri().to_string(),
+            );
+        let contact = last_value(block, "contact").map_or_else(
+            || inherited_contact.to_vec(),
+            |contact| vec![format!("mailto:{contact}")],
+        );
+        let eab_key = parse_eab(block)?;
         let profile = last_value(block, "profile");
 
-        Self {
+        Ok(Self {
             directory,
             contact,
             eab_key,
             profile,
+        })
+    }
+}
+
+/// Why an ACME configuration cannot do what it says.
+#[derive(Debug)]
+pub enum AcmeConfigError {
+    /// A URL or the credential for one.
+    Endpoint(InvalidEndpoint),
+    UnknownChallenge(String),
+    /// `eab` without a key identifier and a MAC key.
+    IncompleteEab,
+    /// A value of `eab` that is blank, not a string, or an unset variable.
+    UnusableEab(SecretError),
+    /// The MAC key of `eab` is not base64url.
+    MalformedEabKey(base64::DecodeError),
+}
+
+impl AcmeConfigError {
+    /// Converts the error for a configuration validator, with the position of
+    /// the directive in `config`.
+    #[must_use]
+    pub fn into_validation_error(
+        self,
+        config: &ServerConfigurationBlock,
+    ) -> ConfigurationValidationError {
+        let directive = match self {
+            Self::Endpoint(error) => return error.into_validation_error(config),
+            Self::UnknownChallenge(_) => "challenge",
+            Self::IncompleteEab | Self::UnusableEab(_) | Self::MalformedEabKey(_) => "eab",
+        };
+        let span = config
+            .directives
+            .get(directive)
+            .and_then(|entries| entries.last())
+            .and_then(entry_span);
+        ConfigurationValidationError::from(self.to_string()).with_span(span)
+    }
+}
+
+impl std::fmt::Display for AcmeConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Endpoint(error) => error.fmt(f),
+            Self::UnknownChallenge(challenge) => write!(
+                f,
+                "Invalid `challenge` - `{challenge}` is not one of `http-01`, `tls-alpn-01` and \
+                 `dns-01`"
+            ),
+            Self::IncompleteEab => f.write_str("Invalid `eab` - expected a key ID and an HMAC key"),
+            Self::UnusableEab(error) => write!(f, "Invalid `eab` - {error}"),
+            // The error would show a character of the key.
+            Self::MalformedEabKey(_) => {
+                f.write_str("Invalid `eab` - the HMAC key is not base64url-encoded")
+            }
         }
     }
 }
+
+impl std::error::Error for AcmeConfigError {}
 
 /// List of ACME providers with fallback support.
 #[derive(Clone)]
@@ -100,19 +177,22 @@ impl AcmeProviderList {
     ///
     /// The primary provider is extracted from the enclosing `tls { }` block,
     /// and fallbacks are extracted from `fallback { ... }` blocks.
-    #[must_use]
-    pub fn from_block(config: &ServerConfigurationBlock) -> Self {
-        let primary = AcmeProviderConfig::from_block(config);
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`AcmeProviderConfig::from_block`].
+    pub fn from_block(config: &ServerConfigurationBlock) -> Result<Self, AcmeConfigError> {
+        let primary = AcmeProviderConfig::from_block(config, &[])?;
         let fallbacks = config
             .directives
             .get("fallback")
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.children.as_ref())
-            .map(AcmeProviderConfig::from_block)
-            .collect();
+            .map(|block| AcmeProviderConfig::from_block(block, &primary.contact))
+            .collect::<Result<_, _>>()?;
 
-        Self { primary, fallbacks }
+        Ok(Self { primary, fallbacks })
     }
 }
 
@@ -182,7 +262,7 @@ pub struct AcmeOnDemandConfig {
     /// The host block this config belongs to.
     pub block: OnDemandBlock,
     /// Optional endpoint to ask before issuing a certificate.
-    pub on_demand_ask: Option<AskEndpoint>,
+    pub on_demand_ask: Option<Arc<AskClient>>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// The profile for this provider.
     pub profile: Option<String>,
@@ -219,27 +299,89 @@ pub struct AcmeOnDemandConfigData {
     /// Optional EAB key (from the primary provider's data).
     pub eab_key: Option<Arc<ExternalAccountKey>>,
     /// Optional endpoint to ask before issuing a certificate.
-    pub on_demand_ask: Option<AskEndpoint>,
+    pub on_demand_ask: Option<Arc<AskClient>>,
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
 }
 
-/// The approval endpoint asked before an on-demand certificate is issued.
-#[derive(Clone)]
-pub struct AskEndpoint {
-    pub url: String,
-    /// Value of the `Authorization` header sent to the endpoint.
-    pub auth: Option<String>,
-    /// Skips TLS certificate verification of the endpoint.
-    pub no_verification: bool,
+/// A signature algorithm that `key_algo` can name, with an RSA key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RsaAlgorithm {
+    Sha256,
+    Sha384,
+    Sha512,
 }
 
-// FIXME: `NonRsa` and `Rsa` take any rcgen algorithm, so `NonRsa` can hold
-// an RSA algorithm and `Rsa` an ECDSA one with a key size. Only
-// `parse_cert_key_spec` keeps them apart; closed RSA and non-RSA algorithm
-// enums would make the type refuse them.
+impl RsaAlgorithm {
+    /// The value of `key_algo`, which is part of the certificate cache key.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "PKCS_RSA_SHA256",
+            Self::Sha384 => "PKCS_RSA_SHA384",
+            Self::Sha512 => "PKCS_RSA_SHA512",
+        }
+    }
+
+    #[must_use]
+    pub const fn rcgen(self) -> &'static rcgen::SignatureAlgorithm {
+        match self {
+            Self::Sha256 => &rcgen::PKCS_RSA_SHA256,
+            Self::Sha384 => &rcgen::PKCS_RSA_SHA384,
+            Self::Sha512 => &rcgen::PKCS_RSA_SHA512,
+        }
+    }
+}
+
+/// A signature algorithm that `key_algo` can name, with a key other than RSA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonRsaAlgorithm {
+    EcdsaP256Sha256,
+    EcdsaP384Sha384,
+    EcdsaP521Sha256,
+    EcdsaP521Sha384,
+    EcdsaP521Sha512,
+    Ed25519,
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
+}
+
+impl NonRsaAlgorithm {
+    /// The value of `key_algo`, which is part of the certificate cache key.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::EcdsaP256Sha256 => "PKCS_ECDSA_P256_SHA256",
+            Self::EcdsaP384Sha384 => "PKCS_ECDSA_P384_SHA384",
+            Self::EcdsaP521Sha256 => "PKCS_ECDSA_P521_SHA256",
+            Self::EcdsaP521Sha384 => "PKCS_ECDSA_P521_SHA384",
+            Self::EcdsaP521Sha512 => "PKCS_ECDSA_P521_SHA512",
+            Self::Ed25519 => "PKCS_ED25519",
+            Self::MlDsa44 => "PKCS_ML_DSA_44",
+            Self::MlDsa65 => "PKCS_ML_DSA_65",
+            Self::MlDsa87 => "PKCS_ML_DSA_87",
+        }
+    }
+
+    #[must_use]
+    pub const fn rcgen(self) -> &'static rcgen::SignatureAlgorithm {
+        match self {
+            Self::EcdsaP256Sha256 => &rcgen::PKCS_ECDSA_P256_SHA256,
+            Self::EcdsaP384Sha384 => &rcgen::PKCS_ECDSA_P384_SHA384,
+            Self::EcdsaP521Sha256 => &rcgen::PKCS_ECDSA_P521_SHA256,
+            Self::EcdsaP521Sha384 => &rcgen::PKCS_ECDSA_P521_SHA384,
+            Self::EcdsaP521Sha512 => &rcgen::PKCS_ECDSA_P521_SHA512,
+            Self::Ed25519 => &rcgen::PKCS_ED25519,
+            Self::MlDsa44 => &rcgen::PKCS_ML_DSA_44,
+            Self::MlDsa65 => &rcgen::PKCS_ML_DSA_65,
+            Self::MlDsa87 => &rcgen::PKCS_ML_DSA_87,
+        }
+    }
+}
+
 /// Key type and signature algorithm of issued certificates, from the
 /// `key_algo` and `key_size` directives.
 ///
@@ -252,10 +394,10 @@ pub enum CertKeySpec {
     /// `key_size` without `key_algo`: RSA with SHA-256.
     DefaultRsa(rcgen::RsaKeySize),
     /// A non-RSA `key_algo`, which takes no `key_size`.
-    NonRsa(&'static rcgen::SignatureAlgorithm),
+    NonRsa(NonRsaAlgorithm),
     /// An RSA `key_algo`, with the `key_size` if one is set.
     Rsa {
-        algo: &'static rcgen::SignatureAlgorithm,
+        algo: RsaAlgorithm,
         key_size: Option<rcgen::RsaKeySize>,
     },
 }
@@ -351,43 +493,54 @@ fn last_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
         .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))
 }
 
-/// Resolves the ACME directory URL from config.
+/// Parses the `challenge` directive. The default is HTTP-01.
 ///
-/// Supports both single-value and multi-value syntax:
-/// - `directory "https://..."`
-/// - `directory "https://..." "https://..."`
+/// # Errors
 ///
-/// Defaults to Let's Encrypt Production.
-#[must_use]
-pub fn resolve_directory(config: &ServerConfigurationBlock) -> String {
-    config
-        .directives
-        .get("directory")
-        .and_then(|entries| entries.last())
-        .and_then(|entry| entry.args.first())
-        .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))
-        .unwrap_or_else(|| LETS_ENCRYPT_PRODUCTION.to_string())
+/// Returns an error for a value that names no supported challenge type.
+pub(crate) fn parse_challenge(
+    config: &ServerConfigurationBlock,
+) -> Result<ConfiguredChallenge, AcmeConfigError> {
+    if !config.directives.contains_key("challenge") {
+        return Ok(ConfiguredChallenge::Http01);
+    }
+    let challenge = last_value(config, "challenge").unwrap_or_default();
+    crate::challenge::parse_challenge_type(&challenge)
+        .ok_or(AcmeConfigError::UnknownChallenge(challenge))
 }
 
 /// Parses the EAB key from configuration.
 ///
 /// Expects: `eab "key-id" "hmac-base64"`
-#[must_use]
-pub fn parse_eab(config: &ServerConfigurationBlock) -> Option<Arc<ExternalAccountKey>> {
-    let entries = config.directives.get("eab")?;
-    let entry = entries.last()?;
-    let [key_id, hmac_str, ..] = entry.args.as_slice() else {
-        return None;
+///
+/// # Errors
+///
+/// Returns an error when `eab` is present without a usable key. The CA could
+/// otherwise get a request for an account without the binding.
+pub fn parse_eab(
+    config: &ServerConfigurationBlock,
+) -> Result<Option<Arc<ExternalAccountKey>>, AcmeConfigError> {
+    let Some(entry) = config.directives.get("eab").and_then(|it| it.last()) else {
+        return Ok(None);
     };
-
-    let key_id = key_id.as_string_with_interpolations(&std::collections::HashMap::new())?;
-    let hmac_str = hmac_str.as_string_with_interpolations(&std::collections::HashMap::new())?;
-
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(hmac_str.trim_end_matches('='))
-        .ok()?;
-
-    Some(Arc::new(ExternalAccountKey::new(key_id, &decoded)))
+    let [key_id, mac_key] = entry.args.as_slice() else {
+        return Err(AcmeConfigError::IncompleteEab);
+    };
+    let secret = |value: &ferric_core::config::ServerConfigurationValue| {
+        ServerConfigurationDirectiveEntry {
+            args: vec![value.clone()],
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+        .get_secret()
+        .map_err(AcmeConfigError::UnusableEab)
+    };
+    let mac_key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(secret(mac_key)?.trim_end_matches('='))
+        .map_err(AcmeConfigError::MalformedEabKey)?;
+    Ok(Some(Arc::new(ExternalAccountKey::new(
+        secret(key_id)?,
+        &mac_key,
+    ))))
 }
 
 /// Resolves the ACME cache path from config.
@@ -513,8 +666,8 @@ pub fn build_rustls_client_config(
 
 /// The signature algorithm a `key_algo` value names.
 enum KeyAlgo {
-    Rsa(&'static rcgen::SignatureAlgorithm),
-    NonRsa(&'static rcgen::SignatureAlgorithm),
+    Rsa(RsaAlgorithm),
+    NonRsa(NonRsaAlgorithm),
 }
 
 /// Parses the `key_algo` and `key_size` directives.
@@ -533,22 +686,22 @@ pub(crate) fn parse_cert_key_spec(
     {
         None => None,
         Some("PKCS_ECDSA_P256_SHA256" | "ECDSA") => {
-            Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P256_SHA256))
+            Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP256Sha256))
         }
-        Some("PKCS_ECDSA_P384_SHA384") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P384_SHA384)),
-        Some("PKCS_ECDSA_P521_SHA256") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA256)),
-        Some("PKCS_ECDSA_P521_SHA384") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA384)),
-        Some("PKCS_ECDSA_P521_SHA512") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA512)),
+        Some("PKCS_ECDSA_P384_SHA384") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384)),
+        Some("PKCS_ECDSA_P521_SHA256") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha256)),
+        Some("PKCS_ECDSA_P521_SHA384") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha384)),
+        Some("PKCS_ECDSA_P521_SHA512") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha512)),
 
-        Some("PKCS_ED25519") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ED25519)),
+        Some("PKCS_ED25519") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::Ed25519)),
 
-        Some("PKCS_ML_DSA_44") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_44)),
-        Some("PKCS_ML_DSA_65") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_65)),
-        Some("PKCS_ML_DSA_87") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_87)),
+        Some("PKCS_ML_DSA_44") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::MlDsa44)),
+        Some("PKCS_ML_DSA_65") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::MlDsa65)),
+        Some("PKCS_ML_DSA_87") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::MlDsa87)),
 
-        Some("PKCS_RSA_SHA256" | "RSA") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA256)),
-        Some("PKCS_RSA_SHA384") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA384)),
-        Some("PKCS_RSA_SHA512") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA512)),
+        Some("PKCS_RSA_SHA256" | "RSA") => Some(KeyAlgo::Rsa(RsaAlgorithm::Sha256)),
+        Some("PKCS_RSA_SHA384") => Some(KeyAlgo::Rsa(RsaAlgorithm::Sha384)),
+        Some("PKCS_RSA_SHA512") => Some(KeyAlgo::Rsa(RsaAlgorithm::Sha512)),
 
         Some(_) => return Err(CertKeySpecError::UnsupportedAlgorithm),
     };
@@ -605,8 +758,8 @@ fn parse_save_paths(config: &ServerConfigurationBlock) -> Option<(PathBuf, PathB
 /// # Errors
 ///
 /// Returns an error when the ACME HTTPS client configuration cannot be built
-/// (see [`build_rustls_client_config`]) or when the certificate algorithm or
-/// key size settings are invalid.
+/// (see [`build_rustls_client_config`]), or when a setting is invalid (see
+/// [`AcmeConfigError`], [`InvalidEndpoint`] and [`CertKeySpecError`]).
 pub fn parse_acme_config(
     config: &ServerConfigurationBlock,
     domain: &str,
@@ -620,13 +773,11 @@ pub fn parse_acme_config(
         tls_alpn_01_resolvers,
         http_01_resolvers,
     } = shared;
-    let challenge_type = last_value(config, "challenge")
-        .and_then(|s| crate::challenge::parse_challenge_type(&s))
-        .unwrap_or(ConfiguredChallenge::Http01);
+    let challenge_type = parse_challenge(config)?;
 
     let contact = last_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
 
-    let provider_list = AcmeProviderList::from_block(config);
+    let provider_list = AcmeProviderList::from_block(config)?;
 
     let on_demand = config.get_flag("on_demand");
     let no_verification = config.get_flag("no_verification");
@@ -643,13 +794,12 @@ pub fn parse_acme_config(
     if on_demand {
         let cache_path = resolve_cache_path(config);
 
-        let ask_url = ferric_tls::on_demand::ask_url(config)
-            .map_err(|error| format!("Invalid `on_demand_ask`: {error}"))?;
-        let on_demand_ask = ask_url.map(|url| AskEndpoint {
-            url,
-            auth: last_value(config, "on_demand_ask_auth"),
-            no_verification: config.get_flag("on_demand_ask_no_verification"),
-        });
+        let on_demand_ask = AskEndpoint::from_config(config)?
+            .map(|endpoint| {
+                AskClient::new(endpoint, config.get_flag("on_demand_ask_no_verification"))
+                    .map(Arc::new)
+            })
+            .transpose()?;
 
         Ok(AcmeConfigOrOnDemand::OnDemand(AcmeOnDemandConfig {
             rustls_client_config: client_config,
@@ -788,6 +938,82 @@ mod tests {
         );
     }
 
+    fn text(value: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::String(value.to_string(), None)
+    }
+
+    fn eab(args: &[&str]) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "eab".to_string(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: args.iter().map(|value| text(value)).collect(),
+                        ..ServerConfigurationDirectiveEntry::default()
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    // Requirement (RFC 8555 section 7.3.4): the MAC key is base64url. Another one
+    // is an error, as an account without the binding would be requested.
+    #[test]
+    fn an_unusable_eab_key_is_an_error() {
+        assert!(parse_eab(&block(vec![])).unwrap().is_none());
+        for mac_key in ["c2VjcmV0", "c2VjcmV0LQ", "c2VjcmV0LQ==", "_-8"] {
+            assert!(parse_eab(&eab(&["id", mac_key])).unwrap().is_some());
+        }
+        for args in [&["id"][..], &["id", ""], &["id", "+/8"], &["", "c2VjcmV0"]] {
+            let error = parse_eab(&eab(args)).err().unwrap().to_string();
+            assert!(error.contains("`eab`"), "{error}");
+        }
+    }
+
+    // Requirement: an unknown challenge type is an error, and not HTTP-01.
+    #[test]
+    fn an_unknown_challenge_is_an_error() {
+        let parse = |value| parse_challenge(&block(vec![("challenge", text(value))]));
+        assert_eq!(
+            parse_challenge(&block(vec![])).unwrap(),
+            ConfiguredChallenge::Http01
+        );
+        assert_eq!(parse("DNS-01").unwrap(), ConfiguredChallenge::Dns01);
+        let error = parse("dns01").unwrap_err().to_string();
+        assert!(error.contains("`dns01`"), "{error}");
+    }
+
+    // Requirement: a fallback without a contact has that of the primary provider.
+    #[test]
+    fn a_fallback_inherits_the_contact() {
+        let entry = |children| ServerConfigurationDirectiveEntry {
+            children: Some(children),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        let mut directives =
+            Arc::unwrap_or_clone(block(vec![("contact", text("a@a.test"))]).directives);
+        directives.insert(
+            "fallback".to_string(),
+            vec![
+                entry(block(vec![("directory", text("https://b.test/dir"))])),
+                entry(block(vec![("contact", text("c@c.test"))])),
+            ],
+        );
+        let list = AcmeProviderList::from_block(&ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            ..ServerConfigurationBlock::default()
+        })
+        .unwrap();
+        let [first, second] = list.fallbacks.as_slice() else {
+            panic!("expected two fallbacks");
+        };
+        assert_eq!(first.directory, "https://b.test/dir");
+        assert_eq!(first.contact, ["mailto:a@a.test"]);
+        assert_eq!(second.contact, ["mailto:c@c.test"]);
+    }
+
     fn key_algo(name: &str) -> (&'static str, ServerConfigurationValue) {
         (
             "key_algo",
@@ -812,19 +1038,19 @@ mod tests {
         // `key_algo` is matched case-insensitively.
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("ecdsa")])),
-            Ok(CertKeySpec::NonRsa(&rcgen::PKCS_ECDSA_P256_SHA256))
+            Ok(CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP256Sha256))
         );
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("PKCS_RSA_SHA384")])),
             Ok(CertKeySpec::Rsa {
-                algo: &rcgen::PKCS_RSA_SHA384,
+                algo: RsaAlgorithm::Sha384,
                 key_size: None,
             })
         );
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("rsa"), key_size(4096)])),
             Ok(CertKeySpec::Rsa {
-                algo: &rcgen::PKCS_RSA_SHA256,
+                algo: RsaAlgorithm::Sha256,
                 key_size: Some(rcgen::RsaKeySize::_4096),
             })
         );

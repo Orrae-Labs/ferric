@@ -886,6 +886,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Failures to share an ACME challenge are logged**: when Ferric could not write a challenge file to a shared `cache`, validation failed at the other servers without a hint in the logs. Ferric now logs a warning.
 - **`no_verification` applies when an ACME account is registered again**: when the ACME server did not know the account any more, Ferric created a new one with verification of the server certificate on, which failed with a private certificate authority.
 - **More reliable locks in a shared ACME cache**: Ferric could place an order without the lock when a write of the lockfile failed, for example on a full disk, when a single read of it failed, or when two servers found the same stale lock at once. A released lock could also come back and hold up the other servers for 5 minutes. A lockfile that cannot be removed is now an error in the log, instead of repeated attempts for 5 seconds.
+- **ACME settings that had no effect are configuration errors**: Ferric ignored an `eab` key that is not base64url and an unknown `challenge` type, and used no external account binding or HTTP-01 instead. Both now fail validation, also in a `fallback` block. The same applies to a `directory` or `on_demand_ask` that is not an HTTP or HTTPS URL, and to an `on_demand_ask_auth` with a variable that is not set.
+- **ML-DSA certificates have their own cache entries**: `PKCS_ML_DSA_44`, `PKCS_ML_DSA_65` and `PKCS_ML_DSA_87` shared one entry in the ACME cache, so after a change from one to another, Ferric could serve the certificate with the old key.
+- **A `fallback` ACME provider inherits `contact`**: the documentation said that a `fallback` block without a `contact` uses that of the primary provider, but Ferric registered the account without one.
+- **`ferric doctor` warns about ACME hosts that are not public**: the warning only worked for names in `domains`, not for the name of the host block.
+- **Faster approval of on-demand certificates**: Ferric read the trusted certificates of the system and opened a new connection for every request to `on_demand_ask`. It now does so once per configuration.
 
 #### Configuration formatter
 

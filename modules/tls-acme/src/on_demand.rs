@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ferric_tls::endpoint::AskEndpoint;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, get_hostname_cache_key};
 use crate::challenge::ConfiguredChallenge;
 use crate::config::{
-    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, AskEndpoint, build_rustls_client_config,
+    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, build_rustls_client_config,
 };
 use crate::resolver::AcmeResolver;
 
@@ -70,7 +71,6 @@ pub async fn add_domain_to_cache(
     let Some(cache_path) = cache_path else {
         return Ok(());
     };
-    let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
     let lock_key = crate::cache::get_hostname_lock_key(port, sni_hostname);
 
     // Serialize read-modify-write across nodes sharing the cache.
@@ -90,16 +90,28 @@ pub async fn add_domain_to_cache(
         }
     };
 
-    let mut cached_domains = get_cached_domains(port, sni_hostname, Some(cache_path)).await?;
-    if !cached_domains.iter().any(|d| d == domain) {
-        cached_domains.push(domain.to_string());
-        let data = serde_json::to_vec(&cached_domains)?;
+    let result = append_domain(port, sni_hostname, cache_path, domain).await;
+    guard.release().await;
+    result
+}
+
+/// Appends `domain` to the hostname file, unless it is in there.
+async fn append_domain(
+    port: u16,
+    sni_hostname: Option<&str>,
+    cache_path: &Path,
+    domain: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut domains = get_cached_domains(port, sni_hostname, Some(cache_path)).await?;
+    if !domains.iter().any(|known| known == domain) {
+        domains.push(domain.to_string());
         AcmeCache::File(cache_path.to_path_buf())
-            .set(&hostname_cache_key, data)
+            .set(
+                &get_hostname_cache_key(port, sni_hostname),
+                serde_json::to_vec(&domains)?,
+            )
             .await?;
     }
-
-    guard.release().await;
     Ok(())
 }
 
@@ -263,74 +275,83 @@ pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
     false
 }
 
-/// Asks the on-demand approval endpoint whether a certificate may be issued
-/// for `domain`. Returns `Ok(true)` when no endpoint is configured.
-///
-/// # Errors
-///
-/// Returns an error when the endpoint URL is invalid, the HTTPS client
-/// configuration cannot be built, or the request fails or takes too long.
-pub async fn check_ask_endpoint(
-    domain: &str,
-    ask: Option<&AskEndpoint>,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let Some(ask) = ask else {
-        // No on-demand ask endpoint configured, allow issuance
-        return Ok(true);
-    };
-    let on_demand_tls_ask_endpoint = ask.url.parse::<hyper::Uri>()?;
-    let mut url_parts = on_demand_tls_ask_endpoint.into_parts();
-    let path_and_query_str = url_parts.path_and_query.map_or_else(
-        || format!("/?domain={}", urlencoding::encode(domain)),
-        |path_and_query| {
-            let query = path_and_query.query();
-            let query = query.map_or_else(
-                || format!("domain={}", urlencoding::encode(domain)),
-                |query| format!("{}&domain={}", query, urlencoding::encode(domain)),
-            );
-            format!("{}?{}", path_and_query.path(), query)
-        },
-    );
+type HttpsClient = hyper_util::client::legacy::Client<
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    http_body_util::Empty<hyper::body::Bytes>,
+>;
 
-    url_parts.path_and_query = Some(match path_and_query_str.parse() {
-        Ok(parsed) => parsed,
-        Err(err) => Err(anyhow::anyhow!(
-            "Error while formatting the URL for on-demand TLS request: {err}"
-        ))?,
-    });
+/// The approval endpoint asked before an on-demand certificate is issued, with
+/// the client for all requests to it.
+pub struct AskClient {
+    endpoint: AskEndpoint,
+    client: HttpsClient,
+}
 
-    let endpoint_url = match hyper::Uri::from_parts(url_parts) {
-        Ok(parsed) => parsed,
-        Err(err) => Err(anyhow::anyhow!(
-            "Error while formatting the URL for on-demand TLS request: {err}"
-        ))?,
-    };
-
-    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-        .build::<_, http_body_util::Empty<hyper::body::Bytes>>(
-        hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(build_rustls_client_config(ask.no_verification)?)
+impl AskClient {
+    /// `no_verification` skips TLS certificate verification of the endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`build_rustls_client_config`].
+    pub fn new(
+        endpoint: AskEndpoint,
+        no_verification: bool,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(build_rustls_client_config(no_verification)?)
             .https_or_http()
             .enable_http1()
             .enable_http2()
-            .build(),
-    );
-    let mut request_builder = hyper::Request::builder()
-        .method(hyper::Method::GET)
-        .uri(endpoint_url);
-    if let Some(auth) = ask.auth.as_deref() {
-        request_builder = request_builder.header("Authorization", auth);
+            .build();
+        let executor = hyper_util::rt::TokioExecutor::new();
+        Ok(Self {
+            endpoint,
+            client: hyper_util::client::legacy::Client::builder(executor).build(connector),
+        })
     }
-    let request = request_builder.body(http_body_util::Empty::<hyper::body::Bytes>::new())?;
-    let response =
-        tokio::time::timeout(ferric_tls::on_demand::ASK_TIMEOUT, client.request(request)).await??;
 
-    Ok(response.status().is_success())
+    /// Asks whether a certificate may be issued for `domain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or takes too long.
+    pub async fn is_allowed(
+        &self,
+        domain: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let request = self.client.request(self.endpoint.request(domain)?);
+        let response = tokio::time::timeout(ferric_tls::on_demand::ASK_TIMEOUT, request).await??;
+        Ok(response.status().is_success())
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[expect(
+        clippy::redundant_pub_crate,
+        reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+    )]
+    pub(crate) fn ask_client(url: &str) -> AskClient {
+        let config = ferric_core::config::ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "on_demand_ask".to_string(),
+                    vec![ferric_core::config::ServerConfigurationDirectiveEntry {
+                        args: vec![ferric_core::config::ServerConfigurationValue::String(
+                            url.to_string(),
+                            None,
+                        )],
+                        ..Default::default()
+                    }],
+                ))
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        AskClient::new(AskEndpoint::from_config(&config).unwrap().unwrap(), false).unwrap()
+    }
 
     #[test]
     fn test_match_hostname_exact() {

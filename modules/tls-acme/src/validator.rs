@@ -9,6 +9,8 @@ use ferric_core::config::{
 use ferric_core::validate_directive;
 use ferric_tls::validate_tls_common;
 
+use crate::config::AcmeProviderConfig;
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -28,6 +30,10 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, directory, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, profile, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+        crate::config::parse_challenge(config)
+            .map_err(|error| error.into_validation_error(config))?;
+        AcmeProviderConfig::from_block(config, &[])
+            .map_err(|error| error.into_validation_error(config))?;
         validate_directive!(config, validator_ctx.used_directives, cache, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, save, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_save(config)?;
@@ -37,7 +43,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
         // Automatic TLS on demand
         validate_directive!(config, validator_ctx.used_directives, on_demand, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        ferric_tls::on_demand::validate_ask_url(config)?;
+        ferric_tls::endpoint::AskEndpoint::validate(config)?;
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_auth, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
 
@@ -74,6 +80,8 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
             validate_directive!(fallback, local_ctx.used_directives, contact, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
             validate_directive!(fallback, local_ctx.used_directives, profile, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
             validate_directive!(fallback, local_ctx.used_directives, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+            AcmeProviderConfig::from_block(fallback, &[])
+                .map_err(|error| error.into_validation_error(fallback))?;
             for unused in fallback
                 .directives
                 .keys()
@@ -190,7 +198,9 @@ fn add_non_public_domain_diagnostics(
 
     if let Some(scope) = &ctx.scope
         && let Some(hostname) = extract_hostname_from_scope(scope)
-        && is_non_public_domain(&hostname)
+        && is_non_public_domain(hostname)
+        // Any hostname can arrive at such a host.
+        && !(hostname == "*" && flag_enabled(config, "on_demand"))
     {
         ctx.add_best_practice_violation(
                     format!(
@@ -201,19 +211,11 @@ fn add_non_public_domain_diagnostics(
     }
 }
 
-/// Extract hostname from a scope string like "http port 80 host example.com".
-fn extract_hostname_from_scope(scope: &str) -> Option<String> {
-    let (_, rest) = scope.split_once(' ')?; // for example, "http ..."
-
-    // Skip "port "
-    let after_host = rest.strip_prefix("port ")?;
-
-    // Skip port number
-    let after_port = after_host.split_whitespace().nth(1)?;
-    // after_port is either "host <name>" or "ip <addr>"
-    let hostname = after_port.strip_prefix("host ")?;
-    // Take until the next space (there might be "ip ..." after)
-    Some(hostname.split_whitespace().next()?.to_string())
+/// Extracts the hostname from a scope such as `http port 80 host example.com ip 192.0.2.1`.
+fn extract_hostname_from_scope(scope: &str) -> Option<&str> {
+    let mut words = scope.split_whitespace();
+    words.find(|word| *word == "host")?;
+    words.next()
 }
 
 /// Checks that the `save` directives of a block have one or two paths together, as others would
@@ -239,6 +241,104 @@ fn validate_save(config: &ServerConfigurationBlock) -> Result<(), ConfigurationV
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn validate(
+        config: &ServerConfigurationBlock,
+        scope: Option<&str>,
+    ) -> Result<Vec<String>, ConfigurationValidationError> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: scope.map(ToString::to_string),
+        };
+        TlsAcmeConfigurationValidator.validate_block(config, &mut ctx)?;
+        let messages = ctx.diagnostics.into_iter().map(|it| it.message);
+        Ok(messages.collect())
+    }
+
+    fn block(
+        directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, entry)| (name.to_string(), vec![entry]))
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn text(value: &str) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(value.to_string(), None)],
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+    }
+
+    // Requirement: a value that has no effect is an error, also in a fallback.
+    #[test]
+    fn unusable_values_are_errors() {
+        let fallback = |entry| ServerConfigurationDirectiveEntry {
+            children: Some(block(vec![entry])),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        assert!(validate(&block(vec![("challenge", text("dns-01"))]), None).is_ok());
+        let directory = || ("directory", text("https://acme.test/directory"));
+        assert!(validate(&block(vec![directory()]), None).is_ok());
+        assert!(validate(&block(vec![("fallback", fallback(directory()))]), None).is_ok());
+
+        let eab = || ServerConfigurationDirectiveEntry {
+            args: ["id", "not base64"]
+                .map(|it| ServerConfigurationValue::String(it.to_string(), None))
+                .to_vec(),
+            ..ServerConfigurationDirectiveEntry::default()
+        };
+        for (entry, directive) in [
+            (("challenge", text("dns-1")), "challenge"),
+            (("directory", text("acme.test/directory")), "directory"),
+            (("eab", eab()), "eab"),
+            (("on_demand_ask", text("ask.test")), "on_demand_ask"),
+            (("fallback", fallback(("eab", eab()))), "eab"),
+            (
+                ("fallback", fallback(("directory", text("x")))),
+                "directory",
+            ),
+        ] {
+            let error = validate(&block(vec![entry]), None).unwrap_err().to_string();
+            assert!(error.contains(&format!("`{directive}`")), "{error}");
+        }
+    }
+
+    // Requirement: a host whose name no public certificate authority can resolve
+    // gives a warning.
+    #[test]
+    fn a_host_that_is_not_public_gives_a_warning() {
+        for (scope, hostname) in [
+            ("http port 443 host app.internal", Some("app.internal")),
+            (
+                "http port 443 host app.internal ip 192.0.2.1",
+                Some("app.internal"),
+            ),
+            ("http unix host app.internal", Some("app.internal")),
+            ("http port 443 host example.com", None),
+            ("http port 443 ip 192.0.2.1", None),
+            ("http port 443", None),
+        ] {
+            let messages = validate(&block(vec![]), Some(scope)).unwrap();
+            let warned: Vec<_> = messages
+                .iter()
+                .filter(|it| it.contains("publicly resolvable"))
+                .collect();
+            assert_eq!(warned.len(), usize::from(hostname.is_some()), "{scope}");
+            if let Some(hostname) = hostname {
+                assert!(warned[0].contains(&format!("`{hostname}`")), "{warned:?}");
+            }
+        }
+    }
 
     // Requirement: a path that would be ignored is an error.
     #[test]

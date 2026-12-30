@@ -2088,6 +2088,7 @@ dependencies = [
  "ferric-core",
  "ferric-observability",
  "getrandom 0.4.3",
+ "http",
  "num-bigint",
  "parking_lot",
  "rasn",
@@ -2100,6 +2101,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "urlencoding",
  "webpki-roots",
  "zincio",
 ]
@@ -2143,7 +2145,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "urlencoding",
  "webpki-roots",
  "xxhash-rust",
  "zincio",
