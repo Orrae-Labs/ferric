@@ -938,6 +938,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A closed pipe is no crash**: `ferric directives | head -1`, and `ferric adapt`, `version` and `validate --json`, reported a crash of the web server, and `ferric-passwd --stdin` failed. They end normally now. The server also goes on when the reader of its console log ends.
 - **`-c` works together with `--config-params`**: with `ferric run -c site.conf --config-params drift_hints=false`, Ferric ignored `site.conf` and reported a missing `file` parameter. To name the file in both is an error.
 - **Mistakes in `--config-params` are errors**: a part without `=`, an empty or repeated name, and a value of `drift_hints` other than `true`, `1`, `false` and `0` were accepted and ignored.
+- **The Windows service reports its failures**: when the server failed, for example because of an error in the configuration, the service counted as stopped without an error, so Windows did not run the recovery actions. It now ends with the service-specific error 1 and an entry in the event log, and it counts as running only once it serves clients.
 
 #### Response body replacement
 

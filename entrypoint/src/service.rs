@@ -24,6 +24,9 @@ const SERVICE_DISPLAY_NAME: &str = "Ferric web server";
 const SERVICE_DESCRIPTION: &str =
     "Ferric is a fast, modern web server built for production debugging.";
 
+/// How long Windows waits for the service to start before it reports a problem.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// What `run_service` hands to the service thread, which the dispatcher
 /// starts without a way to pass arguments.
 struct ServiceLaunch {
@@ -77,7 +80,7 @@ pub(crate) fn run_service(
 
 fn service_main(_arguments: Vec<std::ffi::OsString>) {
     if let Err(e) = run_service_impl() {
-        eprintln!("Service failed: {e}");
+        ferric_core::log_error!("The {SERVICE_NAME} service failed: {e}");
     }
 }
 
@@ -122,22 +125,59 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
 
     let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)?;
 
-    let Some(launch) = LAUNCH.lock().take() else {
-        return Err(anyhow::anyhow!("Windows service command line parameters not set").into());
+    let set_state = |current_state, exit_code| {
+        let is_running = current_state == ServiceState::Running;
+        status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state,
+            controls_accepted: if is_running {
+                ServiceControlAccept::STOP | ServiceControlAccept::PARAM_CHANGE
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code,
+            checkpoint: 0,
+            wait_hint: if current_state == ServiceState::StartPending {
+                START_TIMEOUT
+            } else {
+                Duration::ZERO
+            },
+            process_id: None,
+        })
     };
 
-    ferric_core::log_info!("{} service started", SERVICE_NAME,);
-
-    let mut status = ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::Running,
-        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::PARAM_CHANGE,
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::default(),
-        process_id: None,
+    let result = set_state(ServiceState::StartPending, ServiceExitCode::NO_ERROR)
+        .map_err(|error| EntrypointError::Failed(Box::new(error)))
+        .and_then(|()| {
+            serve(&|| {
+                ferric_core::log_info!("{SERVICE_NAME} service started");
+                if let Err(error) = set_state(ServiceState::Running, ServiceExitCode::NO_ERROR) {
+                    ferric_core::log_error!("Cannot report that the service runs: {error}");
+                }
+            })
+        });
+    // The process can end as soon as the service is reported as stopped, so the log comes first.
+    let exit_code = match &result {
+        Ok(()) => {
+            ferric_core::log_info!("{SERVICE_NAME} service stopped");
+            ServiceExitCode::NO_ERROR
+        }
+        Err(error) => {
+            ferric_core::log_error!("Server error: {error}");
+            ServiceExitCode::ServiceSpecific(1)
+        }
     };
-    status_handle.set_service_status(status.clone())?;
+    set_state(ServiceState::Stopped, exit_code)?;
+
+    Ok(())
+}
+
+/// Runs the server with what [`run_service`] left in [`LAUNCH`].
+fn serve(on_started: &dyn Fn()) -> Result<(), EntrypointError> {
+    let launch = LAUNCH
+        .lock()
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("Windows service command line parameters not set"))?;
 
     if let Ok(mut program_dir) = std::env::current_exe() {
         program_dir.pop();
@@ -149,18 +189,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let server_result = crate::run(&launch.config, launch.verbose, launch.loaders);
-
-    if let Err(e) = server_result {
-        ferric_core::log_error!("Server error: {}", e);
-    }
-
-    status.current_state = ServiceState::Stopped;
-    status_handle.set_service_status(status)?;
-
-    ferric_core::log_info!("{} service stopped", SERVICE_NAME);
-
-    Ok(())
+    crate::run(&launch.config, launch.verbose, launch.loaders, on_started)
 }
 
 #[expect(
@@ -198,14 +227,13 @@ pub(crate) fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::erro
 
     service.set_description(SERVICE_DESCRIPTION)?;
 
-    println!("Service '{SERVICE_NAME}' installed successfully");
-    println!("The service will start with the configured arguments.");
-    println!();
-    println!("To start the service:");
-    println!("  sc start {SERVICE_NAME}");
-    println!();
-    println!("To view service logs, open Event Viewer and navigate to:");
-    println!("  Windows Logs -> Application (look for '{SERVICE_NAME}' source)");
+    crate::print_result(format_args!(
+        "Service '{SERVICE_NAME}' installed successfully\n\
+         The service will start with the configured arguments.\n\n\
+         To start the service:\n  sc start {SERVICE_NAME}\n\n\
+         To view service logs, open Event Viewer and navigate to:\n  \
+         Windows Logs -> Application (look for '{SERVICE_NAME}' source)"
+    ))?;
 
     Ok(())
 }
@@ -227,7 +255,7 @@ pub(crate) fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(status) = service.query_status()
         && status.current_state != windows_service::service::ServiceState::Stopped
     {
-        println!("Stopping service...");
+        crate::print_result(format_args!("Stopping service..."))?;
         service.stop()?;
 
         let timeout = Duration::from_secs(30);
@@ -244,7 +272,9 @@ pub(crate) fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
 
     service.delete()?;
 
-    println!("Service '{SERVICE_NAME}' uninstalled successfully");
+    crate::print_result(format_args!(
+        "Service '{SERVICE_NAME}' uninstalled successfully"
+    ))?;
 
     Ok(())
 }

@@ -280,7 +280,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError
             if service {
                 return service::run_service(config, verbose, loaders);
             }
-            run(&config, verbose, loaders)?;
+            run(&config, verbose, loaders, &|| {})?;
         }
         #[cfg(unix)]
         Commands::Daemon {
@@ -364,7 +364,7 @@ fn run_daemon(
     let _pid_file = pid_file.map(daemon::PidFile::create).transpose()?;
 
     log_info!("Starting web server as daemon...");
-    run(config, verbose, loaders)?;
+    run(config, verbose, loaders, &|| {})?;
 
     Ok(())
 }
@@ -807,10 +807,12 @@ fn print_validation_result(
     Ok(())
 }
 
+/// Runs the server until it is told to shut down. Calls `on_started` once it serves clients.
 pub(crate) fn run(
     config: &ConfigSource,
     verbose: bool,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
+    on_started: &dyn Fn(),
 ) -> Result<(), EntrypointError> {
     let log_level = if verbose {
         LogLevel::Debug
@@ -855,6 +857,7 @@ pub(crate) fn run(
         &global_validator_registry,
         &per_protocol_validator_registry,
         &std::rc::Rc::new(scoped_validator_registry),
+        on_started,
     )?;
 
     Ok(())
@@ -1075,6 +1078,7 @@ fn load_modules(
     global_validator_registry: &[ConfigValidator],
     per_protocol_validator_registry: &PerProtocolValidators,
     scoped_validator_registry: &ScopedValidators,
+    on_started: &dyn Fn(),
 ) -> Result<(), Box<dyn std::error::Error>> {
     // FIXME: the loop phase is encoded by these two Options (both None before
     // the first load, both Some once running), so the mixed states are
@@ -1111,6 +1115,9 @@ fn load_modules(
                 };
 
                 let start_error = start_modules(modules, runtime, first_time)?;
+                if first_time {
+                    on_started();
+                }
                 record_successful_load(metadata, first_time, start_error.clone());
                 reload_state.1.set_state(start_error);
 
