@@ -18,9 +18,9 @@ use super::{
 };
 
 #[cfg(target_os = "freebsd")]
-type IpTosTy = u8;
+type IpTos = u8;
 #[cfg(not(target_os = "freebsd"))]
-type IpTosTy = c_int;
+type IpTos = c_int;
 
 /// The state of a UDP socket that sends and receives with ECN and other specializations.
 ///
@@ -42,17 +42,17 @@ impl UdpSocketState {
     /// # Errors
     ///
     /// Returns an error if the socket does not support a required option.
-    pub fn new(sock: &UdpSockRef<'_>) -> io::Result<Self> {
-        let io = &sock.0;
-        io.set_nonblocking(true)?;
+    pub fn new(socket: &UdpSockRef<'_>) -> io::Result<Self> {
+        let socket = &socket.0;
+        socket.set_nonblocking(true)?;
 
-        let is_ipv4 = io.local_addr()?.is_ipv4();
+        let is_ipv4 = socket.local_addr()?.is_ipv4();
 
         // macOS does not support IP_RECVTOS on dual-stack sockets :(
         // older macos versions also don't have the flag and will error out if we don't ignore it
-        if (is_ipv4 || !io.only_v6()?)
+        if (is_ipv4 || !socket.only_v6()?)
             && let Err(error) =
-                set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
+                set_socket_option(&**socket, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
         {
             tracing::debug!("Ignoring error setting IP_RECVTOS on socket: {error:?}");
         }
@@ -62,23 +62,25 @@ impl UdpSocketState {
         #[cfg(target_os = "linux")]
         {
             // opportunistically try to enable GRO. See gro::gro_segments().
-            if let Err(error) = set_socket_option(&**io, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON) {
+            if let Err(error) =
+                set_socket_option(&**socket, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON)
+            {
                 tracing::debug!("Ignoring error setting UDP_GRO on socket: {error:?}");
             }
 
             // Forbid IPv4 fragmentation. Set even for IPv6 to account for IPv6 mapped IPv4 addresses.
             may_fragment |= !set_socket_option_supported(
-                &**io,
+                &**socket,
                 libc::IPPROTO_IP,
                 libc::IP_MTU_DISCOVER,
                 libc::IP_PMTUDISC_PROBE,
             )?;
 
             if is_ipv4 {
-                set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_PKTINFO, OPTION_ON)?;
+                set_socket_option(&**socket, libc::IPPROTO_IP, libc::IP_PKTINFO, OPTION_ON)?;
             } else {
                 may_fragment |= !set_socket_option_supported(
-                    &**io,
+                    &**socket,
                     libc::IPPROTO_IPV6,
                     libc::IPV6_MTU_DISCOVER,
                     libc::IPV6_PMTUDISC_PROBE,
@@ -88,7 +90,7 @@ impl UdpSocketState {
         #[cfg(any(target_os = "freebsd", target_os = "macos"))]
         if is_ipv4 {
             may_fragment |= !set_socket_option_supported(
-                &**io,
+                &**socket,
                 libc::IPPROTO_IP,
                 libc::IP_DONTFRAG,
                 OPTION_ON,
@@ -96,18 +98,28 @@ impl UdpSocketState {
             // IP_RECVDSTADDR == IP_SENDSRCADDR on FreeBSD
             // macOS uses only IP_RECVDSTADDR, no IP_SENDSRCADDR on macOS
             // macOS also supports IP_PKTINFO
-            set_socket_option(&**io, libc::IPPROTO_IP, libc::IP_RECVDSTADDR, OPTION_ON)?;
+            set_socket_option(&**socket, libc::IPPROTO_IP, libc::IP_RECVDSTADDR, OPTION_ON)?;
         }
 
         // Options standardized in RFC 3542
         if !is_ipv4 {
-            set_socket_option(&**io, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, OPTION_ON)?;
-            set_socket_option(&**io, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS, OPTION_ON)?;
+            set_socket_option(
+                &**socket,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_RECVPKTINFO,
+                OPTION_ON,
+            )?;
+            set_socket_option(
+                &**socket,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_RECVTCLASS,
+                OPTION_ON,
+            )?;
             // Linux's IP_PMTUDISC_PROBE allows us to operate under interface MTU rather than the
             // kernel's path MTU guess, but actually disabling fragmentation requires this too. See
             // __ip6_append_data in ip6_output.c.
             may_fragment |= !set_socket_option_supported(
-                &**io,
+                &**socket,
                 libc::IPPROTO_IPV6,
                 libc::IPV6_DONTFRAG,
                 OPTION_ON,
@@ -205,14 +217,14 @@ impl UdpSocketState {
 /// The source address to ask for. FreeBSD refuses one for IPv4 if the socket is bound to an
 /// address.
 #[cfg(target_os = "freebsd")]
-fn source_address(io: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Option<IpAddr>> {
-    let bound = io.local_addr()?.as_socket_ipv4();
+fn source_address(socket: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Option<IpAddr>> {
+    let bound = socket.local_addr()?.as_socket_ipv4();
     let may_ask = bound.is_none_or(|bound| bound.ip().is_unspecified());
     Ok(src_ip.filter(|ip| may_ask || ip.is_ipv6()))
 }
 
-fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-    let result = send_message(state, io, transmit);
+fn send(state: &UdpSocketState, socket: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+    let result = send_message(state, socket, transmit);
     // Some network adapters and drivers do not support GSO. Unfortunately, Linux
     // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
     // when we try to actually send datagrams using it.
@@ -221,7 +233,7 @@ fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io
         && let Some(libc::EIO | libc::EINVAL) = error.raw_os_error()
         && let Some(segment_size) = gso_segment_size(transmit)
     {
-        return send_segments(state, io, transmit, segment_size);
+        return send_segments(state, socket, transmit, segment_size);
     }
     result
 }
@@ -233,7 +245,7 @@ fn send(state: &UdpSocketState, io: &SockRef<'_>, transmit: &Transmit<'_>) -> io
 #[cfg(target_os = "linux")]
 fn send_segments(
     state: &UdpSocketState,
-    io: &SockRef<'_>,
+    socket: &SockRef<'_>,
     transmit: &Transmit<'_>,
     segment_size: usize,
 ) -> io::Result<()> {
@@ -243,7 +255,7 @@ fn send_segments(
             segment_size: None,
             ..transmit.clone()
         };
-        send_message(state, io, &segment)
+        send_message(state, socket, &segment)
     });
     results.next().unwrap_or(Ok(()))?;
     if state.max_gso_segments.swap(1, Ordering::Relaxed) > 1 {
@@ -266,7 +278,7 @@ enum Ipv4Ecn {
 /// Sends `transmit` with one message, and again without `IP_TOS` if the system refuses that.
 fn send_message(
     state: &UdpSocketState,
-    io: &SockRef<'_>,
+    socket: &SockRef<'_>,
     transmit: &Transmit<'_>,
 ) -> io::Result<()> {
     let ipv4_ecn = if state.tos_refused.load(Ordering::Relaxed) {
@@ -274,13 +286,13 @@ fn send_message(
     } else {
         Ipv4Ecn::Send
     };
-    let result = sendmsg(io, transmit, ipv4_ecn);
+    let result = sendmsg(socket, transmit, ipv4_ecn);
     if let Err(error) = &result
         && error.raw_os_error() == Some(libc::EINVAL)
         && ipv4_ecn == Ipv4Ecn::Send
         && has_ipv4_destination(transmit)
     {
-        sendmsg(io, transmit, Ipv4Ecn::Omit)?;
+        sendmsg(socket, transmit, Ipv4Ecn::Omit)?;
         // It was not the address or anything else that the system refused.
         state.tos_refused.store(true, Ordering::Relaxed);
         return Ok(());
@@ -297,12 +309,12 @@ const fn has_ipv4_destination(transmit: &Transmit<'_>) -> bool {
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
-fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, ipv4_ecn: Ipv4Ecn) -> io::Result<()> {
+fn sendmsg(socket: &SockRef<'_>, transmit: &Transmit<'_>, ipv4_ecn: Ipv4Ecn) -> io::Result<()> {
     #[cfg(target_os = "freebsd")]
-    let src_ip = source_address(io, transmit.src_ip)?;
+    let src_ip = source_address(socket, transmit.src_ip)?;
     #[cfg(not(target_os = "freebsd"))]
     let src_ip = transmit.src_ip;
-    let dst_addr = SockAddr::from(transmit.destination);
+    let destination = SockAddr::from(transmit.destination);
     let mut iovec = libc::iovec {
         // `sendmsg` only reads the buffer, but shares the type with `recvmsg`.
         iov_base: transmit.contents.as_ptr().cast_mut().cast(),
@@ -311,16 +323,16 @@ fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, ipv4_ecn: Ipv4Ecn) -> io::
     let mut cmsgs = cmsg::Aligned([0; CMSG_LEN]);
     let mut hdr = empty_header();
     // As above, `sendmsg` only reads the address.
-    hdr.msg_name = dst_addr.as_ptr().cast_mut().cast();
-    hdr.msg_namelen = dst_addr.len();
+    hdr.msg_name = destination.as_ptr().cast_mut().cast();
+    hdr.msg_namelen = destination.len();
     hdr.msg_iov = &raw mut iovec;
     hdr.msg_iovlen = 1;
     encode_cmsgs(&mut hdr, &mut cmsgs, transmit, src_ip, ipv4_ecn)?;
 
     loop {
-        // SAFETY: the header has only pointers to `dst_addr`, `iovec` with the contents of the
+        // SAFETY: the header has only pointers to `destination`, `iovec` with the contents of the
         // datagram, and `cmsgs`, which outlive the call, each with its length.
-        let sent = unsafe { libc::sendmsg(io.as_raw_fd(), &raw const hdr, 0) };
+        let sent = unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const hdr, 0) };
         if sent >= 0 {
             return Ok(());
         }
@@ -337,15 +349,19 @@ fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, ipv4_ecn: Ipv4Ecn) -> io::
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
-fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
+fn recv(
+    socket: &SockRef<'_>,
+    bufs: &mut [IoSliceMut<'_>],
+    meta: &mut [RecvMeta],
+) -> io::Result<usize> {
     let mut names = [const { MaybeUninit::<SockAddrStorage>::uninit() }; BATCH_SIZE];
-    let mut ctrls = [cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit()); BATCH_SIZE];
+    let mut controls = [cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit()); BATCH_SIZE];
     let mut hdrs = [libc::mmsghdr {
         msg_hdr: empty_header(),
         msg_len: 0,
     }; BATCH_SIZE];
     let max_msg_count = bufs.len().min(meta.len()).min(BATCH_SIZE);
-    for (((hdr, buf), name), ctrl) in hdrs.iter_mut().zip(bufs).zip(&mut names).zip(&mut ctrls) {
+    for (((hdr, buf), name), ctrl) in hdrs.iter_mut().zip(bufs).zip(&mut names).zip(&mut controls) {
         prepare_recv(
             buf,
             name.write(SockAddrStorage::zeroed()),
@@ -359,7 +375,7 @@ fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) ->
         // each with its length. A timeout may be null.
         let received = unsafe {
             libc::recvmmsg(
-                io.as_raw_fd(),
+                socket.as_raw_fd(),
                 hdrs.as_mut_ptr(),
                 from_usize(max_msg_count),
                 0,
@@ -383,8 +399,12 @@ fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) ->
 }
 
 #[cfg(target_os = "macos")]
-fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> io::Result<usize> {
-    recv_single(io, bufs, meta)
+fn recv(
+    socket: &SockRef<'_>,
+    bufs: &mut [IoSliceMut<'_>],
+    meta: &mut [RecvMeta],
+) -> io::Result<usize> {
+    recv_single(socket, bufs, meta)
 }
 
 /// Receives one datagram.
@@ -394,7 +414,7 @@ fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) ->
     reason = "system call through libc, which has no safe wrapper"
 )]
 fn recv_single(
-    io: &SockRef<'_>,
+    socket: &SockRef<'_>,
     bufs: &mut [IoSliceMut<'_>],
     meta: &mut [RecvMeta],
 ) -> io::Result<usize> {
@@ -408,7 +428,7 @@ fn recv_single(
     let len = loop {
         // SAFETY: the header has only pointers to the buffer, the address and the control
         // messages, which outlive the call, each with its length.
-        let received = unsafe { libc::recvmsg(io.as_raw_fd(), &raw mut hdr, 0) };
+        let received = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut hdr, 0) };
         if received >= 0 {
             break to_usize(received);
         }
@@ -461,7 +481,7 @@ fn encode_cmsgs(
     let ecn = transmit.ecn.map_or(0, |codepoint| codepoint as u8);
     if has_ipv4_destination(transmit) {
         if ipv4_ecn == Ipv4Ecn::Send {
-            encoder.push(libc::IPPROTO_IP, libc::IP_TOS, IpTosTy::from(ecn))?;
+            encoder.push(libc::IPPROTO_IP, libc::IP_TOS, IpTos::from(ecn))?;
         }
     } else {
         encoder.push(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, c_int::from(ecn))?;
@@ -625,7 +645,7 @@ fn probe_socket() -> io::Result<std::net::UdpSocket> {
 
 #[cfg(target_os = "linux")]
 mod gso {
-    use std::{ffi::CStr, io, str::FromStr as _, sync::LazyLock};
+    use std::{ffi::CStr, io, sync::LazyLock};
 
     use super::{probe_socket, set_socket_option};
 
@@ -675,7 +695,7 @@ mod gso {
             }
         };
 
-        let Some(kernel_version) = KernelVersion::from_str(&kernel_version_string) else {
+        let Some(kernel_version) = KernelVersion::parse(&kernel_version_string) else {
             tracing::warn!(
                 "GSO disabled: failed to parse kernel version ({kernel_version_string})"
             );
@@ -696,13 +716,13 @@ mod gso {
     )]
     fn kernel_version_string() -> io::Result<String> {
         // SAFETY: the structure has only arrays of characters, for which zero is valid.
-        let mut names: libc::utsname = unsafe { std::mem::zeroed() };
+        let mut system: libc::utsname = unsafe { std::mem::zeroed() };
         // SAFETY: the pointer is valid for writes of the structure.
-        if unsafe { libc::uname(&raw mut names) } != 0 {
+        if unsafe { libc::uname(&raw mut system) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the system ends the name with a zero byte in the array, which outlives the use.
-        let release = unsafe { CStr::from_ptr(names.release.as_ptr()) };
+        let release = unsafe { CStr::from_ptr(system.release.as_ptr()) };
         Ok(release.to_string_lossy().into_owned())
     }
 
@@ -714,14 +734,14 @@ mod gso {
     }
 
     impl KernelVersion {
-        fn from_str(release: &str) -> Option<Self> {
-            let mut split = release
+        fn parse(release: &str) -> Option<Self> {
+            let mut numbers = release
                 .split_once('-')
-                .map_or(release, |pair| pair.0)
+                .map_or(release, |(numbers, _build)| numbers)
                 .split('.');
 
-            let version = u8::from_str(split.next()?).ok()?;
-            let major_revision = u8::from_str(split.next()?).ok()?;
+            let version = numbers.next()?.parse().ok()?;
+            let major_revision = numbers.next()?.parse().ok()?;
 
             Some(Self {
                 version,
@@ -736,21 +756,21 @@ mod gso {
 
         #[test]
         fn parse_current_kernel_version_release_string() {
-            KernelVersion::from_str(&kernel_version_string().unwrap()).unwrap();
+            KernelVersion::parse(&kernel_version_string().unwrap()).unwrap();
         }
 
         #[test]
         fn parse_kernel_version_release_string() {
             // These are made up for the test
             assert_eq!(
-                KernelVersion::from_str("4.14"),
+                KernelVersion::parse("4.14"),
                 Some(KernelVersion {
                     version: 4,
                     major_revision: 14
                 })
             );
             assert_eq!(
-                KernelVersion::from_str("4.18"),
+                KernelVersion::parse("4.18"),
                 Some(KernelVersion {
                     version: 4,
                     major_revision: 18
@@ -758,14 +778,14 @@ mod gso {
             );
             // These were seen in the wild
             assert_eq!(
-                KernelVersion::from_str("4.14.186-27095505"),
+                KernelVersion::parse("4.14.186-27095505"),
                 Some(KernelVersion {
                     version: 4,
                     major_revision: 14
                 })
             );
             assert_eq!(
-                KernelVersion::from_str("6.8.0-59-generic"),
+                KernelVersion::parse("6.8.0-59-generic"),
                 Some(KernelVersion {
                     version: 6,
                     major_revision: 8

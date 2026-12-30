@@ -267,7 +267,7 @@ fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     // we cannot use [`socket2::sendmsg()`] and [`socket2::MsgHdr`] as we do not have access
     // to the inner field which holds the WSAMSG
     let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
-    let daddr = SockAddr::from(transmit.destination);
+    let destination = SockAddr::from(transmit.destination);
 
     // `WSASendMsg` only reads the buffer and the address, but shares the types with `WSARecvMsg`.
     let mut data = WinSock::WSABUF {
@@ -275,8 +275,8 @@ fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         len: from_usize(transmit.contents.len()),
     };
     let mut wsa_msg = WinSock::WSAMSG {
-        name: daddr.as_ptr().cast_mut().cast(),
-        namelen: daddr.len(),
+        name: destination.as_ptr().cast_mut().cast(),
+        namelen: destination.len(),
         lpBuffers: &raw mut data,
         // `encode_cmsgs` sets it.
         Control: WinSock::WSABUF::default(),
