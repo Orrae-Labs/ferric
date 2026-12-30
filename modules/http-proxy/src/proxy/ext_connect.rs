@@ -20,7 +20,7 @@ const SEC_WEBSOCKET_ACCEPT: HeaderName = HeaderName::from_static("sec-websocket-
 /// The length of the random value in `Sec-WebSocket-Key` (RFC 6455 section 4.1).
 const WEBSOCKET_NONCE_LENGTH: usize = 16;
 
-/// The protocol of the tunnel that an HTTP/2 backend is asked for, if the
+/// The protocol of the tunnel that an HTTP/2 or HTTP/3 backend is asked for, if the
 /// request is an upgrade.
 ///
 /// An extended CONNECT has no body and names one protocol only. An upgrade is
@@ -122,7 +122,7 @@ pub(super) enum Handshake {
 }
 
 impl Handshake {
-    /// Converts a request with the version of the client for an HTTP/2 backend.
+    /// Converts a request with the version of the client for an HTTP/2 or HTTP/3 backend.
     /// The key is only for HTTP/1.1 (RFC 8441 section 5).
     pub(super) fn to_extended_connect(
         protocol: HeaderValue,

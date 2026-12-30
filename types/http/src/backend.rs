@@ -63,14 +63,21 @@ pub fn on_interim_response<B>(
     relay: impl Fn(StatusCode, HeaderMap) + Send + Sync + 'static,
 ) {
     hyper::ext::on_informational(request, move |response| {
-        let status = response.status();
-        if status == StatusCode::CONTINUE {
-            return;
-        }
-        let mut headers = response.headers().clone();
-        remove_response_connection_fields(status, &mut headers);
-        relay(status, headers);
+        relay_interim_response(response.status(), response.headers().clone(), &relay);
     });
+}
+
+/// Gives one interim response of a backend to `relay`, as [`on_interim_response`] does.
+pub fn relay_interim_response(
+    status: StatusCode,
+    mut headers: HeaderMap,
+    relay: impl Fn(StatusCode, HeaderMap),
+) {
+    if status == StatusCode::CONTINUE {
+        return;
+    }
+    remove_response_connection_fields(status, &mut headers);
+    relay(status, headers);
 }
 
 /// How long the first part of a body may take before a proxy takes it that there is one.

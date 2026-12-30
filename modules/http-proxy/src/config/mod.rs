@@ -198,12 +198,16 @@ pub(crate) fn parse_proxy_config(
         return Ok(None);
     }
     let connection = ConnectionSetup {
-        protocol: UpstreamProtocol::from_flags(cfg.http2, cfg.http2_only),
+        protocol: UpstreamProtocol::from_flags(cfg.http2, cfg.http2_only, cfg.http3_only),
         no_verification: cfg.no_verification,
         ca_bundle: cfg.ca_bundle.clone(),
         proxy_header: cfg.proxy_header,
     };
     for upstream in &mut cfg.upstreams {
+        // The validation cannot check a URL that depends on the request.
+        if cfg.http3_only {
+            upstream.check_http3()?;
+        }
         upstream.set_connection_setup(connection.clone());
     }
 
@@ -320,6 +324,7 @@ fn parse_proxy_flag(
         "keepalive" => &mut cfg.keepalive,
         "http2" => &mut cfg.http2,
         "http2_only" => &mut cfg.http2_only,
+        "http3_only" => &mut cfg.http3_only,
         "intercept_errors" => &mut cfg.intercept_errors,
         "no_verification" => &mut cfg.no_verification,
         "metrics_resolved_ip" => &mut cfg.metrics_resolved_ip,

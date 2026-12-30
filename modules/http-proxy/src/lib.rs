@@ -1,9 +1,11 @@
 //! HTTP reverse proxy module for Ferric.
+mod backend_message;
 mod config;
 mod connections;
 mod directives;
 mod first_settings;
 mod health_check;
+mod http3;
 mod metrics;
 mod per_config;
 mod proxy;

@@ -1,24 +1,40 @@
-//! Hyper `SendRequest` wrapper for connection pooling.
+//! Connections to backends that send requests, for connection pooling.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use ferric_http::backend::{BoundedReads, MAX_STREAMS, announce_unusual_body, http2_builder};
+use ferric_http::backend::{
+    BoundedReads, MAX_STREAMS, announce_unusual_body, http2_builder, relay_interim_response,
+};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
-use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
 use hyper::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
+use zincio_http::{Http3Client, Http3Readiness};
 use zincio_hyper::ZincioIo;
 
+use crate::backend_message::{BackendBody, BackendError};
 use crate::connections::{LimitPermit, PoolKey, PooledConnection, Readiness};
 use crate::first_settings::FirstSettings;
+use crate::http3;
 use crate::types::error::ProxyError;
+
+/// How long the body of a request can go on after the end of the response.
+///
+/// A backend can answer before it has read the request, and then neither read the rest
+/// nor refuse it. While it takes nothing, nobody asks the client for more either, and so
+/// nobody learns that the client has left.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const LATE_UPLOAD_LIMIT: Duration = Duration::from_secs(10);
 
 /// How far a request body has gone to the backend.
 #[derive(Clone, Copy, Debug)]
@@ -311,14 +327,35 @@ enum SendRequestInner {
         extended_connect: watch::Receiver<Option<bool>>,
         streams: Arc<StreamCount>,
     },
+    Http3(Http3Sender),
 }
 
 impl SendRequestInner {
-    #[inline]
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), hyper::Error>> {
+    /// Waits until a request can be sent. Returns whether that is so.
+    async fn wait_ready(&mut self) -> bool {
         match self {
-            Self::Http1(s) => s.poll_ready(cx),
-            Self::Http2 { sender, .. } => sender.poll_ready(cx),
+            Self::Http1(sender) => sender.ready().await.is_ok(),
+            Self::Http2 { sender, .. } => sender.ready().await.is_ok(),
+            Self::Http3(sender) => sender.client.wait_ready().await,
+        }
+    }
+
+    fn readiness(&self) -> Readiness {
+        let (is_ready, is_full) = match self {
+            Self::Http1(sender) => (sender.is_ready(), false),
+            // `hyper` would hold the next request back until a stream ends, and a
+            // tunnel can stay open for days.
+            Self::Http2 {
+                sender, streams, ..
+            } => (sender.is_ready(), streams.is_full()),
+            Self::Http3(sender) => return sender.readiness(),
+        };
+        if !is_ready {
+            Readiness::Busy
+        } else if is_full {
+            Readiness::Full
+        } else {
+            Readiness::Ready
         }
     }
 }
@@ -372,6 +409,35 @@ impl SendRequestWrapper {
         }
     }
 
+    /// Starts HTTP/3 on a connection to a backend, over the socket of `endpoint`.
+    pub(crate) fn http3(conn: quinn::Connection, endpoint: Rc<quinn::Endpoint>) -> Self {
+        let (client, driver) = http3::start(&conn);
+        let driver = driver.limit_late_uploads(|| zincio::time::sleep(LATE_UPLOAD_LIMIT));
+        zincio::spawn_detached(http3::drive(driver, conn.clone(), endpoint));
+        Self {
+            failure: ConnectionFailure::default(),
+            inner: Some(SendRequestInner::Http3(Http3Sender {
+                client,
+                conn,
+                answers: Arc::default(),
+            })),
+            last_used: std::time::Instant::now(),
+        }
+    }
+
+    /// The same connection for other requests, if they can use it while a request is
+    /// still being sent.
+    pub(crate) fn for_others(&self) -> Option<Self> {
+        let Some(SendRequestInner::Http3(sender)) = &self.inner else {
+            return None;
+        };
+        Some(Self {
+            failure: Arc::clone(&self.failure),
+            inner: Some(SendRequestInner::Http3(sender.clone())),
+            last_used: std::time::Instant::now(),
+        })
+    }
+
     #[cfg(test)]
     #[inline]
     pub(crate) fn empty() -> Self {
@@ -388,6 +454,7 @@ impl SendRequestWrapper {
         match &self.inner {
             Some(SendRequestInner::Http1(inner)) => inner.is_closed(),
             Some(SendRequestInner::Http2 { sender, .. }) => sender.is_closed(),
+            Some(SendRequestInner::Http3(sender)) => sender.client.is_closed(),
             None => true,
         }
     }
@@ -398,33 +465,19 @@ impl SendRequestWrapper {
         if self.is_closed() {
             return Readiness::Dead;
         }
-        let is_ready = match &self.inner {
-            Some(SendRequestInner::Http1(s)) => s.is_ready(),
-            Some(SendRequestInner::Http2 { sender, .. }) => sender.is_ready(),
-            None => false,
-        };
-        if !is_ready {
-            // Intentionally do NOT refresh `last_used` here: it marks the last
-            // actual send, and refreshing on every busy poll would defeat idle
-            // expiry (a perpetually-busy connection would look forever fresh).
-            return Readiness::Busy;
+        let readiness = self
+            .inner
+            .as_ref()
+            .map_or(Readiness::Busy, SendRequestInner::readiness);
+        // Intentionally do NOT refresh `last_used` for a busy connection: it marks
+        // the last actual send, and refreshing on every busy poll would defeat idle
+        // expiry (a perpetually-busy connection would look forever fresh).
+        if matches!(readiness, Readiness::Ready | Readiness::Full)
+            && timeout.is_some_and(|t| self.last_used.elapsed() > t)
+        {
+            return Readiness::Dead;
         }
-        if timeout.is_some_and(|t| self.last_used.elapsed() > t) {
-            Readiness::Dead
-        } else if self.has_all_streams_open() {
-            Readiness::Full
-        } else {
-            Readiness::Ready
-        }
-    }
-
-    /// Whether the backend allows no more streams. `hyper` would hold the next
-    /// request back until one ends, and a tunnel can stay open for days.
-    fn has_all_streams_open(&self) -> bool {
-        match &self.inner {
-            Some(SendRequestInner::Http2 { streams, .. }) => streams.is_full(),
-            Some(SendRequestInner::Http1(_)) | None => false,
-        }
+        readiness
     }
 
     /// Wait until the connection becomes ready, closed, or the idle timeout elapses.
@@ -432,17 +485,10 @@ impl SendRequestWrapper {
     /// Returns `true` if the connection is now ready, `false` if closed/timed out.
     #[inline]
     pub(crate) async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
-        std::future::poll_fn(|cx| match &mut self.inner {
-            Some(i) => match i.poll_ready(cx) {
-                Poll::Ready(Ok(())) => {
-                    Poll::Ready(timeout.is_none_or(|t| self.last_used.elapsed() <= t))
-                }
-                Poll::Ready(Err(_)) => Poll::Ready(false),
-                Poll::Pending => Poll::Pending,
-            },
-            None => Poll::Ready(false),
-        })
-        .await
+        let Some(inner) = &mut self.inner else {
+            return false;
+        };
+        inner.wait_ready().await && timeout.is_none_or(|t| self.last_used.elapsed() <= t)
     }
 
     /// Sends a request. The stream that comes with the response is the one of an
@@ -457,13 +503,17 @@ impl SendRequestWrapper {
     pub(crate) async fn send_request(
         &mut self,
         req: Request<ProxyBody>,
-    ) -> Result<(Response<Incoming>, Option<Arc<OpenStream>>), ProxyError> {
-        let (result, inner, stream) = match self.inner.take() {
-            Some(SendRequestInner::Http1(mut inner)) => (
-                inner.try_send_request(req).await,
-                SendRequestInner::Http1(inner),
-                None,
-            ),
+    ) -> Result<(Response<BackendBody>, Option<Arc<OpenStream>>), ProxyError> {
+        let (response, inner, stream) = match self.inner.take() {
+            Some(SendRequestInner::Http1(mut inner)) => {
+                let result = inner.try_send_request(req).await;
+                let response = result.map_err(|e| self.send_error(e))?;
+                (
+                    response.map(BackendBody::Hyper),
+                    SendRequestInner::Http1(inner),
+                    None,
+                )
+            }
             Some(SendRequestInner::Http2 {
                 mut sender,
                 extended_connect,
@@ -471,19 +521,21 @@ impl SendRequestWrapper {
             }) => {
                 let stream = OpenStream::new(&streams);
                 let req = req.map(|body| body.on_stream(Arc::clone(&stream)));
-                (
-                    sender.try_send_request(req).await,
-                    SendRequestInner::Http2 {
-                        sender,
-                        extended_connect,
-                        streams,
-                    },
-                    Some(stream),
-                )
+                let result = sender.try_send_request(req).await;
+                let response = result.map_err(|e| self.send_error(e))?;
+                let inner = SendRequestInner::Http2 {
+                    sender,
+                    extended_connect,
+                    streams,
+                };
+                (response.map(BackendBody::Hyper), inner, Some(stream))
+            }
+            Some(SendRequestInner::Http3(sender)) => {
+                let response = sender.send_request(req).await?;
+                (response, SendRequestInner::Http3(sender), None)
             }
             None => return Err(ProxyError::NoConnectionToSendOn),
         };
-        let response = result.map_err(|e| self.send_error(e))?;
         self.inner = Some(inner);
         self.last_used = std::time::Instant::now();
         Ok((response, stream))
@@ -494,7 +546,7 @@ impl SendRequestWrapper {
         let is_unsent = error.message().is_some() || is_refused_stream(error.error());
         let reason = self.failure.get().cloned();
         ProxyError::SendRequestFailed {
-            error: reason.unwrap_or_else(|| Arc::new(error.into_error())),
+            error: BackendError::Hyper(reason.unwrap_or_else(|| Arc::new(error.into_error()))),
             is_unsent,
         }
     }
@@ -502,21 +554,23 @@ impl SendRequestWrapper {
     #[inline]
     #[must_use]
     pub(crate) const fn multiplexable(&self) -> bool {
-        matches!(&self.inner, Some(SendRequestInner::Http2 { .. }))
+        self.extended_connect()
     }
 
     /// Whether the backend announces extended CONNECT, once its settings have
     /// come. If the connection ends before that, sending on it tells why.
     pub(crate) async fn does_extended_connect(&mut self) -> bool {
-        let Some(SendRequestInner::Http2 {
-            extended_connect, ..
-        }) = &mut self.inner
-        else {
-            return false;
-        };
-        match extended_connect.wait_for(Option::is_some).await {
-            Ok(known) => *known == Some(true),
-            Err(_ended) => true,
+        match &mut self.inner {
+            Some(SendRequestInner::Http2 {
+                extended_connect, ..
+            }) => match extended_connect.wait_for(Option::is_some).await {
+                Ok(known) => *known == Some(true),
+                Err(_ended) => true,
+            },
+            Some(SendRequestInner::Http3(sender)) => {
+                sender.client.does_extended_connect().await.unwrap_or(true)
+            }
+            Some(SendRequestInner::Http1(_)) | None => false,
         }
     }
 
@@ -524,7 +578,71 @@ impl SendRequestWrapper {
     #[inline]
     #[must_use]
     pub(crate) const fn extended_connect(&self) -> bool {
-        matches!(&self.inner, Some(SendRequestInner::Http2 { .. }))
+        match &self.inner {
+            Some(SendRequestInner::Http2 { .. } | SendRequestInner::Http3(_)) => true,
+            Some(SendRequestInner::Http1(_)) | None => false,
+        }
+    }
+}
+
+/// An HTTP/3 connection, which several requests can use at once.
+#[derive(Clone)]
+struct Http3Sender {
+    client: Http3Client<ProxyBody>,
+    /// Knows why the connection ended.
+    conn: quinn::Connection,
+    answers: Arc<http3::Answers>,
+}
+
+impl Http3Sender {
+    fn readiness(&self) -> Readiness {
+        match self.client.readiness() {
+            Http3Readiness::Closed => Readiness::Dead,
+            Http3Readiness::Ready
+                if self.client.open_requests() < http3::MAX_REQUESTS
+                    && !self.answers.are_overdue(&self.conn) =>
+            {
+                Readiness::Ready
+            }
+            Http3Readiness::Ready | Http3Readiness::Full => Readiness::Full,
+        }
+    }
+
+    /// Sends a request, and the interim responses to its client.
+    async fn send_request(
+        &self,
+        mut req: Request<ProxyBody>,
+    ) -> Result<Response<BackendBody>, ProxyError> {
+        if let Some(protocol) = req.extensions_mut().remove::<hyper::ext::Protocol>() {
+            // `Upgrade` also allows a version after a slash, which `:protocol` does not.
+            let protocol = zincio_http::Protocol::from_bytes(protocol.as_ref())
+                .ok_or(ProxyError::ExtendedConnectUnsupported)?;
+            req.extensions_mut().insert(protocol);
+        }
+        let interim = zincio_http::interim_responses(&req);
+        let on_interim = |status, headers| {
+            if let Some(interim) = &interim {
+                relay_interim_response(status, headers, |status, headers| {
+                    interim.send(status, headers);
+                });
+            }
+        };
+        self.answers.expect_one(&self.conn);
+        let response = self.client.send_request(req, on_interim).await;
+        let response = response.map_err(|error| {
+            let is_too_large = error.is_request_head_too_large();
+            let is_unsent = error.is_unprocessed();
+            let error = BackendError::http3(error, &self.conn);
+            if is_too_large {
+                ProxyError::RequestHeadTooLarge(error)
+            } else {
+                ProxyError::SendRequestFailed { error, is_unsent }
+            }
+        })?;
+        Ok(response.map(|body| BackendBody::Http3 {
+            body: Box::new(body),
+            conn: self.conn.clone(),
+        }))
     }
 }
 

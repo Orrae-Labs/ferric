@@ -367,6 +367,13 @@ pub(crate) fn register_connection_feature_directives(
     );
     register_directive(
         registry,
+        "http3_only",
+        "http3_only [bool]",
+        "This directive restricts upstream connections to HTTP/3 only.",
+        subblock("http_proxy"),
+    );
+    register_directive(
+        registry,
         "intercept_errors",
         "intercept_errors [bool]",
         "This directive enables interception of upstream error responses for custom handling.",

@@ -86,14 +86,19 @@ pub(crate) enum UpstreamProtocol {
     /// HTTP/2 if TLS negotiates it, and else HTTP/1.1. Without TLS, HTTP/2.
     PreferHttp2,
     Http2Only,
+    /// QUIC and nothing else. There is no other version to fall back to.
+    Http3Only,
 }
 
 impl UpstreamProtocol {
-    /// `http2` has no effect with `http2_only`.
+    /// `http2` has no effect with `http2_only`. The validation refuses both with
+    /// `http3_only`.
     #[inline]
     #[must_use]
-    pub(crate) const fn from_flags(http2: bool, http2_only: bool) -> Self {
-        if http2_only {
+    pub(crate) const fn from_flags(http2: bool, http2_only: bool, http3_only: bool) -> Self {
+        if http3_only {
+            Self::Http3Only
+        } else if http2_only {
             Self::Http2Only
         } else if http2 {
             Self::PreferHttp2
@@ -260,6 +265,34 @@ impl Upstream {
             Self::Srv(cfg) => &mut cfg.inner,
         };
         Arc::make_mut(&mut inner.settings).connection = connection;
+    }
+
+    /// Checks that HTTP/3 can reach the backends, which it only does over TLS and UDP.
+    ///
+    /// # Errors
+    ///
+    /// Says what is in the way.
+    pub(crate) fn check_http3(&self) -> Result<(), String> {
+        let needs_https = |upstream: &dyn std::fmt::Display| {
+            format!(
+                "`http3_only` needs `https://`, as HTTP/3 always uses TLS, but the upstream is `{upstream}`"
+            )
+        };
+        match self {
+            Self::Static(StaticUpstream { url, .. }) if !url.uses_tls() => Err(needs_https(url)),
+            Self::Static(StaticUpstream {
+                target: ConnectTarget::UnixSocket { path },
+                ..
+            }) => Err(format!(
+                "`http3_only` needs a UDP port, but the upstream is the Unix socket `{path}`"
+            )),
+            Self::Srv(SrvUpstream { srv_name, .. })
+                if super::srv::srv_scheme(srv_name) != "https" =>
+            {
+                Err(needs_https(srv_name))
+            }
+            Self::Static(_) | Self::Srv(_) => Ok(()),
+        }
     }
 
     /// Resolve this upstream to a list of concrete `ResolvedUpstream` entries.
@@ -434,7 +467,7 @@ mod tests {
     #[test]
     fn only_the_protocols_in_use_tell_backends_apart() {
         let setup = |http2, http2_only| ConnectionSetup {
-            protocol: UpstreamProtocol::from_flags(http2, http2_only),
+            protocol: UpstreamProtocol::from_flags(http2, http2_only, false),
             ..ConnectionSetup::default()
         };
         assert_eq!(setup(false, true), setup(true, true));

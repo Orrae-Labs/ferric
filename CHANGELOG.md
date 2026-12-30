@@ -28,6 +28,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Reverse proxy
 
+- **HTTP/3 to backends**: with the new `http3_only` directive of `proxy`, Ferric reaches the backends over HTTP/3 and nothing else. TLS, client certificates, connection pooling, retries, health checks, trailers, `103 Early Hints` and WebSockets work as with HTTP/2 or better. Ferric refuses `http3_only` with `http2`, `http2_only`, `proxy_header`, `unix` or a URL without `https://`. The firewalls have to let UDP through.
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
 
 #### HTTP basic authentication

@@ -15,6 +15,8 @@ use ferric_core::cast::usize_to_f64;
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_observability::log_output::with_causes;
 
+use crate::backend_message::{BackendBody, BackendError};
+use crate::http3::{self, DialError};
 use crate::proxy::UpstreamTls;
 use crate::types::dns_cache::DnsCaches;
 use crate::types::health::{
@@ -205,7 +207,10 @@ fn probe_connector<C>(
         UpstreamProtocol::PreferHttp2 => {
             builder.enable_http1().enable_http2().wrap_connector(inner)
         }
-        UpstreamProtocol::Http2Only => builder.enable_http2().wrap_connector(inner),
+        // HTTP/3 has a probe of its own.
+        UpstreamProtocol::Http2Only | UpstreamProtocol::Http3Only => {
+            builder.enable_http2().wrap_connector(inner)
+        }
     }
 }
 
@@ -231,7 +236,7 @@ enum ProbeError {
     BuildRequest(http::Error),
     Request(BoxError),
     Timeout,
-    ReadBody(hyper::Error),
+    ReadBody(BackendError),
 }
 
 impl std::fmt::Display for ProbeError {
@@ -248,12 +253,11 @@ impl std::fmt::Display for ProbeError {
 
 impl std::error::Error for ProbeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        // `Display` prints the wrapped error, and for `Request` also its causes.
+        // `Display` prints the wrapped error, and for the last ones also its causes.
         match self {
             Self::InvalidUrl(e) => e.source(),
             Self::BuildRequest(e) => e.source(),
-            Self::ReadBody(e) => e.source(),
-            Self::Request(_) | Self::Timeout => None,
+            Self::Request(_) | Self::ReadBody(_) | Self::Timeout => None,
         }
     }
 }
@@ -342,7 +346,7 @@ const MAX_CHECKED_BODY: usize = 1024 * 1024;
 
 /// Reads the first [`MAX_CHECKED_BODY`] bytes of a body, or all of a shorter
 /// one.
-async fn read_start(mut body: hyper::body::Incoming) -> Result<Vec<u8>, hyper::Error> {
+async fn read_start(mut body: BackendBody) -> Result<Vec<u8>, BackendError> {
     use http_body_util::BodyExt as _;
 
     let mut start = Vec::new();
@@ -363,7 +367,7 @@ type ProbeRequest = hyper::Request<http_body_util::Full<bytes::Bytes>>;
 async fn send_probe(
     options: ProbeClientOptions<'_>,
     request: ProbeRequest,
-) -> Result<hyper::Response<hyper::body::Incoming>, BoxError> {
+) -> Result<hyper::Response<BackendBody>, BoxError> {
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
 
@@ -375,15 +379,16 @@ async fn send_probe(
         connection,
         tls,
     } = options;
-    let mut tls_config = tls
-        .client_config(
-            connection.protocol,
-            verification,
-            mtls,
-            connection.ca_bundle.clone(),
-        )?
-        .deref()
-        .to_owned();
+    let tls_config = tls.client_config(
+        connection.protocol,
+        verification,
+        mtls,
+        connection.ca_bundle.clone(),
+    )?;
+    if connection.protocol == UpstreamProtocol::Http3Only {
+        return send_http3_probe(tls_config, pinned, request).await;
+    }
+    let mut tls_config = tls_config.deref().to_owned();
     // The connector builder sets ALPN itself and panics on a config that has it.
     tls_config.alpn_protocols.clear();
     let mut client = Client::builder(TokioExecutor::new());
@@ -393,7 +398,7 @@ async fn send_probe(
     client.http2_only(match connection.protocol {
         UpstreamProtocol::Http1 => false,
         UpstreamProtocol::PreferHttp2 => !is_https,
-        UpstreamProtocol::Http2Only => true,
+        UpstreamProtocol::Http2Only | UpstreamProtocol::Http3Only => true,
     });
 
     if let Some(path) = unix_socket {
@@ -405,7 +410,8 @@ async fn send_probe(
                 connection,
             ))
             .request(request)
-            .await?);
+            .await?
+            .map(BackendBody::Hyper));
         #[cfg(not(unix))]
         return Err(format!("Unix sockets are not supported on this platform: {path}").into());
     }
@@ -418,7 +424,46 @@ async fn send_probe(
     Ok(client
         .build(probe_connector(http, tls_config, connection))
         .request(request)
-        .await?)
+        .await?
+        .map(BackendBody::Hyper))
+}
+
+/// Sends a probe over a new HTTP/3 connection. It ends with the body of the response.
+async fn send_http3_probe(
+    tls_config: Arc<rustls::ClientConfig>,
+    pinned: Option<SocketAddr>,
+    request: ProbeRequest,
+) -> Result<hyper::Response<BackendBody>, BoxError> {
+    let uri = request.uri();
+    let host = uri.host().unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|ipv6| ipv6.strip_suffix(']'))
+        .unwrap_or(host);
+    let addresses = match pinned {
+        Some(address) => vec![address],
+        None => tokio::net::lookup_host((host, uri.port_u16().unwrap_or(443)))
+            .await?
+            .collect(),
+    };
+    let open_socket = |address| http3::open_endpoint(address, Arc::new(quinn::TokioRuntime));
+    let (conn, _socket) = http3::dial(addresses, host, tls_config, open_socket, tokio::time::sleep)
+        .await
+        .map_err(|error| match error {
+            DialError::Tls(error) => error.into(),
+            DialError::Socket(error) => error.into(),
+            DialError::Connection(error) => BoxError::from(http3::describe(&error)),
+        })?;
+    let (client, driver) = http3::start(&conn);
+    tokio::spawn(driver);
+    let response = client
+        .send_request(request, |_status, _headers| {})
+        .await
+        .map_err(|error| BackendError::http3(error, &conn))?;
+    Ok(response.map(|body| BackendBody::Http3 {
+        body: Box::new(body),
+        conn,
+    }))
 }
 
 /// The first expectation that a probe did not meet.

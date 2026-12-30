@@ -127,7 +127,7 @@ pub(super) fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue
 /// (RFC 9110 section 7.6.1), except those of an upgrade.
 ///
 /// The HTTP server has already removed the ones that `Connection` names.
-/// `extended_connect` is set for HTTP/2.
+/// `extended_connect` is set for HTTP/2 and HTTP/3.
 fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
     // gRPC servers can require it. It is the only `TE` that HTTP/2 allows (RFC
     // 9113 section 8.2.2).
@@ -330,7 +330,7 @@ fn upstream_host(upstream: &Uri) -> Result<&str, ProxyError> {
         .map_or(authority, |(_, host)| host))
 }
 
-/// Gives a request for an HTTP/2 backend the scheme and the authority that its
+/// Gives a request for an HTTP/2 or HTTP/3 backend the scheme and the authority that its
 /// `:scheme` and `:authority` are made of (RFC 9113 section 8.3.1).
 ///
 /// The authority replaces the `Host`, which can come from the client or from

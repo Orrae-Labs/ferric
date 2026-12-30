@@ -29,7 +29,7 @@ Every backend-scoped proxy metric also carries `ferric.proxy.dns_status`: `resol
 
 `max_retries_per_upstream` retries only requests it can replay. Each retry consumes a `retry_budget` token when the budget is enabled. Set it to `0` to disable same-upstream retries and fail over immediately.
 
-An HTTP/2 backend that refuses a stream with `REFUSED_STREAM` has done nothing with the request. Ferric can then send it again whatever its method, unless a part of its body was already sent. If the refused stream was on a pooled connection, the next attempt uses a new connection and does not count as a retry.
+An HTTP/2 backend that refuses a stream with `REFUSED_STREAM`, or an HTTP/3 backend that does it with `H3_REQUEST_REJECTED`, has done nothing with the request. Ferric can then send it again whatever its method, unless a part of its body was already sent. If the refused stream was on a pooled connection, the next attempt uses a new connection and does not count as a retry.
 
 ```ferric
 example.com {
@@ -61,7 +61,7 @@ example.com {
 | `flapping_window`      | `<duration: string>` | Time window for `flapping_transitions`.                                                                                                                                                                         | `60s`    |
 | `slow_start`           | `<duration: string>` | Slow-start window after a backend recovers from half-open to closed. During slow-start, the load balancer applies a decaying virtual connection penalty to prevent a thundering herd. The backend appears busier than it is. `0` disables. | `0`      |
 
-Hosts that name the same backend share its connections, its circuit breaker and its health only if they also set the same `ca`, `no_verification`, `http2`, `http2_only` and `proxy_header`, and the same directives inside `upstream` or `srv`. `http2` makes no difference together with `http2_only`. A wrong `ca` or a failing `active_check` of one host does not stop requests of a host with other settings. This state survives a reload for settings that stay the same, except the result of the active checks, which start again.
+Hosts that name the same backend share its connections, its circuit breaker and its health only if they also set the same `ca`, `no_verification`, `http2`, `http2_only`, `http3_only` and `proxy_header`, and the same directives inside `upstream` or `srv`. `http2` makes no difference together with `http2_only`. A wrong `ca` or a failing `active_check` of one host does not stop requests of a host with other settings. This state survives a reload for settings that stay the same, except the result of the active checks, which start again.
 
 If the URL of a backend contains a request variable, clients decide how many backends there are. Ferric then forgets backends that no request used for a minute, once it knows more than 1024. It keeps those that have recent failures or active connections. It also keeps those with an open or half-open circuit, until no request has come for 10 minutes after the end of `open_duration`.
 
@@ -518,10 +518,11 @@ Injection happens after Ferric applies all `request_header` transformations:
 
 Ferric keeps a keep-alive connection pool for upstream backends:
 
-- Connection reuse: Ferric reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, and `http2_only` are the same. A configuration reload retires all pooled connections.
+- Connection reuse: Ferric reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, `http2_only`, and `http3_only` are the same. A configuration reload retires all pooled connections.
 - Idle eviction: Ferric evicts connections idle longer than `idle_timeout`.
 - HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests. When as many streams are open on it as the backend allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), or 1,024 if the backend allows more, Ferric opens another connection. Open tunnels count too.
-- Slow clients: Ferric reads only a part of a response ahead of a client that doesn't read it. This is at most 512 KiB from an HTTP/2 backend, and a few pieces of up to 64 KiB from an HTTP/1.1 backend. Such clients don't stop other responses on a shared HTTP/2 connection. An HTTP/2 backend gets at most 512 KiB of one response through in each round trip: at most about 200 Mbit/s with a latency of 20 ms. For faster downloads from distant backends, use HTTP/1.1. These limits can't be changed.
+- HTTP/3 multiplexing: the same applies to HTTP/3 connections, whose limit for streams is that of QUIC (RFC 9000 section 4.6). Other requests can use such a connection as soon as it exists. An HTTP/2 connection first has to get its first response.
+- Slow clients: Ferric reads only a part of a response ahead of a client that doesn't read it. This is at most 512 KiB from an HTTP/2 or HTTP/3 backend, and a few pieces of up to 64 KiB from an HTTP/1.1 backend. Such clients don't stop other responses on a shared connection. Such a backend gets at most 512 KiB of one response through in each round trip: at most about 200 Mbit/s with a latency of 20 ms. For faster downloads from distant backends, use HTTP/1.1. These limits can't be changed.
 
 > [!tip]
 > If you get 502 errors from backends, verify that the `upstream` URLs are reachable and check the circuit breaker settings (`max_fails`).
@@ -561,7 +562,40 @@ example.com {
 | `tunnel_timeout` | `<duration>` or `false` | How long a tunnel, such as a WebSocket, stays open without a byte in either direction. It has to be longer than zero. `false` turns this limit off. | `1h` |
 | `http2`            | `[bool: boolean]` | Enable HTTP/2 for upstream connections.                                                                                                      | `false` |
 | `http2_only`       | `[bool: boolean]` | Use only HTTP/2 for upstream connections.                                                                                                    | `false` |
+| `http3_only`       | `[bool: boolean]` | Use only HTTP/3 for upstream connections. See [HTTP/3 backends](#http3-backends).                                                            | `false` |
 | `intercept_errors` | `[bool: boolean]` | Replace upstream 4xx and 5xx responses with Ferric error pages. To use the HTTP/1.x connection again, Ferric reads the rest of the replaced body, and closes the connection if that takes longer than 1 second or is more than 256 KiB. When `false`, Ferric passes the upstream body and headers through unchanged. | `false` |
+
+### HTTP/3 backends
+
+With `http3_only`, Ferric reaches the backends of the `proxy` block over HTTP/3 (RFC 9114), which uses QUIC over UDP:
+
+```ferric
+example.com {
+    proxy {
+        http3_only
+        ca "/etc/ferric/backend-ca.pem"
+        upstream "https://backend.internal:8443" {
+            cert "/etc/ferric/edge.crt"
+            key "/etc/ferric/edge.key"
+        }
+    }
+}
+```
+
+There is no fallback to TCP: if the backend can't be reached over HTTP/3, the request fails. Ferric also ignores the `Alt-Svc` header of backends, so it never changes to HTTP/3 on its own.
+
+HTTP/3 always uses TLS, so the URL has to start with `https://`, and the name of an `srv` record with `_https.`. The certificates, `ca`, `no_verification` and the key exchange work [as over TCP](#tls). Ferric never sends requests in the first packets of a resumed connection (0-RTT), because an attacker could send these packets again.
+
+`http3_only` can't be used together with `http2`, `http2_only`, `proxy_header` or `unix`. If a URL depends on the request and turns out not to start with `https://`, the client gets `502`.
+
+> [!warning]
+> Open the port of the backend for UDP in the firewalls between Ferric and the backend. UDP does not say when nobody listens on a port or a firewall drops the packets. Ferric then only notices it after `connection_timeout`, and the client gets `504`.
+
+- If a host has several addresses, Ferric tries the next one when an address fails or has not answered for 250 ms, and uses the first that answers.
+- Ferric sends a small packet on an open connection every 5 seconds. If a backend no longer answers, for example because its machine has crashed, new requests go to a new connection about 1 second after the first request without an answer, or after four round trips if that is longer. Ferric gives the old connection up after 10 to 15 seconds, and the requests on it fail.
+- If the headers of a request are larger than the backend accepts (`SETTINGS_MAX_FIELD_SECTION_SIZE`), the client gets `431`. Ferric does not send such a request, tries no other backend, and does not count this as a failure of the backend.
+- Large responses need more CPU time than over HTTP/2. In a test on one machine, downloads of 20 MB from another Ferric server were about half as fast. Small responses under load were equally fast. In a network without packet loss, HTTP/2 is often the better choice.
+- The backend can be another Ferric server with [`client_auth`](/docs/use-cases/https/mtls#ferric-as-the-backend). It checks the client certificate over HTTP/3 as over TCP.
 
 ### TLS
 
@@ -581,7 +615,7 @@ HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x255
 
 Ferric resumes TLS sessions, so that most new connections to a backend need a shorter handshake. A resumed session does not check the certificate of the backend again. For new connections, Ferric therefore makes a full handshake with each backend at least once an hour, and after each configuration reload. A connection that is already open stays in use, also after the certificate has expired.
 
-Connections share sessions only if they present the same client certificate, trust the same `ca`, and use the same `no_verification` and `http2` settings. The backend decides whether sessions can be resumed. A Ferric host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) doesn't allow it, so that it checks the client certificate on each connection.
+Connections share sessions only if they present the same client certificate, trust the same `ca`, and use the same `no_verification`, `http2`, `http2_only` and `http3_only` settings. The backend decides whether sessions can be resumed. A Ferric host with [`client_auth`](/docs/configuration/security/tls#client-certificate-authentication-mtls) doesn't allow it, so that it checks the client certificate on each connection.
 
 ### Client certificate authentication (mTLS)
 
@@ -632,7 +666,7 @@ If the backend only needs the address of the client, `X-Forwarded-For` avoids th
 
 An `OPTIONS` or `TRACE` request can say in `Max-Forwards` how many servers may forward it (RFC 9110 section 7.6.2). Ferric lowers the number by one. At `0` it does not ask the backend and answers itself: `200` without content for `OPTIONS`, and `501` for `TRACE`.
 
-Ferric does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferric removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferric ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Early-Data`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it. An `Upgrade` in the response of a backend only reaches the client with the status `101` or `426`, because it otherwise offers something for the connection to the backend.
+Ferric does not forward the headers that are only for one connection, such as `Keep-Alive`, `TE` and `Upgrade` without `Connection: upgrade`. This includes every header that a `Connection` line of the client or of the backend names (RFC 9110 section 7.6.1). Ferric removes those of the client before it adds its own, so a client cannot use `Connection` to drop a header that `request_header` or `auth_to` sets. Ferric ignores `Host`, `Content-Length`, `Transfer-Encoding`, `Early-Data`, `X-Forwarded-*` and the headers with the client address in `Connection`, because every server needs them. Those are `Forwarded`, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`. An HTTP/2 or HTTP/3 backend gets `TE: trailers` if the client sent it, because gRPC servers can require it. An `Upgrade` in the response of a backend only reaches the client with the status `101` or `426`, because it otherwise offers something for the connection to the backend.
 
 > [!warning]
 > If a proxy other than Ferric is in front of Ferric, it must not pass on the `Connection` header of its client. Otherwise a client can name any other header that this proxy adds, such as one with a user name, and Ferric removes it.
@@ -641,21 +675,21 @@ Ferric forwards an upgrade to any protocol except another version of HTTP, such 
 
 A backend can only switch to a protocol that Ferric offered it in `Upgrade`. If it answers `101` to a request without an upgrade, or with an `Upgrade` that is missing or names another protocol, the client gets `502` and no tunnel is opened (RFC 9110 section 7.8).
 
-Ferric passes interim responses of HTTP/1.1 backends on to the client before the final response, such as `103 Early Hints` and `102 Processing`, without a change by other directives. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others. It also drops those of HTTP/2 backends. Ferric answers `Expect: 100-continue` itself, so a `100 Continue` of the backend stays with it. [`h1_enable_early_hints`](/docs/configuration/server/host) has no effect on this.
+Ferric passes interim responses of HTTP/1.1 and HTTP/3 backends on to the client before the final response, such as `103 Early Hints` and `102 Processing`, without a change by other directives. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others. It also drops those of HTTP/2 backends. Ferric answers `Expect: 100-continue` itself, so a `100 Continue` of the backend stays with it. [`h1_enable_early_hints`](/docs/configuration/server/host) has no effect on this.
 
 Upgrades, such as WebSocket, work between all versions that the client and the backend can use:
 
-| Client   | How the client asks                                                                                            | HTTP/1.1 backend                                                                | HTTP/2 backend              |
+| Client   | How the client asks                                                                                            | HTTP/1.1 backend                                                                | HTTP/2 or HTTP/3 backend    |
 | -------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
-| HTTP/1.1 | `Connection: upgrade`                                                                                          | Passed on                                                                       | Extended CONNECT (RFC 8441) |
+| HTTP/1.1 | `Connection: upgrade`                                                                                          | Passed on                                                                       | Extended CONNECT (RFC 8441, RFC 9220) |
 | HTTP/2   | Extended CONNECT, if [`h2_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | `Connection: upgrade`, with a `Sec-WebSocket-Key` from Ferric for WebSocket     | Extended CONNECT            |
 | HTTP/3   | Extended CONNECT (RFC 9220), if [`h3_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | As for HTTP/2 | Extended CONNECT |
 
-- An HTTP/2 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If the backend does not announce it, Ferric opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades over HTTP/2. This does not count as a failure of the backend.
+- An HTTP/2 or HTTP/3 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If an HTTP/2 backend does not announce it, Ferric opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only` or `http3_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades. This does not count as a failure of the backend.
 - Only the reverse proxy opens such a tunnel. If another module answers an extended CONNECT with a success, such as with a static file, the client gets `501`, and Ferric logs a warning.
-- An HTTP/2 backend does not get the `Sec-WebSocket-Key` of the client. Ferric computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
+- An HTTP/2 or HTTP/3 backend does not get the `Sec-WebSocket-Key` of the client. Ferric computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
 - For an HTTP/2 or HTTP/3 client, Ferric does the WebSocket handshake with an HTTP/1.1 backend itself. The `101` of the backend needs `Upgrade: websocket`, `Connection: Upgrade` and the right `Sec-WebSocket-Accept`. Otherwise the client gets `502`.
-- An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 connection. The `timeout` of the `http` block and a reload do not end it.
+- An open tunnel counts as one connection toward `limit`, `proxy_concurrent_conns` and the load balancing until it ends, also if it shares an HTTP/2 or HTTP/3 connection. The `timeout` of the `http` block and a reload do not end it.
 - Ferric ends a tunnel after `tunnel_timeout` without a byte in either direction. Once the client or the backend has ended its side, 60 seconds without a byte in the other direction are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`. An HTTP/2 client then gets a stream reset with `CANCEL`, and an HTTP/3 client one with `H3_REQUEST_CANCELLED`, as after a broken connection to the backend, and not a regular end (RFC 8441 section 5, RFC 9220 section 3). A tunnel that is one stream of an HTTP/2 or HTTP/3 connection counts by its own bytes. If your application can be silent for longer, let it send pings, such as those of WebSocket.
 - A tunnel over HTTP/3 also ends when its QUIC connection has carried no packet for 30 seconds. The client has to keep that connection alive.
 - Ferric also turns on TCP keepalive for the connections to clients and backends, with a first probe after 60 seconds, then one every 15 seconds. After 5 probes without an answer, the system closes the connection. While sent data is not acknowledged, the retransmission timeout of the system applies instead. OpenBSD uses its system-wide times instead.
@@ -682,9 +716,9 @@ example.com {
 
 Every request to a backend has a `Host`. It is the one of the client, unless `request_header` replaces it. If the client sent none, which only HTTP/1.0 allows, or if you remove it with `request_header -Host`, the backend gets the host and port of the URL of the upstream.
 
-An HTTP/2 backend gets this value as `:authority` and no separate `Host` field, because some servers, such as nginx 1.26, refuse a request with both. HTTP/2 servers normally give it to applications as `Host`. Its `:scheme` is that of the URL of the upstream, `https` with TLS and `http` without, because servers can refuse a scheme that does not match the connection. The scheme that the client used is in `X-Forwarded-Proto`.
+An HTTP/2 or HTTP/3 backend gets this value as `:authority` and no separate `Host` field, because some servers, such as nginx 1.26, refuse a request with both. Servers normally give it to applications as `Host`. Its `:scheme` is that of the URL of the upstream, `https` with TLS and `http` without, because servers can refuse a scheme that does not match the connection. The scheme that the client used is in `X-Forwarded-Proto`.
 
-Two kinds of requests go to an HTTP/2 backend with `Host` and without `:authority`, and their `:scheme` is always `http`, also with TLS: `OPTIONS *`, which must not have an authority (RFC 9113 section 8.3.1), and requests whose `Host` is no valid authority, such as `a%20b`.
+Two kinds of requests go to an HTTP/2 or HTTP/3 backend with `Host` and without `:authority`, and over HTTP/2 their `:scheme` is always `http`, also with TLS: `OPTIONS *`, which must not have an authority (RFC 9113 section 8.3.1), and requests whose `Host` is no valid authority, such as `a%20b`.
 
 ## Health checking
 
@@ -701,7 +735,7 @@ Circuit breaking is passive health checking. Ferric records request-time failure
 
 A result counts only in the state that Ferric sent the request in. For example, a slow request from before the circuit opened neither passes nor fails a trial, and does not extend `open_duration`.
 
-A request that fails on a reused connection does not count either, because a healthy backend may close an idle connection at any time. If Ferric had not sent the request yet, or an HTTP/2 backend refused the stream, Ferric sends it on a new connection, whatever its method. If that connection fails too, the failure counts. Ferric never repeats a request with a non-idempotent method, such as `POST`, if the backend might have received it.
+A request that fails on a reused connection does not count either, because a healthy backend may close an idle connection at any time. If Ferric had not sent the request yet, or an HTTP/2 or HTTP/3 backend refused the stream, Ferric sends it on a new connection, whatever its method. If that connection fails too, the failure counts. Ferric never repeats a request with a non-idempotent method, such as `POST`, if the backend might have received it.
 
 A request that fails because of the client, for example because the client breaks off an upload, does not count, and Ferric does not retry it. The client gets a `400 Bad Request` if it still listens.
 
@@ -793,7 +827,7 @@ Hosts whose `proxy` blocks have the same upstream with the same settings share i
 >
 > If the URL, the `unix` path or the `srv` name contains a request variable, Ferric starts to probe a backend with the first request that uses it, and stops 10 minutes after the last one. It probes at most 1024 such upstreams for each configuration.
 >
-> Probes connect the way requests do. They use the `unix` socket, the client certificate, `ca`, `http2` and `http2_only` of the upstream. With `proxy_header`, they send a PROXY protocol header that names Ferric itself as the client.
+> Probes connect the way requests do. They use the `unix` socket, the client certificate, `ca`, `http2`, `http2_only` and `http3_only` of the upstream. With `proxy_header`, they send a PROXY protocol header that names Ferric itself as the client.
 >
 > Make sure the probe endpoint is reachable on all backends and keep probes lightweight. Use HEAD requests when you do not need the response body. If Ferric marks upstreams unhealthy incorrectly, check the logs and verify `expect_status`.
 

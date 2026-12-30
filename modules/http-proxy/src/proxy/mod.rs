@@ -4,6 +4,7 @@ mod affinity;
 mod connect;
 mod ext_connect;
 mod pool;
+mod quic;
 mod request;
 #[cfg(test)]
 mod tests;
@@ -252,6 +253,7 @@ fn failure_response(
         StatusCode::SERVICE_UNAVAILABLE => "Service unavailable",
         StatusCode::GATEWAY_TIMEOUT => "Gateway timeout",
         StatusCode::BAD_REQUEST => "Bad request",
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => "Request headers too large",
         _ => "Bad gateway",
     };
     let attrs = vec![

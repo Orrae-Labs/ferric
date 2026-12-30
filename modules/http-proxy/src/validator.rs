@@ -78,6 +78,9 @@ fn validate_proxy_entries(
         }
         if let Some(block) = &entry.children {
             validate_proxy_block(block, ctx)?;
+            if block_flag(block, "http3_only") == Some(true) {
+                validate_http3_only(entry, block)?;
+            }
         }
     }
     Ok(())
@@ -166,6 +169,7 @@ fn validate_proxy_block(
     ferric_core::validate_nested!(block, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), http2, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), http2_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+    ferric_core::validate_nested!(block, used(sub), http3_only, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), metrics_resolved_ip, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), intercept_errors, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
     ferric_core::validate_nested!(block, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -193,6 +197,60 @@ fn validate_proxy_block(
     validate_srv_directives(block, ctx, &mut sub)?;
 
     ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    Ok(())
+}
+
+/// Refuses what cannot work together with `http3_only`, for the `block` of `proxy`.
+fn validate_http3_only(
+    proxy: &ServerConfigurationDirectiveEntry,
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    let refuse = |reason: String, span| {
+        Err(ConfigurationValidationError::from(format!("`http3_only` {reason}")).with_span(span))
+    };
+    for name in ["http2", "http2_only"] {
+        if block_flag(block, name) == Some(true) {
+            return refuse(
+                format!("uses HTTP/3 for every request, so `{name}` cannot be set as well"),
+                first_entry_span(block, name),
+            );
+        }
+    }
+    if block.directives.contains_key("proxy_header") {
+        return refuse(
+            "cannot be used with `proxy_header`, as HTTP/3 has no PROXY protocol header".to_owned(),
+            first_entry_span(block, "proxy_header"),
+        );
+    }
+    let entries = |name| block.directives.get(name).into_iter().flatten();
+    for upstream in std::iter::once(proxy).chain(entries("upstream")) {
+        if let Some(Ok(url)) = upstream.args.first().and_then(fixed_url)
+            && !url.uses_tls()
+        {
+            return refuse(
+                format!("needs an `https://` URL, as HTTP/3 always uses TLS, but got `{url}`"),
+                entry_span(upstream),
+            );
+        }
+    }
+    for upstream in entries("upstream").filter_map(|upstream| upstream.children.as_ref()) {
+        if upstream.directives.contains_key("unix") {
+            return refuse(
+                "cannot reach a `unix` socket, as HTTP/3 uses UDP".to_owned(),
+                first_entry_span(upstream, "unix"),
+            );
+        }
+    }
+    for srv in entries("srv") {
+        let name = srv.args.first().and_then(ServerConfigurationValue::as_str);
+        if name.is_some_and(|name| srv_scheme(name) != "https") {
+            return refuse(
+                "needs an `srv` name that starts with `_https.`, as HTTP/3 always uses TLS"
+                    .to_owned(),
+                entry_span(srv),
+            );
+        }
+    }
     Ok(())
 }
 

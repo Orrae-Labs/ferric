@@ -1600,12 +1600,14 @@ dependencies = [
  "hickory-proto",
  "hickory-resolver",
  "http",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
  "parking_lot",
  "ppp",
+ "quinn",
  "rand 0.10.4",
  "rcgen",
  "rustc-hash",
@@ -1621,6 +1623,7 @@ dependencies = [
  "zincio",
  "zincio-http",
  "zincio-hyper",
+ "zincio-quinn",
 ]
 
 [[package]]

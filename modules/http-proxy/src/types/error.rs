@@ -1,9 +1,9 @@
 use std::error::Error as StdError;
 use std::fmt;
-use std::sync::Arc;
 
-use ferric_observability::log_output::with_causes;
 use http::StatusCode;
+
+use crate::backend_message::BackendError;
 
 #[derive(Debug)]
 #[expect(
@@ -41,7 +41,7 @@ pub(crate) enum ProxyError {
     /// A WebSocket client over HTTP/1.1 did not send one valid
     /// `Sec-WebSocket-Key`.
     InvalidWebSocketKey,
-    /// The HTTP/2 backend does not announce extended CONNECT.
+    /// The HTTP/2 or HTTP/3 backend does not announce extended CONNECT.
     ExtendedConnectUnsupported,
     /// The backend answered an upgrade with this status, which an HTTP/2 or
     /// HTTP/3 client would take for an open tunnel.
@@ -49,14 +49,15 @@ pub(crate) enum ProxyError {
     /// The pooled item holds no connection.
     NoConnectionToSendOn,
     SendRequestFailed {
-        /// The task that drives the connection can hold the same error.
-        error: Arc<hyper::Error>,
+        error: BackendError,
         /// Whether the backend cannot have acted on the request, so that any
         /// request can be sent again.
         is_unsent: bool,
     },
     /// The client did not send the whole body of the request.
-    RequestBodyBrokenOff(Arc<hyper::Error>),
+    RequestBodyBrokenOff(BackendError),
+    /// The header fields of the request are larger than the backend accepts.
+    RequestHeadTooLarge(BackendError),
     /// Other requests used every connection that the limits allow, for this
     /// long.
     NoFreeConnection(std::time::Duration),
@@ -74,12 +75,7 @@ pub(crate) struct ConnectFailure {
 
 impl fmt::Display for ConnectFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let transport = match self.transport {
-            Transport::Tcp => "TCP",
-            #[cfg(unix)]
-            Transport::Unix => "Unix",
-        };
-        write!(f, "{transport} connect failed: {}", self.error)
+        write!(f, "{} connect failed: {}", self.transport, self.error)
     }
 }
 
@@ -92,6 +88,18 @@ pub(crate) enum Transport {
     Tcp,
     #[cfg(unix)]
     Unix,
+    Quic,
+}
+
+impl fmt::Display for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Tcp => "TCP",
+            #[cfg(unix)]
+            Self::Unix => "Unix",
+            Self::Quic => "QUIC",
+        })
+    }
 }
 
 impl fmt::Display for ProxyError {
@@ -132,7 +140,7 @@ impl fmt::Display for ProxyError {
                 f.write_str("the client did not send one valid `Sec-WebSocket-Key`")
             }
             Self::ExtendedConnectUnsupported => f.write_str(
-                "the backend does not support upgrades such as WebSocket over HTTP/2 (extended CONNECT, RFC 8441)",
+                "the backend does not support upgrades such as WebSocket over HTTP/2 or HTTP/3 (extended CONNECT, RFC 8441 and RFC 9220)",
             ),
             Self::UpgradeNotAccepted(status) => write!(
                 f,
@@ -142,8 +150,10 @@ impl fmt::Display for ProxyError {
             Self::NoConnectionToSendOn => {
                 f.write_str("Send request failed: send_request wrapper empty")
             }
-            Self::SendRequestFailed { error, .. } | Self::RequestBodyBrokenOff(error) => {
-                write!(f, "Send request failed: {}", with_causes(&**error))
+            Self::SendRequestFailed { error, .. }
+            | Self::RequestBodyBrokenOff(error)
+            | Self::RequestHeadTooLarge(error) => {
+                write!(f, "Send request failed: {error}")
             }
             Self::NoFreeConnection(waited) => write!(
                 f,
@@ -182,6 +192,7 @@ impl StdError for ProxyError {
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. }
             | Self::RequestBodyBrokenOff(_)
+            | Self::RequestHeadTooLarge(_)
             | Self::NoFreeConnection(_) => None,
         }
     }
@@ -246,7 +257,8 @@ impl ProxyError {
             | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. }
-            | Self::RequestBodyBrokenOff(_) => false,
+            | Self::RequestBodyBrokenOff(_)
+            | Self::RequestHeadTooLarge(_) => false,
         }
     }
 
@@ -266,7 +278,8 @@ impl ProxyError {
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
-            | Self::RequestBodyBrokenOff(_) => true,
+            | Self::RequestBodyBrokenOff(_)
+            | Self::RequestHeadTooLarge(_) => true,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
@@ -314,6 +327,7 @@ impl ProxyError {
             | Self::ExtendedConnectUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::RequestBodyBrokenOff(_)
+            | Self::RequestHeadTooLarge(_)
             | Self::NoFreeConnection(_) => false,
         }
     }
@@ -356,6 +370,7 @@ impl ProxyError {
             Self::UpgradeNotAccepted(_) => "upgrade_not_accepted",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => "send_request_error",
             Self::RequestBodyBrokenOff(_) => "request_body_error",
+            Self::RequestHeadTooLarge(_) => "request_headers_too_large",
             Self::NoFreeConnection(_) => "no_free_connection",
         }
     }
@@ -384,13 +399,16 @@ impl ProxyError {
             Self::InvalidContentLength => "Reverse proxy: invalid Content-Length",
             Self::InvalidWebSocketKey => "Reverse proxy: invalid WebSocket key",
             Self::ExtendedConnectUnsupported => {
-                "Reverse proxy: backend does not support upgrades over HTTP/2"
+                "Reverse proxy: backend does not support upgrades over HTTP/2 or HTTP/3"
             }
             Self::UpgradeNotAccepted(_) => "Reverse proxy: backend did not accept the upgrade",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => {
                 "Reverse proxy: sending request failed"
             }
             Self::RequestBodyBrokenOff(_) => "Reverse proxy: client broke the request off",
+            Self::RequestHeadTooLarge(_) => {
+                "Reverse proxy: request headers too large for the backend"
+            }
             Self::NoFreeConnection(_) => "Reverse proxy: no free connection",
         }
     }
@@ -409,6 +427,7 @@ impl ProxyError {
             Self::RequestBodyBrokenOff(_)
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey => StatusCode::BAD_REQUEST,
+            Self::RequestHeadTooLarge(_) => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Self::InvalidUpstreamUrl { .. }
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectFailed(_)
@@ -434,6 +453,7 @@ impl ProxyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_observability::log_output::with_causes;
 
     fn refused() -> std::io::Error {
         std::io::Error::other("refused")

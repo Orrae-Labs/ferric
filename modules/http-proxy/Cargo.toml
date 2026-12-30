@@ -10,10 +10,21 @@ base64 = "0.23"
 async-trait = "0.1"
 zincio = { path = "../../vendor/zincio", default-features = false, features = ["time"] }
 zincio-hyper = { version = "0.2.22" }
-zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = ["h1"] }
+zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = [
+    "h1",
+    "h3",
+    "h3-quinn",
+] }
+zincio-quinn = { version = "0.2.22" }
+quinn = { version = "0.11.8", default-features = false, features = [
+    "aws-lc-rs",
+    "rustls-aws-lc-rs",
+    "runtime-tokio",
+] }
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 h2 = "0.4"
 http = "1"
+http-body = "1"
 http-body-util = "0.1"
 bytes = "1"
 ferric-core = { path = "../../core" }

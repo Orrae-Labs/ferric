@@ -123,6 +123,7 @@ fn build_tls_config(
         UpstreamProtocol::Http1 => vec![b"http/1.1".to_vec()],
         UpstreamProtocol::PreferHttp2 => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
         UpstreamProtocol::Http2Only => vec![b"h2".to_vec()],
+        UpstreamProtocol::Http3Only => vec![b"h3".to_vec()],
     };
 
     Ok(tls_client_config)

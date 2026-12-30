@@ -18,10 +18,10 @@ impl Protocol {
         &self.0
     }
 
-    /// The pseudo-header's value, which must be a token (RFC 9110 Section 5.6.2).
-    #[cfg(any(feature = "h2", feature = "h3"))]
+    /// The value of the pseudo-header, which must be a token (RFC 9110 Section 5.6.2).
     #[inline]
-    pub(crate) fn from_bytes(value: &[u8]) -> Option<Self> {
+    #[must_use]
+    pub fn from_bytes(value: &[u8]) -> Option<Self> {
         const DELIMITERS: &[u8] = b"\"(),/:;<=>?@[\\]{}";
         let token = !value.is_empty()
             && value

@@ -197,14 +197,17 @@ impl PooledConnection {
         self.inner.inner_mut().take()
     }
 
-    /// Lets other requests use `connection`, and keeps the slot.
-    pub(crate) fn share(&self, connection: SendRequestWrapper) {
+    /// Lets other requests use `connection`, and keeps the slot. Returns `false` if
+    /// the pool has no room for it.
+    pub(crate) fn share(&self, connection: SendRequestWrapper) -> bool {
         let Some(key) = self.inner.key() else {
-            return;
+            return false;
         };
-        if key.generation == current_generation() && self.inner.share(connection) {
+        let is_shared = key.generation == current_generation() && self.inner.share(connection);
+        if is_shared {
             POOL_STATS.record_share(get_tls_thread_id(), &key.upstream);
         }
+        is_shared
     }
 
     /// Counts this connection toward the `limit` instead of `other`.

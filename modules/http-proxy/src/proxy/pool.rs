@@ -14,9 +14,9 @@ use hyper::body::Body;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
-use zincio_hyper::ZincioIo;
 
 use crate::ProxyMetrics;
+use crate::backend_message::BackendBody;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
 use crate::metrics::ConnectionOrigin;
@@ -33,7 +33,8 @@ use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
 use super::ext_connect::tunnel_protocol;
-use super::tunnel::TunnelError;
+use super::quic::connect_http3;
+use super::tunnel::{BackendTunnel, TunnelError};
 
 /// How much of the body of a replaced error response is read.
 const MAX_DRAINED_BYTES: u64 = 256 * 1024;
@@ -42,7 +43,7 @@ const MAX_DRAINED_BYTES: u64 = 256 * 1024;
 /// counts toward the limits of the pool until then.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long an upgrade waits for the settings of an HTTP/2 backend if the
+/// How long an upgrade waits for the settings of an HTTP/2 or HTTP/3 backend if the
 /// `connection_timeout` is off. Without a limit, a backend that never sends them
 /// would hold the request forever.
 const SETTINGS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,6 +78,33 @@ impl PoolTarget<'_> {
     /// over HTTP/2. Without TLS, nothing says whether it speaks both.
     pub(super) fn can_fall_back_to_http1(&self) -> bool {
         self.is_https && self.protocol() == UpstreamProtocol::PreferHttp2
+    }
+
+    /// The TLS settings for a new connection, with the sessions of earlier ones.
+    pub(super) fn tls_config(&self) -> Result<Arc<rustls::ClientConfig>, ProxyError> {
+        let connection = &self.upstream.inner.settings.connection;
+        self.config
+            .tls
+            .client_config(
+                self.protocol(),
+                ServerVerification::from_no_verification(connection.no_verification),
+                self.upstream.inner.mtls.clone(),
+                connection.ca_bundle.clone(),
+            )
+            .map_err(ProxyError::TlsConfig)
+    }
+
+    /// The host of the URL, whose certificate the backend must have, whatever address
+    /// Ferric connects to.
+    pub(super) fn host(&self) -> Result<&str, ProxyError> {
+        self.proxy_url
+            .host()
+            .ok_or(ProxyError::UpstreamUrlWithoutHost)
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        let default = if self.is_https { 443 } else { 80 };
+        self.proxy_url.port_u16().unwrap_or(default)
     }
 
     /// The key of the connections that this request can use.
@@ -309,7 +337,7 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
 }
 
 #[inline]
-fn classify_connect_error(transport: Transport, error: std::io::Error) -> ProxyError {
+pub(super) fn classify_connect_error(transport: Transport, error: std::io::Error) -> ProxyError {
     let kind = error.kind();
     let failure = ConnectFailure { transport, error };
     match kind {
@@ -336,6 +364,27 @@ fn classify_connect_error(transport: Transport, error: std::io::Error) -> ProxyE
     }
 }
 
+pub(super) fn log_connect_failure(
+    ctx: &HttpContext,
+    transport: Transport,
+    addr: &str,
+    error: &std::io::Error,
+) {
+    ctx.events.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Warn,
+            message: format!("Reverse proxy: {transport} connect to {addr} failed: {error}"),
+            summary: format!("Reverse proxy: {transport} connect to backend failed").into(),
+            target: "ferric-http-proxy",
+            attributes: vec![(
+                "upstream.address",
+                ferric_observability::LogAttributeValue::String(addr.to_owned()),
+            )],
+            trace_context: current_event_trace_context(ctx),
+        },
+    ));
+}
+
 /// TCP connect adapter: establish a TCP stream to the upstream address and
 /// classify the failure.
 #[inline]
@@ -347,27 +396,12 @@ async fn connect_tcp(
     addr: &str,
     ctx: &HttpContext,
 ) -> Result<zincio::net::PollTcpStream, ProxyError> {
-    let tcp = match zincio::net::PollTcpStream::connect(addr)
+    let tcp = zincio::net::PollTcpStream::connect(addr)
         .await
-        .map_err(|e| {
-            ctx.events.emit(ferric_observability::Event::Log(
-                ferric_observability::LogEvent {
-                    level: ferric_observability::LogLevel::Warn,
-                    message: format!("Reverse proxy: TCP connect to {addr} failed: {e}"),
-                    summary: "Reverse proxy: TCP connect to backend failed".into(),
-                    target: "ferric-http-proxy",
-                    attributes: vec![(
-                        "upstream.address",
-                        ferric_observability::LogAttributeValue::String(addr.to_string()),
-                    )],
-                    trace_context: current_event_trace_context(ctx),
-                },
-            ));
-            e
-        }) {
-        Ok(s) => s,
-        Err(e) => return Err(classify_connect_error(Transport::Tcp, e)),
-    };
+        .map_err(|error| {
+            log_connect_failure(ctx, Transport::Tcp, addr, &error);
+            classify_connect_error(Transport::Tcp, error)
+        })?;
     ferric_core::tcp::enable_keepalive(&tcp);
     Ok(tcp)
 }
@@ -387,7 +421,7 @@ async fn connect_unix(path: &str) -> Result<zincio::net::PollUnixStream, ProxyEr
 
 /// The name or address that the certificate of a backend must be valid for,
 /// from the host of its URL. IPv6 addresses are in brackets there.
-fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
+pub(super) fn server_name(host: &str) -> Result<ServerName<'static>, ProxyError> {
     let host = host
         .strip_prefix('[')
         .and_then(|ipv6| ipv6.strip_suffix(']'))
@@ -445,26 +479,10 @@ where
             .map_err(ProxyError::WriteProxyHeader)?;
     }
 
-    let connection = &target.upstream.inner.settings.connection;
     let protocol = target.protocol();
     if target.is_https {
-        let tls_config = target
-            .config
-            .tls
-            .client_config(
-                protocol,
-                ServerVerification::from_no_verification(connection.no_verification),
-                target.upstream.inner.mtls.clone(),
-                connection.ca_bundle.clone(),
-            )
-            .map_err(ProxyError::TlsConfig)?;
-        let connector = TlsConnector::from(tls_config);
-        // Always use the original hostname for TLS SNI, not a pre-resolved IP.
-        let host = target
-            .proxy_url
-            .host()
-            .ok_or(ProxyError::UpstreamUrlWithoutHost)?;
-        let domain = server_name(host)?;
+        let connector = TlsConnector::from(target.tls_config()?);
+        let domain = server_name(target.host()?)?;
         let tls_start = Instant::now();
         let tls_stream = match connector.connect(domain, stream).await {
             Ok(s) => {
@@ -476,25 +494,7 @@ where
                     return Err(ProxyError::ExtendedConnectUnsupported);
                 }
                 metrics.tls_handshake_failures += 1;
-                ctx.events.emit(ferric_observability::Event::Log(
-                    ferric_observability::LogEvent {
-                        level: ferric_observability::LogLevel::Warn,
-                        message: format!("Reverse proxy: TLS handshake with {label} failed: {e}"),
-                        summary: "Reverse proxy: TLS handshake with backend failed".into(),
-                        target: "ferric-http-proxy",
-                        attributes: vec![
-                            (
-                                "upstream.address",
-                                ferric_observability::LogAttributeValue::String(label.to_string()),
-                            ),
-                            (
-                                "error.message",
-                                ferric_observability::LogAttributeValue::String(e.to_string()),
-                            ),
-                        ],
-                        trace_context: current_event_trace_context(ctx),
-                    },
-                ));
+                log_tls_failure(ctx, label, &e.to_string());
                 return Err(ProxyError::TlsHandshakeFailed(e));
             }
         };
@@ -504,6 +504,7 @@ where
             UpstreamProtocol::Http1 => false,
             UpstreamProtocol::PreferHttp2 => negotiated_h2,
             UpstreamProtocol::Http2Only => true,
+            UpstreamProtocol::Http3Only => return Err(not_over_quic()),
         };
 
         if use_http2 {
@@ -518,8 +519,40 @@ where
             UpstreamProtocol::PreferHttp2 | UpstreamProtocol::Http2Only => {
                 http2_handshake(stream, drop_guard).await
             }
+            UpstreamProtocol::Http3Only => Err(not_over_quic()),
         }
     }
+}
+
+/// HTTP/3 needs QUIC, and the configuration lets no such backend through.
+fn not_over_quic() -> ProxyError {
+    let error = std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "HTTP/3 needs an `https://` URL",
+    );
+    classify_connect_error(Transport::Quic, error)
+}
+
+pub(super) fn log_tls_failure(ctx: &HttpContext, label: &str, error: &str) {
+    ctx.events.emit(ferric_observability::Event::Log(
+        ferric_observability::LogEvent {
+            level: ferric_observability::LogLevel::Warn,
+            message: format!("Reverse proxy: TLS handshake with {label} failed: {error}"),
+            summary: "Reverse proxy: TLS handshake with backend failed".into(),
+            target: "ferric-http-proxy",
+            attributes: vec![
+                (
+                    "upstream.address",
+                    ferric_observability::LogAttributeValue::String(label.to_owned()),
+                ),
+                (
+                    "error.message",
+                    ferric_observability::LogAttributeValue::String(error.to_owned()),
+                ),
+            ],
+            trace_context: current_event_trace_context(ctx),
+        },
+    ));
 }
 
 /// Establish a new upstream connection (TCP or Unix) and perform TLS/HTTP handshakes.
@@ -539,6 +572,10 @@ async fn establish_wrapper(
     let upstream = &target.upstream;
 
     let wrapper_fut = async {
+        if target.protocol() == UpstreamProtocol::Http3Only {
+            return connect_http3(ctx, target, metrics).await;
+        }
+
         #[cfg(unix)]
         if let Some(unix_path) = upstream.proxy_unix.as_ref() {
             let unix = connect_unix(unix_path).await?;
@@ -557,16 +594,7 @@ async fn establish_wrapper(
         let addr = if let Some(ct) = &upstream.connect_to {
             ct.to_string()
         } else {
-            let host = target
-                .proxy_url
-                .host()
-                .ok_or(ProxyError::UpstreamUrlWithoutHost)?;
-            let port =
-                target
-                    .proxy_url
-                    .port_u16()
-                    .unwrap_or(if target.is_https { 443 } else { 80 });
-            format!("{host}:{port}")
+            format!("{}:{}", target.host()?, target.port())
         };
 
         let tcp = connect_tcp(&addr, ctx).await?;
@@ -676,7 +704,7 @@ fn build_tracked_response(
     target: &PoolTarget<'_>,
     wrapper: SendRequestWrapper,
     item: PooledConnection,
-    (mut parts, body, expected_length): (http::response::Parts, hyper::body::Incoming, Option<u64>),
+    (mut parts, body, expected_length): (http::response::Parts, BackendBody, Option<u64>),
     in_use: InUse,
     enable_keepalive: bool,
 ) -> ferric_http::HttpResponse {
@@ -761,6 +789,14 @@ fn keep_for_retry(
     }
 }
 
+/// Lets others use a connection while a request on it waits for its response, if it can
+/// do that. It then stays in the pool, whatever becomes of the request.
+fn share_early(item: &PooledConnection, wrapper: &SendRequestWrapper) -> bool {
+    wrapper
+        .for_others()
+        .is_some_and(|connection| item.share(connection))
+}
+
 /// Send request via a `SendRequestWrapper` and handle the response.
 #[expect(
     clippy::future_not_send,
@@ -776,6 +812,7 @@ async fn send_via_wrapper(
     metrics: &mut ProxyMetrics,
 ) -> Result<ferric_http::HttpResponse, ProxyError> {
     let config = target.config;
+    let enable_keepalive = enable_keepalive && !share_early(&item, &wrapper);
     let extended_connect = wrapper.extended_connect();
     let is_tunnel = extended_connect
         && ctx.req.as_ref().is_some_and(|request| {
@@ -862,13 +899,13 @@ async fn send_via_wrapper(
         ));
     }
 
-    let response_upgrade = http::Response::from_parts(parts.clone(), ());
+    let tunnel = BackendTunnel::new(&parts, body);
     if enable_keepalive && wrapper.multiplexable() && !wrapper.is_closed() {
         // The tunnel is one stream of a connection that others can use.
-        item.share(wrapper);
+        let _is_stored = item.share(wrapper);
     }
     handle_upgrade(
-        response_upgrade,
+        tunnel,
         extensions,
         ctx,
         &target.upstream,
@@ -891,7 +928,7 @@ fn pass_interim_responses_on<B>(request: &mut http::Request<B>) {
     on_interim_response(request, move |status, headers| client.send(status, headers));
 }
 
-/// Whether the backend does upgrades over this HTTP/2 connection. A new one
+/// Whether the backend does upgrades over this HTTP/2 or HTTP/3 connection. A new one
 /// first has to wait for the settings of the backend.
 ///
 /// # Errors
@@ -928,7 +965,7 @@ fn give_back(item: PooledConnection, wrapper: SendRequestWrapper, keepalive: boo
 /// load balancing with `held` until it ends or is silent for longer than `limits`
 /// allow.
 fn handle_upgrade(
-    resp_for_upgrade: http::Response<()>,
+    tunnel: BackendTunnel,
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     backend: &ResolvedUpstream,
@@ -957,33 +994,36 @@ fn handle_upgrade(
     zincio::spawn_detached(async move {
         let _client_work = client_work;
         let _held_until_the_end = held;
-        let silent = match hyper::upgrade::on(resp_for_upgrade).await {
-            Ok(upgraded_backend) => {
-                let Some(client) = upgrade_future else {
-                    return;
+        let silent = match tunnel.open(limits).await {
+            Ok(mut backend) => {
+                let client = match upgrade_future {
+                    Some(client) => client.await,
+                    None => None,
                 };
-                let backend = ZincioIo::new(upgraded_backend);
-                match client.await {
-                    Some(mut client) => {
-                        let client_left = client.client_left();
-                        let end = copy_tunnel(&mut client, backend, client_left, limits).await;
-                        let silent = match end.cause {
-                            EndCause::Closed => return,
-                            EndCause::Aborted => {
-                                client.abort();
-                                return;
-                            }
-                            EndCause::Silent => Ok(()),
-                            EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
-                        };
-                        // The client may not take this for the end of the data (RFC 8441 section 5).
-                        client.abort();
-                        silent
+                if let Some(mut client) = client {
+                    let client_left = client.client_left();
+                    let end = copy_tunnel(&mut client, &mut backend, client_left, limits).await;
+                    if !matches!(end.cause, EndCause::Closed) && !end.is_upload_complete {
+                        backend.abort();
                     }
-                    None => Err(TunnelError::ClientUpgrade),
+                    let silent = match end.cause {
+                        EndCause::Closed => return,
+                        EndCause::Aborted => {
+                            client.abort();
+                            return;
+                        }
+                        EndCause::Silent => Ok(()),
+                        EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
+                    };
+                    // The client may not take this for the end of the data (RFC 8441 section 5).
+                    client.abort();
+                    silent
+                } else {
+                    backend.abort();
+                    Err(TunnelError::ClientUpgrade)
                 }
             }
-            Err(error) => Err(TunnelError::BackendUpgrade(error)),
+            Err(error) => Err(error),
         };
         let (level, message, error) = match silent {
             Ok(()) => (
