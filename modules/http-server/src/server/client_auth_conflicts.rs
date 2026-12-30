@@ -40,7 +40,7 @@ pub(super) struct ClientAuthStatement {
 }
 
 /// What each `tls` directive of a host block states.
-pub(super) fn statements<'a>(
+fn statements<'a>(
     filters: &'a ServerConfigurationHostFilters,
     port: Option<u16>,
     block: &'a ServerConfigurationBlock,
@@ -65,6 +65,32 @@ type Host<'a> = (Option<IpAddr>, Option<&'a str>);
 struct BlockStatements {
     port: Option<u16>,
     statements: Vec<ClientAuthStatement>,
+}
+
+/// The client authentication that the `tls` directives of one block state, or `None` without
+/// such a directive.
+///
+/// # Errors
+///
+/// Returns an error if one of them is invalid, or if two of them state different ones.
+pub(super) fn statement_of_block(
+    filters: &ServerConfigurationHostFilters,
+    port: Option<u16>,
+    block: &ServerConfigurationBlock,
+    policy_reader: &mut PolicyReader,
+) -> Result<Option<ClientAuthStatement>, ConfigurationValidationError> {
+    statements(filters, port, block, policy_reader).try_fold(
+        None,
+        |stated: Option<ClientAuthStatement>, statement| {
+            let statement = statement?;
+            match stated {
+                Some(first) if first.policy != statement.policy => {
+                    Err(conflict(&first, &statement))
+                }
+                Some(_) | None => Ok(Some(statement)),
+            }
+        },
+    )
 }
 
 /// Checks that the `tls` directives of the blocks that are merged for a host

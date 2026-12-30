@@ -29,7 +29,9 @@ use ferric_core::config::{
 };
 use ferric_core::registry::Registry;
 
-use super::client_auth_conflicts::{ClientAuthStatement, block_name, located_block, statements};
+use super::client_auth_conflicts::{
+    ClientAuthStatement, block_name, located_block, statement_of_block,
+};
 use super::tls_resolve::{HostMap, ip_key};
 use super::{
     HostBlock, Listener, TcpPort, applied_tls, client_auth_of, host_policies, merge_host_blocks,
@@ -362,12 +364,7 @@ impl<'a> ConfiguredBlocks<'a> {
                     filters,
                     port: port_config.port,
                     span: block.span.as_ref(),
-                    // FIXME: the directives of a block state the same only after
-                    // `check_merged_client_auth`, which `build_listeners` does
-                    // not call. It relies on an earlier validation.
-                    statement: statements(filters, port_config.port, block, policy_reader)
-                        .last()
-                        .transpose()?,
+                    statement: statement_of_block(filters, port_config.port, block, policy_reader)?,
                 });
             }
         }
