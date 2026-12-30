@@ -36,10 +36,6 @@ impl Connection {
     ///
     /// If `max_datagrams` is 0.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one loop fills the datagrams, and all of its steps share the state of the open packet, datagram and batch"
-    )]
     pub fn poll_transmit(
         &mut self,
         now: Instant,
@@ -53,11 +49,6 @@ impl Connection {
             1
         };
 
-        let mut num_datagrams = 0;
-        // Position in `buf` of the first byte of the current UDP datagram. When coalescing QUIC
-        // packets, this can be earlier than the start of the current QUIC packet.
-        let mut datagram_start = 0;
-
         if let Some(challenge) = self.send_path_challenge(now, buf) {
             return Some(challenge);
         }
@@ -68,9 +59,6 @@ impl Connection {
         if !self.is_handshake_confirmed() {
             max_datagram_size = max_datagram_size.min(MAX_LONG_HEADER_DATAGRAM_SIZE);
         }
-        let mut segment_size = usize::from(max_datagram_size);
-        // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
-        let min_mtu = Ord::min(self.config.min_mtu, max_datagram_size);
 
         // If we need to send a probe, make sure we have something to send.
         for space in SpaceId::iter() {
@@ -80,7 +68,7 @@ impl Connection {
         }
 
         // Check whether we need to send a close message
-        let close = match self.state {
+        let is_close = match self.state {
             State::Drained => {
                 self.app_limited = true;
                 return None;
@@ -106,397 +94,43 @@ impl Connection {
                 && self.peer_supports_ack_frequency();
         }
 
+        let content = if is_close {
+            BatchContent::Close
+        } else if self.waiting_mtu_probe().is_some() {
+            BatchContent::DataAfterMtuProbe
+        } else {
+            BatchContent::Data
+        };
         let has_loss_probe = SpaceId::iter().any(|space| self.spaces[space].loss_probes != 0);
-        let waiting_mtu_probe = self.waiting_mtu_probe().filter(|_| !close);
-        if waiting_mtu_probe.is_some()
+        if content == BatchContent::DataAfterMtuProbe
             && !has_loss_probe
             && self.write_mtu_probe(now, buf).is_some()
         {
             return Some(self.finish_transmit(buf, 1, 0));
         }
 
-        // Reserving capacity can provide more capacity than we asked for. However, we are not
-        // allowed to write more than `segment_size`. Therefore the maximum capacity is tracked
-        // separately.
-        let mut buf_capacity = 0;
-
-        let mut coalesce = true;
-        let mut builder_storage: Option<PacketBuilder> = None;
-        let mut sent_frames = None;
-        let mut pad_datagram = false;
-        let mut pad_datagram_to_mtu = false;
-        let mut congestion_blocked = false;
-
-        // Iterate over all spaces and find data to send
-        let mut space_idx = 0;
-        let spaces = [SpaceId::Initial, SpaceId::Handshake, SpaceId::Data];
-        // This loop will potentially spend multiple iterations in the same `SpaceId`,
-        // so we cannot trivially rewrite it to take advantage of `SpaceId::iter()`.
-        while let Some(&space_id) = spaces.get(space_idx) {
-            // Number of bytes available for frames if this is a 1-RTT packet. We're guaranteed to
-            // be able to send an individual frame at least this large in the next 1-RTT
-            // packet. This could be generalized to support every space, but it's only needed to
-            // handle large fixed-size frames, which only exist in 1-RTT (application datagrams). We
-            // don't account for coalesced packets potentially occupying space because frames can
-            // always spill into the next datagram.
-            let pn = self.packet_number_filter.peek(&self.spaces[SpaceId::Data]);
-            let frame_space_1rtt =
-                segment_size.saturating_sub(self.predict_1rtt_overhead(Some(pn)));
-
-            // Is there data or a close message to send in this space?
-            let can_send = self.space_can_send(space_id, frame_space_1rtt);
-            if can_send.is_empty() && (!close || self.spaces[space_id].crypto.is_none()) {
-                space_idx += 1;
-                continue;
+        let mut batch = Batch::new(
+            content,
+            max_datagrams,
+            max_datagram_size,
+            self.config.min_mtu,
+        );
+        // A space can fill several packets, so this does not simply go through all of them
+        let mut spaces = SpaceId::iter();
+        let mut next_space = spaces.next();
+        while let Some(space_id) = next_space {
+            match self.write_packet(now, space_id, &mut batch, buf) {
+                Step::SameSpace => {}
+                Step::NextSpace => next_space = spaces.next(),
+                Step::FinishBatch => break,
+                Step::Return(transmit) => return transmit,
             }
-
-            let mut ack_eliciting = !self.spaces[space_id].pending.is_empty(&self.streams)
-                || self.spaces[space_id].ping_pending
-                || self.spaces[space_id].immediate_ack_pending;
-            if space_id == SpaceId::Data {
-                ack_eliciting |= self.can_send_1rtt(frame_space_1rtt);
-            }
-
-            pad_datagram_to_mtu |= space_id == SpaceId::Data && self.config.pad_to_mtu;
-
-            // Can we append more data into the current buffer?
-            // It is not safe to assume that `buf.len()` is the end of the data,
-            // since the last packet might not have been finished.
-            let buf_end = builder_storage.as_ref().map_or(buf.len(), |builder| {
-                buf.len().max(builder.min_size) + builder.tag_len
-            });
-
-            let tag_len = self.local_keys(space_id).1.tag_len();
-            if !coalesce || buf_capacity - buf_end < MIN_PACKET_SPACE + tag_len {
-                // We need to send 1 more datagram and extend the buffer for that.
-
-                // Is 1 more datagram allowed?
-                if num_datagrams >= max_datagrams {
-                    // No more datagrams allowed
-                    break;
-                }
-
-                // `total_sent` gets updated at the end of this method, so the datagrams that
-                // are already created count here.
-                let bytes_after = from_usize(segment_size) * (from_usize(num_datagrams) + 1);
-                if self.anti_amplification_blocked()
-                    || self.path.amplification_budget() < bytes_after
-                {
-                    trace!("blocked by anti-amplification");
-                    break;
-                }
-                // A server expands datagrams with these packets to 1200 bytes (RFC 9000
-                // section 14.1)
-                if space_id == SpaceId::Initial
-                    && ack_eliciting
-                    && max_datagram_size < MIN_INITIAL_SIZE
-                {
-                    trace!("Initial packet blocked by anti-amplification");
-                    space_idx += 1;
-                    continue;
-                }
-
-                // Congestion control and pacing checks
-                // Tail loss probes must not be blocked by congestion, or a deadlock could arise.
-                // A packet that closes the connection contains nothing that is congestion
-                // controlled, and no acknowledgment would open the window for it.
-                if ack_eliciting && self.spaces[space_id].loss_probes == 0 && !close {
-                    // Assume the current packet will get padded to fill the segment
-                    let untracked_bytes = builder_storage
-                        .as_ref()
-                        .map_or(0, |builder| buf_capacity - builder.partial_encode.start)
-                        as u64;
-                    debug_assert!(untracked_bytes <= segment_size as u64);
-
-                    let bytes_to_send = segment_size as u64 + untracked_bytes;
-                    if waiting_mtu_probe.is_some()
-                        || self.path.in_flight.bytes + bytes_to_send > self.path.congestion.window()
-                    {
-                        space_idx += 1;
-                        congestion_blocked = true;
-                        if self.state.is_established() && self.path.validated {
-                            self.path.mtud.on_congestion_blocked(now);
-                        }
-                        // We continue instead of breaking here in order to avoid
-                        // blocking loss probes queued for higher spaces.
-                        trace!("blocked by congestion control");
-                        continue;
-                    }
-
-                    // Check whether the next datagram is blocked by pacing
-                    let smoothed_rtt = self.path.rtt.get();
-                    if let Some(delay) = self.path.pacing.delay(
-                        smoothed_rtt,
-                        bytes_to_send,
-                        self.path.current_mtu(),
-                        self.path.congestion.window(),
-                        now,
-                    ) {
-                        self.timers.set(Timer::Pacing, delay);
-                        congestion_blocked = true;
-                        // Loss probes should be subject to pacing, even though
-                        // they are not congestion controlled.
-                        trace!("blocked by pacing");
-                        break;
-                    }
-                }
-
-                // Finish current packet
-                if let Some(mut builder) = builder_storage.take() {
-                    if pad_datagram {
-                        builder.pad_to(min_mtu);
-                    }
-
-                    if num_datagrams > 1 || pad_datagram_to_mtu {
-                        // If too many padding bytes would be required to continue the GSO batch
-                        // after this packet, end the GSO batch here. Ensures that fixed-size frames
-                        // with heterogeneous sizes (e.g. application datagrams) won't inadvertently
-                        // waste large amounts of bandwidth. The exact threshold is a bit arbitrary
-                        // and might benefit from further tuning, though there's no universally
-                        // optimal value.
-                        //
-                        // Additionally, if this datagram is a loss probe and `segment_size` is
-                        // larger than `min_mtu`, then padding it to `segment_size` to continue
-                        // the GSO batch would risk failure to recover from a reduction in path
-                        // MTU. Loss probes are the only packets for which we might grow
-                        // `buf_capacity` by less than `segment_size`.
-                        const MAX_PADDING: usize = 16;
-                        let packet_len_unpadded = cmp::max(builder.min_size, buf.len())
-                            - datagram_start
-                            + builder.tag_len;
-                        if (packet_len_unpadded + MAX_PADDING < segment_size
-                            && !pad_datagram_to_mtu)
-                            || datagram_start + segment_size > buf_capacity
-                        {
-                            trace!(
-                                "GSO truncated by demand for {} padding bytes or loss probe",
-                                segment_size - packet_len_unpadded
-                            );
-                            builder_storage = Some(builder);
-                            break;
-                        }
-
-                        // Pad the current datagram to GSO segment size so it can be included in the
-                        // GSO batch.
-                        builder.pad_to(to_u16(segment_size));
-                    }
-
-                    builder.finish_and_track(now, self, sent_frames.take(), buf);
-
-                    if num_datagrams == 1 {
-                        // Set the segment size for this GSO batch to the size of the first UDP
-                        // datagram in the batch. Larger data that cannot be fragmented
-                        // (e.g. application datagrams) will be included in a future batch. When
-                        // sending large enough volumes of data for GSO to be useful, we expect
-                        // packet sizes to usually be consistent, e.g. populated by max-size STREAM
-                        // frames or uniformly sized datagrams.
-                        segment_size = buf.len();
-                        // Clip the unused capacity out of the buffer so future packets don't
-                        // overrun
-                        buf_capacity = buf.len();
-
-                        // Check whether the data we planned to send will fit in the reduced segment
-                        // size. If not, bail out and leave it for the next GSO batch so we don't
-                        // end up trying to send an empty packet. We can't easily compute the right
-                        // segment size before the original call to `space_can_send`, because at
-                        // that time we haven't determined whether we're going to coalesce with the
-                        // first datagram or potentially pad it to `min_mtu`.
-                        if space_id == SpaceId::Data {
-                            let frame_space_1rtt =
-                                segment_size.saturating_sub(self.predict_1rtt_overhead(Some(pn)));
-                            if self.space_can_send(space_id, frame_space_1rtt).is_empty() {
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // Allocate space for another datagram
-                let next_datagram_size_limit = if self.spaces[space_id].loss_probes == 0 {
-                    segment_size
-                } else {
-                    self.spaces[space_id].loss_probes -= 1;
-                    // Clamp the datagram to at most the minimum MTU to ensure that loss probes
-                    // can get through and enable recovery even if the path MTU has shrank
-                    // unexpectedly.
-                    std::cmp::min(segment_size, usize::from(min_mtu))
-                };
-                buf_capacity += next_datagram_size_limit;
-                if buf.capacity() < buf_capacity {
-                    // We reserve the maximum space for sending `max_datagrams` upfront
-                    // to avoid any reallocations if more datagrams have to be appended later on.
-                    // Benchmarks have shown shown a 5-10% throughput improvement
-                    // compared to continuously resizing the datagram buffer.
-                    // While this will lead to over-allocation for small transmits
-                    // (e.g. purely containing ACKs), modern memory allocators
-                    // (e.g. mimalloc and jemalloc) will pool certain allocation sizes
-                    // and therefore this is still rather efficient.
-                    buf.reserve(max_datagrams * segment_size);
-                }
-                num_datagrams += 1;
-                coalesce = true;
-                pad_datagram = false;
-                datagram_start = buf.len();
-
-                debug_assert_eq!(
-                    datagram_start % segment_size,
-                    0,
-                    "datagrams in a GSO batch must be aligned to the segment size"
-                );
-            } else {
-                // We can append/coalesce the next packet into the current
-                // datagram.
-                if ack_eliciting {
-                    let probes = &mut self.spaces[space_id].loss_probes;
-                    *probes = probes.saturating_sub(1);
-                }
-                // Finish current packet without adding extra padding
-                if let Some(builder) = builder_storage.take() {
-                    builder.finish_and_track(now, self, sent_frames.take(), buf);
-                }
-            }
-
-            debug_assert!(buf_capacity - buf.len() + tag_len >= self.min_datagram_space());
-
-            //
-            // From here on, we've determined that a packet will definitely be sent.
-            //
-
-            if self.spaces[SpaceId::Initial].crypto.is_some()
-                && space_id == SpaceId::Handshake
-                && self.side.is_client()
-            {
-                // A client stops both sending and processing Initial packets when it
-                // sends its first Handshake packet.
-                self.discard_space(now, SpaceId::Initial);
-            }
-            if let Some(ref mut prev) = self.prev_crypto {
-                prev.update_unacked = false;
-            }
-
-            debug_assert!(
-                builder_storage.is_none() && sent_frames.is_none(),
-                "Previous packet must have been finished"
-            );
-
-            let builder = builder_storage.insert(PacketBuilder::new(
-                &PacketStart {
-                    now,
-                    space_id,
-                    dst_cid: self.rem_cids.active(),
-                    buffer_capacity: buf_capacity,
-                    datagram_start,
-                    ack_eliciting,
-                },
-                buf,
-                self,
-            )?);
-            coalesce = coalesce && !builder.short_header;
-
-            // https://tools.ietf.org/html/draft-ietf-quic-transport-34#section-14.1
-            pad_datagram |=
-                space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
-
-            if close {
-                trace!("sending CONNECTION_CLOSE");
-                // Encode ACKs before the ConnectionClose message, to give the receiver
-                // a better approximate on what data has been processed. This is
-                // especially important with ack delay, since the peer might not
-                // have gotten any other ACK for the data earlier on.
-                if !self.spaces[space_id].pending_acks.ranges().is_empty() {
-                    // Reserve room for CONNECTION_CLOSE even when an Initial token leaves
-                    // little space after the header.
-                    Self::try_populate_acks(
-                        now,
-                        self.receiving_ecn,
-                        &mut SentFrames::default(),
-                        &self.spaces[space_id],
-                        buf,
-                        &mut self.stats,
-                        builder.max_size - frame::ConnectionClose::SIZE_BOUND,
-                    );
-                }
-
-                self.write_close(space_id, buf, builder.max_size);
-                if space_id == self.highest_space {
-                    // Don't send another close packet
-                    self.close = false;
-                    // `CONNECTION_CLOSE` is the final packet
-                    break;
-                }
-                // Send a close frame in every possible space for robustness, per RFC9000
-                // "Immediate Close during the Handshake". Don't bother trying to send anything
-                // else.
-                space_idx += 1;
-                continue;
-            }
-
-            // Send an off-path PATH_RESPONSE. Prioritized over on-path data to ensure that path
-            // validation can occur while the link is saturated.
-            if space_id == SpaceId::Data
-                && num_datagrams == 1
-                && let Some(response) = self.path_responses.pop_off_path(self.path.remote)
-            {
-                // The packet was started just above
-                let builder = builder_storage.take()?;
-                return Some(self.send_path_response(now, builder, response, buf));
-            }
-
-            let sent =
-                self.populate_packet(now, space_id, buf, builder.max_size, builder.exact_number);
-
-            // ACK-only packets should only be sent when explicitly allowed. If we write them due to
-            // any other reason, there is a bug which leads to one component announcing write
-            // readiness while not writing any data. This degrades performance. The condition is
-            // only checked if the full MTU is available and when potentially large fixed-size
-            // frames aren't queued, so that lack of space in the datagram isn't the reason for just
-            // writing ACKs.
-            debug_assert!(
-                !(sent.is_ack_only(&self.streams)
-                    && !can_send.acks
-                    && can_send.other
-                    && (buf_capacity - builder.datagram_start) == self.path.current_mtu() as usize
-                    && self.datagrams.outgoing.is_empty()),
-                "SendableFrames was {can_send:?}, but only ACKs have been written"
-            );
-            pad_datagram |= sent.requires_padding;
-
-            if sent.largest_acked.is_some() {
-                self.spaces[space_id].pending_acks.acks_sent();
-                self.timers.stop(Timer::MaxAckDelay);
-                self.next_bundled_ack_time = Some(now + self.next_bundled_ack_delay());
-            }
-
-            // Keep information about the packet around until it gets finalized
-            sent_frames = Some(sent);
-
-            // Don't increment space_idx.
-            // We stay in the current space and check if there is more data to send.
         }
 
-        // Finish the last packet
-        if let Some(mut builder) = builder_storage {
-            if pad_datagram {
-                builder.pad_to(min_mtu);
-            }
-
-            // If this datagram is a loss probe and `segment_size` is larger than `min_mtu`,
-            // then padding it to `segment_size` would risk failure to recover from a reduction in
-            // path MTU.
-            // Loss probes are the only packets for which we might grow `buf_capacity`
-            // by less than `segment_size`.
-            if pad_datagram_to_mtu && buf_capacity >= datagram_start + segment_size {
-                builder.pad_to(to_u16(segment_size));
-            }
-
-            let last_packet_number = builder.exact_number;
-            builder.finish_and_track(now, self, sent_frames, buf);
-            self.path
-                .congestion
-                .on_sent(now, buf.len() as u64, last_packet_number);
-        }
-
-        self.app_limited = buf.is_empty() && !congestion_blocked;
+        let is_congestion_blocked = batch.is_congestion_blocked;
+        let (mut num_datagrams, segment_size) = (batch.num_datagrams, batch.segment_size);
+        self.finish_last_packet(now, batch, buf);
+        self.app_limited = buf.is_empty() && !is_congestion_blocked;
 
         // Send MTU probe if necessary, but not before we know who gets it
         if buf.is_empty() && self.state.is_established() && self.path.validated {
@@ -509,6 +143,418 @@ impl Connection {
         }
 
         Some(self.finish_transmit(buf, num_datagrams, segment_size))
+    }
+
+    /// Adds a packet of the given space to the batch, if the space has something to send
+    fn write_packet(
+        &mut self,
+        now: Instant,
+        space_id: SpaceId,
+        batch: &mut Batch,
+        buf: &mut Vec<u8>,
+    ) -> Step {
+        // Number of bytes available for frames if this is a 1-RTT packet. We're guaranteed to
+        // be able to send an individual frame at least this large in the next 1-RTT
+        // packet. This could be generalized to support every space, but it's only needed to
+        // handle large fixed-size frames, which only exist in 1-RTT (application datagrams). We
+        // don't account for coalesced packets potentially occupying space because frames can
+        // always spill into the next datagram.
+        let next_number = self.packet_number_filter.peek(&self.spaces[SpaceId::Data]);
+        let frame_space_1rtt = batch
+            .segment_size
+            .saturating_sub(self.predict_1rtt_overhead(Some(next_number)));
+
+        // Is there data or a close message to send in this space?
+        let is_close = batch.content == BatchContent::Close;
+        let can_send = self.space_can_send(space_id, frame_space_1rtt);
+        if can_send.is_empty() && (!is_close || self.spaces[space_id].crypto.is_none()) {
+            return Step::NextSpace;
+        }
+
+        let mut ack_eliciting = !self.spaces[space_id].pending.is_empty(&self.streams)
+            || self.spaces[space_id].ping_pending
+            || self.spaces[space_id].immediate_ack_pending;
+        if space_id == SpaceId::Data {
+            ack_eliciting |= self.can_send_1rtt(frame_space_1rtt);
+        }
+
+        batch.pad_to_segment_size |= space_id == SpaceId::Data && self.config.pad_to_mtu;
+
+        let tag_len = self.local_keys(space_id).1.tag_len();
+        if batch.has_room_for_packet(buf, tag_len) {
+            // We can append/coalesce the next packet into the current
+            // datagram.
+            if ack_eliciting {
+                let probes = &mut self.spaces[space_id].loss_probes;
+                *probes = probes.saturating_sub(1);
+            }
+            // Finish current packet without adding extra padding
+            if let Some(OpenPacket { builder, sent }) = batch.packet.take() {
+                builder.finish_and_track(now, self, sent, buf);
+            }
+        } else {
+            if let Err(step) = self.check_next_datagram(now, space_id, ack_eliciting, batch) {
+                return step;
+            }
+            if let Some(packet) = batch.packet.take()
+                && !self.finish_datagram(now, (space_id, next_number), packet, batch, buf)
+            {
+                return Step::FinishBatch;
+            }
+            self.start_datagram(space_id, batch, buf);
+        }
+
+        debug_assert!(batch.buf_capacity - buf.len() + tag_len >= self.min_datagram_space());
+
+        //
+        // From here on, we've determined that a packet will definitely be sent.
+        //
+
+        if self.spaces[SpaceId::Initial].crypto.is_some()
+            && space_id == SpaceId::Handshake
+            && self.side.is_client()
+        {
+            // A client stops both sending and processing Initial packets when it
+            // sends its first Handshake packet.
+            self.discard_space(now, SpaceId::Initial);
+        }
+        if let Some(ref mut prev) = self.prev_crypto {
+            prev.update_unacked = false;
+        }
+
+        let start = PacketStart {
+            now,
+            space_id,
+            dst_cid: self.rem_cids.active(),
+            buffer_capacity: batch.buf_capacity,
+            datagram_start: batch.datagram.start,
+            ack_eliciting,
+        };
+        let Some(builder) = PacketBuilder::new(&start, buf, self) else {
+            return Step::Return(None);
+        };
+        batch.datagram.can_coalesce &= !builder.short_header;
+
+        // RFC 9000 section 14.1
+        batch.datagram.pad_to_min_mtu |=
+            space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
+
+        if is_close {
+            self.write_close_packet(now, space_id, builder.max_size, buf);
+            batch.packet = Some(OpenPacket {
+                builder,
+                sent: None,
+            });
+            // Send a close frame in every possible space for robustness, per RFC9000
+            // "Immediate Close during the Handshake". Don't bother trying to send anything
+            // else.
+            return if self.close {
+                Step::NextSpace
+            } else {
+                Step::FinishBatch
+            };
+        }
+
+        // Send an off-path PATH_RESPONSE. Prioritized over on-path data to ensure that path
+        // validation can occur while the link is saturated.
+        if space_id == SpaceId::Data
+            && batch.num_datagrams == 1
+            && let Some(response) = self.path_responses.pop_off_path(self.path.remote)
+        {
+            return Step::Return(Some(self.send_path_response(now, builder, response, buf)));
+        }
+
+        let sent = self.populate_packet(now, space_id, buf, builder.max_size, builder.exact_number);
+
+        // ACK-only packets should only be sent when explicitly allowed. If we write them due to
+        // any other reason, there is a bug which leads to one component announcing write
+        // readiness while not writing any data. This degrades performance. The condition is
+        // only checked if the full MTU is available and when potentially large fixed-size
+        // frames aren't queued, so that lack of space in the datagram isn't the reason for just
+        // writing ACKs.
+        debug_assert!(
+            !(sent.is_ack_only(&self.streams)
+                && !can_send.acks
+                && can_send.other
+                && (batch.buf_capacity - builder.datagram_start)
+                    == usize::from(self.path.current_mtu())
+                && self.datagrams.outgoing.is_empty()),
+            "SendableFrames was {can_send:?}, but only ACKs have been written"
+        );
+        batch.datagram.pad_to_min_mtu |= sent.requires_padding;
+
+        if sent.largest_acked.is_some() {
+            self.spaces[space_id].pending_acks.acks_sent();
+            self.timers.stop(Timer::MaxAckDelay);
+            self.next_bundled_ack_time = Some(now + self.next_bundled_ack_delay());
+        }
+
+        batch.packet = Some(OpenPacket {
+            builder,
+            sent: Some(sent),
+        });
+        // There may be more data to send in this space
+        Step::SameSpace
+    }
+
+    /// Checks whether the limits of the batch, the path and the congestion controller allow one more
+    /// datagram, and returns how to go on if they do not
+    fn check_next_datagram(
+        &mut self,
+        now: Instant,
+        space_id: SpaceId,
+        ack_eliciting: bool,
+        batch: &mut Batch,
+    ) -> Result<(), Step> {
+        if batch.num_datagrams >= batch.max_datagrams {
+            return Err(Step::FinishBatch);
+        }
+
+        // `total_sent` gets updated by `finish_transmit`, so the datagrams that
+        // are already created count here.
+        let bytes_after = from_usize(batch.segment_size) * (from_usize(batch.num_datagrams) + 1);
+        if self.anti_amplification_blocked() || self.path.amplification_budget() < bytes_after {
+            trace!("blocked by anti-amplification");
+            return Err(Step::FinishBatch);
+        }
+        // A server expands datagrams with these packets to 1200 bytes (RFC 9000
+        // section 14.1)
+        if space_id == SpaceId::Initial
+            && ack_eliciting
+            && batch.max_datagram_size < MIN_INITIAL_SIZE
+        {
+            trace!("Initial packet blocked by anti-amplification");
+            return Err(Step::NextSpace);
+        }
+
+        // Congestion control and pacing checks
+        // Tail loss probes must not be blocked by congestion, or a deadlock could arise.
+        // A packet that closes the connection contains nothing that is congestion
+        // controlled, and no acknowledgment would open the window for it.
+        if !ack_eliciting
+            || self.spaces[space_id].loss_probes != 0
+            || batch.content == BatchContent::Close
+        {
+            return Ok(());
+        }
+
+        // Assume the current packet will get padded to fill the segment
+        let untracked_bytes = batch.packet.as_ref().map_or(0, |packet| {
+            batch.buf_capacity - packet.builder.partial_encode.start
+        });
+        debug_assert!(untracked_bytes <= batch.segment_size);
+
+        let bytes_to_send = from_usize(batch.segment_size + untracked_bytes);
+        if batch.content == BatchContent::DataAfterMtuProbe
+            || self.path.in_flight.bytes + bytes_to_send > self.path.congestion.window()
+        {
+            batch.is_congestion_blocked = true;
+            if self.state.is_established() && self.path.validated {
+                self.path.mtud.on_congestion_blocked(now);
+            }
+            // The other spaces still get their turn in order to avoid
+            // blocking loss probes queued for higher spaces.
+            trace!("blocked by congestion control");
+            return Err(Step::NextSpace);
+        }
+
+        // Check whether the next datagram is blocked by pacing
+        let smoothed_rtt = self.path.rtt.get();
+        if let Some(delay) = self.path.pacing.delay(
+            smoothed_rtt,
+            bytes_to_send,
+            self.path.current_mtu(),
+            self.path.congestion.window(),
+            now,
+        ) {
+            self.timers.set(Timer::Pacing, delay);
+            batch.is_congestion_blocked = true;
+            // Loss probes should be subject to pacing, even though
+            // they are not congestion controlled.
+            trace!("blocked by pacing");
+            return Err(Step::FinishBatch);
+        }
+        Ok(())
+    }
+
+    /// Finishes the last packet of a datagram, so that another datagram can follow it
+    ///
+    /// `next` is the space and the number of the packet that shall come next. Returns whether the
+    /// batch can go on. If not, `packet` may still be open in the batch.
+    fn finish_datagram(
+        &mut self,
+        now: Instant,
+        next: (SpaceId, u64),
+        mut packet: OpenPacket,
+        batch: &mut Batch,
+        buf: &mut Vec<u8>,
+    ) -> bool {
+        let builder = &mut packet.builder;
+        if batch.datagram.pad_to_min_mtu {
+            builder.pad_to(batch.min_mtu);
+        }
+
+        if batch.num_datagrams > 1 || batch.pad_to_segment_size {
+            // If too many padding bytes would be required to continue the GSO batch
+            // after this packet, end the GSO batch here. Ensures that fixed-size frames
+            // with heterogeneous sizes (e.g. application datagrams) won't inadvertently
+            // waste large amounts of bandwidth. The exact threshold is a bit arbitrary
+            // and might benefit from further tuning, though there's no universally
+            // optimal value.
+            //
+            // Additionally, if this datagram is a loss probe and `segment_size` is
+            // larger than `min_mtu`, then padding it to `segment_size` to continue
+            // the GSO batch would risk failure to recover from a reduction in path
+            // MTU. Loss probes are the only packets for which we might grow
+            // `buf_capacity` by less than `segment_size`.
+            const MAX_PADDING: usize = 16;
+            let packet_len_unpadded =
+                cmp::max(builder.min_size, buf.len()) - batch.datagram.start + builder.tag_len;
+            if (packet_len_unpadded + MAX_PADDING < batch.segment_size
+                && !batch.pad_to_segment_size)
+                || batch.datagram.start + batch.segment_size > batch.buf_capacity
+            {
+                trace!(
+                    "GSO truncated by demand for {} padding bytes or loss probe",
+                    batch.segment_size - packet_len_unpadded
+                );
+                batch.packet = Some(packet);
+                return false;
+            }
+
+            // Pad the current datagram to GSO segment size so it can be included in the
+            // GSO batch.
+            builder.pad_to(to_u16(batch.segment_size));
+        }
+
+        packet.builder.finish_and_track(now, self, packet.sent, buf);
+
+        if batch.num_datagrams == 1 {
+            // Set the segment size for this GSO batch to the size of the first UDP
+            // datagram in the batch. Larger data that cannot be fragmented
+            // (e.g. application datagrams) will be included in a future batch. When
+            // sending large enough volumes of data for GSO to be useful, we expect
+            // packet sizes to usually be consistent, e.g. populated by max-size STREAM
+            // frames or uniformly sized datagrams.
+            batch.segment_size = buf.len();
+            // Clip the unused capacity out of the buffer so future packets don't
+            // overrun
+            batch.buf_capacity = buf.len();
+
+            // Check whether the data we planned to send will fit in the reduced segment
+            // size. If not, bail out and leave it for the next GSO batch so we don't
+            // end up trying to send an empty packet. We can't easily compute the right
+            // segment size before the original call to `space_can_send`, because at
+            // that time we haven't determined whether we're going to coalesce with the
+            // first datagram or potentially pad it to `min_mtu`.
+            let (space_id, next_number) = next;
+            if space_id == SpaceId::Data {
+                let frame_space_1rtt = batch
+                    .segment_size
+                    .saturating_sub(self.predict_1rtt_overhead(Some(next_number)));
+                return !self.space_can_send(space_id, frame_space_1rtt).is_empty();
+            }
+        }
+        true
+    }
+
+    /// Makes room in `buf` for another datagram, whose first packet is of the given space
+    fn start_datagram(&mut self, space_id: SpaceId, batch: &mut Batch, buf: &mut Vec<u8>) {
+        let next_datagram_size_limit = if self.spaces[space_id].loss_probes == 0 {
+            batch.segment_size
+        } else {
+            self.spaces[space_id].loss_probes -= 1;
+            // Clamp the datagram to at most the minimum MTU to ensure that loss probes
+            // can get through and enable recovery even if the path MTU has shrunk
+            // unexpectedly.
+            cmp::min(batch.segment_size, usize::from(batch.min_mtu))
+        };
+        batch.buf_capacity += next_datagram_size_limit;
+        if buf.capacity() < batch.buf_capacity {
+            // We reserve the maximum space for sending `max_datagrams` upfront
+            // to avoid any reallocations if more datagrams have to be appended later on.
+            // Benchmarks have shown a 5-10% throughput improvement
+            // compared to continuously resizing the datagram buffer.
+            // While this will lead to over-allocation for small transmits
+            // (e.g. purely containing ACKs), modern memory allocators
+            // (e.g. mimalloc and jemalloc) will pool certain allocation sizes
+            // and therefore this is still rather efficient.
+            buf.reserve(batch.max_datagrams * batch.segment_size);
+        }
+        batch.num_datagrams += 1;
+        batch.datagram = OpenDatagram {
+            start: buf.len(),
+            can_coalesce: true,
+            pad_to_min_mtu: false,
+        };
+
+        debug_assert_eq!(
+            batch.datagram.start % batch.segment_size,
+            0,
+            "datagrams in a GSO batch must be aligned to the segment size"
+        );
+    }
+
+    /// Finishes the packet that is still open at the end of the batch, if there is one
+    fn finish_last_packet(&mut self, now: Instant, batch: Batch, buf: &mut Vec<u8>) {
+        let Some(OpenPacket { mut builder, sent }) = batch.packet else {
+            return;
+        };
+        if batch.datagram.pad_to_min_mtu {
+            builder.pad_to(batch.min_mtu);
+        }
+
+        // If this datagram is a loss probe and `segment_size` is larger than `min_mtu`,
+        // then padding it to `segment_size` would risk failure to recover from a reduction in
+        // path MTU.
+        // Loss probes are the only packets for which we might grow `buf_capacity`
+        // by less than `segment_size`.
+        if batch.pad_to_segment_size
+            && batch.buf_capacity >= batch.datagram.start + batch.segment_size
+        {
+            builder.pad_to(to_u16(batch.segment_size));
+        }
+
+        let last_packet_number = builder.exact_number;
+        builder.finish_and_track(now, self, sent, buf);
+        self.path
+            .congestion
+            .on_sent(now, from_usize(buf.len()), last_packet_number);
+    }
+
+    /// Writes the frames of a packet that closes the connection
+    ///
+    /// Clears `self.close` with the last one of these packets.
+    fn write_close_packet(
+        &mut self,
+        now: Instant,
+        space_id: SpaceId,
+        max_size: usize,
+        buf: &mut Vec<u8>,
+    ) {
+        trace!("sending CONNECTION_CLOSE");
+        // Encode ACKs before the ConnectionClose message, to give the receiver
+        // a better approximate on what data has been processed. This is
+        // especially important with ack delay, since the peer might not
+        // have gotten any other ACK for the data earlier on.
+        if !self.spaces[space_id].pending_acks.ranges().is_empty() {
+            // Reserve room for CONNECTION_CLOSE even when an Initial token leaves
+            // little space after the header.
+            Self::try_populate_acks(
+                now,
+                self.receiving_ecn,
+                &mut SentFrames::default(),
+                &self.spaces[space_id],
+                buf,
+                &mut self.stats,
+                max_size - frame::ConnectionClose::SIZE_BOUND,
+            );
+        }
+
+        self.write_close(space_id, buf, max_size);
+        if space_id == self.highest_space {
+            self.close = false;
+        }
     }
 
     /// Accounts for the datagrams in `buf`, which go to the current path
@@ -678,6 +724,109 @@ impl Connection {
         // 1 byte for flags
         1 + self.rem_cids.active().len() + pn_len + self.tag_len_1rtt()
     }
+}
+
+/// The datagrams that [`Connection::poll_transmit`] writes into one buffer
+///
+/// All of them but the last one have the same size, so that the kernel or the network card can
+/// split the buffer (generic segmentation offload, GSO).
+struct Batch {
+    content: BatchContent,
+    /// The most datagrams that the caller wants
+    max_datagrams: usize,
+    num_datagrams: usize,
+    /// Size that the path allows for a datagram
+    max_datagram_size: u16,
+    /// Size to which some datagrams are padded, and which those with loss probes do not exceed
+    min_mtu: u16,
+    /// Size of each datagram but the last: that of the first one, or `max_datagram_size` until the
+    /// first one is finished
+    segment_size: usize,
+    /// Length up to which the buffer may be filled, which can be less than its capacity
+    buf_capacity: usize,
+    /// Whether to fill every datagram up to `segment_size`
+    pad_to_segment_size: bool,
+    /// Whether congestion control or pacing held something back
+    is_congestion_blocked: bool,
+    datagram: OpenDatagram,
+    /// The last packet, which other packets or padding can still follow
+    packet: Option<OpenPacket>,
+}
+
+impl Batch {
+    fn new(
+        content: BatchContent,
+        max_datagrams: usize,
+        max_datagram_size: u16,
+        min_mtu: u16,
+    ) -> Self {
+        Self {
+            content,
+            max_datagrams,
+            num_datagrams: 0,
+            max_datagram_size,
+            // The peer's maximum UDP payload size can reduce the path MTU below our configured
+            // minimum
+            min_mtu: Ord::min(min_mtu, max_datagram_size),
+            segment_size: usize::from(max_datagram_size),
+            buf_capacity: 0,
+            pad_to_segment_size: false,
+            is_congestion_blocked: false,
+            datagram: OpenDatagram {
+                start: 0,
+                can_coalesce: true,
+                pad_to_min_mtu: false,
+            },
+            packet: None,
+        }
+    }
+
+    /// Whether another packet can go into the current datagram
+    fn has_room_for_packet(&self, buf: &[u8], tag_len: usize) -> bool {
+        // The last packet is not finished, so `buf.len()` is not the end of the data
+        let buf_end = self.packet.as_ref().map_or(buf.len(), |packet| {
+            buf.len().max(packet.builder.min_size) + packet.builder.tag_len
+        });
+        self.datagram.can_coalesce && self.buf_capacity - buf_end >= MIN_PACKET_SPACE + tag_len
+    }
+}
+
+/// What a [`Batch`] is for
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchContent {
+    /// The connection is closed, and the peer is to know it
+    Close,
+    Data,
+    /// Data, but an MTU probe waits for room in the congestion window and comes before new data
+    DataAfterMtuProbe,
+}
+
+/// The last datagram of a [`Batch`]
+struct OpenDatagram {
+    /// Position of its first byte in the buffer. With several packets in the datagram, this is
+    /// before the start of the last one.
+    start: usize,
+    /// Whether another packet can follow. A packet with a short header is always the last one.
+    can_coalesce: bool,
+    pad_to_min_mtu: bool,
+}
+
+/// A packet that is not encrypted yet
+struct OpenPacket {
+    builder: PacketBuilder,
+    /// What to remember about the packet. `None` for those that close the connection.
+    sent: Option<SentFrames>,
+}
+
+/// How [`Connection::poll_transmit`] goes on
+enum Step {
+    /// With another packet of the same space
+    SameSpace,
+    NextSpace,
+    /// With the end of the batch
+    FinishBatch,
+    /// Not at all
+    Return(Option<Transmit>),
 }
 
 /// The two bytes that long headers have for the length can't express more
