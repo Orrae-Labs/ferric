@@ -330,6 +330,8 @@ impl Endpoint {
 
     /// Close all of this endpoint's connections immediately and cease accepting new connections.
     ///
+    /// Attempts to connect that [`accept()`](Self::accept) has not returned yet are refused.
+    ///
     /// See [`Connection::close()`] for details.
     ///
     /// [`Connection::close()`]: crate::Connection::close
@@ -349,6 +351,9 @@ impl Endpoint {
                     reason: reason.clone(),
                 },
             );
+        }
+        while let Some(incoming) = endpoint.receiver.incoming.pop_front() {
+            endpoint.refuse(incoming);
         }
         self.inner.shared.incoming.notify_waiters();
     }
@@ -494,11 +499,7 @@ impl EndpointInner {
     }
 
     pub(crate) fn refuse(&self, incoming: proto::Incoming) {
-        let mut state = self.state.lock();
-        state.stats.refused_handshakes += 1;
-        let mut response_buffer = Vec::new();
-        let transmit = state.inner.refuse(incoming, &mut response_buffer);
-        respond(&transmit, &response_buffer, &*state.socket);
+        self.state.lock().refuse(incoming);
     }
 
     pub(crate) fn retry(&self, incoming: proto::Incoming) -> Result<(), proto::RetryError> {
@@ -543,6 +544,18 @@ pub(crate) struct Shared {
 }
 
 impl State {
+    fn refuse(&mut self, incoming: proto::Incoming) {
+        self.stats.refused_handshakes += 1;
+        let mut response_buffer = Vec::new();
+        let transmit = self.inner.refuse(incoming, &mut response_buffer);
+        respond(&transmit, &response_buffer, &*self.socket);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_attempts(&self) -> usize {
+        self.receiver.incoming.len()
+    }
+
     fn drive_recv(&mut self, cx: &mut Context, now: Instant) -> Result<bool, io::Error> {
         let get_time = || self.runtime.now();
         self.receiver.recv_limiter.start_cycle(get_time);

@@ -1331,3 +1331,38 @@ async fn a_reset_ends_the_wait_for_a_stop() {
     assert_eq!(soon(stopped).await.unwrap(), Ok(None));
     assert_eq!(soon(send.stopped()).await, Ok(None));
 }
+
+// Requirement: a closed endpoint returns no more attempts to connect, and tells the clients of
+// those that wait for `accept`, so that they need not run into a timeout.
+#[tokio::test]
+async fn close_refuses_waiting_attempts() {
+    let _guard = subscribe();
+    let factory = EndpointFactory::new();
+    let server = factory.endpoint();
+    // The endpoint would also refuse an attempt that is sent again.
+    let mut transport = TransportConfig::default();
+    transport.initial_rtt(Duration::from_mins(1));
+    let client = factory.endpoint_with_config(transport);
+    let attempts = [(); 2].map(|()| {
+        client
+            .connect(server.local_addr().unwrap(), "localhost")
+            .unwrap()
+    });
+    soon(async {
+        while server.inner.state.lock().waiting_attempts() < attempts.len() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+
+    server.close(0u32.into(), b"");
+    assert!(soon(server.accept()).await.is_none());
+    for attempt in attempts {
+        std::assert_matches!(
+            soon(attempt).await.unwrap_err(),
+            ConnectionError::ConnectionClosed(close)
+                if close.error_code == proto::TransportErrorCode::CONNECTION_REFUSED
+        );
+    }
+    assert_eq!(server.stats().refused_handshakes, 2);
+}
