@@ -247,15 +247,6 @@ impl ServerConfig {
         self
     }
 
-    /// Set a custom [`ValidationTokenConfig`]
-    pub fn validation_token_config(
-        &mut self,
-        validation_token: ValidationTokenConfig,
-    ) -> &mut Self {
-        self.validation_token = validation_token;
-        self
-    }
-
     /// Private key used to authenticate data included in handshake tokens
     pub fn token_key(&mut self, value: Arc<dyn HandshakeTokenKey>) -> &mut Self {
         self.token_key = value;
