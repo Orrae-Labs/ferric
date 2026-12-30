@@ -59,24 +59,20 @@ pub(crate) fn parse_range_header(
     if !unit.eq_ignore_ascii_case(UNIT) {
         return Err(RangeParseError::InvalidSyntax);
     }
-    let after = after.trim();
-
-    if after.is_empty() {
-        return Err(RangeParseError::InvalidSyntax);
-    }
 
     let mut ranges = Vec::new();
-    for part in after.split(',') {
-        let Some((a, b)) = part.trim().split_once('-') else {
-            return Err(RangeParseError::InvalidSyntax);
-        };
-        let a = a.trim();
-        let b = b.trim();
+    // A list can have empty elements, but not only those (RFC 9110 section
+    // 5.6.1.2).
+    let mut is_empty_list = true;
+    for part in after.split(',').map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        is_empty_list = false;
+        let (a, b) = part.split_once('-').ok_or(RangeParseError::InvalidSyntax)?;
 
         if a.is_empty() {
-            let n = b
-                .parse::<u64>()
-                .map_err(|_| RangeParseError::InvalidSyntax)?;
+            let n = position(b)?;
             if n == 0 {
                 continue;
             }
@@ -87,20 +83,14 @@ pub(crate) fn parse_range_header(
                 ranges.push((file_len - n, default_end));
             }
         } else if b.is_empty() {
-            let start = a
-                .parse::<u64>()
-                .map_err(|_| RangeParseError::InvalidSyntax)?;
+            let start = position(a)?;
             if start > default_end {
                 continue;
             }
             ranges.push((start, default_end));
         } else {
-            let start = a
-                .parse::<u64>()
-                .map_err(|_| RangeParseError::InvalidSyntax)?;
-            let end = b
-                .parse::<u64>()
-                .map_err(|_| RangeParseError::InvalidSyntax)?;
+            let start = position(a)?;
+            let end = position(b)?;
             if start > end {
                 return Err(RangeParseError::Unsatisfiable);
             }
@@ -111,11 +101,27 @@ pub(crate) fn parse_range_header(
         }
     }
 
+    if is_empty_list {
+        return Err(RangeParseError::InvalidSyntax);
+    }
     if ranges.is_empty() {
         return Err(RangeParseError::Unsatisfiable);
     }
 
     Ok(coalesced(ranges))
+}
+
+/// A position or suffix length, `1*DIGIT` (RFC 9110 section 14.1.1). One that
+/// does not fit in a `u64` is past the end of every file, like `u64::MAX`.
+///
+/// # Errors
+///
+/// [`RangeParseError::InvalidSyntax`] for anything other than digits.
+fn position(digits: &str) -> Result<u64, RangeParseError> {
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(RangeParseError::InvalidSyntax);
+    }
+    Ok(digits.parse().unwrap_or(u64::MAX))
 }
 
 /// Joins ranges that overlap, which RFC 9110 section 15.3.7.2 allows. The
@@ -271,6 +277,37 @@ mod tests {
             parse_range_header("bytes=5000-,x-9", 999),
             Err(RangeParseError::InvalidSyntax)
         );
+    }
+
+    // Requirement: positions are `1*DIGIT` (RFC 9110 section 14.1.1) and the
+    // list can have empty elements (section 5.6.1.2).
+    #[test]
+    fn ranges_follow_the_grammar() {
+        const HUGE: &str = "99999999999999999999999";
+        for header in ["bytes=0-1,", "bytes=,0-1", "bytes=0-1, ,", "bytes= 0-1"] {
+            assert_eq!(
+                parse_range_header(header, 999),
+                Ok(vec![(0, 1)]),
+                "{header}"
+            );
+        }
+        for header in ["+0-+5", "0-+5", "-+5", "+5-", "0 -5", "0- 5", ",", " , ,"] {
+            assert_eq!(
+                parse_range_header(&format!("bytes={header}"), 999),
+                Err(RangeParseError::InvalidSyntax),
+                "{header}"
+            );
+        }
+        for (header, expected) in [
+            (format!("bytes=0-{HUGE}"), Ok(vec![(0, u64::MAX)])),
+            (format!("bytes=-{HUGE}"), Ok(vec![(0, 999)])),
+            (
+                format!("bytes={HUGE}-"),
+                Err(RangeParseError::Unsatisfiable),
+            ),
+        ] {
+            assert_eq!(parse_range_header(&header, 999), expected, "{header}");
+        }
     }
 
     #[test]

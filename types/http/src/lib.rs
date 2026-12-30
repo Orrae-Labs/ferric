@@ -208,6 +208,8 @@ pub struct HttpErrorContext {
     pub res: Option<Response<UnsyncBoxBody<bytes::Bytes, std::io::Error>>>,
     /// Custom variables available for error page templates.
     pub variables: FxHashMap<String, String>,
+    /// Where the stages report logs and metrics.
+    pub events: CompositeEventSink,
 }
 
 impl Variables for HttpErrorContext {

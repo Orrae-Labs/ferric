@@ -41,7 +41,7 @@ example.com {
 }
 ```
 
-A listing never includes dotfiles. Ferric reads `.maindesc` in the directory and shows it as a `<pre>` block below the file table.
+A listing never includes dotfiles. Request paths are UTF-8, so Ferric cannot serve a file whose name is not valid UTF-8. The listing has the name of such a file without a link. If Ferric cannot read an entry of the directory, the listing has the other entries and the log has a warning. Ferric reads `.maindesc` in the directory and shows it as a `<pre>` block below the file table.
 
 ## Cache headers
 
@@ -62,7 +62,7 @@ ETags are weak (`W/"..."`) and derive from an xxHash3 hash of the file path, siz
 
 With compression active, Ferric appends a suffix such as `-br` for Brotli, or `-precompress-br` for a pre-compressed sidecar file. `If-None-Match` has to name the ETag of the coding that the request would get now. See [ETag handling](/docs/v3/configuration/content/compression#etag-handling).
 
-`file_cache_control` passes the value through unchanged. A value that cannot be sent as a header is a configuration error, and `ferric validate` reports it.
+`file_cache_control` can contain variables such as `{{env.NAME}}`, and passes the rest of the value through unchanged. A value that cannot be sent as a header is a configuration error, and `ferric validate` reports it. If a variable of the request makes the value invalid, the response has no `Cache-Control`, and the log has a warning.
 
 ## MIME types
 
@@ -100,9 +100,11 @@ The last `error_page` argument is always the file path. All arguments before it 
 
 The path is absolute, or relative to the current working directory. It is not relative to the webroot. If the file does not exist, Ferric skips the directive and uses the built-in page.
 
+A status code is a number from 100 to 599. An `error_page` without a status code or without a path is a configuration error. If Ferric cannot read the file, the log has an error with the reason, and the `error_page` before it for the same status code or the built-in page answers.
+
 Ferric uses `error_page` only when it generates an error response and no custom response exists.
 
-With `error_page_placeholders`, Ferric replaces `{{trace.id}}` and `{{trace.spanid}}` with the trace ID and span ID of the request. Substitution reads the file into memory and disables the zerocopy/sendfile optimization while active.
+With `error_page_placeholders`, Ferric replaces `{{trace.id}}` and `{{trace.spanid}}` with the trace ID and span ID of the request. Substitution works in a page of any encoding that contains ASCII. It reads the file into memory and disables the zerocopy/sendfile optimization while active.
 
 ## Symlink handling
 
@@ -126,7 +128,7 @@ uploads.example.com {
     disable_symlinks if_not_owner
 }
 
-# Allow symlinks (default)
+# Allow all symlinks
 legacy.example.com {
     root /srv/www/legacy
     disable_symlinks false
@@ -159,11 +161,11 @@ Ferric reuses file handles and I/O errors for static responses for at most 200 m
 
 | Metric                   | Type    | Attributes                                                                                                | Description                                                                   |
 | ------------------------ | ------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `ferric.static.responses` | Counter | `http.response.status.code`, `ferric.static.outcome`                                                      | Static responses across normal, conditional, range, and error paths.          |
+| `ferric.static.responses` | Counter | `http.response.status_code`, `ferric.static.outcome`                                                      | Static responses across normal, conditional, range, and error paths.          |
 
 ### Logs
 
-If Ferric cannot build a response, for example because of an invalid header value, the client gets `500 Internal Server Error`. The application log then has an error with the path of the file and the reason.
+If Ferric cannot build a response, for example because of an invalid header value, the client gets `500 Internal Server Error`. The application log then has an error with the path of the file and the reason. A pre-compressed file that exists but cannot be opened, for example because of its permissions or a refused symbolic link, gives a warning, and Ferric serves another variant.
 
 ### Access log fields
 

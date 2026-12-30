@@ -180,6 +180,34 @@ fn buffer_size_for_read(remaining: Option<u64>) -> usize {
     })
 }
 
+/// Reads the whole file with positional reads, so the file cursor does not
+/// move.
+///
+/// # Errors
+///
+/// Returns the first read error.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn read_whole(file: &ReusedFile) -> io::Result<Vec<u8>> {
+    let mut content = Vec::new();
+    loop {
+        let offset = u64::try_from(content.len()).map_err(io::Error::other)?;
+        let (read, mut buffer) = file.read_at(vec![0_u8; MAX_BUFFER_SIZE], offset).await;
+        let read = read?;
+        if read == 0 {
+            return Ok(content);
+        }
+        buffer.truncate(read);
+        content.append(&mut buffer);
+    }
+}
+
 /// Reads a single chunk from a zincio file at the given position.
 #[expect(
     clippy::future_not_send,

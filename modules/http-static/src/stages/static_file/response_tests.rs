@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationInterpolatedStringPart as Part, ServerConfigurationValue,
 };
 use ferric_core::pipeline::{Stage as _, StageOutcome};
 use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
@@ -14,8 +15,10 @@ use http::HeaderMap;
 use http::header::{self, HeaderName};
 use http_body_util::BodyExt as _;
 
-use super::StaticFileStage;
+use super::{SelectionRecord, StaticFileStage, find_precompressed, with_appended_extension};
 use crate::stages::reply::empty_body;
+use crate::stages::test_support::recorded_logs;
+use crate::util::compression::{Compression, ContentCoding};
 
 /// The second in which the page was modified, half a second after its start.
 const MODIFIED_SECS: u64 = 1_700_000_000;
@@ -109,7 +112,8 @@ impl Site {
         configuration
     }
 
-    fn request(&self, method: &str, headers: &[(&str, &str)]) -> Served {
+    /// A request for the page, before it is opened.
+    fn context(&self, method: &str, headers: &[(&str, &str)]) -> HttpFileContext {
         let mut request = http::Request::builder().method(method).uri("/page.html");
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -120,7 +124,11 @@ impl Site {
         ctx.file_path = self.path();
         ctx.file_root = self.dir.path().to_path_buf();
         ctx.etag = "abc".to_owned();
+        ctx
+    }
 
+    fn request(&self, method: &str, headers: &[(&str, &str)]) -> Served {
+        let mut ctx = self.context(method, headers);
         self.runtime.block_on(async move {
             ctx.file = Some(
                 ReusedFile::open_with_symlink_mode(
@@ -135,6 +143,7 @@ impl Site {
                 StaticFileStage.run(&mut ctx).await.unwrap(),
                 StageOutcome::Stop
             );
+            assert!(ctx.http.req.is_some());
             match ctx.http.res.take() {
                 Some(HttpResponse::Custom(response)) => {
                     let (parts, body) = response.into_parts();
@@ -454,5 +463,152 @@ fn every_line_of_a_list_field_counts() {
             let served = site.request("GET", &[accept[0], accept[1], first, second]);
             assert_eq!(served.status, 304, "{accept:?} {tags:?}");
         }
+    }
+}
+
+// Requirement: `If-Match: *` passes and any tag gets 412, because the tags of
+// files are weak (RFC 9110 section 13.1.1). A tag that is spelled `*` is a tag,
+// and every line counts.
+#[test]
+fn only_the_wildcard_passes_if_match() {
+    let site = Site::new(&[]);
+    for (tags, status) in [
+        (&["*"][..], 200),
+        (&["\"*\""], 412),
+        (&["W/\"abc\""], 412),
+        (&["*", "\"abc\""], 412),
+    ] {
+        let headers: Vec<_> = tags.iter().map(|&tag| ("if-match", tag)).collect();
+        assert_eq!(site.request("GET", &headers).status, status, "{tags:?}");
+    }
+}
+
+// Requirement: `file_cache_control` is sent with its variables filled in. A
+// value that a header cannot have is in the log and not sent.
+#[test]
+fn a_cache_control_with_a_variable_is_sent() {
+    let site = Site::new(&[]);
+    for (age, expected, problems) in [("60", Some("max-age=60"), 0), ("6\n0", None, 1)] {
+        let mut ctx = site.context("GET", &[]);
+        ctx.http.variables.insert("age".to_owned(), age.to_owned());
+        ctx.http
+            .configuration
+            .add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(
+                    std::iter::once((
+                        "file_cache_control".to_owned(),
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: vec![ServerConfigurationValue::InterpolatedString(
+                                vec![
+                                    Part::String("max-age=".to_owned()),
+                                    Part::Variable("age".to_owned()),
+                                ],
+                                None,
+                            )],
+                            children: None,
+                            span: None,
+                        }],
+                    ))
+                    .collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            }));
+        let (events, log) = recorded_logs();
+        ctx.http.events = events;
+        let value = super::cache_control(&ctx);
+        assert_eq!(
+            value.as_ref().map(|value| value.to_str().unwrap()),
+            expected
+        );
+        assert_eq!(log.try_iter().count(), problems);
+    }
+}
+
+// Requirement: a precompressed file is sent from the handle that was checked,
+// with its own length.
+#[test]
+fn a_precompressed_file_is_sent() {
+    let site = Site::new(&[("precompressed", true)]);
+    let accept = [("accept-encoding", "gzip")];
+    assert_eq!(
+        site.request("GET", &accept).header(header::ETAG),
+        Some("W/\"abc-gzip\"")
+    );
+
+    std::fs::write(with_appended_extension(&site.path(), "gz"), "packed").unwrap();
+    // The file handles keep an error for a while.
+    std::thread::sleep(Duration::from_millis(250));
+    let served = site.request("GET", &accept);
+    assert_eq!(served.header(header::CONTENT_LENGTH), Some("6"));
+    assert_eq!(
+        served.header(header::ETAG),
+        Some("W/\"abc-precompress-gzip\"")
+    );
+    assert_eq!(served.body, b"packed");
+}
+
+// Requirement: a precompressed file that exists and cannot be opened is in the
+// log; one that does not exist is not.
+#[cfg(unix)]
+#[test]
+fn a_precompressed_file_that_cannot_be_opened_is_logged() {
+    let site = Site::new(&[]);
+    let gz = with_appended_extension(&site.path(), "gz");
+    std::os::unix::fs::symlink(site.path(), &gz).unwrap();
+    let (events, log) = recorded_logs();
+    let mut ctx = site.context("GET", &[]);
+    ctx.http.events = events;
+    let is_found = site.runtime.block_on(async move {
+        find_precompressed(
+            &ctx,
+            &mut SelectionRecord::default(),
+            SymlinkMode::On,
+            &[ContentCoding::Zstd, ContentCoding::Gzip].map(Compression::Coded),
+        )
+        .await
+        .is_some()
+    });
+    assert!(!is_found);
+    let messages: Vec<_> = log.try_iter().map(|entry| entry.message).collect();
+    let [message] = messages.as_slice() else {
+        panic!("one message: {messages:?}");
+    };
+    assert!(
+        message.starts_with(&format!(
+            "Failed to open the precompressed file {}: ",
+            gz.display()
+        )),
+        "{message}"
+    );
+}
+
+// Requirement: a request that times out while a stage waits stays in the
+// context, for the stages after it.
+#[test]
+fn a_dropped_stage_leaves_the_request() {
+    let site = Site::new(&[("precompressed", true)]);
+    let mut ctx = site.context("GET", &[("accept-encoding", "gzip")]);
+    site.runtime.block_on(async move {
+        ctx.file = Some(ReusedFile::open(&ctx.file_path).await.unwrap());
+        let unfinished = futures_util::FutureExt::now_or_never(StaticFileStage.run(&mut ctx));
+        assert!(unfinished.is_none());
+        assert!(ctx.http.req.is_some());
+        assert!(ctx.file.is_some());
+    });
+}
+
+// Requirement: a sidecar has the whole name of its file and one more extension.
+#[test]
+fn a_sidecar_name_extends_the_file_name() {
+    for (file, sidecar) in [
+        ("/a/b.js", "/a/b.js.gz"),
+        ("/a/b", "/a/b.gz"),
+        ("/a/b.", "/a/b..gz"),
+        ("/a.d/.b", "/a.d/.b.gz"),
+    ] {
+        assert_eq!(
+            with_appended_extension(file.as_ref(), "gz"),
+            std::path::Path::new(sidecar)
+        );
     }
 }

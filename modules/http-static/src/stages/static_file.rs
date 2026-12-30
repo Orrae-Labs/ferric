@@ -1,6 +1,8 @@
 //! Static file serving stage with streaming I/O and optional zerocopy.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -12,9 +14,9 @@ use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::util::accept_encoding::accepted_codings;
 use ferric_http::{HttpFileContext, HttpRequest};
-use ferric_observability::TraceAttributeValue;
+use ferric_observability::{LogLevel, TraceAttributeValue};
 use futures_util::TryStreamExt;
-use http::header::{self, HeaderValue};
+use http::header::{self, HeaderName, HeaderValue};
 use http::response::Builder;
 use http::{HeaderMap, Method, Response, StatusCode};
 use http_body::Frame;
@@ -28,12 +30,12 @@ mod dictionary;
 
 use ferric_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
-use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
-use super::reply::{Outcome, Reply, ResponseBody, empty_body, head_body, method_reply, respond};
-use crate::util::etag::{
-    build_etag_header_map, build_last_modified_header_map, if_none_match_lists, split_etag_request,
-    weak_etag,
+use self::dictionary::{SelectedDelta, delta_request, open_delta};
+use super::reply::{
+    FileProblem, Outcome, Reply, ResponseBody, empty_body, head_body, method_reply,
+    requested_metadata, respond,
 };
+use crate::util::etag::{if_match_passes, if_none_match_lists, weak_etag};
 use crate::util::file_stream::FileStream;
 use crate::util::last_modified::LastModified;
 use crate::util::mime::get_content_type;
@@ -50,16 +52,34 @@ impl Default for StaticFileStage {
     }
 }
 
-/// Adds the configured `Cache-Control` value; a value that is not a valid
-/// header is sent empty.
-fn with_cache_control(builder: Builder, cache_control: Option<&str>) -> Builder {
+/// Adds the configured `Cache-Control` value, if there is one.
+fn with_cache_control(builder: Builder, cache_control: Option<&HeaderValue>) -> Builder {
     match cache_control {
-        Some(text) => builder.header(
-            header::CACHE_CONTROL,
-            HeaderValue::from_str(text).unwrap_or_else(|_| HeaderValue::from_static("")),
-        ),
+        Some(value) => builder.header(header::CACHE_CONTROL, value),
         None => builder,
     }
+}
+
+/// The `file_cache_control` value for this request. One that a header cannot
+/// have, because of a variable in it, is logged and not sent.
+fn cache_control(ctx: &HttpFileContext) -> Option<HeaderValue> {
+    let value = ctx
+        .http
+        .configuration
+        .get_value("file_cache_control", false)?
+        .as_string_with_interpolations(&ctx.http)?;
+    HeaderValue::from_str(&value)
+        .inspect_err(|error| {
+            FileProblem {
+                level: LogLevel::Warn,
+                summary: "`file_cache_control` is not a valid header value",
+                action: "`file_cache_control` is not a valid header value for",
+                path: &ctx.file_path,
+                error,
+            }
+            .log_for(ctx);
+        })
+        .ok()
 }
 
 /// Adds the weak `ETag` with this opaque tag, if there is one.
@@ -84,7 +104,7 @@ fn with_last_modified(builder: Builder, modified: Option<LastModified>) -> Build
 /// Configuration and file facts that every response branch reads.
 struct Representation {
     content_type: Option<String>,
-    cache_control: Option<String>,
+    cache_control: Option<HeaderValue>,
     /// The file's opaque `ETag`, when `ETags` are enabled.
     etag: Option<String>,
     vary: HeaderValue,
@@ -118,10 +138,6 @@ impl Representation {
             .get_value("etag", false)
             .and_then(ServerConfigurationValue::as_boolean)
             .unwrap_or(true);
-        let cache_control = config
-            .get_value("file_cache_control", false)
-            .and_then(|value| value.as_str().map(std::string::ToString::to_string));
-
         let content_type = get_content_type(&ctx.file_path, config);
 
         let compression_possible = compressed && {
@@ -139,7 +155,7 @@ impl Representation {
 
         Self {
             content_type,
-            cache_control,
+            cache_control: cache_control(ctx),
             etag: etag_enabled.then(|| ctx.etag.clone()),
             vary: HeaderValue::from_static(vary_value(
                 etag_enabled,
@@ -167,41 +183,84 @@ impl Stage<HttpFileContext> for StaticFileStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
-        if ctx.http.configuration.get_value("root", false).is_none() {
-            return Ok(StageOutcome::Continue);
-        }
-
-        let Some(request) = ctx.http.req.take() else {
+        let Some(metadata) = requested_metadata(ctx)?.filter(zincio::fs::Metadata::is_file) else {
             return Ok(StageOutcome::Continue);
         };
-
-        let Some(file) = ctx.file.take() else {
-            ctx.http.req = Some(request);
-            return Ok(StageOutcome::Continue);
-        };
-        let metadata = file
-            .metadata()
-            .map_err(|e| PipelineError::custom(format!("failed to get file metadata: {e}")))?;
-
-        if ctx.path_info.is_some() || !metadata.is_file() {
-            ctx.http.req = Some(request);
-            ctx.file = Some(file);
-            return Ok(StageOutcome::Continue);
-        }
 
         record_file_path(ctx);
 
-        let reply = serve(
-            ctx,
-            &request,
-            file,
-            metadata.len(),
-            metadata.modified().ok(),
-        )
-        .await?;
-        respond(ctx, request, reply);
+        let mut record = SelectionRecord::default();
+        let selected =
+            select_response(ctx, &mut record, metadata.len(), metadata.modified().ok()).await?;
+        record.write_to(ctx);
+
+        let reply = match (selected, ctx.file.take()) {
+            (Selected::Reply(reply), _) => *reply,
+            (Selected::Range { plan, rep, etag }, Some(file)) => {
+                range_reply(plan, file, *rep, etag.as_deref())
+            }
+            (
+                Selected::Full {
+                    builder,
+                    variant,
+                    length,
+                },
+                Some(file),
+            ) => full_body_reply(*builder, file, variant, length),
+            (Selected::Range { .. } | Selected::Full { .. }, None) => {
+                return Err(PipelineError::custom("the request has no file"));
+            }
+        };
+        respond(ctx, reply);
         Ok(StageOutcome::Stop)
     }
+}
+
+/// What the choice of the response records in the span and the access log. It
+/// is written once the choice is made, so that the context keeps the request
+/// and the file until then, for the stages after a timeout.
+#[derive(Default)]
+struct SelectionRecord {
+    fields: Vec<(&'static str, String)>,
+    is_precompressed: Option<bool>,
+}
+
+impl SelectionRecord {
+    fn add(&mut self, name: &'static str, value: String) {
+        self.fields.push((name, value));
+    }
+
+    fn write_to(self, ctx: &mut HttpFileContext) {
+        if let Some(is_precompressed) = self.is_precompressed {
+            ctx.get_span_attributes().insert(
+                "ferric.static.precompressed",
+                TraceAttributeValue::Bool(is_precompressed),
+            );
+        }
+        for (name, value) in self.fields {
+            ctx.get_span_attributes()
+                .insert(name, TraceAttributeValue::String(value.clone()));
+            custom_access_log_fields(&mut ctx.http)
+                .insert(name.into(), CustomAccessLogField::String(value));
+        }
+    }
+}
+
+/// The chosen response, which the file itself is still missing from.
+enum Selected {
+    /// A response without the file.
+    Reply(Box<Reply>),
+    Range {
+        plan: RangePlan,
+        rep: Box<Representation>,
+        etag: Option<String>,
+    },
+    /// The whole file, or a variant of it, with the length of the file itself.
+    Full {
+        builder: Box<Builder>,
+        variant: Variant,
+        length: u64,
+    },
 }
 
 /// Records the served file's path in the span and the access log.
@@ -217,26 +276,27 @@ fn record_file_path(ctx: &mut HttpFileContext) {
     );
 }
 
-/// Answers a request for a regular file.
+/// Chooses the response to a request for a regular file.
 ///
 /// # Errors
 ///
-/// Returns an error when a precompressed variant chosen for the response
-/// cannot be opened again.
+/// Returns an error when the context has no request or no file.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn serve(
-    ctx: &mut HttpFileContext,
-    request: &HttpRequest,
-    file: ReusedFile,
+async fn select_response(
+    ctx: &HttpFileContext,
+    record: &mut SelectionRecord,
     length: u64,
     modified: Option<SystemTime>,
-) -> Result<Reply, PipelineError> {
+) -> Result<Selected, PipelineError> {
+    let (Some(request), Some(file)) = (&ctx.http.req, &ctx.file) else {
+        return Err(PipelineError::custom("the request has no file"));
+    };
     let method = request.method();
     if let Some(reply) = method_reply(method) {
-        return Ok(reply);
+        return Ok(Selected::Reply(Box::new(reply)));
     }
 
     let last_modified = modified.map(|modified| LastModified::new(modified, SystemTime::now()));
@@ -249,30 +309,47 @@ async fn serve(
     let variant = if plan.is_some() {
         Variant::Original(Compression::Identity)
     } else {
-        select_variant(ctx, request.headers(), file.symlink_mode(), modified, &rep).await
+        select_variant(
+            ctx,
+            record,
+            request.headers(),
+            file.symlink_mode(),
+            modified,
+            &rep,
+        )
+        .await
     };
     let etag = rep.etag.as_deref().map(|etag| variant.opaque_etag(etag));
 
     if let Some(reply) = precondition_reply(request, &rep, etag.as_deref()) {
-        return Ok(reply);
+        return Ok(Selected::Reply(Box::new(reply)));
     }
 
     if let Some(plan) = plan {
-        return Ok(range_reply(plan, file, rep, etag.as_deref()));
+        return Ok(Selected::Range {
+            plan,
+            rep: Box::new(rep),
+            etag,
+        });
     }
 
-    ctx.get_span_attributes().insert(
-        "ferric.static.precompressed",
-        TraceAttributeValue::Bool(variant.is_precompressed()),
-    );
+    record.is_precompressed = Some(variant.is_precompressed());
 
     let builder = full_response_builder(ctx, request, &rep, &variant, etag.as_deref());
 
     if method == Method::HEAD {
-        return Ok(Reply::custom(builder, head_body(), Outcome::Head));
+        return Ok(Selected::Reply(Box::new(Reply::custom(
+            builder,
+            head_body(),
+            Outcome::Head,
+        ))));
     }
 
-    full_body_reply(ctx, builder, file, variant, rep.length).await
+    Ok(Selected::Full {
+        builder: Box::new(builder),
+        variant,
+        length: rep.length,
+    })
 }
 
 /// Chooses the representation that a 200 response sends.
@@ -281,7 +358,8 @@ async fn serve(
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn select_variant(
-    ctx: &mut HttpFileContext,
+    ctx: &HttpFileContext,
+    record: &mut SelectionRecord,
     headers: &HeaderMap,
     symlink_mode: SymlinkMode,
     modified: Option<SystemTime>,
@@ -293,13 +371,18 @@ async fn select_variant(
     };
     if options.dictionaries
         && negotiated.allowed
-        && let Some(delta) = select_delta(ctx, headers, symlink_mode, modified).await
+        && let Some(delta) = select_delta(ctx, record, headers, symlink_mode, modified).await
     {
         return Variant::Delta(Box::new(delta));
     }
     if options.precompressed
-        && let Some(variant) =
-            find_precompressed(ctx, symlink_mode, &negotiated.precompressed_candidates).await
+        && let Some(variant) = find_precompressed(
+            ctx,
+            record,
+            symlink_mode,
+            &negotiated.precompressed_candidates,
+        )
+        .await
     {
         return variant;
     }
@@ -371,7 +454,8 @@ fn user_agent_breaks_compression(user_agent: &str, is_text_html: bool) -> bool {
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn select_delta(
-    ctx: &mut HttpFileContext,
+    ctx: &HttpFileContext,
+    record: &mut SelectionRecord,
     headers: &HeaderMap,
     symlink_mode: SymlinkMode,
     modified: Option<SystemTime>,
@@ -379,11 +463,7 @@ async fn select_delta(
     let offer = delta_request(headers, ctx.http.encrypted)?;
     let selected = match offer {
         Ok(offer) => {
-            log_dictionary_field(
-                ctx,
-                "ferric.static.dictionary_hash",
-                offer.hash().to_string(),
-            );
+            record.add("ferric.static.dictionary_hash", offer.hash().to_string());
             open_delta(
                 &ctx.file_path,
                 &ctx.file_root,
@@ -397,20 +477,18 @@ async fn select_delta(
     };
     match selected {
         Ok(selected) => {
-            log_dictionary_field(
-                ctx,
+            record.add(
                 "ferric.static.dictionary_encoding",
                 selected.coding.token().to_owned(),
             );
-            log_dictionary_field(
-                ctx,
+            record.add(
                 "ferric.static.file_path_precompressed",
                 selected.path.to_string_lossy().to_string(),
             );
             Some(selected)
         }
         Err(reason) => {
-            log_dictionary_skip(ctx, reason);
+            record.add("ferric.static.dictionary_skip", reason.as_str().to_owned());
             None
         }
     }
@@ -431,9 +509,9 @@ fn precondition_reply(
     let headers = request.headers();
     let is_get_or_head = matches!(request.method(), &Method::GET | &Method::HEAD);
 
-    if let Some(if_match) = headers.get(header::IF_MATCH) {
-        if let Some(reply) = if_match_reply(if_match, etag, rep) {
-            return Some(reply);
+    if headers.contains_key(header::IF_MATCH) {
+        if !if_match_passes(headers.get_all(header::IF_MATCH)) {
+            return Some(precondition_failed(rep, etag_header(etag)));
         }
     } else if let Some(reply) = if_unmodified_since_reply(headers, rep) {
         return Some(reply);
@@ -448,35 +526,24 @@ fn precondition_reply(
     }
 }
 
-/// Evaluates If-Match. Ferric only emits weak `ETags`, and If-Match uses
-/// strong comparison, so only `*` passes (RFC 9110 section 13.1.1).
-fn if_match_reply(
-    if_match: &HeaderValue,
-    etag: Option<&str>,
+/// The 412 response, with the validator that the failed condition is about.
+fn precondition_failed(
     rep: &Representation,
-) -> Option<Reply> {
-    let header_map = || {
-        build_etag_header_map(
-            etag,
-            Some(rep.vary.clone()),
-            None,
-            rep.cache_control.as_deref(),
-        )
-    };
-    let Ok(if_match) = if_match.to_str() else {
-        return Some(Reply::builtin(400, Some(header_map()), Outcome::BadRequest));
-    };
-    if split_etag_request(if_match)
-        .into_iter()
-        .any(|tag| tag == "*")
-    {
-        return None;
+    validator: Option<(HeaderName, HeaderValue)>,
+) -> Reply {
+    let mut headers: HeaderMap = validator.into_iter().collect();
+    headers.insert(header::VARY, rep.vary.clone());
+    if let Some(cache_control) = &rep.cache_control {
+        headers.insert(header::CACHE_CONTROL, cache_control.clone());
     }
-    Some(Reply::builtin(
-        412,
-        Some(header_map()),
-        Outcome::PreconditionFailed,
-    ))
+    Reply::builtin(412, Some(headers), Outcome::PreconditionFailed)
+}
+
+/// The `ETag` header with this opaque tag.
+fn etag_header(opaque: Option<&str>) -> Option<(HeaderName, HeaderValue)> {
+    // The tag is made of hex digits and names of codings, so `ok()` drops nothing.
+    let value = HeaderValue::from_str(&weak_etag(opaque?)).ok()?;
+    Some((header::ETAG, value))
 }
 
 /// Evaluates If-Unmodified-Since. A date that does not parse is ignored
@@ -491,17 +558,11 @@ fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Optio
     if modified.date() <= if_unmodified_since {
         return None;
     }
-    let header_map = build_last_modified_header_map(
-        Some(modified),
-        Some(rep.vary.clone()),
-        None,
-        rep.cache_control.as_deref(),
-    );
-    Some(Reply::builtin(
-        412,
-        Some(header_map),
-        Outcome::PreconditionFailed,
-    ))
+    // An HTTP date is always a valid header value, so `ok()` drops nothing.
+    let last_modified = HeaderValue::from_str(&httpdate::fmt_http_date(modified.date()))
+        .ok()
+        .map(|date| (header::LAST_MODIFIED, date));
+    Some(precondition_failed(rep, last_modified))
 }
 
 /// Evaluates If-None-Match against the opaque tag of the selected
@@ -517,17 +578,7 @@ fn if_none_match_reply(
         return None;
     }
     if !is_get_or_head {
-        let header_map = build_etag_header_map(
-            etag,
-            Some(rep.vary.clone()),
-            None,
-            rep.cache_control.as_deref(),
-        );
-        return Some(Reply::builtin(
-            412,
-            Some(header_map),
-            Outcome::PreconditionFailed,
-        ));
+        return Some(precondition_failed(rep, etag_header(etag)));
     }
     let builder = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
@@ -536,7 +587,7 @@ fn if_none_match_reply(
         Some(etag) => builder.header(header::ETAG, weak_etag(etag)),
         None => with_last_modified(builder, rep.modified),
     };
-    let builder = with_cache_control(builder, rep.cache_control.as_deref());
+    let builder = with_cache_control(builder, rep.cache_control.as_ref());
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
@@ -562,7 +613,7 @@ fn if_modified_since_reply(
         .status(StatusCode::NOT_MODIFIED)
         .header(header::VARY, rep.vary.clone());
     let builder = with_etag(with_last_modified(builder, rep.modified), etag);
-    let builder = with_cache_control(builder, rep.cache_control.as_deref());
+    let builder = with_cache_control(builder, rep.cache_control.as_ref());
     Some(Reply::custom(builder, empty_body(), Outcome::NotModified))
 }
 
@@ -659,7 +710,7 @@ fn range_reply(
                     format!("multipart/byteranges; boundary={multipart_boundary}"),
                 );
             let builder = with_etag(with_last_modified(builder, rep.modified), etag);
-            let builder = with_cache_control(builder, rep.cache_control.as_deref())
+            let builder = with_cache_control(builder, rep.cache_control.as_ref())
                 .header(header::VARY, rep.vary);
             let body = MultipartByterangeBody::new(
                 multipart_boundary,
@@ -684,7 +735,7 @@ fn range_reply(
             if let Some(content_type) = &rep.content_type {
                 builder = builder.header(header::CONTENT_TYPE, content_type);
             }
-            let builder = with_cache_control(builder, rep.cache_control.as_deref())
+            let builder = with_cache_control(builder, rep.cache_control.as_ref())
                 .header(header::VARY, rep.vary);
             let body =
                 StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
@@ -700,7 +751,7 @@ enum Variant {
     Original(Compression),
     /// A precompressed file next to the requested one.
     Precompressed {
-        path: PathBuf,
+        file: Box<ReusedFile>,
         length: u64,
         coding: ContentCoding,
     },
@@ -745,7 +796,8 @@ impl Variant {
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
 async fn find_precompressed(
-    ctx: &mut HttpFileContext,
+    ctx: &HttpFileContext,
+    record: &mut SelectionRecord,
     symlink_mode: SymlinkMode,
     candidates: &[Compression],
 ) -> Option<Variant> {
@@ -753,42 +805,65 @@ async fn find_precompressed(
         let Some(coding) = compression.coding() else {
             return Some(Variant::Original(Compression::Identity));
         };
-        let ext = coding.precompressed_ext();
-        let mut precomp_path = ctx.file_path.clone();
-        if let Some(orig_ext) = ctx.file_path.extension() {
-            let orig_ext_str = orig_ext.to_string_lossy();
-            precomp_path.set_extension(format!("{orig_ext_str}.{ext}"));
-        } else {
-            precomp_path.set_extension(ext);
-        }
-
-        let Ok(file) =
-            ReusedFile::open_with_symlink_mode(&precomp_path, &ctx.file_root, symlink_mode).await
-        else {
-            continue;
+        let path = with_appended_extension(&ctx.file_path, coding.precompressed_ext());
+        let (file, length) = match open_regular(&path, &ctx.file_root, symlink_mode).await {
+            Ok(Some(opened)) => opened,
+            Ok(None) => continue,
+            Err(error) => {
+                FileProblem {
+                    level: LogLevel::Warn,
+                    summary: "Failed to open a precompressed file",
+                    action: "Failed to open the precompressed file",
+                    path: &path,
+                    error: &error,
+                }
+                .log_for(ctx);
+                continue;
+            }
         };
-        let Ok(meta) = file.metadata() else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let path_text = precomp_path.to_string_lossy().to_string();
-        ctx.get_span_attributes().insert(
+        record.add(
             "ferric.static.file_path_precompressed",
-            TraceAttributeValue::String(path_text.clone()),
-        );
-        custom_access_log_fields(&mut ctx.http).insert(
-            "ferric.static.file_path_precompressed".into(),
-            CustomAccessLogField::String(path_text),
+            path.to_string_lossy().into_owned(),
         );
         return Some(Variant::Precompressed {
-            path: precomp_path,
-            length: meta.len(),
+            file: Box::new(file),
+            length,
             coding,
         });
     }
     None
+}
+
+/// `path` with `.` and `extension` after its file name.
+fn with_appended_extension(path: &Path, extension: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(".");
+    name.push(extension);
+    PathBuf::from(name)
+}
+
+/// Opens a regular file and reads its length. `None` when there is no such
+/// file.
+///
+/// # Errors
+///
+/// Returns the error that keeps an existing file from being opened.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
+async fn open_regular(
+    path: &Path,
+    root: &Path,
+    symlink_mode: SymlinkMode,
+) -> io::Result<Option<(ReusedFile, u64)>> {
+    let file = match ReusedFile::open_with_symlink_mode(path, root, symlink_mode).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    Ok(metadata.is_file().then(|| (file, metadata.len())))
 }
 
 /// Builds the head of a 200 response for `variant`, whose opaque tag is
@@ -810,7 +885,7 @@ fn full_response_builder(
     if let Some(content_type) = &rep.content_type {
         builder = builder.header(header::CONTENT_TYPE, content_type);
     }
-    builder = with_cache_control(builder, rep.cache_control.as_deref());
+    builder = with_cache_control(builder, rep.cache_control.as_ref());
 
     if rep.compression.is_some_and(|options| options.dictionaries) && ctx.http.encrypted {
         let request_path = ctx
@@ -846,24 +921,14 @@ fn full_response_builder(
     }
 }
 
-/// Opens the body for `variant` and builds the 200 response. An
-/// uncompressed original file is also offered to the connection for
-/// zero-copy sending.
-///
-/// # Errors
-///
-/// Returns an error when the precompressed file cannot be opened again.
-#[expect(
-    clippy::future_not_send,
-    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
-)]
-async fn full_body_reply(
-    ctx: &HttpFileContext,
+/// Builds the 200 response with the body for `variant`. An uncompressed
+/// original file is also offered to the connection for zero-copy sending.
+fn full_body_reply(
     builder: Builder,
     mut file: ReusedFile,
     variant: Variant,
     original_length: u64,
-) -> Result<Reply, PipelineError> {
+) -> Reply {
     let (body, send_fd): (ResponseBody, Option<ZerocopyFd>) = match variant {
         Variant::Original(compression) => match compression {
             Compression::Coded(ContentCoding::Brotli) => {
@@ -890,25 +955,25 @@ async fn full_body_reply(
             file.dont_rewind();
             (file_body(delta.file, delta.len), None)
         }
-        Variant::Precompressed { path, length, .. } => {
+        Variant::Precompressed {
+            file: precompressed,
+            length,
+            ..
+        } => {
             // The handle served the preconditions only; nothing read from it
             // moved its cursor.
             file.dont_rewind();
-            let precompressed =
-                ReusedFile::open_with_symlink_mode(&path, &ctx.file_root, file.symlink_mode())
-                    .await
-                    .map_err(|e| PipelineError::custom(format!("failed to open file: {e}")))?;
-            (file_body(precompressed, length), None)
+            (file_body(*precompressed, length), None)
         }
     };
 
     let mut response = match builder.body(body) {
         Ok(response) => response,
-        Err(error) => return Ok(Reply::build_failure(error)),
+        Err(error) => return Reply::build_failure(error),
     };
     // zincio-http's zerocopy bypasses the body entirely, using sendfile.
     install_zerocopy(&mut response, send_fd);
-    Ok(Reply::from_response(response, Outcome::Full))
+    Reply::from_response(response, Outcome::Full)
 }
 
 /// A streaming body over the first `length` bytes of `file`.
@@ -942,23 +1007,6 @@ const fn vary_value(etag: bool, accept_encoding: bool, available_dictionary: boo
         }
         (false, false, _) => "If-Modified-Since, If-Range, If-Unmodified-Since, Range",
     }
-}
-
-/// Records a dictionary field in the span and the access log.
-fn log_dictionary_field(ctx: &mut HttpFileContext, name: &'static str, value: String) {
-    ctx.get_span_attributes()
-        .insert(name, TraceAttributeValue::String(value.clone()));
-    custom_access_log_fields(&mut ctx.http)
-        .insert(name.into(), CustomAccessLogField::String(value));
-}
-
-/// Records why a request that offered a dictionary got no delta.
-fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
-    log_dictionary_field(
-        ctx,
-        "ferric.static.dictionary_skip",
-        reason.as_str().to_owned(),
-    );
 }
 
 #[cfg(test)]

@@ -471,6 +471,7 @@ pub(super) async fn execute_error_pipeline(
     error_ctx.configuration = configuration;
     error_ctx.trace_context = trace_context;
     error_ctx.variables = variables;
+    error_ctx.events = events.clone();
 
     if let Err(error) = error_pipeline.execute(&mut error_ctx).await {
         emit_error(

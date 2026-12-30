@@ -1,5 +1,6 @@
 //! Directory listing generation stage
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,16 +16,26 @@ use ferric_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::util::anti_xss::anti_xss;
 use ferric_http::{HttpFileContext, format_page};
-use ferric_observability::TraceAttributeValue;
+use ferric_observability::{LogLevel, TraceAttributeValue};
 use http::{Method, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 
-use super::reply::{Outcome, Reply, empty_body, method_reply, respond};
+use super::reply::{
+    FileProblem, Outcome, Reply, empty_body, method_reply, requested_metadata, respond,
+};
+use crate::util::file_stream::read_whole;
 
 pub struct DirectoryListingStage;
 
+/// What a directory has to list.
+struct DirectoryEntries {
+    entries: Vec<DirectoryListingEntry>,
+    /// Why entries are missing, one error for each.
+    errors: Vec<io::Error>,
+}
+
 struct DirectoryListingEntry {
-    filename: String,
+    file_name: OsString,
     extension: Option<String>,
     metadata: Option<DirectoryListingMetadata>,
 }
@@ -64,24 +75,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
-        if ctx.http.configuration.get_value("root", false).is_none() {
-            return Ok(StageOutcome::Continue);
-        }
-
-        let Some(request) = ctx.http.req.take() else {
-            return Ok(StageOutcome::Continue);
-        };
-
-        let Some(file) = ctx.file.take() else {
-            ctx.http.req = Some(request);
-            return Ok(StageOutcome::Continue);
-        };
-        let metadata = file
-            .metadata()
-            .map_err(|e| PipelineError::custom(format!("failed to get directory metadata: {e}")))?;
-        if ctx.path_info.is_some() || !metadata.is_dir() {
-            ctx.http.req = Some(request);
-            ctx.file = Some(file);
+        if !requested_metadata(ctx)?.is_some_and(|metadata| metadata.is_dir()) {
             return Ok(StageOutcome::Continue);
         }
 
@@ -95,61 +89,81 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
             CustomAccessLogField::String(dir_path_str),
         );
 
-        let method = request.method().clone();
-        if let Some(reply) = method_reply(&method) {
-            respond(ctx, request, reply);
-            return Ok(StageOutcome::Stop);
-        }
-
-        if !ctx.http.configuration.get_flag("directory_listing", false) {
-            respond(
-                ctx,
-                request,
-                Reply::builtin(403, None, Outcome::ListingDisabled),
-            );
-            return Ok(StageOutcome::Stop);
-        }
-
-        let entries = zincio::spawn_blocking({
-            let dir_path = ctx.file_path.clone();
-            move || read_directory_entries(dir_path)
-        })
-        .await
-        .map_err(|e| PipelineError::custom(format!("failed to spawn blocking task: {e}")))
-        .and_then(|r| r.map_err(|e| PipelineError::custom(e.to_string())))?;
-
-        let description = read_description(
-            &ctx.file_path.join(".maindesc"),
-            &ctx.file_root,
-            file.symlink_mode(),
-        )
-        .await;
-
-        let request_path = ctx
-            .http
-            .original_uri
-            .as_ref()
-            .unwrap_or_else(|| request.uri())
-            .path();
-
-        let html = generate_directory_listing(entries, request_path, description);
-
-        let builder = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/html")
-            .header(header::CONTENT_LENGTH, html.len());
-
-        let body = if method == Method::HEAD {
-            empty_body()
-        } else {
-            Full::new(Bytes::from(html))
-                .map_err(|never| match never {})
-                .boxed_unsync()
-        };
-
-        respond(ctx, request, Reply::custom(builder, body, Outcome::Listing));
+        let reply = listing_reply(ctx).await?;
+        respond(ctx, reply);
         Ok(StageOutcome::Stop)
     }
+}
+
+/// Answers a request for a directory. The request and the directory stay in
+/// the context, for the stages after a timeout or an error.
+///
+/// # Errors
+///
+/// Returns an error when the directory cannot be read.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn listing_reply(ctx: &HttpFileContext) -> Result<Reply, PipelineError> {
+    let (Some(request), Some(directory)) = (&ctx.http.req, &ctx.file) else {
+        return Err(PipelineError::custom("the request has no directory"));
+    };
+    if let Some(reply) = method_reply(request.method()) {
+        return Ok(reply);
+    }
+    if !ctx.http.configuration.get_flag("directory_listing", false) {
+        return Ok(Reply::builtin(403, None, Outcome::ListingDisabled));
+    }
+
+    let DirectoryEntries { entries, errors } = zincio::spawn_blocking({
+        let dir_path = ctx.file_path.clone();
+        move || read_directory_entries(dir_path)
+    })
+    .await
+    .map_err(|e| PipelineError::custom(format!("failed to spawn blocking task: {e}")))
+    .and_then(|r| r.map_err(|e| PipelineError::custom(e.to_string())))?;
+    for error in &errors {
+        FileProblem {
+            level: LogLevel::Warn,
+            summary: "A directory listing is incomplete",
+            action: "The listing has not all entries of",
+            path: &ctx.file_path,
+            error,
+        }
+        .log_for(ctx);
+    }
+
+    let description = read_description(
+        &ctx.file_path.join(".maindesc"),
+        &ctx.file_root,
+        directory.symlink_mode(),
+    )
+    .await;
+
+    let request_path = ctx
+        .http
+        .original_uri
+        .as_ref()
+        .unwrap_or_else(|| request.uri())
+        .path();
+
+    let html = generate_directory_listing(entries, request_path, description);
+
+    let builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html")
+        .header(header::CONTENT_LENGTH, html.len());
+
+    let body = if request.method() == Method::HEAD {
+        empty_body()
+    } else {
+        Full::new(Bytes::from(html))
+            .map_err(|never| match never {})
+            .boxed_unsync()
+    };
+
+    Ok(Reply::custom(builder, body, Outcome::Listing))
 }
 
 /// Reads the directory's `.maindesc` description, or `None` when it does
@@ -162,17 +176,26 @@ async fn read_description(path: &Path, root: &Path, symlink_mode: SymlinkMode) -
     let description = ReusedFile::open_with_symlink_mode(path, root, symlink_mode)
         .await
         .ok()?;
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        let offset = u64::try_from(buf.len()).ok()?;
-        let (read, mut read_buf) = description.read_at(vec![0_u8; 4096], offset).await;
-        let read = read.ok()?;
-        if read == 0 {
-            return String::from_utf8(buf).ok();
-        }
-        read_buf.truncate(read);
-        buf.extend(read_buf);
-    }
+    String::from_utf8(read_whole(&description).await.ok()?).ok()
+}
+
+/// The name of an entry for the listing, with a link when it has one. A
+/// request path is UTF-8, so no URL names a file whose name is not.
+fn entry_link(path_without_slashes: &str, file_name: &OsString, suffix: &str) -> String {
+    file_name.to_str().map_or_else(
+        || anti_xss(&file_name.to_string_lossy()),
+        |file_name| {
+            let href = format!(
+                "{path_without_slashes}/{}{suffix}",
+                urlencoding::encode(file_name)
+            );
+            format!(
+                "<a href=\"{}\">{}</a>",
+                anti_xss(&href),
+                anti_xss(file_name)
+            )
+        },
+    )
 }
 
 fn file_icon(ext: Option<&str>) -> &'static str {
@@ -226,14 +249,10 @@ fn generate_directory_listing(
     let no_entries = entries.is_empty();
 
     for entry in entries {
-        let filename = entry.filename;
         let Some(metadata) = entry.metadata else {
-            let encoded_filename = urlencoding::encode(&filename);
-            let href = format!("{path_without_slashes}/{encoded_filename}");
             let link = format!(
-                "<span class=\"directory-icon\">⚠️</span><a href=\"{}\">{}</a>",
-                anti_xss(&href),
-                anti_xss(&filename)
+                "<span class=\"directory-icon\">⚠️</span>{}",
+                entry_link(path_without_slashes, &entry.file_name, "")
             );
             rows.push(format!(
                 "<tr><td class=\"directory-filename\">{link}</td>\
@@ -249,13 +268,9 @@ fn generate_directory_listing(
             }
         };
 
-        let encoded_filename = urlencoding::encode(&filename);
-        let href = format!("{path_without_slashes}/{encoded_filename}{suffix}");
         let link = format!(
-            "<span class=\"directory-icon\">{}</span><a href=\"{}\">{}</a>",
-            icon,
-            anti_xss(&href),
-            anti_xss(&filename)
+            "<span class=\"directory-icon\">{icon}</span>{}",
+            entry_link(path_without_slashes, &entry.file_name, suffix)
         );
 
         let size = match metadata.kind {
@@ -312,15 +327,32 @@ fn generate_directory_listing(
     )
 }
 
-fn read_directory_entries(dir_path: PathBuf) -> io::Result<Vec<DirectoryListingEntry>> {
-    let mut entries = Vec::new();
+/// Reads what the directory has to list.
+///
+/// # Errors
+///
+/// Returns the error from opening the directory.
+fn read_directory_entries(dir_path: PathBuf) -> io::Result<DirectoryEntries> {
     // Had to use std::fs, since zincio::fs doesn't have read_dir...
-    for entry in std::fs::read_dir(dir_path)? {
-        let Ok(entry) = entry else {
-            continue;
+    Ok(listed_entries(std::fs::read_dir(dir_path)?))
+}
+
+/// The entries that a listing has, sorted by name, and what could not be read.
+fn listed_entries(
+    directory: impl Iterator<Item = io::Result<std::fs::DirEntry>>,
+) -> DirectoryEntries {
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for entry in directory {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
         };
-        let filename = entry.file_name().to_string_lossy().to_string();
-        if filename.starts_with('.') {
+        let file_name = entry.file_name();
+        if file_name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
 
@@ -346,14 +378,14 @@ fn read_directory_entries(dir_path: PathBuf) -> io::Result<Vec<DirectoryListingE
             });
 
         entries.push(DirectoryListingEntry {
-            filename,
+            file_name,
             extension,
             metadata,
         });
     }
 
-    entries.sort_by(|left, right| left.filename.cmp(&right.filename));
-    Ok(entries)
+    entries.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+    DirectoryEntries { entries, errors }
 }
 
 // Sizify function taken from SVR.JS and rewritten from JavaScript to Rust
@@ -476,7 +508,7 @@ mod tests {
             assert!(html.contains("No files found"), "{request_path}");
         }
         let entries = vec![DirectoryListingEntry {
-            filename: "file.txt".to_owned(),
+            file_name: "file.txt".into(),
             extension: Some("txt".to_owned()),
             metadata: None,
         }];
@@ -491,7 +523,7 @@ mod tests {
     #[test]
     fn listing_rows_follow_the_entry_kind() {
         let entry = |filename: &str, kind| DirectoryListingEntry {
-            filename: filename.to_owned(),
+            file_name: filename.into(),
             extension: filename.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
             metadata: Some(DirectoryListingMetadata {
                 kind,
@@ -522,6 +554,48 @@ mod tests {
             size_cell("—")
         )));
         assert!(html.contains(&format!("<a href=\"/dir/\">dir</a></td>{}", size_cell("—"))));
+    }
+
+    // Requirement: an entry that cannot be read is reported and the others are
+    // listed; dotfiles are left out.
+    #[test]
+    fn unreadable_entries_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b", "a", ".hidden"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let broken = std::iter::once(Err(io::ErrorKind::PermissionDenied.into()));
+        let listed = listed_entries(broken.chain(std::fs::read_dir(dir.path()).unwrap()));
+        let names: Vec<_> = listed
+            .entries
+            .iter()
+            .map(|entry| &entry.file_name)
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        let errors: Vec<_> = listed.errors.iter().map(io::Error::kind).collect();
+        assert_eq!(errors, [io::ErrorKind::PermissionDenied]);
+    }
+
+    // Requirement: no link leads to an error. A request path is UTF-8, so a
+    // file with another name has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_has_no_link() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let entry = |file_name: &[u8]| DirectoryListingEntry {
+            file_name: OsString::from_vec(file_name.to_vec()),
+            extension: None,
+            metadata: None,
+        };
+        let html = generate_directory_listing(
+            vec![entry(b"caf\xe9<"), entry("café".as_bytes())],
+            "/",
+            None,
+        );
+        assert!(html.contains("caf\u{fffd}&lt;"));
+        assert!(!html.contains("%EF%BF%BD"));
+        assert!(html.contains("<a href=\"/caf%C3%A9\">café</a>"));
     }
 
     #[test]

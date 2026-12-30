@@ -1,15 +1,19 @@
 //! The response a static stage stores, with the metric and the span
 //! attribute that record it.
 
+use std::fmt::Display;
 use std::io;
+use std::path::Path;
 
 use bytes::Bytes;
+use ferric_core::pipeline::PipelineError;
+use ferric_http::file_descriptor::ReusedFile;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::trace_context::current_event_trace_context;
-use ferric_http::{HttpFileContext, HttpRequest, HttpResponse};
+use ferric_http::{HttpFileContext, HttpResponse};
 use ferric_observability::{
-    Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
-    TraceAttributeValue, UnsignedOrFloat,
+    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
+    Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::{self, HeaderValue};
 use http::response::Builder;
@@ -32,7 +36,6 @@ pub(super) enum Outcome {
     Full,
     NotModified,
     PreconditionFailed,
-    BadRequest,
     PartialContent,
     RangeNotSatisfiable,
     InternalError,
@@ -50,7 +53,6 @@ impl Outcome {
             Self::Full => "full",
             Self::NotModified => "not_modified",
             Self::PreconditionFailed => "precondition_failed",
-            Self::BadRequest => "bad_request",
             Self::PartialContent => "partial_content",
             Self::RangeNotSatisfiable => "range_not_satisfiable",
             Self::InternalError => "internal_error",
@@ -186,14 +188,42 @@ pub(super) fn method_reply(method: &Method) -> Option<Reply> {
     None
 }
 
-/// Stores the reply and the request in the context, emits the metric, sets
-/// the status span attribute, and logs why a response could not be built.
+/// The metadata of the file or directory that a static stage may answer the
+/// request with, `None` when there is none.
+///
+/// # Errors
+///
+/// Returns the error from reading the metadata when the file was opened.
+pub(super) fn requested_metadata(
+    ctx: &HttpFileContext,
+) -> Result<Option<zincio::fs::Metadata>, PipelineError> {
+    if ctx.http.configuration.get_value("root", false).is_none()
+        || ctx.http.req.is_none()
+        || ctx.path_info.is_some()
+    {
+        return Ok(None);
+    }
+    ctx.file
+        .as_ref()
+        .map(ReusedFile::metadata)
+        .transpose()
+        .map_err(|error| PipelineError::custom(format!("failed to get file metadata: {error}")))
+}
+
+/// Stores the reply in the context, emits the metric, sets the status span
+/// attribute, and logs why a response could not be built.
 #[inline]
-pub(super) fn respond(ctx: &mut HttpFileContext, request: HttpRequest, reply: Reply) {
-    ctx.http.req = Some(request);
+pub(super) fn respond(ctx: &mut HttpFileContext, reply: Reply) {
     ctx.http.res = Some(reply.response);
     if let Some(error) = &reply.build_error {
-        log_build_error(ctx, error);
+        FileProblem {
+            level: LogLevel::Error,
+            summary: "Failed to build a static response",
+            action: "Failed to build the response for",
+            path: &ctx.file_path,
+            error,
+        }
+        .log_for(ctx);
     }
     emit_static_response_metric(ctx, reply.status, reply.outcome);
     ctx.get_span_attributes().insert(
@@ -202,25 +232,45 @@ pub(super) fn respond(ctx: &mut HttpFileContext, request: HttpRequest, reply: Re
     );
 }
 
-fn log_build_error(ctx: &HttpFileContext, error: &http::Error) {
-    let path = ctx.file_path.display();
-    ctx.http.events.emit(Event::Log(LogEvent {
-        level: LogLevel::Error,
-        message: format!("Failed to build the response for {path}: {error}"),
-        summary: "Failed to build a static response".into(),
-        target: "ferric-http-static",
-        attributes: vec![
-            (
-                "error.message",
-                LogAttributeValue::String(error.to_string()),
-            ),
-            (
-                "ferric.static.file_path",
-                LogAttributeValue::String(path.to_string()),
-            ),
-        ],
-        trace_context: current_event_trace_context(&ctx.http),
-    }));
+/// A problem with one file, as the application log gets it.
+pub(super) struct FileProblem<'a> {
+    pub(super) level: LogLevel,
+    pub(super) summary: &'static str,
+    /// What failed, as the start of the message, which goes on with the path.
+    pub(super) action: &'static str,
+    pub(super) path: &'a Path,
+    pub(super) error: &'a dyn Display,
+}
+
+impl FileProblem<'_> {
+    pub(super) fn log_for(&self, ctx: &HttpFileContext) {
+        self.log(&ctx.http.events, current_event_trace_context(&ctx.http));
+    }
+
+    pub(super) fn log(
+        &self,
+        events: &CompositeEventSink,
+        trace_context: Option<EventTraceContext>,
+    ) {
+        let path = self.path.display();
+        events.emit(Event::Log(LogEvent {
+            level: self.level,
+            message: format!("{} {path}: {}", self.action, self.error),
+            summary: self.summary.into(),
+            target: "ferric-http-static",
+            attributes: vec![
+                (
+                    "error.message",
+                    LogAttributeValue::String(self.error.to_string()),
+                ),
+                (
+                    "ferric.static.file_path",
+                    LogAttributeValue::String(path.to_string()),
+                ),
+            ],
+            trace_context,
+        }));
+    }
 }
 
 pub(super) fn empty_body() -> ResponseBody {
@@ -255,11 +305,10 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, mpsc};
-
     use super::{Outcome, Reply, empty_body, head_body, method_reply, respond};
+    use crate::stages::test_support::recorded_logs;
     use ferric_http::{HttpFileContext, HttpResponse};
-    use ferric_observability::{CompositeEventSink, Event, EventSink, LogEvent, LogLevel};
+    use ferric_observability::LogLevel;
     use http::{Method, Response, StatusCode, header};
     use http_body::Body;
 
@@ -344,7 +393,6 @@ mod tests {
             (Outcome::Full, "full"),
             (Outcome::NotModified, "not_modified"),
             (Outcome::PreconditionFailed, "precondition_failed"),
-            (Outcome::BadRequest, "bad_request"),
             (Outcome::PartialContent, "partial_content"),
             (Outcome::RangeNotSatisfiable, "range_not_satisfiable"),
             (Outcome::InternalError, "internal_error"),
@@ -352,16 +400,6 @@ mod tests {
             (Outcome::ListingDisabled, "listing_disabled"),
         ] {
             assert_eq!(outcome.as_str(), value);
-        }
-    }
-
-    struct Log(mpsc::Sender<LogEvent>);
-
-    impl EventSink for Log {
-        fn emit(&self, event: Event) {
-            if let Event::Log(log) = event {
-                self.0.send(log).unwrap();
-            }
         }
     }
 
@@ -373,15 +411,15 @@ mod tests {
             ("text/plain", 200, None),
             ("bad\nvalue", 500, Some("failed to parse header value")),
         ] {
-            let (sender, log) = mpsc::channel();
             let mut ctx = HttpFileContext::default();
-            ctx.http.events = CompositeEventSink::new(vec![Arc::new(Log(sender))]);
+            let (events, log) = recorded_logs();
+            ctx.http.events = events;
             ctx.file_path = "/srv/page.html".into();
             let builder = Response::builder().header(header::CONTENT_TYPE, value);
             let reply = Reply::custom(builder, empty_body(), Outcome::Full);
             assert_eq!(reply.status, status);
 
-            respond(&mut ctx, http::Request::new(empty_body()), reply);
+            respond(&mut ctx, reply);
 
             let entries: Vec<_> = log
                 .try_iter()

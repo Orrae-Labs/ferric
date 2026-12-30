@@ -18,7 +18,7 @@ example.com {
 
 One directive can map several status codes to the same file.
 
-The path is absolute or relative to the working directory of Ferric. If the file does not exist, Ferric skips the directive and uses its built-in page.
+The path is absolute or relative to the working directory of Ferric. If Ferric cannot read the file, it logs an error, skips the directive and uses its built-in page.
 
 ## Include trace information
 

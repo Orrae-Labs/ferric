@@ -153,6 +153,14 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Order of several ranges**: the parts of a `multipart/byteranges` response were sorted by position in the file. They are now in the order in which the client asked for them (RFC 9110 section 15.3.7.2).
 - **Unknown request methods**: static files and directory listings answered every method that they do not support with `405 Method Not Allowed`. A method that Ferric does not know, such as `FOO`, now gets `501 Not Implemented` (RFC 9110 section 9.1). The metric `ferric.static.responses` has the outcome `not_implemented` for it.
 - **The log has the reason of a `500`**: when Ferric could not build the response for a static file or a directory listing, the client got `500 Internal Server Error` and the log had nothing about it. The log now has an error with the path of the file and the reason.
+- **`error_page` that cannot work is an error**: an `error_page` without a status code or without a path, or with a status code that is not a number from 100 to 599, was accepted and had no effect. It is now a configuration error.
+- **Unreadable error pages are logged**: when an `error_page` file was missing or could not be read, clients got the built-in page and the log had nothing about it. The log now has an error with the path and the reason.
+- **Trace placeholders in error pages of any encoding**: `error_page_placeholders` had no effect in a page that is not valid UTF-8. It now works in every encoding that contains ASCII.
+- **`file_cache_control` with a variable**: a value with a variable, such as `{{env.NAME}}`, was accepted and never sent. It is now sent with the variable filled in. A value that a header cannot have is no longer sent as an empty `Cache-Control`.
+- **`If-Match` with a tag named `*`**: the entity tag `"*"`, with quotes, counted like `*`, and Ferric read only the first of several `If-Match` lines. Only `*` as the whole value now passes (RFC 9110 section 13.1.1). An `If-Match` that is not valid gets `412 Precondition Failed`, not `400 Bad Request`.
+- **`Range` follows the grammar**: positions with a `+`, such as `bytes=+0-+5`, and with spaces are now ignored. A list with empty elements, such as `bytes=0-1,`, and a position with more digits than Ferric can count are now accepted (RFC 9110 section 14.1.1).
+- **Directory listings have no broken links**: the link of a file whose name is not valid UTF-8 led to an error, because Ferric cannot serve such a file. The listing now has the name without a link. Entries that cannot be read give a warning in the log.
+- **Unreadable pre-compressed files are logged**: a pre-compressed file that exists but cannot be opened, for example because of a refused symbolic link, was skipped without a message. The log now has a warning.
 
 #### Dynamic compression
 
