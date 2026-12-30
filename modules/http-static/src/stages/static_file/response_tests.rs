@@ -15,10 +15,9 @@ use http::HeaderMap;
 use http::header::{self, HeaderName};
 use http_body_util::BodyExt as _;
 
-use super::{SelectionRecord, StaticFileStage, find_precompressed, with_appended_extension};
+use super::{StaticFileStage, with_appended_extension};
 use crate::stages::reply::empty_body;
 use crate::stages::test_support::recorded_logs;
-use crate::util::compression::{Compression, ContentCoding};
 
 /// The second in which the page was modified, half a second after its start.
 const MODIFIED_SECS: u64 = 1_700_000_000;
@@ -552,6 +551,9 @@ fn a_precompressed_file_is_sent() {
 #[cfg(unix)]
 #[test]
 fn a_precompressed_file_that_cannot_be_opened_is_logged() {
+    use super::{SelectionRecord, find_precompressed};
+    use crate::util::compression::{Compression, ContentCoding};
+
     let site = Site::new(&[]);
     let gz = with_appended_extension(&site.path(), "gz");
     std::os::unix::fs::symlink(site.path(), &gz).unwrap();
