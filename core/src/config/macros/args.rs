@@ -1,4 +1,4 @@
-/// The checks of [`validate_directive!`] and [`validate_nested!`] on the arguments of a directive.
+/// The checks of [`validate_directive!`](crate::validate_directive) and [`validate_nested!`](crate::validate_nested) on the arguments of a directive.
 ///
 /// `(directive, name, [patterns])` returns an error from the function around it for the first
 /// argument that does not match the pattern at its position.
