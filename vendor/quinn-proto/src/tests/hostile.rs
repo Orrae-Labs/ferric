@@ -1,7 +1,9 @@
 //! What a peer that breaks the rules, or somebody who only sees or sends packets, can do
 
 use super::*;
-use crate::{crypto::ServerConfig as _, packet::SpaceId};
+use crate::{
+    cid_queue::CidQueue, coding::BufMutExt as _, crypto::ServerConfig as _, packet::SpaceId,
+};
 
 const PING: &[u8] = &[0x01];
 const SMALL: u16 = 40;
@@ -680,6 +682,68 @@ fn frames_of_streams_that_do_not_exist() {
         assert_refused(
             Some(TransportErrorCode::STREAM_STATE_ERROR),
             &[&[frame_type, 1, 0]],
+        );
+    }
+}
+
+/// RFC 9000 section 19.16: only connection IDs that were issued can be retired.
+#[test]
+fn retirement_of_connection_id_that_was_not_issued() {
+    let _guard = subscribe();
+    assert_refused(None, &[&[0x19, 4]]);
+    assert_refused(Some(TransportErrorCode::PROTOCOL_VIOLATION), &[&[0x19, 5]]);
+}
+
+/// A client that retires connection IDs and acknowledges nothing does not fill the memory of the
+/// server.
+#[test]
+fn retirements_do_not_queue_connection_ids() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+    let (now, client) = (pair.time, pair.client.addr);
+    // All but the first, which the packets are sent to
+    for sequence in 1..5_000 {
+        let mut frame = vec![0x19_u8];
+        frame.write_var(sequence);
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, SpaceId::Data, &frame, SMALL);
+        deliver(&mut pair.server, now, client, packet);
+    }
+    let conn = pair.server_conn_mut(server_ch);
+    assert_eq!(close_code(conn), None);
+    let queued = conn.queued_connection_ids();
+    assert!(queued <= CidQueue::LEN, "{queued}");
+}
+
+/// RFC 9000 section 19.15: a sequence number stands for one connection ID, and a connection ID
+/// has one sequence number. The same frame can come again.
+#[test]
+fn conflicting_connection_ids() {
+    let frame = |sequence: u8, id: u8, token: u8| {
+        let mut frame = vec![0x18, sequence, 0, 8];
+        frame.extend([id; 8]);
+        frame.extend([token; 16]);
+        frame
+    };
+    let _guard = subscribe();
+    let retire: &[u8] = &[0x18, 9, 9, 8, 9, 9, 9, 9, 9, 9, 9, 9];
+    let retire = [retire, &[9; 16]].concat();
+    let first = frame(10, 10, 10);
+    let active = frame(9, 9, 9);
+    assert_refused(None, &[&retire, &first, &first, &active]);
+    for conflict in [
+        frame(9, 8, 9),
+        frame(10, 8, 10),
+        frame(10, 10, 8),
+        frame(11, 10, 10),
+        frame(11, 9, 9),
+    ] {
+        assert_refused(
+            Some(TransportErrorCode::PROTOCOL_VIOLATION),
+            &[&retire, &first, &conflict],
         );
     }
 }

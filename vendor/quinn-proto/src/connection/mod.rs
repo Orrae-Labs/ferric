@@ -2945,15 +2945,7 @@ impl Connection {
                 self.streams.received_stop_sending(id, error_code)?;
             }
             Frame::RetireConnectionId { sequence } => {
-                let allow_more_cids = self
-                    .local_cid_state
-                    .on_cid_retirement(sequence, self.peer_params.issue_cids_limit())?;
-                self.endpoint_events
-                    .push_back(EndpointEventInner::RetireConnectionId(
-                        now,
-                        sequence,
-                        allow_more_cids,
-                    ));
+                self.process_retire_connection_id(now, sequence)?;
             }
             Frame::NewConnectionId(frame) => {
                 self.process_new_connection_id(frame)?;
@@ -2992,6 +2984,29 @@ impl Connection {
         Ok(())
     }
 
+    /// The peer no longer uses one of our connection IDs
+    fn process_retire_connection_id(
+        &mut self,
+        now: Instant,
+        sequence: u64,
+    ) -> Result<(), TransportError> {
+        let allow_more_cids = self
+            .local_cid_state
+            .on_cid_retirement(sequence, self.peer_params.issue_cids_limit())?;
+        // The peer may not have got it yet
+        self.spaces[SpaceId::Data]
+            .pending
+            .new_cids
+            .retain(|cid| cid.sequence != sequence);
+        self.endpoint_events
+            .push_back(EndpointEventInner::RetireConnectionId(
+                now,
+                sequence,
+                allow_more_cids,
+            ));
+        Ok(())
+    }
+
     /// The peer offers another connection ID
     fn process_new_connection_id(&mut self, frame: NewConnectionId) -> Result<(), TransportError> {
         trace!(
@@ -3018,6 +3033,11 @@ impl Connection {
             }
             Err(InsertError::ExceedsLimit) => {
                 return Err(TransportError::CONNECTION_ID_LIMIT_ERROR(""));
+            }
+            Err(InsertError::Conflict) => {
+                return Err(TransportError::PROTOCOL_VIOLATION(
+                    "NEW_CONNECTION_ID contradicts an earlier one",
+                ));
             }
             Err(InsertError::Retired) => {
                 trace!("discarding already-retired");
@@ -3460,6 +3480,10 @@ impl Connection {
             let Some(issued) = space.pending.new_cids.pop() else {
                 break;
             };
+            // The peer may retire a connection ID after its packet was declared lost
+            if !self.local_cid_state.is_active(issued.sequence) {
+                continue;
+            }
             trace!(
                 sequence = issued.sequence,
                 id = %issued.id,
@@ -3801,6 +3825,11 @@ impl Connection {
         builder.pad_to(size);
         builder.finish(self, &mut buf);
         buf.as_slice().into()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn queued_connection_ids(&self) -> usize {
+        self.spaces.data.pending.new_cids.len()
     }
 
     /// Pretends that `count` packets were sent with the current keys

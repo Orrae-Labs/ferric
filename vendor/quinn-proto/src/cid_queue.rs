@@ -40,6 +40,10 @@ impl CidQueue {
             return Err(InsertError::Retired);
         };
 
+        if self.has_conflict(&cid) {
+            return Err(InsertError::Conflict);
+        }
+
         let retired_count = cid.retire_prior_to.saturating_sub(self.offset);
         if index >= Self::LEN as u64 + retired_count {
             return Err(InsertError::ExceedsLimit);
@@ -47,13 +51,11 @@ impl CidQueue {
 
         let Some(retired_following) = retired_count.checked_sub(1) else {
             // Nothing was retired, so just record the new CID
-            match index.checked_sub(1) {
-                None => self.active = cid.id,
-                Some(i) => {
-                    if let Some(slot) = self.following.get_mut(to_usize(i)) {
-                        *slot = Some((cid.id, cid.reset_token));
-                    }
-                }
+            if let Some(slot) = index
+                .checked_sub(1)
+                .and_then(|i| self.following.get_mut(to_usize(i)))
+            {
+                *slot = Some((cid.id, cid.reset_token));
             }
             return Ok(None);
         };
@@ -87,6 +89,25 @@ impl CidQueue {
             orig_offset..self.offset.min(orig_offset + Self::LEN as u64),
             token,
         )))
+    }
+
+    /// Whether the peer used the sequence number of `new` for something else, or its CID with another
+    /// sequence number
+    fn has_conflict(&self, new: &NewConnectionId) -> bool {
+        if (new.sequence == self.offset) != (new.id == self.active) {
+            return true;
+        }
+        self.following
+            .iter()
+            .zip(self.offset + 1..)
+            .filter_map(|(slot, sequence)| Some((sequence, (*slot)?)))
+            .any(|(sequence, (id, token))| {
+                if sequence == new.sequence {
+                    id != new.id || token != new.reset_token
+                } else {
+                    id == new.id
+                }
+            })
     }
 
     /// Switch to next active CID if possible, return
@@ -145,6 +166,8 @@ pub(crate) enum InsertError {
     Retired,
     /// Sequence number violates the leading edge of the window
     ExceedsLimit,
+    /// The peer already used the sequence number or the connection ID otherwise
+    Conflict,
 }
 
 #[cfg(test)]
@@ -154,14 +177,14 @@ mod tests {
     fn cid(sequence: u64, retire_prior_to: u64) -> NewConnectionId {
         NewConnectionId {
             sequence,
-            id: ConnectionId::new(&[0xAB; 8]),
+            id: ConnectionId::new(&sequence.to_be_bytes()),
             reset_token: ResetToken::from([0xCD; crate::RESET_TOKEN_SIZE]),
             retire_prior_to,
         }
     }
 
     fn initial_cid() -> ConnectionId {
-        ConnectionId::new(&[0xFF; 8])
+        cid(0, 0).id
     }
 
     #[test]

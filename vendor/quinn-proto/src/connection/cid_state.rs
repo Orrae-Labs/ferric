@@ -153,7 +153,7 @@ impl CidState {
                 "RETIRE_CONNECTION_ID when CIDs aren't in use",
             ));
         }
-        if sequence > self.issued {
+        if sequence >= self.issued {
             debug!(
                 sequence,
                 "got RETIRE_CONNECTION_ID for unissued sequence number"
@@ -169,6 +169,11 @@ impl CidState {
         // and meanwhile send a RETIRE_CONNECTION_ID to retire cid 0 to peer B.
         // If peer B doesn't check the cid limit here and send a new cid again, peer A will then face CONNECTION_ID_LIMIT_ERROR
         Ok(limit > self.active_seq.len() as u64)
+    }
+
+    /// Whether the peer can use the connection ID with this sequence number
+    pub(crate) fn is_active(&self, sequence: u64) -> bool {
+        self.active_seq.contains(&sequence)
     }
 
     /// Length of local Connection IDs
