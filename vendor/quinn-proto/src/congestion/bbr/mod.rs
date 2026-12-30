@@ -42,9 +42,7 @@ pub struct Bbr {
     init_cwnd: u64,
     min_cwnd: u64,
     prev_in_flight_count: u64,
-    exit_probe_rtt_at: Option<Instant>,
-    probe_rtt_last_started_at: Option<Instant>,
-    min_rtt: Duration,
+    min_rtt: Option<MinRtt>,
     exiting_quiescence: bool,
     pacing_rate: u64,
     max_acked_packet_number: u64,
@@ -83,9 +81,7 @@ impl Bbr {
             init_cwnd: initial_window,
             min_cwnd: calculate_min_window(u64::from(current_mtu)),
             prev_in_flight_count: 0,
-            exit_probe_rtt_at: None,
-            probe_rtt_last_started_at: None,
-            min_rtt: Duration::ZERO,
+            min_rtt: None,
             exiting_quiescence: false,
             pacing_rate: 0,
             max_acked_packet_number: 0,
@@ -157,9 +153,12 @@ impl Bbr {
 
     fn update_gain_cycle_phase(&mut self, now: Instant, in_flight: u64) {
         // In most cases, the cycle is advanced after an RTT passes.
-        let min_rtt_passed = self
-            .last_cycle_start
-            .is_some_and(|last_cycle_start| now.duration_since(last_cycle_start) > self.min_rtt);
+        let min_rtt_passed =
+            self.last_cycle_start
+                .zip(self.min_rtt)
+                .is_some_and(|(last_cycle_start, min_rtt)| {
+                    now.saturating_duration_since(last_cycle_start) > min_rtt.value
+                });
         // If the pacing gain is above 1.0, the connection is trying to probe the
         // bandwidth by increasing the number of bytes in flight to at least
         // pacing_gain * BDP.  Make sure that it actually reaches the target, as
@@ -202,68 +201,82 @@ impl Bbr {
         }
     }
 
-    fn is_min_rtt_expired(&self, now: Instant, app_limited: bool) -> bool {
-        !app_limited
-            && self
-                .probe_rtt_last_started_at
-                .is_none_or(|last| now.saturating_duration_since(last) > MIN_RTT_EXPIRY)
+    /// Takes a measurement of the round-trip time over if it is the lowest or if the lowest one is
+    /// too old, and returns whether it was too old
+    fn update_min_rtt(&mut self, now: Instant, rtt: Duration) -> bool {
+        let is_expired = self.min_rtt.is_some_and(|min_rtt| {
+            now.saturating_duration_since(min_rtt.confirmed_at) > MIN_RTT_EXPIRY
+        });
+        if is_expired || self.min_rtt.is_none_or(|min_rtt| rtt <= min_rtt.value) {
+            self.min_rtt = Some(MinRtt {
+                value: rtt,
+                confirmed_at: now,
+            });
+        }
+        is_expired
     }
 
     fn maybe_enter_or_exit_probe_rtt(
         &mut self,
         now: Instant,
         is_round_start: bool,
-        bytes_in_flight: u64,
-        app_limited: bool,
+        in_flight: u64,
+        is_min_rtt_expired: bool,
     ) {
-        let min_rtt_expired = self.is_min_rtt_expired(now, app_limited);
-        if min_rtt_expired && !self.exiting_quiescence && self.mode != Mode::ProbeRtt {
-            self.mode = Mode::ProbeRtt;
+        if is_min_rtt_expired && !self.exiting_quiescence && !matches!(self.mode, Mode::ProbeRtt(_))
+        {
+            self.mode = Mode::ProbeRtt(ProbeRttPhase::Draining);
             self.pacing_gain = 1.0;
-            // Do not decide on the time to exit ProbeRtt until the
-            // `bytes_in_flight` is at the target small value.
-            self.exit_probe_rtt_at = None;
-            self.probe_rtt_last_started_at = Some(now);
         }
+        self.exiting_quiescence = false;
 
-        if self.mode == Mode::ProbeRtt {
-            match self.exit_probe_rtt_at {
-                None => {
-                    // If the window has reached the appropriate size, schedule exiting
-                    // ProbeRtt.  The CWND during ProbeRtt is
-                    // kMinimumCongestionWindow, but we allow an extra packet since QUIC
-                    // checks CWND before sending a packet.
-                    if bytes_in_flight < self.get_probe_rtt_cwnd() + self.current_mtu {
-                        self.exit_probe_rtt_at = Some(now + PROBE_RTT_TIME);
-                    }
+        let Mode::ProbeRtt(phase) = self.mode else {
+            return;
+        };
+        // The small window keeps the rate low, which says nothing about the bandwidth
+        self.max_bandwidth.on_app_limited(in_flight);
+        match phase {
+            ProbeRttPhase::Draining if in_flight <= self.min_cwnd => {
+                self.mode = Mode::ProbeRtt(ProbeRttPhase::Measuring {
+                    until: now + PROBE_RTT_TIME,
+                    is_round_over: false,
+                });
+            }
+            ProbeRttPhase::Draining => {}
+            ProbeRttPhase::Measuring {
+                until,
+                is_round_over,
+            } => {
+                let is_round_over = is_round_over || is_round_start;
+                if !is_round_over || now < until {
+                    self.mode = Mode::ProbeRtt(ProbeRttPhase::Measuring {
+                        until,
+                        is_round_over,
+                    });
+                    return;
                 }
-                Some(exit_time) if is_round_start && now >= exit_time => {
-                    if self.is_at_full_bandwidth {
-                        self.enter_probe_bandwidth_mode(now);
-                    } else {
-                        self.enter_startup_mode();
-                    }
+                if let Some(min_rtt) = &mut self.min_rtt {
+                    min_rtt.confirmed_at = now;
                 }
-                Some(_) => {}
+                if self.is_at_full_bandwidth {
+                    self.enter_probe_bandwidth_mode(now);
+                } else {
+                    self.enter_startup_mode();
+                }
             }
         }
-
-        self.exiting_quiescence = false;
     }
 
     fn get_target_cwnd(&self, gain: f32) -> u64 {
         let bw = self.max_bandwidth.get_estimate();
-        let bdp = to_f64(as_micros(self.min_rtt).saturating_mul(bw));
+        let min_rtt = self.min_rtt.map_or(Duration::ZERO, |min_rtt| min_rtt.value);
+        let bdp = to_f64(as_micros(min_rtt).saturating_mul(bw));
         let cwnd = from_f64((f64::from(gain) * bdp) / 1_000_000f64);
         // BDP estimate will be zero if no bandwidth samples are available yet.
         if cwnd == 0 {
             return self.init_cwnd;
         }
         cwnd.max(self.min_cwnd)
-    }
-
-    fn get_probe_rtt_cwnd(&self) -> u64 {
-        self.get_target_cwnd(PROBE_RTT_GAIN)
     }
 
     fn calculate_pacing_rate(&mut self) {
@@ -280,7 +293,8 @@ impl Bbr {
         // Pace at the rate of initial_window / RTT as soon as RTT measurements are
         // available.
         if self.pacing_rate == 0
-            && let Some(rate) = BandwidthEstimation::bw_from_delta(self.init_cwnd, self.min_rtt)
+            && let Some(min_rtt) = self.min_rtt
+            && let Some(rate) = BandwidthEstimation::bw_from_delta(self.init_cwnd, min_rtt.value)
         {
             self.pacing_rate = rate;
             return;
@@ -293,7 +307,7 @@ impl Bbr {
     }
 
     fn calculate_cwnd(&mut self, bytes_acked: u64, excess_acked: u64) {
-        if self.mode == Mode::ProbeRtt {
+        if matches!(self.mode, Mode::ProbeRtt(_)) {
             return;
         }
         let mut target_window = self.get_target_cwnd(self.cwnd_gain);
@@ -382,6 +396,13 @@ impl Bbr {
 impl Controller for Bbr {
     fn on_sent(&mut self, now: Instant, packet_number: u64, in_flight: u64) -> SendState {
         self.max_sent_packet_number = packet_number;
+        if in_flight == 0 && self.max_bandwidth.is_app_limited() {
+            self.exiting_quiescence = true;
+            // Section 4.3.4.4 of the draft: the pipe is empty, so there is nothing to probe or drain
+            if self.mode == Mode::ProbeBw {
+                self.pacing_rate = self.max_bandwidth.get_estimate();
+            }
+        }
         self.max_bandwidth.on_sent(now, in_flight)
     }
 
@@ -397,14 +418,11 @@ impl Controller for Bbr {
         now: Instant,
         sent: Instant,
         bytes: u64,
-        app_limited: bool,
-        rtt: &RttEstimator,
+        _app_limited: bool,
+        _rtt: &RttEstimator,
         send_state: SendState,
     ) {
         self.max_bandwidth.on_ack(now, sent, bytes, send_state);
-        if self.is_min_rtt_expired(now, app_limited) || self.min_rtt > rtt.min() {
-            self.min_rtt = rtt.min();
-        }
     }
 
     fn on_end_acks(&mut self, now: Instant, in_flight: u64, largest_packet_num_acked: Option<u64>) {
@@ -426,6 +444,7 @@ impl Controller for Bbr {
         self.update_recovery_state(is_round_start);
 
         self.max_bandwidth.update(&sample, self.round_count);
+        let is_min_rtt_expired = self.update_min_rtt(now, sample.rtt);
         let excess_acked = self.ack_aggregation.update_ack_aggregation_bytes(
             bytes_acked,
             now,
@@ -443,7 +462,7 @@ impl Controller for Bbr {
 
         self.maybe_exit_startup_or_drain(now, in_flight);
 
-        self.maybe_enter_or_exit_probe_rtt(now, is_round_start, in_flight, sample.is_app_limited);
+        self.maybe_enter_or_exit_probe_rtt(now, is_round_start, in_flight, is_min_rtt_expired);
 
         // After the model is updated, recalculate the pacing rate and congestion window.
         self.calculate_pacing_rate();
@@ -475,8 +494,8 @@ impl Controller for Bbr {
     }
 
     fn window(&self) -> u64 {
-        if self.mode == Mode::ProbeRtt {
-            return self.cwnd.min(self.get_probe_rtt_cwnd());
+        if matches!(self.mode, Mode::ProbeRtt(_)) {
+            return self.min_cwnd;
         } else if self.recovery_state.in_recovery() && self.mode != Mode::Startup {
             return self.cwnd.min(self.recovery_window);
         }
@@ -579,7 +598,23 @@ enum Mode {
     ProbeBw,
     // Temporarily slow down sending in order to empty the buffer and measure
     // the real minimum RTT.
-    ProbeRtt,
+    ProbeRtt(ProbeRttPhase),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum ProbeRttPhase {
+    // More is in flight than the window allows.
+    Draining,
+    // Only a few packets are in flight, for a while and at least for one round trip.
+    Measuring { until: Instant, is_round_over: bool },
+}
+
+/// The lowest round-trip time of late
+#[derive(Debug, Clone, Copy)]
+struct MinRtt {
+    value: Duration,
+    /// When it was measured, or when the last `ProbeRtt` stage ended
+    confirmed_at: Instant,
 }
 
 // Indicates how the congestion control limits the amount of bytes in flight.
@@ -636,8 +671,6 @@ const ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP: u8 = 3;
 // Do not allow initial congestion window to be greater than 200 packets.
 const MAX_INITIAL_CONGESTION_WINDOW: u64 = 200;
 
-// The part of the bandwidth-delay product that stays in flight during the ProbeRtt stage.
-const PROBE_RTT_GAIN: f32 = 0.75;
 // How long that stage lasts at least.
 const PROBE_RTT_TIME: Duration = Duration::from_millis(200);
 // How long a measurement of the lowest round-trip time is good for.
@@ -825,6 +858,100 @@ mod tests {
         assert_eq!(bbr.max_bandwidth.get_estimate(), before);
     }
 
+    /// Section 4.3.5: only a measurement that is 10 seconds old has to be repeated.
+    #[test]
+    fn probe_rtt_starts_after_ten_seconds() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        let start = path.now;
+        path.run(&mut bbr, Duration::from_millis(1));
+        while !matches!(bbr.mode, Mode::ProbeRtt(_)) {
+            // A queue keeps the round-trip time above the lowest one
+            path.run(&mut bbr, Duration::from_millis(1));
+            path.round_trip_time = Duration::from_millis(51);
+        }
+        let waited = path.now - start;
+        assert!(waited > Duration::from_secs(10), "{waited:?}");
+        assert!(waited < Duration::from_secs(11), "{waited:?}");
+    }
+
+    /// Section 4.3.5: at most four packets are in flight for 200 ms and one round trip. The result
+    /// can be higher than the last one.
+    #[test]
+    fn probe_rtt_empties_the_queue_and_measures() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        assert_eq!(bbr.mode, Mode::ProbeBw);
+        path.round_trip_time = Duration::from_millis(80);
+        let until = loop {
+            path.run(&mut bbr, Duration::from_millis(1));
+            if let Mode::ProbeRtt(ProbeRttPhase::Measuring { until, .. }) = bbr.mode {
+                break until;
+            }
+        };
+        assert_eq!(bbr.window(), 4 * PACKET);
+        let estimate = bbr.max_bandwidth.get_estimate();
+        while matches!(bbr.mode, Mode::ProbeRtt(_)) {
+            path.run(&mut bbr, Duration::from_millis(1));
+            assert!(*path.occupancy.end() <= 4, "{:?}", path.occupancy);
+        }
+        assert!(path.now >= until);
+        assert!(path.now <= until + 2 * path.round_trip_time);
+        assert_eq!(bbr.mode, Mode::ProbeBw);
+        let min_rtt = bbr.min_rtt.map(|min_rtt| min_rtt.value);
+        assert!(
+            min_rtt
+                .is_some_and(|min_rtt| min_rtt >= path.round_trip_time
+                    && min_rtt < Duration::from_millis(85)),
+            "{min_rtt:?}"
+        );
+        assert_eq!(bbr.max_bandwidth.get_estimate(), estimate);
+    }
+
+    /// Section 4.3.5: the four packets in flight say nothing about the bandwidth, even if the stage
+    /// takes more round trips than the estimate looks back.
+    #[test]
+    fn probe_rtt_keeps_the_estimate() {
+        let mut path = Path::new();
+        path.round_trip_time = Duration::from_millis(5);
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        path.round_trip_time = Duration::from_millis(6);
+        while !matches!(bbr.mode, Mode::ProbeRtt(_)) {
+            path.run(&mut bbr, Duration::from_millis(1));
+        }
+        while matches!(bbr.mode, Mode::ProbeRtt(_)) {
+            path.run(&mut bbr, Duration::from_millis(1));
+        }
+        let estimate = bbr.max_bandwidth.get_estimate();
+        assert!(is_close(estimate, 12_000_000), "{estimate}");
+    }
+
+    /// Section 4.3.4.4: the acknowledgment after a pause measures an empty path, which needs no
+    /// `ProbeRtt` stage.
+    #[test]
+    fn no_probe_rtt_after_a_pause() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        while !path.in_flight.is_empty() {
+            path.acknowledge(&mut bbr);
+        }
+        bbr.on_app_limited(0);
+        path.now += Duration::from_secs(20);
+        // As in the phase that probes for more bandwidth
+        bbr.pacing_rate = bbr.max_bandwidth.get_estimate() / 4 * 5;
+        path.send(&mut bbr);
+        assert_eq!(
+            bbr.pacing_rate(),
+            Some(bbr.max_bandwidth.get_estimate()),
+            "neither probes nor drains"
+        );
+        path.acknowledge(&mut bbr);
+        assert_eq!(bbr.mode, Mode::ProbeBw);
+    }
+
     /// Section 4.3.4.1: the queue of the probe for more bandwidth is gone in the next phase, and in
     /// the others the path is just full.
     #[test]
@@ -865,6 +992,11 @@ mod tests {
         bbr.on_ack(now + 24 * hour, now, PACKET, false, &rtt, send_state);
         bbr.on_end_acks(now + 24 * hour, PACKET, Some(100));
         assert!(bbr.window() >= bbr.min_cwnd);
+        assert_eq!(
+            bbr.get_target_cwnd(1.0),
+            18_446_744_073_709,
+            "a saturated product"
+        );
     }
 
     /// RFC 9002 section 7.6.2: persistent congestion takes the window to its minimum.
@@ -877,7 +1009,10 @@ mod tests {
         assert_eq!(bbr.window(), before);
         bbr.on_congestion_event(path.now, path.now, true, 1200);
         assert_eq!(bbr.window(), bbr.min_cwnd);
-        // It grows again with what is acknowledged
+        // It grows again by what is acknowledged
+        path.send(&mut bbr);
+        path.acknowledge(&mut bbr);
+        assert_eq!(bbr.window(), bbr.min_cwnd + PACKET);
         path.run(&mut bbr, Duration::from_secs(3));
         assert!(bbr.window() > PATH_CAPACITY, "{}", bbr.window());
     }

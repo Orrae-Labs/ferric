@@ -36,6 +36,8 @@ struct Acknowledged {
 pub(super) struct RateSample {
     /// The bytes that this acknowledgment confirms
     pub(super) bytes: u64,
+    /// The round-trip time of the newest of its packets
+    pub(super) rtt: Duration,
     /// The bytes per second that the path delivered while that packet was under way, or `None` if
     /// no time went by
     pub(super) bandwidth: Option<u64>,
@@ -107,6 +109,7 @@ impl BandwidthEstimation {
         let delivered = self.delivered.checked_sub(newest.delivered);
         Some(RateSample {
             bytes: acknowledged.bytes,
+            rtt,
             bandwidth: delivered.and_then(|delivered| {
                 Self::bw_from_delta(delivered, ack_elapsed.max(send_elapsed))
             }),
@@ -126,6 +129,10 @@ impl BandwidthEstimation {
 
     pub(super) const fn delivered(&self) -> u64 {
         self.delivered
+    }
+
+    pub(super) const fn is_app_limited(&self) -> bool {
+        self.app_limited_until.is_some()
     }
 
     pub(super) const fn get_estimate(&self) -> u64 {
@@ -165,7 +172,7 @@ mod tests {
             }
             let sample = estimation.end_acks(after(100)).unwrap();
             assert_eq!(sample.bytes, 2000);
-            assert_eq!(estimation.first_sent_at, Some(after(40)));
+            assert_eq!(sample.rtt, Duration::from_millis(60));
             // 3000 bytes since nothing was delivered, which was at the start
             assert_eq!(sample.bandwidth, Some(30_000));
         }
