@@ -4,9 +4,9 @@
 //! byte-level string replacement without buffering the entire body.
 
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use ferric_http::digest::remove_digests;
 use http_body::{Body, Frame};
 use memchr::memmem::Finder;
@@ -14,15 +14,31 @@ use pin_project_lite::pin_project;
 
 use crate::config::ReplaceRule;
 
+/// What happens to further data.
+enum Mode {
+    Replacing,
+    /// The rule cannot match again, so data passes as it is.
+    Passing,
+}
+
+/// What the inner body has given.
+enum Progress {
+    Open,
+    /// The inner body gave this frame, which is sent after the held-back data.
+    Held(Frame<Bytes>),
+    /// The inner body has ended or failed, and must not be polled again.
+    Ended,
+}
+
 pin_project! {
     pub struct ReplaceBody<B> {
         finder: Finder<'static>,
         replacement: Vec<u8>,
         once: bool,
-        replaced: bool,
-        buffer: Option<Vec<u8>>,
-        // A non-data frame held back until the buffered bytes before it are sent.
-        pending_frame: Option<Frame<Bytes>>,
+        mode: Mode,
+        // The end of the data so far, which can be the start of a match.
+        held_back: Vec<u8>,
+        progress: Progress,
         #[pin]
         inner: B,
     }
@@ -36,12 +52,16 @@ impl<B> ReplaceBody<B> {
             once,
         } = rule;
         Self {
+            mode: if searched.is_empty() {
+                Mode::Passing
+            } else {
+                Mode::Replacing
+            },
             finder: Finder::new(&searched).into_owned(),
             replacement,
             once,
-            replaced: false,
-            buffer: None,
-            pending_frame: None,
+            held_back: Vec::new(),
+            progress: Progress::Open,
             inner,
         }
     }
@@ -59,98 +79,100 @@ where
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let this = self.project();
-        if let Some(frame) = this.pending_frame.take() {
-            return Poll::Ready(Some(Ok(frame)));
-        }
-        let frame_raw = match this.inner.poll_frame(cx) {
-            Poll::Ready(Some(Ok(frame))) => frame,
-            Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
-            Poll::Ready(None) => {
-                if let Some(buffer) = this.buffer.take() {
-                    return Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))));
-                }
+        let mut this = self.project();
+        match std::mem::replace(this.progress, Progress::Open) {
+            Progress::Open => {}
+            Progress::Held(frame) => return Poll::Ready(Some(Ok(frame))),
+            Progress::Ended => {
+                *this.progress = Progress::Ended;
                 return Poll::Ready(None);
             }
-            Poll::Pending => return Poll::Pending,
-        };
-
-        let mut data = match frame_raw.into_data() {
-            Ok(data) => data,
-            Err(frame) => {
-                // Trailers (and any other non-data frame) follow the buffered bytes that came
-                // before them.
-                let mut frame = frame.map_data(|mut data| data.copy_to_bytes(data.remaining()));
-                if let Some(trailers) = frame.trailers_mut() {
-                    remove_digests(trailers);
+        }
+        loop {
+            let frame = match ready!(this.inner.as_mut().poll_frame(cx)) {
+                Some(Ok(frame)) => frame,
+                Some(Err(error)) => {
+                    *this.progress = Progress::Ended;
+                    return Poll::Ready(Some(Err(error)));
                 }
-                return match this.buffer.take() {
-                    Some(buffer) if !buffer.is_empty() => {
-                        *this.pending_frame = Some(frame);
-                        Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))))
+                None => {
+                    *this.progress = Progress::Ended;
+                    let data = Bytes::from(std::mem::take(this.held_back));
+                    return Poll::Ready((!data.is_empty()).then(|| Ok(Frame::data(data))));
+                }
+            };
+
+            match frame.into_data() {
+                Ok(mut data) => {
+                    let data = data.copy_to_bytes(data.remaining());
+                    let output = match this.mode {
+                        Mode::Passing => data,
+                        Mode::Replacing => {
+                            let mut input = std::mem::take(this.held_back);
+                            input.extend_from_slice(&data);
+                            let replaced =
+                                replace(&input, this.finder, this.replacement, *this.once);
+                            *this.held_back = replaced.held_back;
+                            *this.mode = replaced.mode;
+                            Bytes::from(replaced.output)
+                        }
+                    };
+                    if !output.is_empty() {
+                        return Poll::Ready(Some(Ok(Frame::data(output))));
                     }
-                    _ => Poll::Ready(Some(Ok(frame))),
-                };
-            }
-        };
-        let data_len = data.remaining();
-        let data_bytes = data.copy_to_bytes(data_len);
-
-        if (*this.replaced && *this.once) || this.finder.needle().is_empty() {
-            return match this.buffer.take() {
-                Some(buffer) if !buffer.is_empty() => {
-                    let mut combined = BytesMut::with_capacity(buffer.len() + data_len);
-                    combined.put_slice(&buffer);
-                    combined.put_slice(&data_bytes);
-                    Poll::Ready(Some(Ok(Frame::data(combined.freeze()))))
                 }
-                _ => Poll::Ready(Some(Ok(Frame::data(data_bytes)))),
-            };
-        }
-
-        let mut replaced = Vec::with_capacity(data_len);
-        let needle_len = this.finder.needle().len();
-
-        let combined_bytes = if let Some(buffer) = this.buffer.take() {
-            let mut combined_bytes = BytesMut::with_capacity(buffer.len() + data_len);
-            combined_bytes.put_slice(&buffer);
-            combined_bytes.put_slice(&data_bytes);
-            combined_bytes.freeze()
-        } else {
-            data_bytes
-        };
-
-        // Find and replace all occurrences. `remaining` is the part of the input after the last
-        // replaced match.
-        let mut remaining: &[u8] = &combined_bytes;
-        while let Some(index) = this.finder.find(remaining) {
-            let Some((before_match, match_and_after)) = remaining.split_at_checked(index) else {
-                break;
-            };
-            replaced.extend_from_slice(before_match);
-            replaced.extend_from_slice(this.replacement);
-
-            remaining = match_and_after.get(needle_len..).unwrap_or_default();
-            *this.replaced = true;
-            if *this.once {
-                break;
+                Err(frame) => {
+                    let mut frame = frame.map_data(|mut data| data.copy_to_bytes(data.remaining()));
+                    if let Some(trailers) = frame.trailers_mut() {
+                        remove_digests(trailers);
+                    }
+                    if this.held_back.is_empty() {
+                        return Poll::Ready(Some(Ok(frame)));
+                    }
+                    *this.progress = Progress::Held(frame);
+                    let data = Bytes::from(std::mem::take(this.held_back));
+                    return Poll::Ready(Some(Ok(Frame::data(data))));
+                }
             }
         }
+    }
+}
 
-        // Output everything except the last `searched.len()` bytes, which are kept in the buffer
-        // because they may be the start of a match that continues in the next frame. When fewer
-        // bytes remain, all of them are kept. After the only replacement in `once` mode, no
-        // further match is looked for, so nothing is kept.
-        let keep_from = if *this.replaced && *this.once {
-            remaining.len()
-        } else {
-            remaining.len().saturating_sub(needle_len)
-        };
-        let (output, tail) = remaining.split_at(keep_from);
-        replaced.extend_from_slice(output);
-        *this.buffer = Some(tail.to_vec());
+struct Replaced {
+    output: Vec<u8>,
+    held_back: Vec<u8>,
+    mode: Mode,
+}
 
-        Poll::Ready(Some(Ok(Frame::data(Bytes::from(replaced)))))
+/// Replaces the matches in `input`, or only the first one with `once`.
+fn replace(input: &[u8], finder: &Finder<'_>, replacement: &[u8], once: bool) -> Replaced {
+    let needle_len = finder.needle().len();
+    let mut output = Vec::with_capacity(input.len());
+    let mut rest = input;
+    while let Some((before, match_and_after)) = finder
+        .find(rest)
+        .and_then(|index| rest.split_at_checked(index))
+    {
+        output.extend_from_slice(before);
+        output.extend_from_slice(replacement);
+        rest = match_and_after.get(needle_len..).unwrap_or_default();
+        if once {
+            output.extend_from_slice(rest);
+            return Replaced {
+                output,
+                held_back: Vec::new(),
+                mode: Mode::Passing,
+            };
+        }
+    }
+    // A match that continues in the next frame has at most all but one of its bytes here.
+    let longest_start = needle_len.saturating_sub(1);
+    let (sent, held_back) = rest.split_at(rest.len().saturating_sub(longest_start));
+    output.extend_from_slice(sent);
+    Replaced {
+        output,
+        held_back: held_back.to_vec(),
+        mode: Mode::Replacing,
     }
 }
 
@@ -332,5 +354,71 @@ mod tests {
             .collect();
         assert_eq!(data_before_trailers, "xyz", "{order:?}");
         assert_eq!(order.last().map(String::as_str), Some("<trailers>"));
+    }
+
+    // Requirement: a body that has ended or failed is not polled again, as its behaviour is
+    // then undefined (`http_body::Body::poll_frame`), and no frame is empty.
+    #[tokio::test]
+    async fn an_ended_body_is_not_polled_again() {
+        /// Panics when it is polled after its last item.
+        struct Strict(std::vec::IntoIter<Option<Result<Frame<Bytes>, &'static str>>>);
+
+        impl Body for Strict {
+            type Data = Bytes;
+            type Error = &'static str;
+
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
+                Poll::Ready(self.0.next().expect("polled after the end"))
+            }
+        }
+
+        let data = |text: &'static str| Some(Ok(Frame::data(Bytes::from_static(text.as_bytes()))));
+        for (items, expected) in [
+            (
+                vec![data("a"), data("b"), data("xa"), None],
+                vec!["Z", "x", "a"],
+            ),
+            (vec![data("a"), None], vec!["a"]),
+            (vec![data("xx"), Some(Err("lost"))], vec!["x", "lost"]),
+        ] {
+            let inner = Strict(items.into_iter());
+            let mut body = std::pin::pin!(ReplaceBody::new(inner, rule(b"ab", b"Z", false)));
+            let mut received = Vec::new();
+            for _ in 0..5 {
+                match futures_util::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
+                    Some(Ok(frame)) => {
+                        let data = frame.into_data().unwrap();
+                        received.push(String::from_utf8(data.to_vec()).unwrap());
+                    }
+                    Some(Err(error)) => received.push(error.to_string()),
+                    None => {}
+                }
+            }
+            assert_eq!(received, expected);
+        }
+    }
+
+    // Requirement: how the body is cut into frames does not change the result.
+    #[tokio::test]
+    async fn the_result_does_not_depend_on_the_frames() {
+        let text = b"aabaabaaab-aab";
+        for once in [false, true] {
+            let expected: &[u8] = if once { b"Zaabaaab-aab" } else { b"ZZaZ-Z" };
+            for first in 0..=text.len() {
+                for second in first..=text.len() {
+                    let body = TestBody::new(vec![
+                        text[..first].to_vec(),
+                        text[first..second].to_vec(),
+                        text[second..].to_vec(),
+                    ]);
+                    let replaced = ReplaceBody::new(body, rule(b"aab", b"Z", once));
+                    let result = collect_body_bytes(replaced).await.unwrap();
+                    assert_eq!(result, expected, "{first} {second}");
+                }
+            }
+        }
     }
 }

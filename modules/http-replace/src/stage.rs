@@ -112,9 +112,6 @@ impl ReplaceOutcome {
         }
     }
 
-    // FIXME: docs/configuration/content/response-replace.md names the values
-    // `compressed_body` and `unsupported_mime`, but these are `compressed` and
-    // `mime_type`. One of the two must change.
     const fn skip_reason(self) -> Option<&'static str> {
         match self {
             Self::Applied | Self::Skipped(SkipReason::NoCustomResponse) => None,
@@ -179,13 +176,10 @@ impl HttpReplaceStage {
         parts.headers.remove(CONTENT_LENGTH);
         describe_replaced_content(&mut parts.headers);
 
-        // FIXME: the docs say rules apply in configuration order, each seeing the output of the
-        // ones before it. Wrapping in reverse makes the last rule run first, so each rule sees the
-        // output of the rules after it instead.
-        let mut wrapped_body = body;
-        for rule in rules.into_iter().rev() {
-            wrapped_body = ReplaceBody::new(wrapped_body, rule).boxed_unsync();
-        }
+        // The first rule is the innermost one, so each of the others sees its output.
+        let wrapped_body = rules.into_iter().fold(body, |body, rule| {
+            ReplaceBody::new(body, rule).boxed_unsync()
+        });
 
         Response::from_parts(parts, wrapped_body)
     }
@@ -279,9 +273,11 @@ impl HttpReplaceStage {
 
         // Parse MIME type from Content-Type header (ignore parameters like charset)
         let ct_str = String::from_utf8_lossy(ct.as_bytes());
-        let mime_type = ct_str.split(';').next().unwrap_or(&ct_str).trim();
+        let mime_type = ct_str
+            .split_once(';')
+            .map_or(&*ct_str, |(mime_type, _)| mime_type);
 
-        mime_filter.matches(mime_type)
+        mime_filter.matches(mime_type.trim())
     }
 }
 
@@ -736,6 +732,77 @@ mod tests {
             _ => {
                 panic!("Expected Custom response");
             }
+        }
+    }
+
+    // Requirement (docs): each rule sees the output of the rules before it, and the rules of
+    // outer blocks come first.
+    #[tokio::test]
+    async fn each_rule_sees_the_output_of_the_ones_before() {
+        let rules = |pairs: &[(&str, &str)]| {
+            let entries = pairs
+                .iter()
+                .map(
+                    |(searched, replacement)| ServerConfigurationDirectiveEntry {
+                        args: vec![make_value_string(searched), make_value_string(replacement)],
+                        children: None,
+                        span: None,
+                    },
+                )
+                .collect();
+            Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once(("replace".to_string(), entries)).collect()),
+                ..ServerConfigurationBlock::default()
+            })
+        };
+        for (layers, expected) in [
+            (
+                vec![rules(&[("foo", "bar"), ("bar", "baz")])],
+                "baz and baz",
+            ),
+            (
+                vec![rules(&[("bar", "baz"), ("foo", "bar")])],
+                "bar and baz",
+            ),
+            (
+                vec![rules(&[("foo", "bar")]), rules(&[("bar", "baz")])],
+                "baz and baz",
+            ),
+            (
+                vec![rules(&[("bar", "baz")]), rules(&[("foo", "bar")])],
+                "bar and baz",
+            ),
+        ] {
+            let mut config = ferric_core::config::layer::LayeredConfiguration::new();
+            for layer in layers {
+                config.add_layer(layer);
+            }
+            let config = ReplaceConfig::from_config(&config).unwrap();
+            let body = http_body_util::Full::from("foo and bar")
+                .map_err(|error| match error {})
+                .boxed_unsync();
+            let replaced = HttpReplaceStage::apply_replacement(Response::new(body), config.rules);
+            let body = replaced.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, expected);
+        }
+    }
+
+    // Requirement: the type and subtype are case-insensitive (RFC 9110 section 8.3.1).
+    #[test]
+    fn media_types_match_in_any_case() {
+        let only = |mime_type: &str| {
+            MimeFilter::Only(crate::config::MimeTypes::new(mime_type.to_string(), vec![]))
+        };
+        for (content_type, filter, is_match) in [
+            ("Text/HTML", "text/html", true),
+            ("text/html ; charset=UTF-8", "TEXT/html", true),
+            ("text/html5", "text/html", false),
+        ] {
+            let content_type = HeaderValue::from_static(content_type);
+            assert_eq!(
+                HttpReplaceStage::matches_mime_type(Some(&content_type), &only(filter)),
+                is_match
+            );
         }
     }
 

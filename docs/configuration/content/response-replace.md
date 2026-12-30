@@ -7,7 +7,7 @@ description: "Replace strings in HTTP response bodies before the response reache
 
 ## `replace`
 
-`replace <search: string> <replacement: string>` replaces every occurrence of `search` with `replacement`. You can use several `replace` directives. Ferric applies them in order, and each one sees the output of the previous ones. Default: none.
+`replace <search: string> <replacement: string>` replaces every occurrence of `search` with `replacement`. You can use several `replace` directives. Ferric applies those of outer blocks first and those of inner blocks, such as `location`, last, each in the order of the configuration. Each one sees the output of the previous ones. An empty search string is a configuration error. Default: none.
 
 ```ferric
 example.com {
@@ -33,7 +33,7 @@ A chained pair such as `replace "foo" "bar"` followed by `replace "bar" "baz"` t
 
 ## `replace_filter_types`
 
-`replace_filter_types <mime-type: string>...` limits replacement to the listed response MIME types. A value can be a specific type such as `text/html`, or `*` to process every response. Default: `replace_filter_types "text/html"`.
+`replace_filter_types <mime-type: string>...` limits replacement to the listed response MIME types. A value can be a specific type such as `text/html`, or `*` to process every response. Upper and lower case do not matter. Patterns such as `text/*` and parameters such as `;charset=utf-8` are configuration errors. Default: `replace_filter_types "text/html"`.
 
 ```ferric
 example.com {
@@ -130,4 +130,4 @@ The replacement stage sets these attributes on its `ferric.stage.http_replace` s
 | Attribute                    | Type   | Description                                                                                                  |
 | ---------------------------- | ------ | ------------------------------------------------------------------------------------------------------------ |
 | `ferric.replace.applied`     | bool   | Whether Ferric applied the replacement.                                                                      |
-| `ferric.replace.skip_reason` | string | Why Ferric skipped the replacement, such as `compressed_body`, `unsupported_mime` or `partial_content`.                         |
+| `ferric.replace.skip_reason` | string | Why Ferric skipped the replacement, `compressed`, `mime_type` or `partial_content`. |

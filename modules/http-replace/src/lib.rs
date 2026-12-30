@@ -70,7 +70,7 @@ impl ModuleLoader for HttpReplaceModuleLoader {
                 Directive {
                     name: "replace_last_modified",
                     usage: "replace_last_modified [bool]",
-                    description: "This directive enables replacement of the Last-Modified header.",
+                    description: "This directive keeps the Last-Modified header of responses that `replace` changes.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

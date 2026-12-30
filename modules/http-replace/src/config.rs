@@ -4,7 +4,11 @@ use ferric_core::config::layer::LayeredConfiguration;
 use ferric_http::HttpContext;
 
 const DEFAULT_FILTER_TYPE: &str = "text/html";
-const ANY_FILTER_TYPE: &str = "*";
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const ANY_FILTER_TYPE: &str = "*";
 
 /// A single replace rule for string replacement in response bodies.
 #[expect(
@@ -98,7 +102,9 @@ impl MimeTypes {
     }
 
     fn contains(&self, mime_type: &str) -> bool {
-        self.first == mime_type || self.rest.iter().any(|filter| filter == mime_type)
+        std::iter::once(&self.first)
+            .chain(&self.rest)
+            .any(|filter| filter.eq_ignore_ascii_case(mime_type))
     }
 }
 
@@ -123,10 +129,10 @@ impl ReplaceConfig {
 
 fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
     let mut rules = Vec::new();
-    let entries = config.get_entries("replace", true);
+    let entries = config.get_entries_in_application_order("replace", true);
 
     for entry in &entries {
-        let [searched, replacement, ..] = entry.args.as_slice() else {
+        let [searched, replacement] = entry.args.as_slice() else {
             continue;
         };
         let (Some(searched), Some(replacement)) = (searched.as_str(), replacement.as_str()) else {
