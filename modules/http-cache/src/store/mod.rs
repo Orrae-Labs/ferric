@@ -62,7 +62,7 @@ use self::types::StoredVariant;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::types::{
-    AnsweredRequest, LookupEntry, LookupHit, LookupMiss, LookupOutcome, Overtaken, Purged,
+    AnsweredRequest, LookupEntry, LookupHit, LookupMiss, LookupOutcome, NotStored, Purged,
     ScopeCounts, StoreOutcome, StoreStats, StoredEntry, VaryRule,
 };
 
@@ -574,7 +574,7 @@ impl CacheStore {
         .next()
     }
 
-    /// Stores a response, unless its URL was written to or its entry was purged
+    /// Stores a response, unless the store has no capacity, or its URL was written to or its entry was purged
     /// since the request.
     pub(crate) fn store_response(
         &self,
@@ -584,14 +584,24 @@ impl CacheStore {
         if entry.scope == CacheScope::Private {
             entry.private_key = request.private_key.map(str::to_owned);
         }
-        if let Some(overtaken) = self.overtaken(&entry, request.time, request.own_purge) {
+        if let Some(not_stored) = self.overtaken(&entry, request.time, request.own_purge) {
+        if self.max_entries.load(Ordering::Relaxed) == 0 {
             return StoreOutcome {
                 stats: StoreStats {
                     expired_evictions: self.take_expired_count(),
                     ..Default::default()
                 },
                 items: self.len(),
-                overtaken: Some(overtaken),
+                not_stored: Some(NotStored::ZoneWithoutCapacity),
+            };
+        }
+            return StoreOutcome {
+                stats: StoreStats {
+                    expired_evictions: self.take_expired_count(),
+                    ..Default::default()
+                },
+                items: self.len(),
+                not_stored: Some(not_stored),
             };
         }
         let key = build_entry_key(
@@ -608,17 +618,17 @@ impl CacheStore {
         // A write or a purge that is recorded after the check above can have
         // looked for the entry before it was stored. This must not count as a use
         // of the entry, which would take the place of one that clients use.
-        let mut overtaken = None;
+        let mut not_stored = None;
         self.remove_if(&key, |stored| {
             if Arc::ptr_eq(&stored.headers, &headers) {
-                overtaken = self.overtaken(stored, request.time, request.own_purge);
+                not_stored = self.overtaken(stored, request.time, request.own_purge);
             }
-            overtaken.is_some()
+            not_stored.is_some()
         });
         StoreOutcome {
             stats,
             items: self.len(),
-            overtaken,
+            not_stored,
         }
     }
 
@@ -643,7 +653,10 @@ impl CacheStore {
                 own_purge: None,
             },
         );
-        assert_eq!(outcome.overtaken, None);
+        assert!(matches!(
+            outcome.not_stored,
+            None | Some(NotStored::ZoneWithoutCapacity)
+        ));
         (outcome.stats, outcome.items)
     }
 
@@ -652,9 +665,6 @@ impl CacheStore {
             expired_evictions: self.take_expired_count(),
             ..Default::default()
         };
-        if self.max_entries.load(Ordering::Relaxed) == 0 {
-            return stats;
-        }
         // Before the insert, so that the `Delete` of an eviction or a purge that
         // comes right after it follows the `Put`.
         self.record_put(key, &entry);
@@ -669,14 +679,14 @@ impl CacheStore {
         entry: &StoredEntry,
         time: Instant,
         own_purge: Option<PurgeId>,
-    ) -> Option<Overtaken> {
+    ) -> Option<NotStored> {
         if self
             .writes
             .any_since(&entry.purge_host, requested_url(&entry.base_key), time)
         {
-            Some(Overtaken::ByWrite)
+            Some(NotStored::WrittenMeanwhile)
         } else if self.purges.any_since(entry, time, own_purge) {
-            Some(Overtaken::ByPurge)
+            Some(NotStored::PurgedMeanwhile)
         } else {
             None
         }

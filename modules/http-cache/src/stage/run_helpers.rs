@@ -25,7 +25,7 @@ use crate::policy::{
 };
 use crate::store::{
     AnsweredRequest, CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit,
-    LookupMiss, LookupOutcome, NotModifiedMatch, Overtaken, PrivatePurge, PurgeId, StoreOutcome,
+    LookupMiss, LookupOutcome, NotModifiedMatch, NotStored, PrivatePurge, PurgeId, StoreOutcome,
     StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
@@ -1443,7 +1443,7 @@ fn store_complete(
     let StoreOutcome {
         stats: evictions,
         items,
-        overtaken,
+        not_stored,
     } = state.store.store_response(
         stored_entry,
         AnsweredRequest {
@@ -1455,9 +1455,9 @@ fn store_complete(
             own_purge,
         },
     );
-    if let Some(overtaken) = overtaken {
+    if let Some(not_stored) = not_stored {
         emit_eviction_metrics(ctx, &state.zone_id, evictions);
-        answer_unstored(ctx, state, forward, parts, body, overtaken);
+        answer_unstored(ctx, state, forward, parts, body, not_stored);
         return;
     }
     // An SWR leader revalidated the entry with the upstream and stores the
@@ -1516,20 +1516,20 @@ fn answer_unstored(
     forward: ForwardReason,
     parts: http::response::Parts,
     body: Option<BufferedBody>,
-    overtaken: Overtaken,
+    not_stored: NotStored,
 ) {
     report(
         ctx,
         &CacheOutcome {
             items: Some(state.store.len()),
-            detail: Some(overtaken.as_str()),
+            detail: Some(not_stored.as_str()),
             ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
         },
     );
     let header_state = CacheHeaderState::Forwarded {
         forward,
         stored: false,
-        detail: overtaken.as_str(),
+        detail: not_stored.as_str(),
     };
     ctx.res = Some(buffered_response(state, parts, body, header_state));
 }

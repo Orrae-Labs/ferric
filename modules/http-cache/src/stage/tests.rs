@@ -1632,6 +1632,59 @@ fn a_304_with_a_litespeed_private_directive_drops_the_public_entry() {
     assert!(reuse(CacheScope::Public, false).is_some());
 }
 
+// Requirement: `stored` says that the response was stored (RFC 9211 section 2.5).
+#[test]
+fn a_zone_for_no_entries_is_not_reported_as_storing() {
+    block_on(async {
+        let stage = test_stage();
+        let mut ctx = cached_context("/page", &[]);
+        let none = ServerConfigurationValue::Number(0, None);
+        ctx.configuration = cache_configuration([("max_entries", none)]);
+        let cacheable = [("cache-control", "public, max-age=600")];
+        let upstream = upstream_response(http::StatusCode::OK, &cacheable, "page");
+        let (_, response) = exchange_response(&stage, &mut ctx, upstream).await;
+        assert_eq!(
+            response.headers()["cache-status"],
+            "FerricCache; fwd=uri-miss; stored=?0; detail=zone-without-capacity"
+        );
+        assert_eq!(response.body(), "page");
+    });
+}
+
+// Requirement: a reload releases the zones that no request can use any more, and
+// their responses are on disk for a later configuration.
+#[test]
+fn a_zone_that_is_no_longer_configured_is_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let persist = ServerConfigurationValue::String(dir.path().display().to_string(), None);
+    block_on(async move {
+        let stage = test_stage();
+        let removed = CacheZoneId::Host("example.com".to_string());
+        let kept = CacheZoneId::Host("example.org".to_string());
+        let mut ctx = cached_context("/page", &[]);
+        ctx.configuration = cache_configuration([("persist", persist)]);
+        let cacheable = [("cache-control", "public, max-age=600")];
+        let upstream = upstream_response(http::StatusCode::OK, &cacheable, "page");
+        exchange(&stage, &mut ctx, upstream).await;
+        let store = stage.get_or_create_zone(&removed, &ctx.configuration).await;
+        assert_eq!(store.len(), 1);
+        let released = Arc::downgrade(&store);
+        drop(store);
+        let other = stage.get_or_create_zone(&kept, &ctx.configuration).await;
+
+        stage
+            .release_zones_except(&std::collections::HashSet::from([kept.clone()]))
+            .await;
+        assert!(released.upgrade().is_none());
+        assert!(Arc::ptr_eq(
+            &other,
+            &stage.get_or_create_zone(&kept, &ctx.configuration).await
+        ));
+        let restored = stage.get_or_create_zone(&removed, &ctx.configuration).await;
+        assert_eq!(restored.len(), 1);
+    });
+}
+
 #[test]
 fn an_only_if_cached_504_does_not_keep_the_fetch_lead() {
     for cache_control in [

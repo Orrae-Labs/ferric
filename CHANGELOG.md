@@ -297,6 +297,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A response with an unreadable `Last-Modified` and no lifetime isn't stored**: it was stored as already expired. An absent `Last-Modified` was already handled this way.
 - **`Proxy-Connection` isn't stored**: this old field is about one connection, and was sent again with each cached response.
 - **Trailers reach the client when the response is stored**: the cache dropped them, for example a checksum. They aren't stored: a response from the cache has none.
+- **`Cache-Status` no longer says `stored` in a zone with `max_entries 0`**: such a zone stores nothing. Ferric now sends `stored=?0` with `zone-without-capacity` in `detail`, and doesn't count the response as stored in the metrics.
 
 #### HTTP server core
 

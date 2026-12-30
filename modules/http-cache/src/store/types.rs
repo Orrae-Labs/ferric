@@ -180,23 +180,28 @@ pub(crate) struct Purged {
     pub expired: ScopeCounts,
 }
 
-/// What happened after a request began, so that its response can be out of date.
+/// Why a response that may be stored was not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) enum Overtaken {
-    ByWrite,
-    ByPurge,
+pub(crate) enum NotStored {
+    /// A write to its URL came after its request began.
+    WrittenMeanwhile,
+    /// A purge of its entry came after its request began.
+    PurgedMeanwhile,
+    /// `max_entries` of the zone is 0.
+    ZoneWithoutCapacity,
 }
 
-impl Overtaken {
+impl NotStored {
     /// The `detail` in `Cache-Status`.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::ByWrite => "written-meanwhile",
-            Self::ByPurge => "purged-meanwhile",
+            Self::WrittenMeanwhile => "written-meanwhile",
+            Self::PurgedMeanwhile => "purged-meanwhile",
+            Self::ZoneWithoutCapacity => "zone-without-capacity",
         }
     }
 }
@@ -226,7 +231,7 @@ pub(crate) struct StoreOutcome {
     pub stats: StoreStats,
     pub items: usize,
     /// Why the response is not stored, or `None` when it is.
-    pub overtaken: Option<Overtaken>,
+    pub not_stored: Option<NotStored>,
 }
 
 /// Why a lookup found no entry to serve.
