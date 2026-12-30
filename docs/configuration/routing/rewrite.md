@@ -16,14 +16,16 @@ description: "The `rewrite` directive for transforming request URLs with regular
 
 ## `rewrite`
 
-`rewrite <regex: string> <replacement: string>` matches a regular expression and replaces the URL. Capture groups are available in the replacement as `$1`, `$2`, and so on. Default: none.
+`rewrite <regex: string> <replacement: string>` matches a regular expression and replaces the URL. Capture groups are available in the replacement as `$1`, `$2`, and so on. The replacement can also have variables, such as `{{request.host}}`. `$1` in the value of a variable is plain text. The regular expression cannot have variables. Write one that contains `{{` as a raw string, such as `r"a{{2}}"`. Default: none.
+
+Ferric does not rewrite requests without a path, such as `OPTIONS *`. If the result of a rule is not a valid path, Ferric answers `400 Bad Request`.
 
 | Option                 | Arguments  | Description                                                                                                           | Default                    |
 | ---------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------- |
 | `last`                 | `<bool>`   | Stop processing further rewrite rules after this rule matches.                                                        | `false`                    |
-| `directory`            | `<bool>`   | Apply this rule when the URL corresponds to a directory.                                                              | `true`                     |
-| `file`                 | `<bool>`   | Apply this rule when the URL corresponds to a file.                                                                   | `true`                     |
-| `allow_double_slashes` | `<bool>`   | Preserve double slashes (`//`) in the URL instead of collapsing them.                                                 | `false`                    |
+| `directory`            | `<bool>`   | `false` skips this rule if the URL maps to a directory.                                                               | `true`                     |
+| `file`                 | `<bool>`   | `false` skips this rule if the URL maps to a file.                                                                    | `true`                     |
+| `allow_double_slashes` | `<bool>`   | Preserve double slashes (`//`) in the path instead of collapsing them. The query stays as it is.                                | `false`                    |
 | `name`                 | `<string>` | Rule identifier for rewrite observability output. Must be a plain string without interpolation.                       | derived from rule position |
 
 ```ferric
@@ -71,7 +73,7 @@ Ferric rewrites `/legacy/foo` to `/modern/foo`, then the second rule rewrites it
 
 ### Guard file and directory requests
 
-`file false` and `directory false` skip the rule when the URL maps to a real file or directory under `root`. Use both guards for fallback patterns such as single-page apps and front controllers. Without the guards, a broad pattern also rewrites static asset requests, which breaks scripts, styles, and images.
+`file false` and `directory false` skip the rule when the URL maps to a real file or directory under `root`. Ferric looks for the decoded path, as it does to serve the file. A path that it cannot read counts as missing, as in NGINX. Use both guards for fallback patterns such as single-page apps and front controllers. Without the guards, a broad pattern also rewrites static asset requests, which breaks scripts, styles, and images.
 
 ```ferric
 example.com {
@@ -130,13 +132,14 @@ Rule positions are 1-based. The first `rewrite` directive in a block is rule 1. 
 
 ### Logs
 
-When `rewrite_log` is on, Ferric logs each rewrite operation to the error log at `DEBUG` level.
+When `rewrite_log` is on, Ferric logs each rewrite operation, and each result that is not a valid path, to the error log at `DEBUG` level.
 
 ### Structured logs
 
 | Description (summary) | Level | Attributes                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| URL rewritten         | INFO  | `ferric.rewrite.from` (string): path and query string before the step. `ferric.rewrite.to` (string): path and query string after the step. `ferric.rewrite.rule_index` (int): the fired rule. `ferric.rewrite.rule_name` (string): present when the rule is named. Ferric emits one line per fired rule, so chained rewrites produce one line per step.                       |
+| URL rewritten         | DEBUG | `ferric.rewrite.from` (string): path and query string before the step. `ferric.rewrite.to` (string): path and query string after the step. `ferric.rewrite.rule_index` (int): the fired rule. `ferric.rewrite.rule_name` (string): present when the rule is named. Ferric emits one line per fired rule, so chained rewrites produce one line per step.                       |
+| URL rewrite is invalid | DEBUG | `ferric.rewrite.to` (string): the result that is not a valid path. `ferric.rewrite.rule_index` and `ferric.rewrite.rule_name`: as above. |
 
 ### Access log fields
 
@@ -158,5 +161,5 @@ The rewrite stage sets these attributes on its `ferric.stage.rewrite` span:
 | `ferric.rewrite.applied`            | bool   | Whether Ferric applied a rewrite rule to the request.            |
 | `ferric.rewrite.pattern_count`      | int    | Number of rewrite rules evaluated, not the number that matched.  |
 | `ferric.rewrite.matched_rule_count` | int    | Number of rewrite rules that fired for the request.              |
-| `ferric.rewrite.rule_index`         | int    | 1-based position of the first fired rule.                        |
-| `ferric.rewrite.rule_name`          | string | Name of the first fired rule, when it sets `name`.               |
+| `ferric.rewrite.rule_index`         | int    | 1-based position of the first fired rule, or of the rule with an invalid result. |
+| `ferric.rewrite.rule_name`          | string | Name of that rule, when it sets `name`.                          |

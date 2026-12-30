@@ -85,13 +85,16 @@ impl RewriteValidator {
             .with_span(entry_span(entry)));
         };
 
-        if regex
-            .as_string_with_interpolations(&std::collections::HashMap::new())
-            .is_none_or(|ref re| regex::Regex::new(re).is_err())
-        {
+        let Some(pattern) = regex.as_str() else {
             return Err(ConfigurationValidationError::from(
-                "Invalid `rewrite` — the regular expression must be a valid regular expression string",
+                "Invalid `rewrite` - the regular expression must be a string without variables; write one that contains `{{` as a raw string, such as r\"a{{2}}\"",
             )
+            .with_span(entry_span(entry)));
+        };
+        if let Err(error) = regex::Regex::new(pattern) {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `rewrite` - invalid regular expression: {error}"
+            ))
             .with_span(entry_span(entry)));
         }
 
@@ -172,7 +175,8 @@ mod tests {
     use std::sync::Arc;
 
     use ferric_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
 
@@ -238,5 +242,29 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    // Requirement: the regular expression is constant, and the replacement can have variables.
+    #[test]
+    fn only_the_replacement_has_variables() {
+        let text = |text: &str| ServerConfigurationValue::String(text.into(), None);
+        let interpolated = || {
+            let host = ServerConfigurationInterpolatedStringPart::Variable("request.host".into());
+            ServerConfigurationValue::InterpolatedString(vec![host], None)
+        };
+        for (args, is_valid) in [
+            (vec![text("^/a"), text("/b")], true),
+            (vec![text("^/a"), interpolated()], true),
+            (vec![interpolated(), text("/b")], false),
+            (vec![text("^/(a"), text("/b")], false),
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args,
+                children: None,
+                span: None,
+            };
+            let result = RewriteValidator::validate_rewrite_entry(&entry);
+            assert_eq!(result.is_ok(), is_valid, "{:?}", entry.args);
+        }
     }
 }

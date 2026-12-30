@@ -23,9 +23,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### FIXME left in code
 
 - `modules/http-traceid/src/stage.rs:101`: ferron.traceid.injected = true is recorded even for HttpResponse::Abort, when no header is injected. Fixing it changes trace output, so it is left as is with a FIXME at the code.
-- `modules/http-rewrite/src/config.rs:126`: An interpolated replacement passes validation (the validator accepts InterpolatedString), but parse_rewrite_entry calls as_str(), which returns None for it, so the rule is silently dropped. Marked with a FIXME; no test pins the current behaviour.
-- `modules/http-rewrite/src/config.rs:276`: The double-slash collapse also runs on the query string: /a/b?u=<http://x> was rewritten to /c/b?u=http:/x (checked with a throwaway probe test). Marked with a FIXME; no test added.
-- `modules/http-rewrite/src/config.rs:301`: A non-origin-form target such as `*` (OPTIONS *) fails the starts_with('/') check even when no rule matched, so it returns a 400 (checked with a probe: run returned false with a response set). Marked with a FIXME; no test added.
 
 ### ferron-config-ferronconf
 
@@ -51,15 +48,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 
 
-### ferron-http-rewrite
-
-- `modules/http-rewrite/src/config.rs:127` (high confidence): Validator and parser disagree. validator.rs:53-55 accepts an interpolated regex (as_string_with_interpolations) and validator.rs:63-67 accepts ServerConfigurationValue::InterpolatedString as the replacement. At runtime ServerConfigurationValue::as_str returns None for InterpolatedString (core/src/config/mod.rs:299-306), so parse_rewrite_entry returns None and parse_rewrite_config silently drops the rule. Failure scenario: `rewrite "^/a/(.*)" "/{{env.PREFIX}}/$1"` passes validation, then never applies, with no log or error. The same Option-returning `.ok()?` on the regex build (line 138) also hides a failure instead of reporting it.
-- `modules/http-rewrite/src/config.rs:301` (high confidence): `rewritten` is path plus query (lib.rs:226-230 builds `path?query`), so the collapse also rewrites the query string. Failure scenario: GET /login?next=<https://example.com/x> with a matching rule whose `allow_double_slashes` is false yields query `next=https:/example.com/x`. The docs say the option preserves double slashes "in the URL", but collapsing inside a query value breaks it. The loop also reallocates the whole string on every pass.
-- `modules/http-rewrite/src/config.rs:324` (medium confidence): The check runs after every rule, whether or not the rule matched. If the input URL does not start with '/', the first evaluated rule reports InvalidRewrite even though it did not match. http::Uri::path returns "" when there is no path (http-1.5.0/src/uri/mod.rs:439-445, authority-form CONNECT) and "*" for `OPTIONS *`. Failure scenario: `OPTIONS * HTTP/1.1` to a host with any rewrite rule gets 400 and a ferron.rewrite.invalid metric blaming rule 1.
-- `modules/http-rewrite/src/config.rs:318` (medium confidence): Whether a rule matched is inferred by comparing strings, after a clone and an allocation on every rule, matched or not. A rule that matches but produces the same URL (identity replacement, for example `rewrite "^/(index\.html)$" "/$1" { last }`) counts as not matched, so `last` does not stop the chain and no step is recorded. Regex::replace already returns Cow::Borrowed when there is no match.
-- `modules/http-rewrite/src/config.rs:311` (medium confidence): resolve_path_metadata returns Option<(bool, bool)> built from `result.ok()` (line 241), so a permission error or I/O error is indistinguishable from a missing path, and the (bool, bool) pair can encode the impossible state (true, true). The MetadataCache tuple `(bool, bool, Instant)` has the same shape. A rule with `file false` then applies to a file the server could not stat.
-- `modules/http-rewrite/src/lib.rs:100` (high confidence): The code (config.rs:313) treats `directory false` as "skip this rule when the path is a directory" with default true; it never restricts a rule to directories only. docs/configuration/routing/rewrite.md says "Apply this rule when the URL corresponds to a directory", default true. The `file` description at line 111 has the same error. Users reading the registry help get the opposite meaning.
-- `modules/http-rewrite/src/lib.rs:264` (medium confidence): The parse error and the Uri::from_parts error (lines 272-277) are discarded, and unlike InvalidRewrite these 400 paths emit no ferron.rewrite.invalid metric, no span attributes and no log. Failure scenario: replacement producing `/a b` returns 400 with nothing saying which rule caused it. ctx.original_uri is also set (line 258) before these failures.
 
 ### ferron-http-traceid
 

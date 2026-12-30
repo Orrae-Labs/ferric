@@ -1201,6 +1201,14 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Values that cannot work are configuration errors**: an origin such as `https://example.com/` never matched, and a method or header name with a space or a control character removed the whole CORS header without a message. Extra arguments of `header` were ignored.
 - **`Vary` of the application stays as it is**: with `origins`, Ferric rewrote the `Vary` header and left out values with bytes that are not UTF-8. It now adds a second `Vary: Origin`.
 
+#### URL rewriting
+
+- **`rewrite` works with variables in the replacement**: Ferric ignored such a rule without a word. A regular expression with variables, which was ignored too, is now a configuration error.
+- **`file false` and `directory false` find files with escaped names**: Ferric looked for `/my%20page.html` instead of `my page.html`, so a fallback rule replaced files that exist.
+- **`//` in the query stays**: a request for `/login?next=https://example.com` that a rule changed got the query `next=https:/example.com`. A rule that does not match no longer changes the slashes for the rules after it.
+- **`OPTIONS *` with `rewrite`**: Ferric answered it with `400`, also when no rule matches it.
+- **Invalid results name their rule**: a rewrite to a URL that is not valid, for example with a space, gave a `400` without a metric or a span attribute. `rewrite_log` now logs it, too.
+
 #### Variable setting
 
 - **`set_var` and `log_field` of inner blocks win**: of several rules for one variable or field, the one of the outermost block won, so a `location` could not change a value of its host.

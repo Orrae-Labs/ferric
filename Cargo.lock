@@ -1709,6 +1709,7 @@ dependencies = [
  "rustc-hash",
  "tempfile",
  "tokio",
+ "urlencoding",
  "zincio",
 ]
 

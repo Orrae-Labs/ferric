@@ -96,7 +96,7 @@ impl ModuleLoader for HttpRewriteModuleLoader {
                 Directive {
                     name: "directory",
                     usage: "directory [bool]",
-                    description: "This directive restricts the rewrite rule to apply only when the path is a directory.",
+                    description: "This directive skips the rewrite rule for paths of directories if it is false.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,
@@ -107,7 +107,7 @@ impl ModuleLoader for HttpRewriteModuleLoader {
                 Directive {
                     name: "file",
                     usage: "file [bool]",
-                    description: "This directive restricts the rewrite rule to apply only when the path is a file.",
+                    description: "This directive skips the rewrite rule for paths of files if it is false.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,
@@ -198,7 +198,7 @@ impl Stage<HttpContext> for RewriteStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let rules = parse_rewrite_config(&ctx.configuration, &self.engine);
+        let rules = parse_rewrite_config(&ctx.configuration, &self.engine, ctx);
         if rules.is_empty() {
             ctx.get_span_attributes()
                 .insert("ferric.rewrite.applied", TraceAttributeValue::Bool(false));
@@ -227,7 +227,7 @@ impl Stage<HttpContext> for RewriteStage {
         );
 
         let result = apply_rewrite_rules(&original_url, &rules, root.as_deref()).await;
-        let (rewritten, steps) = match result {
+        let (target, steps) = match result {
             RewriteResult::NoMatch => {
                 ctx.get_span_attributes()
                     .insert("ferric.rewrite.applied", TraceAttributeValue::Bool(false));
@@ -241,35 +241,25 @@ impl Stage<HttpContext> for RewriteStage {
                 );
                 return Ok(StageOutcome::Continue);
             }
-            RewriteResult::InvalidRewrite { rule_index } => {
+            RewriteResult::InvalidRewrite { rule_index, url } => {
                 ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
+                if is_rewrite_log_enabled(&ctx.configuration) {
+                    log_invalid_rewrite(ctx, &rules, rule_index, url);
+                }
                 record_invalid_rewrite(ctx, &rules, rule_index);
                 return Ok(StageOutcome::Stop);
             }
-            RewriteResult::Rewritten { url, steps } => (url, steps),
+            RewriteResult::Rewritten { target, steps } => (target, steps),
         };
 
         let should_log = is_rewrite_log_enabled(&ctx.configuration);
 
-        if ctx.original_uri.is_none() {
-            ctx.original_uri = Some(req.uri().clone());
-        }
-
         let mut uri_parts = req.uri().clone().into_parts();
-        let new_path_and_query = if let Ok(uri) = rewritten.parse::<http::Uri>() {
-            uri.into_parts().path_and_query
-        } else {
-            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
-            return Ok(StageOutcome::Stop);
-        };
-        uri_parts.path_and_query = new_path_and_query;
-
-        if let Ok(new_uri) = http::Uri::from_parts(uri_parts) {
-            *req.uri_mut() = new_uri;
-        } else {
-            ctx.res = Some(ferric_http::HttpResponse::BuiltinError(400, None));
-            return Ok(StageOutcome::Stop);
-        }
+        uri_parts.path_and_query = Some(target);
+        let new_uri = http::Uri::from_parts(uri_parts)
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
+        let previous_uri = std::mem::replace(req.uri_mut(), new_uri);
+        ctx.original_uri.get_or_insert(previous_uri);
 
         if should_log {
             log_rewrite_steps(ctx, &rules, &steps);
@@ -330,6 +320,49 @@ fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_ind
         "ferric.rewrite.rule_index",
         TraceAttributeValue::I64(count_to_i64(rule_number(rule_index))),
     );
+    if let Some(name) = rule_name(rules, rule_index) {
+        sa.insert(
+            "ferric.rewrite.rule_name",
+            TraceAttributeValue::String(name.to_string()),
+        );
+    }
+    custom_access_log_fields(ctx).insert(
+        "ferric.rewrite.applied".into(),
+        CustomAccessLogField::Bool(false),
+    );
+}
+
+/// Emits a debug log line with the URL that is not valid.
+fn log_invalid_rewrite(ctx: &HttpContext, rules: &[RewriteRule], rule_index: usize, url: String) {
+    let mut attributes = rule_log_attributes(rules, rule_index);
+    let message = format!("URL rewritten to {url:?}, which is not a valid path");
+    attributes.push(("ferric.rewrite.to", LogAttributeValue::String(url)));
+    ctx.events.emit(Event::Log(ferric_observability::LogEvent {
+        target: "ferric-rewrite",
+        level: ferric_observability::LogLevel::Debug,
+        message,
+        summary: "URL rewrite is invalid".into(),
+        attributes,
+        trace_context: current_event_trace_context(ctx),
+    }));
+}
+
+/// The log attributes that identify a rule.
+fn rule_log_attributes(
+    rules: &[RewriteRule],
+    rule_index: usize,
+) -> Vec<(&'static str, LogAttributeValue)> {
+    let mut attributes = vec![(
+        "ferric.rewrite.rule_index",
+        LogAttributeValue::I64(count_to_i64(rule_number(rule_index))),
+    )];
+    if let Some(name) = rule_name(rules, rule_index) {
+        attributes.push((
+            "ferric.rewrite.rule_name",
+            LogAttributeValue::String(name.to_string()),
+        ));
+    }
+    attributes
 }
 
 /// Emits one debug log line per fired rule so chained rewrites stay debuggable. Chains are
@@ -345,17 +378,8 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
                 "ferric.rewrite.to",
                 LogAttributeValue::String(step.to.clone()),
             ),
-            (
-                "ferric.rewrite.rule_index",
-                LogAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
-            ),
         ];
-        if let Some(name) = rule_name(rules, step.rule_index) {
-            attributes.push((
-                "ferric.rewrite.rule_name",
-                LogAttributeValue::String(name.to_string()),
-            ));
-        }
+        attributes.extend(rule_log_attributes(rules, step.rule_index));
         ctx.events.emit(ferric_observability::Event::Log(
             ferric_observability::LogEvent {
                 target: "ferric-rewrite",
@@ -728,7 +752,7 @@ mod tests {
             matchers: StdHashMap::default(),
             span: None,
         }));
-        let rules = crate::config::parse_rewrite_config(&config, &engine);
+        let rules = crate::config::parse_rewrite_config(&config, &engine, &HttpContext::default());
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].name.as_deref(), Some("legacy-redirect"));
     }
@@ -798,5 +822,97 @@ mod tests {
             Some(make_options_block(&[("allow_double_slashes", true)])),
         )]);
         assert_eq!(rewritten_path(preserving, "/a//b").await, "/c//b");
+    }
+
+    // Requirement: a target without a path is not rewritten (RFC 9112 section 3.2).
+    #[tokio::test]
+    async fn a_target_without_a_path_stays() {
+        let rules = || make_rewrite_config(vec![("^", "/x", None)]);
+        assert_eq!(rewritten_path(rules(), "*").await, "*");
+        assert_eq!(rewritten_path(rules(), "example.com:443").await, "");
+        assert_eq!(rewritten_path(rules(), "/").await, "/x/");
+    }
+
+    // Requirement: a rule that does not match leaves the slashes for the next one.
+    #[tokio::test]
+    async fn a_rule_without_a_match_collapses_nothing() {
+        let config = make_rewrite_config(vec![
+            ("^/none", "/", None),
+            (
+                "^/a/(.*)",
+                "/c/$1",
+                Some(make_options_block(&[("allow_double_slashes", true)])),
+            ),
+        ]);
+        assert_eq!(rewritten_path(config, "/a//b").await, "/c//b");
+    }
+
+    // Requirement: `file` looks for the decoded path, which is the one that is served.
+    #[tokio::test]
+    async fn guards_find_files_with_an_escaped_name() {
+        let config = with_root(
+            make_rewrite_config(vec![(
+                "^/.*",
+                "/app",
+                Some(make_options_block(&[("file", false)])),
+            )]),
+            env!("CARGO_MANIFEST_DIR"),
+        );
+        assert_eq!(
+            rewritten_path(config, "/C%61rgo.toml").await,
+            "/C%61rgo.toml"
+        );
+    }
+
+    // Requirement: variables work in the replacement, and `$1` from the client is text.
+    #[tokio::test]
+    async fn replacements_resolve_variables() {
+        use ferric_core::config::ServerConfigurationInterpolatedStringPart as Part;
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![
+                ServerConfigurationValue::String("^/a/(.*)".to_string(), None),
+                ServerConfigurationValue::InterpolatedString(
+                    vec![
+                        Part::String("/$1/".to_string()),
+                        Part::Variable("request.header.x-tenant".to_string()),
+                    ],
+                    None,
+                ),
+            ],
+            children: None,
+            span: None,
+        };
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once(("rewrite".to_string(), vec![entry])).collect()),
+            ..ServerConfigurationBlock::default()
+        }));
+        for (tenant, expected) in [
+            ("blue", Some("/x/blue")),
+            ("$1", Some("/x/$1")),
+            ("a b", None),
+        ] {
+            let mut ctx = make_test_context("/a/x", Some(config.clone()));
+            let headers = ctx.req.as_mut().unwrap().headers_mut();
+            headers.insert("x-tenant", tenant.parse().unwrap());
+            let outcome = RewriteStage::new(Arc::default())
+                .run(&mut ctx)
+                .await
+                .unwrap();
+            let path = ctx.req.as_ref().unwrap().uri().path().to_string();
+            if let Some(expected) = expected {
+                assert_eq!(outcome, StageOutcome::Continue);
+                assert_eq!(path, expected);
+            } else {
+                // An invalid URL names the rule, and leaves the request as it was.
+                assert_eq!(outcome, StageOutcome::Stop);
+                assert_eq!(path, "/a/x");
+                assert!(ctx.original_uri.is_none());
+                assert_eq!(
+                    span_attr(&mut ctx, "ferric.rewrite.rule_index"),
+                    Some(TraceAttributeValue::I64(1))
+                );
+            }
+        }
     }
 }

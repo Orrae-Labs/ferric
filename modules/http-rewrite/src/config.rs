@@ -3,20 +3,24 @@
 //! Parses `rewrite <regex> <replacement> { ... }` entries from layered
 //! configuration into typed `RewriteRule` structures.
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::layer::LayeredConfiguration;
+use ferric_core::config::{ServerConfigurationBlock, Variables};
+use http::uri::PathAndQuery;
 use regex::{Regex, RegexBuilder};
 
 use crate::RewriteEngine;
 
-#[derive(Clone, Copy, Default)]
-struct PathKind {
-    is_file: bool,
-    is_directory: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    File,
+    Directory,
+    /// Something else, such as a socket.
+    Other,
 }
 
 /// A TTL cache for file/directory metadata lookups.
@@ -68,7 +72,7 @@ fn metadata_cache() -> &'static MetadataCache {
 pub(crate) struct RewriteRule {
     /// Compiled regex for matching the request URL.
     pub regex: Arc<Regex>,
-    /// Replacement string (may contain capture group references like `$1`).
+    /// Replacement string for this request (may contain capture group references like `$1`).
     pub replacement: String,
     /// Optional operator-chosen identifier, surfaced in observability output.
     /// Must be a plain (non-interpolated) string so metric labels stay bounded.
@@ -106,7 +110,8 @@ impl Default for RewriteOptions {
 
 /// Parse all `rewrite` directives from the layered configuration.
 ///
-/// Each `rewrite <regex> <replacement> { ... }` becomes a `RewriteRule`.
+/// Each `rewrite <regex> <replacement> { ... }` becomes a `RewriteRule`, with the
+/// `variables` in its replacement resolved.
 /// If no `rewrite` entries are present, returns an empty vec.
 #[expect(
     clippy::redundant_pub_crate,
@@ -115,12 +120,13 @@ impl Default for RewriteOptions {
 pub(crate) fn parse_rewrite_config(
     config: &LayeredConfiguration,
     engine: &RewriteEngine,
+    variables: &impl Variables,
 ) -> Vec<RewriteRule> {
     let mut rules = Vec::new();
     let entries = config.get_entries("rewrite", true);
 
     for entry in entries {
-        if let Some(rule) = parse_rewrite_entry(entry, engine) {
+        if let Some(rule) = parse_rewrite_entry(entry, engine, variables) {
             rules.push(rule);
         }
     }
@@ -131,15 +137,14 @@ pub(crate) fn parse_rewrite_config(
 fn parse_rewrite_entry(
     entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     engine: &RewriteEngine,
+    variables: &impl Variables,
 ) -> Option<RewriteRule> {
-    let [regex_str, replacement, ..] = entry.args.as_slice() else {
+    let [regex_str, replacement] = entry.args.as_slice() else {
         return None;
     };
 
     let regex_str = regex_str.as_str()?;
-    // FIXME: the validator accepts an interpolated replacement, but `as_str`
-    // returns None for it, so such a rule is silently dropped here.
-    let replacement = replacement.as_str()?.to_string();
+    let replacement = replacement.as_regex_replacement(variables)?;
 
     let regex = if let Some(cached) = engine.compiled_regexes.get(regex_str) {
         cached.clone()
@@ -208,11 +213,11 @@ pub(crate) fn is_rewrite_log_enabled(config: &LayeredConfiguration) -> bool {
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
 )]
-async fn resolve_path_metadata(url_path: &str, root: &str) -> Option<PathKind> {
-    let mut relative = url_path.trim_start_matches('/');
-    if let Some(pos) = relative.find('?') {
-        relative = &relative[..pos];
-    }
+async fn path_kind(target: &str, root: &str) -> Option<PathKind> {
+    // The same decoding as for the file that is served, so `%2E%2E` and `%2F` are found below.
+    let encoded_path = target.split_once('?').map_or(target, |(path, _)| path);
+    let path = urlencoding::decode(encoded_path).ok()?;
+    let relative = path.trim_start_matches('/');
 
     // On Windows, `join` would replace the root with a path such as `C:/Windows`.
     let is_below_root = Path::new(relative).components().all(|part| match part {
@@ -229,16 +234,34 @@ async fn resolve_path_metadata(url_path: &str, root: &str) -> Option<PathKind> {
         return Some(meta);
     }
 
-    let result = zincio::fs::metadata(&joined).await;
-    let meta = result.ok().map(|m| PathKind {
-        is_file: m.is_file(),
-        is_directory: m.is_dir(),
-    });
-    if let Some(kind) = meta {
-        cache.insert(joined, kind);
-    }
+    let metadata = zincio::fs::metadata(&joined).await.ok()?;
+    let kind = if metadata.is_file() {
+        PathKind::File
+    } else if metadata.is_dir() {
+        PathKind::Directory
+    } else {
+        PathKind::Other
+    };
+    cache.insert(joined, kind);
+    Some(kind)
+}
 
-    meta
+/// Replaces repeated slashes in the path by one. The query stays as it is, because it can have
+/// a URL in it.
+fn collapse_slashes(target: &str) -> Cow<'_, str> {
+    let path_end = target.find('?').unwrap_or(target.len());
+    let (path, query) = target.split_at(path_end);
+    if !path.contains("//") {
+        return Cow::Borrowed(target);
+    }
+    let mut collapsed = String::with_capacity(target.len());
+    for character in path.chars() {
+        if character != '/' || !collapsed.ends_with('/') {
+            collapsed.push(character);
+        }
+    }
+    collapsed.push_str(query);
+    Cow::Owned(collapsed)
 }
 
 /// One rewrite rule firing within a request: which rule ran and what it did.
@@ -263,16 +286,16 @@ pub(crate) struct RewriteStep {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum RewriteResult {
-    /// No rules matched the URL.
+    /// No rules changed the URL.
     NoMatch,
     /// URL was successfully rewritten, with one step per rule that fired.
     Rewritten {
-        url: String,
+        target: PathAndQuery,
         steps: Vec<RewriteStep>,
     },
-    /// A rule matched but produced an invalid URL (missing leading `/`),
-    /// with the 0-based position of the offending rule.
-    InvalidRewrite { rule_index: usize },
+    /// The rule at the 0-based position produced a URL that is not a path with an optional
+    /// query.
+    InvalidRewrite { rule_index: usize, url: String },
 }
 
 #[expect(
@@ -288,65 +311,68 @@ pub(crate) async fn apply_rewrite_rules(
     rules: &[RewriteRule],
     root: Option<&str>,
 ) -> RewriteResult {
+    // `OPTIONS *` and `CONNECT example.com:443` have no path (RFC 9112 section 3.2).
+    if !url.starts_with('/') {
+        return RewriteResult::NoMatch;
+    }
+
     let mut rewritten = url.to_string();
-    let mut steps = Vec::new();
+    let mut steps: Vec<RewriteStep> = Vec::new();
 
     for (rule_index, rule) in rules.iter().enumerate() {
-        // FIXME: this also collapses `//` in the query string, so
-        // `?u=http://x` reaches the backend as `?u=http:/x`.
-        if !rule.options.allow_double_slashes {
-            while rewritten.contains("//") {
-                rewritten = rewritten.replace("//", "/");
-            }
-        }
+        let candidate = if rule.options.allow_double_slashes {
+            Cow::Borrowed(rewritten.as_str())
+        } else {
+            collapse_slashes(&rewritten)
+        };
 
         if (!rule.options.is_file || !rule.options.is_directory)
             && let Some(root) = root
         {
-            let metadata = resolve_path_metadata(&rewritten, root).await;
-            let PathKind {
-                is_file,
-                is_directory,
-            } = metadata.unwrap_or_default();
-
-            if (!rule.options.is_file && is_file) || (!rule.options.is_directory && is_directory) {
+            let is_skipped = match path_kind(&candidate, root).await {
+                Some(PathKind::File) => !rule.options.is_file,
+                Some(PathKind::Directory) => !rule.options.is_directory,
+                Some(PathKind::Other) | None => false,
+            };
+            if is_skipped {
                 continue;
             }
         }
 
-        let is_last = rule.options.last && rule.regex.is_match(&rewritten);
-        let old = rewritten.clone();
-        rewritten = rule
-            .regex
-            .replace(&rewritten, &rule.replacement)
-            .to_string();
-
-        // FIXME: a request target that is not origin-form (`*` in `OPTIONS *`)
-        // fails this check even when no rule matched, so it gets a 400.
-        if !rewritten.starts_with('/') {
-            return RewriteResult::InvalidRewrite { rule_index };
+        // The result is borrowed if the rule does not match.
+        let Cow::Owned(replaced) = rule.regex.replace(&candidate, &rule.replacement) else {
+            continue;
+        };
+        if !replaced.starts_with('/') {
+            return RewriteResult::InvalidRewrite {
+                rule_index,
+                url: replaced,
+            };
         }
-
-        if old != rewritten {
+        if replaced != *candidate {
             steps.push(RewriteStep {
                 rule_index,
-                from: old,
-                to: rewritten.clone(),
+                from: candidate.into_owned(),
+                to: replaced.clone(),
             });
         }
+        rewritten = replaced;
 
-        if is_last {
+        if rule.options.last {
             break;
         }
     }
 
-    if steps.is_empty() {
-        RewriteResult::NoMatch
-    } else {
-        RewriteResult::Rewritten {
-            url: rewritten,
-            steps,
-        }
+    let Some(last_step) = steps.last() else {
+        return RewriteResult::NoMatch;
+    };
+    let rule_index = last_step.rule_index;
+    if let Ok(target) = rewritten.parse() {
+        return RewriteResult::Rewritten { target, steps };
+    }
+    RewriteResult::InvalidRewrite {
+        rule_index,
+        url: rewritten,
     }
 }
 
@@ -366,15 +392,41 @@ mod tests {
         }
         let root = root.to_str().unwrap();
 
-        for path in ["/page.html", "//page.html?a=../b", "/./page.html"] {
-            let kind = resolve_path_metadata(path, root).await.unwrap();
-            assert!(kind.is_file, "{path}");
+        for path in [
+            "/page.html",
+            "//page.html?a=../b",
+            "/./page.html",
+            "/p%61ge.html",
+        ] {
+            let kind = path_kind(path, root).await;
+            assert_eq!(kind, Some(PathKind::File), "{path}");
         }
         // On Windows, this path has a drive letter.
         let absolute = format!("/{}", outside.display());
-        for path in ["/../outside.txt", "/..", &absolute] {
-            let kind = resolve_path_metadata(path, root).await;
+        for path in [
+            "/../outside.txt",
+            "/..",
+            "/%2E%2E/outside.txt",
+            "/..%2Foutside.txt",
+            "/%2F..%2Foutside.txt",
+            "/page.html%00",
+            "/%FF",
+            &absolute,
+        ] {
+            let kind = path_kind(path, root).await;
             assert!(kind.is_none(), "{path}");
+        }
+    }
+
+    // Requirement: only the path has its slashes collapsed, as `//` in a query is data.
+    #[test]
+    fn slashes_in_the_query_stay() {
+        for (target, collapsed) in [
+            ("/a///b//?u=http://x//y", "/a/b/?u=http://x//y"),
+            ("/a?u=http://x", "/a?u=http://x"),
+            ("//", "/"),
+        ] {
+            assert_eq!(collapse_slashes(target), collapsed);
         }
     }
 }
