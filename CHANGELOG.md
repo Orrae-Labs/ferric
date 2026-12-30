@@ -851,6 +851,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 connections to backends start faster on networks that reorder packets**: a handshake packet that arrived before its keys was dropped, and the backend had to send it again after a timeout.
 - **HTTP/3 connections tell the peer that more streams are needed**: a sender that wants to open more streams than its peer allows now says so (STREAMS_BLOCKED, RFC 9000 section 4.6).
 - **Large HTTP/3 downloads need less CPU time**: for each packet, the server walked over all data of the stream that was not acknowledged yet.
+- **HTTP/3 connections with a small congestion window reach their rate**: the pacing of packets lost a part of the time that had passed each time a packet arrived.
 
 #### HTTP basic authentication
 

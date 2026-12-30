@@ -88,13 +88,16 @@ impl Pacer {
         }
 
         let elapsed_rtts = time_elapsed.as_secs_f64() / smoothed_rtt.as_secs_f64();
-        let new_tokens = f64::from(window) * 1.25 * elapsed_rtts;
-        self.tokens = self
-            .tokens
-            .saturating_add(from_f64(new_tokens))
-            .min(self.capacity);
+        let earned = f64::from(window) * 1.25 * elapsed_rtts;
+        let new_tokens = from_f64(earned);
+        self.tokens = self.tokens.saturating_add(new_tokens).min(self.capacity);
 
-        self.prev = now;
+        // The time of a fraction of a token counts at the next call
+        if self.tokens == self.capacity {
+            self.prev = now;
+        } else if new_tokens > 0 {
+            self.prev += time_elapsed.mul_f64(earned.floor() / earned);
+        }
 
         // if we can already send a packet, there is no need for delay
         if self.tokens >= bytes_to_send {
@@ -109,7 +112,7 @@ impl Pacer {
 
         // divisions come before multiplications to prevent overflow
         // this is the time at which the pacing window becomes empty
-        Some(self.prev + (unscaled_delay / 5) * 4)
+        Some(now + (unscaled_delay / 5) * 4)
     }
 }
 
@@ -307,5 +310,28 @@ mod tests {
             None
         );
         assert_eq!(pacer.tokens, pacer.capacity);
+    }
+
+    /// The time between two calls can be too short for one byte
+    #[test]
+    fn frequent_calls_do_not_lose_time() {
+        let mut now = Instant::now();
+        let rtt = Duration::from_millis(100);
+        let window = 12_000;
+        let mut pacer = Pacer::new(rtt, window, 1200, now);
+        while pacer.delay(rtt, 1200, 1200, window, now).is_none() {
+            pacer.on_transmit(1200);
+        }
+        let start = now;
+        while pacer.delay(rtt, 1200, 1200, window, now).is_some() {
+            now += Duration::from_micros(1);
+            assert!(now - start < rtt, "never sends again");
+        }
+        // 1200 bytes are a tenth of the window, which is sent in 4/5 of a round trip
+        let waited = now - start;
+        assert!(
+            waited > Duration::from_millis(7) && waited < Duration::from_millis(9),
+            "{waited:?}"
+        );
     }
 }
