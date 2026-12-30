@@ -606,20 +606,15 @@ impl CacheStore {
         let headers = Arc::clone(&entry.headers);
         let stats = self.insert_new(&key, entry);
         // A write or a purge that is recorded after the check above can have
-        // looked for the entry before it was stored.
-        let overtaken = self
-            .change_entry(&key, |stored| {
-                let overtaken = Arc::ptr_eq(&stored.headers, &headers)
-                    .then(|| self.overtaken(stored, request.time, request.own_purge))
-                    .flatten();
-                let change = if overtaken.is_some() {
-                    EntryChange::Remove
-                } else {
-                    EntryChange::Keep
-                };
-                (change, overtaken)
-            })
-            .flatten();
+        // looked for the entry before it was stored. This must not count as a use
+        // of the entry, which would take the place of one that clients use.
+        let mut overtaken = None;
+        self.remove_if(&key, |stored| {
+            if Arc::ptr_eq(&stored.headers, &headers) {
+                overtaken = self.overtaken(stored, request.time, request.own_purge);
+            }
+            overtaken.is_some()
+        });
         StoreOutcome {
             stats,
             items: self.len(),

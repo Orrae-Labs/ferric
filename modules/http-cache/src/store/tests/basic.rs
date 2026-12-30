@@ -242,6 +242,33 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
     assert!(evicted, "oldest variant should be evicted");
 }
 
+// Requirement: requests for more URLs than the store has room for, over and over, still find
+// entries, so storing an entry must not count as a use of it.
+#[test]
+fn entries_survive_a_scan_of_more_urls() {
+    let store = CacheStore::new(100);
+    let (headers, cookies) = (HeaderMap::new(), AHashMap::default());
+    let variables = FxHashMap::default();
+    let count_hits = || {
+        let is_hit = |url: &String| {
+            let found = store.lookup(url, &headers, &cookies, None, &variables);
+            if found.entry.is_ok() {
+                return true;
+            }
+            let entry = stored_entry(url, CacheScope::Public, "body", VaryRule::default());
+            store.insert_with_request(entry, None, &headers, &cookies, &variables);
+            false
+        };
+        (0..150)
+            .map(|n| format!("https://example.com/{n}"))
+            .filter(is_hit)
+            .count()
+    };
+    assert_eq!(count_hits(), 0);
+    let hits = count_hits();
+    assert!(hits >= 50, "{hits} of 150");
+}
+
 // Requirement: a store never holds more than `max_entries`, also when a reload lowers the limit,
 // and the response stored last stays.
 #[test]
