@@ -60,8 +60,8 @@ use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
 use ferric_observability::log_output::with_causes;
 use ferric_observability::module::{
-    ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
-    finish_before_exit, provider_blocks,
+    ConfiguredEvent, EventSender, ParsedBlock, SharedEventChannel, TargetEvent, TargetEvents,
+    Targets, finish_before_exit, provider_blocks,
 };
 use ferric_observability::{Event, EventSink, LevelStore, LevelStores, ObservabilityContext};
 
@@ -275,7 +275,7 @@ fn level_source(stores: LevelStores, key: String) -> LevelSource {
         stores
             .in_use()
             .iter()
-            .filter(|store| config_with_cache_key(store.log_config()).1 == key)
+            .filter(|store| parse_block(store.log_config()).target == key)
             .flat_map(|store| store.readings())
             .collect()
     })
@@ -339,6 +339,21 @@ struct Pipelines {
 }
 
 impl Pipelines {
+    /// The pipelines for a block, which start with its first event.
+    fn of_block(
+        &mut self,
+        block: &ParsedBlock<OtlpBackendConfig, String>,
+        levels: &LevelStores,
+    ) -> &mut PipelineEntries {
+        let ParsedBlock {
+            config,
+            target: key,
+        } = block;
+        self.in_use.entry(key.clone()).or_insert_with(|| {
+            PipelineEntries::init(config, level_source(levels.clone(), key.clone()))
+        })
+    }
+
     /// Ends the pipelines that the configuration in use does not have. They keep
     /// their endpoint and credentials, so they must not outlive a reload.
     fn end_unused(&mut self, keys_in_use: &HashSet<String>) {
@@ -432,7 +447,11 @@ impl Module for OtlpObservabilityModule {
         runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
-        let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
+        let mut events = TargetEvents::new(
+            self.inner.clone(),
+            Arc::clone(&self.pipeline_keys),
+            parse_block,
+        );
         let queue = self.inner.clone();
         let levels = self.levels.clone();
         let unfinished = finish_before_exit("otlp", cancel_token.clone());
@@ -442,11 +461,6 @@ impl Module for OtlpObservabilityModule {
             // How many of the queued events are left once the server shuts down.
             let mut left = None;
 
-            // FIXME: every event re-parses its configuration block and
-            // re-formats the cache key, although both are a function of the
-            // same `Arc<ServerConfigurationBlock>`. Parsing once per
-            // configuration needs a per-backend payload on the
-            // `ConfiguredEvent` that all observability backends share.
             loop {
                 if cancel_token.is_cancelled() {
                     let left = left.get_or_insert_with(|| queue.len());
@@ -458,25 +472,21 @@ impl Module for OtlpObservabilityModule {
                 let event = tokio::select! {
                     // The queued events come before the end.
                     biased;
-                    event = events.recv(config_with_cache_key) => event,
+                    event = events.recv() => event,
                     () = cancel_token.cancelled() => None,
                 };
                 let Some(event) = event else {
                     break;
                 };
-                let (msg, config, key) = match event {
-                    TargetEvent::Event(msg, config, key) => (msg, config, key),
+                let (msg, block) = match event {
+                    TargetEvent::Event(msg, block) => (msg, block),
                     TargetEvent::Reloaded(keys) => {
                         pipelines.end_unused(&keys);
                         continue;
                     }
                 };
 
-                let entries = pipelines.in_use.entry(key).or_insert_with_key(|key| {
-                    PipelineEntries::init(&config, level_source(levels.clone(), key.clone()))
-                });
-
-                route_event(&msg, entries);
+                route_event(&msg, pipelines.of_block(&block, &levels));
             }
 
             pipelines.finish().await;
@@ -558,11 +568,11 @@ fn config_cache_key(config: &OtlpBackendConfig) -> String {
     )
 }
 
-/// Parses an `otlp` block. Returns its [`config_cache_key`] too.
-fn config_with_cache_key(block: &ServerConfigurationBlock) -> (OtlpBackendConfig, String) {
+/// Parses an `otlp` block. Its [`config_cache_key`] is the target.
+fn parse_block(block: &ServerConfigurationBlock) -> ParsedBlock<OtlpBackendConfig, String> {
     let config = OtlpBackendConfig::parse_config(block);
-    let key = config_cache_key(&config);
-    (config, key)
+    let target = config_cache_key(&config);
+    ParsedBlock { config, target }
 }
 
 struct OtlpObservabilityProvider {
@@ -631,7 +641,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
         let pipeline_keys: Targets<String> = Arc::new(
             provider_blocks(&config, "otlp")
                 .iter()
-                .map(|block| config_with_cache_key(block).1)
+                .map(|block| parse_block(block).target)
                 .collect(),
         );
         if let Some(module) = &self.cache {

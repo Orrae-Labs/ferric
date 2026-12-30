@@ -20,8 +20,8 @@ use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferric_observability::log_output::FailureLog;
 use ferric_observability::module::{
-    ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
-    provider_blocks,
+    ConfiguredEvent, EventSender, ParsedBlock, SharedEventChannel, TargetEvent, TargetEvents,
+    Targets, provider_blocks,
 };
 use ferric_observability::{
     Event, EventSink, LevelStore, LevelStores, Measurement, MetricAttributeValue, MetricEvent,
@@ -243,7 +243,7 @@ impl Module for StatsdObservabilityModule {
         runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
-        let events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.servers));
+        let events = target_events(self.inner.clone(), Arc::clone(&self.servers));
         let levels = LevelReports::new(self.levels.clone(), Arc::clone(&self.servers));
 
         runtime.spawn_secondary_task(async move {
@@ -262,11 +262,20 @@ impl Drop for StatsdObservabilityModule {
     }
 }
 
-/// Parses a `statsd` block. Returns its server too.
-fn config_with_server(block: &ServerConfigurationBlock) -> (StatsdBackendConfig, Server) {
+/// Parses a `statsd` block. Its server is the target.
+fn parse_block(block: &ServerConfigurationBlock) -> ParsedBlock<StatsdBackendConfig, Server> {
     let config = StatsdBackendConfig::parse_config(block);
-    let server = (config.host.clone(), config.port);
-    (config, server)
+    let target = (config.host.clone(), config.port);
+    ParsedBlock { config, target }
+}
+
+type StatsdEvents = TargetEvents<StatsdBackendConfig, Server>;
+
+fn target_events(
+    events: async_channel::Receiver<ConfiguredEvent>,
+    servers: Arc<PerConfiguration<Targets<Server>>>,
+) -> StatsdEvents {
+    TargetEvents::new(events, servers, parse_block)
 }
 
 /// Why a server did not get a datagram.
@@ -445,7 +454,10 @@ impl LevelReports {
     fn read(&self, servers: &Targets<Server>) -> BTreeMap<LevelSeries, u64> {
         let mut levels: BTreeMap<LevelSeries, u64> = BTreeMap::new();
         for store in self.stores.in_use() {
-            let (config, server) = config_with_server(store.log_config());
+            let ParsedBlock {
+                config,
+                target: server,
+            } = parse_block(store.log_config());
             if !servers.contains(&server) {
                 continue;
             }
@@ -491,24 +503,22 @@ impl LevelReports {
 /// Consume metric events from the channel and send them to the `StatsD` server
 /// as UDP datagrams, and report the levels now and then. A reload starts with
 /// new connections.
-async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: LevelReports) {
+async fn run_statsd_consumer(mut events: StatsdEvents, mut levels: LevelReports) {
     let mut connections = Connections::default();
     let mut baggage_trackers: HashMap<Server, DistinctValueTracker> = HashMap::new();
     let mut level_reports = tokio::time::interval(LEVEL_REPORT_INTERVAL);
     level_reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    // FIXME: the whole config is parsed again for every metric event. Parse it
-    // once per configuration.
     loop {
         let event = tokio::select! {
-            event = events.recv(config_with_server) => event,
+            event = events.recv() => event,
             _ = level_reports.tick() => {
                 levels.send(&mut connections).await;
                 continue;
             }
         };
-        let (msg, config, server) = match event {
-            Some(TargetEvent::Event(msg, config, server)) => (msg, config, server),
+        let (msg, block) = match event {
+            Some(TargetEvent::Event(msg, block)) => (msg, block),
             Some(TargetEvent::Reloaded(_servers)) => {
                 connections = Connections::default();
                 baggage_trackers.clear();
@@ -519,16 +529,18 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: Level
         let Event::Metric(metric_event) = &*msg.event else {
             continue;
         };
+        let ParsedBlock {
+            config,
+            target: server,
+        } = &*block;
         let datagram = format_metric_datagram(
             metric_event,
-            &config,
+            config,
             msg.control_plane_metadata.as_ref(),
             baggage_trackers.entry(server.clone()).or_default(),
         );
         if let Some(datagram) = datagram {
-            connections
-                .send(&server, metric_event.name, &datagram)
-                .await;
+            connections.send(server, metric_event.name, &datagram).await;
         }
     }
 }
@@ -586,7 +598,7 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         let servers: Targets<Server> = Arc::new(
             provider_blocks(&config, "statsd")
                 .iter()
-                .map(|block| config_with_server(block).1)
+                .map(|block| parse_block(block).target)
                 .collect(),
         );
         if let Some(module) = &self.cache {
@@ -1075,7 +1087,7 @@ mod tests {
                 ("datadog", entry(vec![boolean(true)], None)),
                 ("baggage", entry(vec![], Some(block(vec![("key", key)])))),
             ])));
-            targets.insert(config_with_server(&context.log_config).1);
+            targets.insert(parse_block(&context.log_config).target);
             let sink = StatsdEventSink {
                 events: events.sender(&context, "statsd"),
             };
@@ -1095,7 +1107,7 @@ mod tests {
         let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         drop(events);
 
-        run_statsd_consumer(TargetEvents::new(received, servers), levels).await;
+        run_statsd_consumer(target_events(received, servers), levels).await;
 
         for (socket, tenant) in sockets.iter().zip(["a", "b"]) {
             let mut datagram = [0; 64];
@@ -1213,7 +1225,7 @@ mod tests {
         let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         drop(events);
 
-        run_statsd_consumer(TargetEvents::new(received, servers), levels).await;
+        run_statsd_consumer(target_events(received, servers), levels).await;
 
         let mut datagram = [0; 64];
         let length = server.recv(&mut datagram).unwrap();
@@ -1293,7 +1305,7 @@ mod tests {
         let servers = servers(target.port());
         let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         let consumer = tokio::spawn(run_statsd_consumer(
-            TargetEvents::new(events.receiver(), servers),
+            target_events(events.receiver(), servers),
             levels,
         ));
 

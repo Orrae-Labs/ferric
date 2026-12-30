@@ -1504,7 +1504,7 @@ fn a_shutdown_exports_what_is_left() {
         cancel_token: tokio_util::sync::CancellationToken::new(),
         pipeline_keys: Arc::default(),
     };
-    let key = crate::config_with_cache_key(&config).1;
+    let key = crate::parse_block(&config).target;
     module
         .pipeline_keys
         .set(Arc::new(std::iter::once(key).collect()));

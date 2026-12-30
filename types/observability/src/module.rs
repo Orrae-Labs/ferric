@@ -1,6 +1,6 @@
 //! Types used by observability sink modules.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
@@ -204,10 +204,50 @@ pub type Targets<T> = Arc<HashSet<T>>;
 ///
 /// A reload loses no event that is queued. Once it is done, a request that the
 /// replaced configuration still serves gets no event to a target that is gone.
-pub struct TargetEvents<T> {
+pub struct TargetEvents<C, T> {
     events: async_channel::Receiver<ConfiguredEvent>,
     targets: Arc<PerConfiguration<Targets<T>>>,
     phase: Phase<T>,
+    blocks: ParsedBlocks<C, T>,
+}
+
+/// What a backend needs of an observability block.
+pub struct ParsedBlock<C, T> {
+    pub config: C,
+    pub target: T,
+}
+
+/// The parsed blocks of the events, so that only the first event of a block has
+/// it parsed.
+struct ParsedBlocks<C, T> {
+    parse: fn(&ServerConfigurationBlock) -> ParsedBlock<C, T>,
+    /// By the address of the block. An entry keeps its block, so no other one
+    /// gets the address.
+    by_address: HashMap<usize, KnownBlock<C, T>>,
+}
+
+struct KnownBlock<C, T> {
+    block: Arc<ServerConfigurationBlock>,
+    parsed: Arc<ParsedBlock<C, T>>,
+}
+
+impl<C, T> ParsedBlocks<C, T> {
+    fn get(&mut self, block: &Arc<ServerConfigurationBlock>) -> Arc<ParsedBlock<C, T>> {
+        let address = Arc::as_ptr(block).addr();
+        if let Some(known) = self.by_address.get(&address) {
+            return Arc::clone(&known.parsed);
+        }
+        // Blocks of replaced configurations, which can have credentials.
+        self.by_address
+            .retain(|_, known| Arc::strong_count(&known.block) > 1);
+        let parsed = Arc::new((self.parse)(block));
+        let known = KnownBlock {
+            block: Arc::clone(block),
+            parsed: Arc::clone(&parsed),
+        };
+        self.by_address.insert(address, known);
+        parsed
+    }
 }
 
 /// Where a [`TargetEvents`] is in the life of a configuration.
@@ -248,32 +288,34 @@ impl<T> Reload<T> {
 
 /// What [`TargetEvents::recv`] returns.
 pub enum TargetEvent<C, T> {
-    /// An event with its parsed configuration block and its target.
-    Event(ConfiguredEvent, C, T),
+    /// An event with its parsed configuration block.
+    Event(ConfiguredEvent, Arc<ParsedBlock<C, T>>),
     /// A reload has set these targets. No more events follow for others.
     Reloaded(Targets<T>),
 }
 
-impl<T: Eq + Hash + Send + Sync> TargetEvents<T> {
-    /// Takes `events` for the `targets` that each configuration sets.
+impl<C: Send + Sync, T: Eq + Hash + Send + Sync> TargetEvents<C, T> {
+    /// Takes `events` for the `targets` that each configuration sets. `parse`
+    /// reads the block of an event.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         events: async_channel::Receiver<ConfiguredEvent>,
         targets: Arc<PerConfiguration<Targets<T>>>,
+        parse: fn(&ServerConfigurationBlock) -> ParsedBlock<C, T>,
     ) -> Self {
         Self {
             events,
             targets,
             phase: Phase::Start,
+            blocks: ParsedBlocks {
+                parse,
+                by_address: HashMap::new(),
+            },
         }
     }
 
-    /// Waits for the next event or reload. `parse` returns the configuration
-    /// and the target of a block. `None` means that no event can follow.
-    pub async fn recv<C: Send>(
-        &mut self,
-        parse: impl Fn(&ServerConfigurationBlock) -> (C, T) + Send,
-    ) -> Option<TargetEvent<C, T>> {
+    /// Waits for the next event or reload. `None` means that no event can follow.
+    pub async fn recv(&mut self) -> Option<TargetEvent<C, T>> {
         loop {
             match &mut self.phase {
                 Phase::Start => {
@@ -290,11 +332,14 @@ impl<T: Eq + Hash + Send + Sync> TargetEvents<T> {
                             targets: Arc::clone(&current),
                             held: None,
                         };
+                        self.blocks.by_address.clear();
                         return Some(TargetEvent::Reloaded(current));
                     };
-                    let (config, target) = parse(&event.log_config);
-                    if reload.current.contains(&target) || reload.previous.contains(&target) {
-                        return Some(TargetEvent::Event(event, config, target));
+                    let parsed = self.blocks.get(&event.log_config);
+                    if reload.current.contains(&parsed.target)
+                        || reload.previous.contains(&parsed.target)
+                    {
+                        return Some(TargetEvent::Event(event, parsed));
                     }
                 }
                 Phase::Steady { targets, held } => {
@@ -319,9 +364,9 @@ impl<T: Eq + Hash + Send + Sync> TargetEvents<T> {
                             }
                         }
                     };
-                    let (config, target) = parse(&event.log_config);
-                    if targets.contains(&target) {
-                        return Some(TargetEvent::Event(event, config, target));
+                    let parsed = self.blocks.get(&event.log_config);
+                    if targets.contains(&parsed.target) {
+                        return Some(TargetEvent::Event(event, parsed));
                     }
                     // A listener serves requests with a new configuration shortly
                     // before all of that configuration is accepted or refused.
@@ -445,18 +490,23 @@ mod tests {
         channel.sender(&context, "test").send(Arc::new(event));
     }
 
+    fn parse(block: &ServerConfigurationBlock) -> ParsedBlock<(), String> {
+        let target = block.get_value("target").unwrap();
+        ParsedBlock {
+            config: (),
+            target: target.as_str().unwrap().to_owned(),
+        }
+    }
+
     /// The next event or reload, or `None` if the backend would wait for one.
-    fn next(events: &mut TargetEvents<String>) -> Option<String> {
-        let received = pin!(events.recv(|block| {
-            let target = block.get_value("target").unwrap();
-            ((), target.as_str().unwrap().to_owned())
-        }));
+    fn next(events: &mut TargetEvents<(), String>) -> Option<String> {
+        let received = pin!(events.recv());
         match received.poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Pending => None,
             Poll::Ready(received) => Some(match received.unwrap() {
-                TargetEvent::Event(event, (), target) => match &*event.event {
-                    Event::Metric(metric) => format!("{} to {target}", metric.name),
-                    Event::Access(_) | Event::Log(_) | Event::Trace(_) => target,
+                TargetEvent::Event(event, parsed) => match &*event.event {
+                    Event::Metric(metric) => format!("{} to {}", metric.name, parsed.target),
+                    Event::Access(_) | Event::Log(_) | Event::Trace(_) => parsed.target.clone(),
                 },
                 TargetEvent::Reloaded(targets) => format!("reloaded {targets:?}"),
             }),
@@ -482,6 +532,28 @@ mod tests {
         second.accept();
     }
 
+    // Requirement: the events of one block have it parsed once, and a block that is
+    // no longer in use does not stay in memory.
+    #[test]
+    fn a_block_is_parsed_once() {
+        let mut blocks = ParsedBlocks {
+            parse: |_| ParsedBlock {
+                config: (),
+                target: (),
+            },
+            by_address: HashMap::new(),
+        };
+        let [first, second] = [(); 2].map(|()| Arc::new(ServerConfigurationBlock::default()));
+        let parsed = blocks.get(&first);
+        assert!(Arc::ptr_eq(&parsed, &blocks.get(&first)));
+        assert!(!Arc::ptr_eq(&parsed, &blocks.get(&second)));
+
+        let unused = Arc::downgrade(&first);
+        drop(first);
+        blocks.get(&Arc::default());
+        assert!(unused.upgrade().is_none());
+    }
+
     // Requirement: a reload loses no event that was reported before it was
     // done, and a target that is gone gets none that was reported after it. The
     // target of a refused configuration gets none at all.
@@ -491,7 +563,7 @@ mod tests {
         let sender = SharedEventChannel::new();
         let targets: Arc<PerConfiguration<Targets<String>>> = Arc::default();
         let set = |target: &str| targets.set(Arc::new([target.to_owned()].into()));
-        let mut events = TargetEvents::new(sender.receiver(), Arc::clone(&targets));
+        let mut events = TargetEvents::new(sender.receiver(), Arc::clone(&targets), parse);
 
         let first = ConfigurationLoad::begin();
         set("old");
