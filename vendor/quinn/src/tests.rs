@@ -1,5 +1,4 @@
 use std::{
-    convert::TryInto,
     future::Future,
     io::{self, IoSliceMut},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
@@ -10,11 +9,11 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
+    time::{Duration, Instant},
 };
 
 use crate::endpoint::{EndpointDriver, EndpointRef};
 use crate::runtime::TokioRuntime;
-use crate::{Duration, Instant};
 use bytes::Bytes;
 use proto::RandomConnectionIdGenerator;
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -1487,8 +1486,8 @@ async fn a_canceled_wait_for_a_stop_leaves_nothing() {
 struct JumpingClock(Arc<Faults>);
 
 impl crate::Runtime for JumpingClock {
-    fn new_timer(&self, i: Instant) -> Pin<Box<dyn crate::AsyncTimer>> {
-        TokioRuntime.new_timer(i)
+    fn new_timer(&self, deadline: Instant) -> Pin<Box<dyn crate::AsyncTimer>> {
+        TokioRuntime.new_timer(deadline)
     }
 
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {

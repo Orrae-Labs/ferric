@@ -7,7 +7,6 @@
 mod tls;
 
 use std::{
-    convert::TryInto,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,

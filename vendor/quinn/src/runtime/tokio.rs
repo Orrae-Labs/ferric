@@ -20,18 +20,18 @@ use super::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller};
 pub struct TokioRuntime;
 
 impl Runtime for TokioRuntime {
-    fn new_timer(&self, t: Instant) -> Pin<Box<dyn AsyncTimer>> {
-        Box::pin(sleep_until(t.into()))
+    fn new_timer(&self, deadline: Instant) -> Pin<Box<dyn AsyncTimer>> {
+        Box::pin(sleep_until(deadline.into()))
     }
 
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
         tokio::spawn(future);
     }
 
-    fn wrap_udp_socket(&self, sock: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+    fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
         Ok(Arc::new(UdpSocket {
-            inner: udp::UdpSocketState::new(&(&sock).into())?,
-            io: tokio::net::UdpSocket::from_std(sock)?,
+            inner: udp::UdpSocketState::new(&(&socket).into())?,
+            io: tokio::net::UdpSocket::from_std(socket)?,
         }))
     }
 
@@ -41,8 +41,8 @@ impl Runtime for TokioRuntime {
 }
 
 impl AsyncTimer for Sleep {
-    fn reset(self: Pin<&mut Self>, t: Instant) {
-        Self::reset(self, t.into());
+    fn reset(self: Pin<&mut Self>, deadline: Instant) {
+        Self::reset(self, deadline.into());
     }
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()> {
         Future::poll(self, cx)

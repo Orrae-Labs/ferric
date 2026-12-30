@@ -1,4 +1,4 @@
-use crate::{Duration, Instant};
+use std::time::{Duration, Instant};
 
 /// Limits the amount of time spent on a certain type of work in a cycle
 ///
@@ -75,9 +75,6 @@ impl WorkLimiter {
     ///
     /// For cycles where the exact duration is measured this will update the estimates
     /// for the time per work item and the limit of allowed work items per cycle.
-    /// The estimate is updated using the same exponential averaging (smoothing)
-    /// mechanism which is used for determining QUIC path rtts: The last value is
-    /// weighted by 1/8, and the previous average by 7/8.
     pub(crate) fn finish_cycle(&mut self, now: impl Fn() -> Instant) {
         // If no work was done in the cycle drop the measurement, it won't be useful
         if self.completed == 0 {
@@ -94,10 +91,10 @@ impl WorkLimiter {
                 time_per_work_item_nanos
             } else {
                 // Smoothed estimate
-                7.0f64.mul_add(
+                (SMOOTHING_WEIGHT - 1.0).mul_add(
                     self.smoothed_time_per_work_item_nanos,
                     time_per_work_item_nanos,
-                ) / 8.0
+                ) / SMOOTHING_WEIGHT
             }
             .max(1.0);
 
@@ -142,6 +139,10 @@ const fn whole(estimate: f64) -> usize {
     estimate as usize
 }
 
+/// The last measurement counts for one part in this many, the average before it for the others, as
+/// for the round-trip time of a QUIC path (RFC 9002 Section 5.3)
+const SMOOTHING_WEIGHT: f64 = 8.0;
+
 /// We take a measurement sample once every `SAMPLING_INTERVAL` cycles
 const SAMPLING_INTERVAL: u16 = 256;
 
@@ -153,8 +154,9 @@ enum Mode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::cell::RefCell;
+
+    use super::*;
 
     #[test]
     fn limit_work() {

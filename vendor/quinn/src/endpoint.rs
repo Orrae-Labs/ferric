@@ -7,12 +7,12 @@ use std::{
     mem,
     net::{SocketAddr, SocketAddrV6},
     pin::Pin,
-    str,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use crate::runtime::default_runtime;
@@ -24,8 +24,8 @@ use bytes::{Bytes, BytesMut};
 use parking_lot::Mutex;
 use pin_project_lite::pin_project;
 use proto::{
-    self as proto, ClientConfig, ConnectError, ConnectionError, ConnectionHandle, DatagramEvent,
-    EndpointEvent, ServerConfig,
+    ClientConfig, ConnectError, ConnectionError, ConnectionHandle, DatagramEvent, EndpointEvent,
+    ServerConfig,
 };
 use rustc_hash::FxHashMap;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -34,8 +34,8 @@ use tracing::{Instrument, Span};
 use udp::{BATCH_SIZE, RecvMeta};
 
 use crate::{
-    ConnectionEvent, EndpointConfig, IO_LOOP_BOUND, RECV_TIME_BOUND, VarInt,
-    connection::Connecting, incoming::Incoming, work_limiter::WorkLimiter,
+    ConnectionEvent, EndpointConfig, VarInt, connection::Connecting, incoming::Incoming,
+    work_limiter::WorkLimiter,
 };
 
 /// A QUIC endpoint.
@@ -148,7 +148,7 @@ impl Endpoint {
     ) -> io::Result<Self> {
         let addr = socket.local_addr()?;
         let allow_mtud = !socket.may_fragment();
-        let rc = EndpointRef::new(
+        let inner = EndpointRef::new(
             socket,
             proto::Endpoint::new(
                 Arc::new(config),
@@ -159,7 +159,7 @@ impl Endpoint {
             addr.is_ipv6(),
             runtime.clone(),
         );
-        let driver = EndpointDriver(rc.clone());
+        let driver = EndpointDriver(inner.clone());
         runtime.spawn(Box::pin(
             async {
                 if let Err(e) = driver.await {
@@ -169,7 +169,7 @@ impl Endpoint {
             .instrument(Span::current()),
         ));
         Ok(Self {
-            inner: rc,
+            inner,
             default_client_config: None,
             runtime,
         })
@@ -235,25 +235,26 @@ impl Endpoint {
         if !endpoint.receiver.connections.can_start() {
             return Err(ConnectError::EndpointStopping);
         }
-        if addr.is_ipv6() && !endpoint.ipv6 {
+        if addr.is_ipv6() && !endpoint.is_ipv6 {
             return Err(ConnectError::InvalidRemoteAddress(addr));
         }
-        let addr = if endpoint.ipv6 {
+        let addr = if endpoint.is_ipv6 {
             SocketAddr::V6(ensure_ipv6(addr))
         } else {
             addr
         };
 
-        let (ch, conn) = endpoint
-            .inner
-            .connect(self.runtime.now(), config, addr, server_name)?;
+        let (handle, conn) =
+            endpoint
+                .inner
+                .connect(self.runtime.now(), config, addr, server_name)?;
 
         let socket = endpoint.socket.clone();
         endpoint.stats.outgoing_handshakes += 1;
         Ok(endpoint
             .receiver
             .connections
-            .insert(ch, conn, socket, &self.runtime))
+            .insert(handle, conn, socket, &self.runtime))
     }
 
     /// Switch to a new UDP socket
@@ -285,7 +286,7 @@ impl Endpoint {
         let addr = socket.local_addr()?;
         let mut inner = self.inner.state.lock();
         inner.prev_socket = Some(mem::replace(&mut inner.socket, socket));
-        inner.ipv6 = addr.is_ipv6();
+        inner.is_ipv6 = addr.is_ipv6();
 
         // Update connection socket references
         for sender in inner.receiver.connections.senders() {
@@ -527,7 +528,7 @@ pub(crate) struct State {
     inner: proto::Endpoint,
     receiver: RecvState,
     driver: Option<Waker>,
-    ipv6: bool,
+    is_ipv6: bool,
     events: mpsc::UnboundedReceiver<(ConnectionHandle, EndpointEvent)>,
     runtime: Arc<dyn Runtime>,
     stats: EndpointStats,
@@ -559,46 +560,46 @@ impl State {
         self.receiver.recv_limiter.start_cycle(get_time);
         if let Some(socket) = &self.prev_socket {
             // We don't care about the `PollProgress` from old sockets.
-            let poll_res =
+            let progress =
                 self.receiver
                     .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime);
-            if poll_res.is_err() {
+            if progress.is_err() {
                 self.prev_socket = None;
             }
         }
-        let poll_res =
+        let progress =
             self.receiver
                 .poll_socket(cx, &mut self.inner, &*self.socket, &*self.runtime);
         self.receiver.recv_limiter.finish_cycle(get_time);
-        let poll_res = poll_res?;
-        if poll_res.received_connection_packet {
+        let progress = progress?;
+        if progress.received_connection_packet {
             // Traffic has arrived on self.socket, therefore there is no need for the abandoned
             // one anymore. TODO: Account for multiple outgoing connections.
             self.prev_socket = None;
         }
-        Ok(poll_res.keep_going)
+        Ok(progress.keep_going)
     }
 
     fn handle_events(&mut self, cx: &mut Context, shared: &Shared) -> bool {
         for _ in 0..IO_LOOP_BOUND {
-            let (ch, event) = match self.events.poll_recv(cx) {
-                Poll::Ready(Some(x)) => x,
+            let (handle, event) = match self.events.poll_recv(cx) {
+                Poll::Ready(Some(event)) => event,
                 // It does not end, as `receiver.connections` owns a sender
                 Poll::Ready(None) | Poll::Pending => return false,
             };
 
             if event.is_drained() {
-                self.receiver.connections.remove(ch);
+                self.receiver.connections.remove(handle);
                 if self.receiver.connections.is_empty() {
                     shared.idle.notify_waiters();
                 }
             }
-            let Some(event) = self.inner.handle_event(ch, event) else {
+            let Some(event) = self.inner.handle_event(handle, event) else {
                 continue;
             };
             self.receiver
                 .connections
-                .notify(ch, ConnectionEvent::Proto(event));
+                .notify(handle, ConnectionEvent::Proto(event));
         }
 
         true
@@ -673,10 +674,10 @@ impl ConnectionSet {
         socket: Arc<dyn AsyncUdpSocket>,
         runtime: &Arc<dyn Runtime>,
     ) -> Connecting {
-        let (send, recv) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::unbounded_channel();
         if let Some((error_code, ref reason)) = self.close {
             notify(
-                &send,
+                &sender,
                 ConnectionEvent::Close {
                     error_code,
                     reason: reason.clone(),
@@ -685,9 +686,9 @@ impl ConnectionSet {
         }
         // Without a driver, the closed channel ends the connection before it sends anything.
         if let Some(senders) = &mut self.senders {
-            senders.insert(handle, send);
+            senders.insert(handle, sender);
         }
-        Connecting::new(handle, conn, self.sender.clone(), recv, socket, runtime)
+        Connecting::new(handle, conn, self.sender.clone(), events, socket, runtime)
     }
 
     /// Passes `event` to the connection of `handle`
@@ -715,10 +716,10 @@ fn notify(sender: &mpsc::UnboundedSender<ConnectionEvent>, event: ConnectionEven
     drop(sender.send(event));
 }
 
-const fn ensure_ipv6(x: SocketAddr) -> SocketAddrV6 {
-    match x {
-        SocketAddr::V6(x) => x,
-        SocketAddr::V4(x) => SocketAddrV6::new(x.ip().to_ipv6_mapped(), x.port(), 0, 0),
+const fn ensure_ipv6(addr: SocketAddr) -> SocketAddrV6 {
+    match addr {
+        SocketAddr::V6(addr) => addr,
+        SocketAddr::V4(addr) => SocketAddrV6::new(addr.ip().to_ipv6_mapped(), addr.port(), 0, 0),
     }
 }
 
@@ -772,7 +773,7 @@ impl EndpointRef {
     pub(crate) fn new(
         socket: Arc<dyn AsyncUdpSocket>,
         inner: proto::Endpoint,
-        ipv6: bool,
+        is_ipv6: bool,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
         let (sender, events) = mpsc::unbounded_channel();
@@ -787,7 +788,7 @@ impl EndpointRef {
                 socket,
                 prev_socket: None,
                 inner,
-                ipv6,
+                is_ipv6,
                 events,
                 driver: None,
                 receiver,
@@ -827,6 +828,23 @@ impl std::ops::Deref for EndpointRef {
     }
 }
 
+/// How many events of connections an endpoint handles before other tasks have their turn
+///
+/// This helps ensure we don't starve anything when the CPU is slower than the link.
+/// Value is selected by picking a low number which didn't degrade throughput in benchmarks.
+const IO_LOOP_BOUND: usize = 160;
+
+/// The maximum amount of time that should be spent in `recvmsg()` calls per endpoint iteration
+///
+/// 50us are chosen so that an endpoint iteration with a 50us sendmsg limit blocks
+/// the runtime for a maximum of about 100us.
+/// Going much lower does not yield any noticeable difference, since a single `recvmmsg`
+/// batch of size 32 was observed to take 30us on some systems.
+const RECV_TIME_BOUND: Duration = Duration::from_micros(50);
+
+/// The longest datagram, whatever the configuration permits
+const MAX_UDP_PAYLOAD_SIZE: u64 = 64 * 1024;
+
 /// State directly involved in handling incoming packets
 struct RecvState {
     incoming: VecDeque<proto::Incoming>,
@@ -851,7 +869,10 @@ impl RecvState {
     ) -> Self {
         let recv_buf = vec![
             0;
-            endpoint.config().get_max_udp_payload_size().min(64 * 1024) as usize
+            endpoint
+                .config()
+                .get_max_udp_payload_size()
+                .min(MAX_UDP_PAYLOAD_SIZE) as usize
                 * max_receive_segments
                 * BATCH_SIZE
         ];
@@ -877,44 +898,44 @@ impl RecvState {
     ) -> Result<PollProgress, io::Error> {
         let mut received_connection_packet = false;
         let mut metas = [RecvMeta::default(); BATCH_SIZE];
-        let mut iovs: [IoSliceMut; BATCH_SIZE] = {
-            let mut bufs = self
+        let mut bufs: [IoSliceMut; BATCH_SIZE] = {
+            let mut chunks = self
                 .recv_buf
                 .chunks_mut(self.recv_buf.len() / BATCH_SIZE)
                 .map(IoSliceMut::new);
 
             // There are BATCH_SIZE chunks, so none of the buffers is empty
-            std::array::from_fn(|_| bufs.next().unwrap_or_else(|| IoSliceMut::new(&mut [])))
+            std::array::from_fn(|_| chunks.next().unwrap_or_else(|| IoSliceMut::new(&mut [])))
         };
         loop {
-            match socket.poll_recv(cx, &mut iovs, &mut metas) {
-                Poll::Ready(Ok(msgs)) => {
+            match socket.poll_recv(cx, &mut bufs, &mut metas) {
+                Poll::Ready(Ok(count)) => {
                     // Connections send meanwhile. With the time of an earlier batch, a packet could
                     // be acknowledged before it was sent.
                     let now = runtime.now();
                     self.recv_errors = 0;
                     // A call that gave no datagrams, as they were for others, is work too
-                    self.recv_limiter.record_work(msgs.max(1));
-                    for (meta, buf) in metas.iter().zip(iovs.iter()).take(msgs) {
+                    self.recv_limiter.record_work(count.max(1));
+                    for (meta, buf) in metas.iter().zip(bufs.iter()).take(count) {
                         let Some(received) = buf.get(..meta.len) else {
                             tracing::error!("the socket reported more bytes than its buffer has");
                             continue;
                         };
-                        let mut data = BytesMut::from(received);
+                        let mut datagrams = BytesMut::from(received);
                         let stride = if meta.stride == 0 {
                             meta.len
                         } else {
                             meta.stride
                         };
-                        while !data.is_empty() {
-                            let buf = data.split_to(stride.min(data.len()));
+                        while !datagrams.is_empty() {
+                            let datagram = datagrams.split_to(stride.min(datagrams.len()));
                             let mut response_buffer = Vec::new();
                             match endpoint.handle(
                                 now,
                                 meta.addr,
                                 meta.dst_ip,
                                 meta.ecn.map(proto_ecn),
-                                buf,
+                                datagram,
                                 &mut response_buffer,
                             ) {
                                 Some(DatagramEvent::NewConnection(incoming)) => {

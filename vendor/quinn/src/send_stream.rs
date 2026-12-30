@@ -64,7 +64,7 @@ impl SendStream {
     /// If the peer stopped the stream, if the connection is lost, if the stream was finished or
     /// reset, or if the server refused 0-RTT.
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, WriteError> {
-        poll_fn(|cx| self.execute_poll(cx, |s| s.write(buf))).await
+        poll_fn(|cx| self.execute_poll(cx, |stream| stream.write(buf))).await
     }
 
     /// Write a buffer into this stream in its entirety
@@ -112,7 +112,7 @@ impl SendStream {
     ///
     /// As [`write()`](Self::write).
     pub async fn write_chunks(&mut self, bufs: &mut [Bytes]) -> Result<Written, WriteError> {
-        poll_fn(|cx| self.execute_poll(cx, |s| s.write_chunks(bufs))).await
+        poll_fn(|cx| self.execute_poll(cx, |stream| stream.write_chunks(bufs))).await
     }
 
     /// Write a single [`Bytes`] into this stream in its entirety
@@ -166,8 +166,8 @@ impl SendStream {
         if self.stream.is_refused(&conn) {
             return Poll::Ready(Err(WriteError::ZeroRttRejected));
         }
-        if let Some(ref x) = conn.error {
-            return Poll::Ready(Err(WriteError::ConnectionLost(x.clone())));
+        if let Some(error) = &conn.error {
+            return Poll::Ready(Err(WriteError::ConnectionLost(error.clone())));
         }
 
         let result = match write_fn(&mut conn.inner.send_stream(self.stream.id)) {
@@ -497,8 +497,8 @@ impl From<ClosedStream> for WriteError {
 }
 
 impl From<StoppedError> for WriteError {
-    fn from(x: StoppedError) -> Self {
-        match x {
+    fn from(error: StoppedError) -> Self {
+        match error {
             StoppedError::ConnectionLost(e) => Self::ConnectionLost(e),
             StoppedError::ZeroRttRejected => Self::ZeroRttRejected,
         }
@@ -506,13 +506,13 @@ impl From<StoppedError> for WriteError {
 }
 
 impl From<WriteError> for io::Error {
-    fn from(x: WriteError) -> Self {
+    fn from(error: WriteError) -> Self {
         use WriteError::{ClosedStream, ConnectionLost, Stopped, ZeroRttRejected};
-        let kind = match x {
+        let kind = match error {
             Stopped(_) | ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,
         };
-        Self::new(kind, x)
+        Self::new(kind, error)
     }
 }
 
@@ -533,12 +533,12 @@ pub enum StoppedError {
 }
 
 impl From<StoppedError> for io::Error {
-    fn from(x: StoppedError) -> Self {
+    fn from(error: StoppedError) -> Self {
         use StoppedError::{ConnectionLost, ZeroRttRejected};
-        let kind = match x {
+        let kind = match error {
             ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) => io::ErrorKind::NotConnected,
         };
-        Self::new(kind, x)
+        Self::new(kind, error)
     }
 }

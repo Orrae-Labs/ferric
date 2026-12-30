@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker, ready},
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -21,7 +22,7 @@ use tokio::sync::{Notify, futures::Notified, mpsc, oneshot};
 use tracing::{Instrument, Span, debug_span};
 
 use crate::{
-    ConnectionEvent, Duration, Instant, VarInt,
+    ConnectionEvent, VarInt,
     recv_stream::RecvStream,
     runtime::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller},
     send_stream::SendStream,
@@ -503,8 +504,8 @@ impl Connection {
     /// connection is lost.
     pub fn send_datagram(&self, data: Bytes) -> Result<(), SendDatagramError> {
         let conn = &mut *self.0.state.lock();
-        if let Some(ref x) = conn.error {
-            return Err(SendDatagramError::ConnectionLost(x.clone()));
+        if let Some(error) = &conn.error {
+            return Err(SendDatagramError::ConnectionLost(error.clone()));
         }
         match conn.inner.datagrams().send(data, true) {
             Ok(()) => {
@@ -761,8 +762,8 @@ fn poll_open<'a>(
     dir: Dir,
 ) -> Poll<Result<StreamHandle, ConnectionError>> {
     let mut state = conn.state.lock();
-    if let Some(ref e) = state.error {
-        return Poll::Ready(Err(e.clone()));
+    if let Some(error) = &state.error {
+        return Poll::Ready(Err(error.clone()));
     } else if let Some(id) = state.inner.streams().open(dir) {
         let is_0rtt = state.inner.side().is_client() && state.inner.is_handshaking();
         drop(state);
@@ -847,8 +848,8 @@ fn poll_accept<'a>(
             id,
             is_0rtt,
         }));
-    } else if let Some(ref e) = state.error {
-        return Poll::Ready(Err(e.clone()));
+    } else if let Some(error) = &state.error {
+        return Poll::Ready(Err(error.clone()));
     }
     loop {
         match notify.as_mut().poll(ctx) {
@@ -880,10 +881,10 @@ impl Future for ReadDatagram<'_> {
         let mut state = this.conn.state.lock();
         // Check for buffered datagrams before checking `state.error` so that already-received
         // datagrams, which are necessarily finite, can be drained from a closed connection.
-        if let Some(x) = state.inner.datagrams().recv() {
-            return Poll::Ready(Ok(x));
-        } else if let Some(ref e) = state.error {
-            return Poll::Ready(Err(e.clone()));
+        if let Some(datagram) = state.inner.datagrams().recv() {
+            return Poll::Ready(Ok(datagram));
+        } else if let Some(error) = &state.error {
+            return Poll::Ready(Err(error.clone()));
         }
         loop {
             match this.notify.as_mut().poll(ctx) {
@@ -917,8 +918,8 @@ impl Future for SendDatagram<'_> {
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         let mut state = this.conn.state.lock();
-        if let Some(ref e) = state.error {
-            return Poll::Ready(Err(SendDatagramError::ConnectionLost(e.clone())));
+        if let Some(error) = &state.error {
+            return Poll::Ready(Err(SendDatagramError::ConnectionLost(error.clone())));
         }
         let Some(data) = this.data.take() else {
             // Polled again after it was done, which a future does not have to support
@@ -1137,14 +1138,14 @@ impl State {
             return Ok(false);
         };
         let now = self.runtime.now();
-        let mut transmits = 0;
+        let mut datagrams = 0;
 
         let max_datagrams = socket.max_transmit_segments().min(MAX_TRANSMIT_SEGMENTS);
 
         loop {
             // Retry the last transmit, or get a new one.
-            let t = if let Some(t) = self.buffered_transmit.take() {
-                t
+            let transmit = if let Some(transmit) = self.buffered_transmit.take() {
+                transmit
             } else {
                 self.send_buffer.clear();
                 self.send_buffer.reserve(self.inner.current_mtu() as usize);
@@ -1152,9 +1153,11 @@ impl State {
                     .inner
                     .poll_transmit(now, max_datagrams, &mut self.send_buffer)
                 {
-                    Some(t) => {
-                        transmits += t.segment_size.map_or(1, |s| t.size.div_ceil(s));
-                        t
+                    Some(transmit) => {
+                        datagrams += transmit
+                            .segment_size
+                            .map_or(1, |segment_size| transmit.size.div_ceil(segment_size));
+                        transmit
                     }
                     None => break,
                 }
@@ -1162,11 +1165,11 @@ impl State {
 
             if poller.as_mut().poll_writable(cx)?.is_pending() {
                 // Retry after a future wakeup
-                self.buffered_transmit = Some(t);
+                self.buffered_transmit = Some(transmit);
                 return Ok(false);
             }
 
-            let retry = match socket.try_send(&udp_transmit(&t, &self.send_buffer)) {
+            let retry = match socket.try_send(&udp_transmit(&transmit, &self.send_buffer)) {
                 Ok(()) => false,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => true,
                 Err(e) => return Err(e),
@@ -1176,11 +1179,11 @@ impl State {
                 // `poll_writable` call determines that the socket is indeed not writable and
                 // registers us for a wakeup, or the send succeeds if this really was just a
                 // transient failure.
-                self.buffered_transmit = Some(t);
+                self.buffered_transmit = Some(transmit);
                 continue;
             }
 
-            if transmits >= MAX_TRANSMIT_DATAGRAMS {
+            if datagrams >= MAX_TRANSMIT_DATAGRAMS {
                 // TODO: What isn't ideal here yet is that if we don't poll all
                 // datagrams that could be sent we don't go into the `app_limited`
                 // state and CWND continues to grow until we get here the next time.
@@ -1235,8 +1238,8 @@ impl State {
             };
             match event {
                 HandshakeDataReady => {
-                    if let Some(x) = self.on_handshake_data.take() {
-                        signal(x, ());
+                    if let Some(sender) = self.on_handshake_data.take() {
+                        signal(sender, ());
                     }
                 }
                 Connected => {
@@ -1321,16 +1324,16 @@ impl State {
 
     /// Wake up a blocked `Driver` task to process I/O
     pub(crate) fn wake(&mut self) {
-        if let Some(x) = self.driver.take() {
-            x.wake();
+        if let Some(driver) = self.driver.take() {
+            driver.wake();
         }
     }
 
     /// Used to wake up all blocked futures when the connection becomes closed for any reason
     fn terminate(&mut self, reason: ConnectionError, shared: &Shared) {
         self.error = Some(reason);
-        if let Some(x) = self.on_handshake_data.take() {
-            signal(x, ());
+        if let Some(sender) = self.on_handshake_data.take() {
+            signal(sender, ());
         }
         wake_all(&mut self.blocked_writers);
         wake_all(&mut self.blocked_readers);

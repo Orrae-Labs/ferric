@@ -60,8 +60,6 @@ mod send_stream;
 )]
 mod work_limiter;
 
-pub(crate) use std::time::{Duration, Instant};
-
 pub use proto::{
     AckFrequencyConfig, ApplicationClose, Chunk, ClientConfig, ClosedStream, ConfigError,
     ConnectError, ConnectionClose, ConnectionError, ConnectionId, ConnectionIdGenerator,
@@ -108,14 +106,14 @@ enum ConnectionEvent {
     Rebind(Arc<dyn AsyncUdpSocket>),
 }
 
-/// Describes `t`, whose bytes are the first ones of `buffer`, for the socket
-fn udp_transmit<'a>(t: &proto::Transmit, buffer: &'a [u8]) -> udp::Transmit<'a> {
+/// Describes `transmit`, whose bytes are the first ones of `buffer`, for the socket
+fn udp_transmit<'a>(transmit: &proto::Transmit, buffer: &'a [u8]) -> udp::Transmit<'a> {
     udp::Transmit {
-        destination: t.destination,
-        ecn: t.ecn.map(udp_ecn),
-        contents: buffer.get(..t.size).unwrap_or(buffer),
-        segment_size: t.segment_size,
-        src_ip: t.src_ip,
+        destination: transmit.destination,
+        ecn: transmit.ecn.map(udp_ecn),
+        contents: buffer.get(..transmit.size).unwrap_or(buffer),
+        segment_size: transmit.segment_size,
+        src_ip: transmit.src_ip,
     }
 }
 
@@ -126,17 +124,3 @@ const fn udp_ecn(ecn: proto::EcnCodepoint) -> udp::EcnCodepoint {
         proto::EcnCodepoint::Ce => udp::EcnCodepoint::Ce,
     }
 }
-
-/// Maximum number of datagrams processed in send/recv calls to make before moving on to other processing
-///
-/// This helps ensure we don't starve anything when the CPU is slower than the link.
-/// Value is selected by picking a low number which didn't degrade throughput in benchmarks.
-const IO_LOOP_BOUND: usize = 160;
-
-/// The maximum amount of time that should be spent in `recvmsg()` calls per endpoint iteration
-///
-/// 50us are chosen so that an endpoint iteration with a 50us sendmsg limit blocks
-/// the runtime for a maximum of about 100us.
-/// Going much lower does not yield any noticeable difference, since a single `recvmmsg`
-/// batch of size 32 was observed to take 30us on some systems.
-const RECV_TIME_BOUND: Duration = Duration::from_micros(50);

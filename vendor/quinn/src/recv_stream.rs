@@ -427,8 +427,8 @@ impl RecvStream {
                 if read.is_some() {
                     Poll::Ready(Ok(read))
                 } else {
-                    if let Some(ref x) = conn.error {
-                        return Poll::Ready(Err(ReadError::ConnectionLost(x.clone())));
+                    if let Some(error) = &conn.error {
+                        return Poll::Ready(Err(ReadError::ConnectionLost(error.clone())));
                     }
                     conn.blocked_readers
                         .insert(self.stream.id, cx.waker().clone());
@@ -618,8 +618,8 @@ pub enum ReadError {
 }
 
 impl From<ReadableError> for ReadError {
-    fn from(e: ReadableError) -> Self {
-        match e {
+    fn from(error: ReadableError) -> Self {
+        match error {
             ReadableError::ClosedStream => Self::ClosedStream,
             ReadableError::IllegalOrderedRead => Self::IllegalOrderedRead,
         }
@@ -627,8 +627,8 @@ impl From<ReadableError> for ReadError {
 }
 
 impl From<ResetError> for ReadError {
-    fn from(e: ResetError) -> Self {
-        match e {
+    fn from(error: ResetError) -> Self {
+        match error {
             ResetError::ConnectionLost(e) => Self::ConnectionLost(e),
             ResetError::ZeroRttRejected => Self::ZeroRttRejected,
         }
@@ -636,14 +636,14 @@ impl From<ResetError> for ReadError {
 }
 
 impl From<ReadError> for io::Error {
-    fn from(x: ReadError) -> Self {
+    fn from(error: ReadError) -> Self {
         use ReadError::{ClosedStream, ConnectionLost, IllegalOrderedRead, Reset, ZeroRttRejected};
-        let kind = match x {
+        let kind = match error {
             Reset { .. } | ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) | ClosedStream => io::ErrorKind::NotConnected,
             IllegalOrderedRead => io::ErrorKind::InvalidInput,
         };
-        Self::new(kind, x)
+        Self::new(kind, error)
     }
 }
 
@@ -664,13 +664,13 @@ pub enum ResetError {
 }
 
 impl From<ResetError> for io::Error {
-    fn from(x: ResetError) -> Self {
+    fn from(error: ResetError) -> Self {
         use ResetError::{ConnectionLost, ZeroRttRejected};
-        let kind = match x {
+        let kind = match error {
             ZeroRttRejected => io::ErrorKind::ConnectionReset,
             ConnectionLost(_) => io::ErrorKind::NotConnected,
         };
-        Self::new(kind, x)
+        Self::new(kind, error)
     }
 }
 

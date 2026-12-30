@@ -6,25 +6,24 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
+    time::Instant,
 };
 
 use udp::{RecvMeta, Transmit};
 
-use crate::Instant;
-
 /// Abstracts I/O and timer operations for runtime independence
 pub trait Runtime: Send + Sync + Debug + 'static {
-    /// Construct a timer that will expire at `i`
-    fn new_timer(&self, i: Instant) -> Pin<Box<dyn AsyncTimer>>;
+    /// Construct a timer that will expire at `deadline`
+    fn new_timer(&self, deadline: Instant) -> Pin<Box<dyn AsyncTimer>>;
     /// Drive `future` to completion in the background
     #[track_caller]
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>);
-    /// Convert `t` into the socket type used by this runtime
+    /// Convert `socket` into the socket type used by this runtime
     ///
     /// # Errors
     ///
     /// If the socket cannot be set up.
-    fn wrap_udp_socket(&self, t: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>>;
+    fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>>;
     /// Look up the current time
     ///
     /// Allows simulating the flow of time for testing.
@@ -35,8 +34,8 @@ pub trait Runtime: Send + Sync + Debug + 'static {
 
 /// Abstract implementation of an async timer for runtime independence
 pub trait AsyncTimer: Send + Debug + 'static {
-    /// Update the timer to expire at `i`
-    fn reset(self: Pin<&mut Self>, i: Instant);
+    /// Update the timer to expire at `deadline`
+    fn reset(self: Pin<&mut Self>, deadline: Instant);
     /// Check whether the timer has expired, and register to be woken if not
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()>;
 }
