@@ -40,7 +40,6 @@ aws-lc-rs-fips = ["proto/aws-lc-rs-fips"]
 bloom = ["proto/bloom"]
 default = [
     "log",
-    "platform-verifier",
     "runtime-tokio",
     "rustls-ring",
     "bloom",
@@ -51,7 +50,6 @@ log = [
     "proto/log",
     "udp/log",
 ]
-platform-verifier = ["proto/platform-verifier"]
 qlog = ["proto/qlog"]
 ring = ["proto/ring"]
 runtime-tokio = [

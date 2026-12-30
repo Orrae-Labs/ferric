@@ -23,7 +23,6 @@ repository = "https://github.com/quinn-rs/quinn"
 features = [
     "rustls-aws-lc-rs",
     "rustls-ring",
-    "platform-verifier",
     "log",
     "rustls-log",
 ]
@@ -46,7 +45,6 @@ default = [
     "bloom",
 ]
 log = ["tracing/log"]
-platform-verifier = ["dep:rustls-platform-verifier"]
 qlog = ["dep:qlog"]
 ring = ["dep:ring"]
 rustls = ["rustls-ring"]
@@ -113,10 +111,6 @@ version = "0.23.5"
 features = ["std"]
 optional = true
 default-features = false
-
-[dependencies.rustls-platform-verifier]
-version = "0.7"
-optional = true
 
 [dependencies.slab]
 version = "0.4.6"
