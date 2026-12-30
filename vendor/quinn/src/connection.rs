@@ -306,7 +306,10 @@ impl Future for ConnectionDriver {
                 // If the connection hasn't processed all tasks, schedule it again
                 cx.waker().wake_by_ref();
             } else {
-                conn.driver = Some(cx.waker().clone());
+                match &mut conn.driver {
+                    Some(waker) => waker.clone_from(cx.waker()),
+                    none @ None => *none = Some(cx.waker().clone()),
+                }
             }
             return Poll::Pending;
         }

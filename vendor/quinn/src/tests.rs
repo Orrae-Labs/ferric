@@ -12,6 +12,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
+use crate::endpoint::{EndpointDriver, EndpointRef};
 use crate::runtime::TokioRuntime;
 use crate::{Duration, Instant};
 use bytes::Bytes;
@@ -1513,4 +1514,24 @@ async fn datagrams_have_the_time_of_their_arrival() {
         .connect(server.local_addr().unwrap(), "localhost")
         .unwrap();
     soon(server.accept()).await.unwrap().accept().unwrap();
+}
+
+// Requirement: an endpoint wakes the task that polled its driver last, as each future does.
+#[tokio::test]
+async fn an_endpoint_wakes_the_last_task_that_polled() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let handle = EndpointRef::new(
+        TokioRuntime.wrap_udp_socket(socket).unwrap(),
+        proto::Endpoint::new(Arc::new(EndpointConfig::default()), None, true, None),
+        false,
+        Arc::new(TokioRuntime),
+    );
+    let mut driver = EndpointDriver(handle.clone());
+    let [(old, _), (new, new_wakes)] = [(); 2].map(|()| new_count_waker());
+    for waker in [&old, &new] {
+        let driver = Pin::new(&mut driver);
+        assert!(driver.poll(&mut Context::from_waker(waker)).is_pending());
+    }
+    drop(handle);
+    assert_eq!(new_wakes.wakes(), 1);
 }
