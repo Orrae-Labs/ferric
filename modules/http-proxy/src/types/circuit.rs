@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ferric_observability::LevelGuard;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CircuitBreakerConfig;
@@ -217,28 +218,39 @@ impl Trial {
 /// backend again.
 const KEEP_OPEN: Duration = Duration::from_mins(10);
 
-/// Where and how the metrics count a circuit. They have it in one state, in one
-/// sink, until another count replaces this one.
-#[derive(Clone)]
+/// The parts that a circuit has in the levels of the metrics.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct CountedIn {
-    pub status: CircuitStatus,
-    pub event_sink: ferric_observability::CompositeEventSink,
-    pub metrics_resolved_ip: bool,
-    /// The token of the configuration that `event_sink` belongs to. The metrics
-    /// start anew with the next one, and do not have the circuit then.
-    pub configuration: Arc<CancellationToken>,
+pub(crate) struct CircuitLevels {
+    /// How many circuits are in each state.
+    pub in_state: [(CircuitStatus, LevelGuard); 3],
+    /// How many circuits are open.
+    pub open: LevelGuard,
+}
+
+impl CircuitLevels {
+    fn set(&mut self, status: CircuitStatus) {
+        for (state, level) in &mut self.in_state {
+            level.set(u64::from(*state == status));
+        }
+        self.open.set(u64::from(status == CircuitStatus::Open));
+    }
+}
+
+/// The metrics that count a circuit.
+struct Count {
+    levels: CircuitLevels,
+    /// The token of the configuration that the metrics belong to.
+    configuration: Arc<CancellationToken>,
 }
 
 struct Circuit {
     phase: Phase,
     /// Until when the circuit must stay, also if no request comes.
     needed_until: Instant,
-    /// Where the metrics count the circuit.
-    counted_in: Option<CountedIn>,
+    count: Option<Count>,
 }
 
 impl Circuit {
@@ -306,7 +318,7 @@ impl Default for CircuitBreakerState {
                 recovered_at: None,
             },
             needed_until: Instant::now() + KEEP_UNUSED,
-            counted_in: None,
+            count: None,
         }))
     }
 }
@@ -494,46 +506,42 @@ impl CircuitBreakerState {
     pub(crate) fn is_counted(&self) -> bool {
         self.0
             .lock()
-            .counted_in
+            .count
             .as_ref()
             .is_some_and(|count| !count.configuration.is_cancelled())
     }
 
-    /// Counts the circuit in its present state from now on, where `count` says,
-    /// whatever `count.status` is. Returns the new count and the one that it
-    /// replaces.
+    /// Counts the circuit in its present state, in the levels that `hold` returns.
+    /// They replace the ones that had it.
     ///
-    /// A request that outlives its configuration has a sink that nobody reads
-    /// any more. The circuit then stays with the host that has it, if any.
-    pub(crate) fn count_in(&self, count: CountedIn) -> (Option<CountedIn>, Option<CountedIn>) {
+    /// A request that outlives its configuration changes only the state in the
+    /// levels that have the circuit.
+    pub(crate) fn count(
+        &self,
+        configuration: &Arc<CancellationToken>,
+        hold: impl FnOnce() -> CircuitLevels,
+    ) {
         let mut circuit = self.0.lock();
-        let previous = circuit.counted_in.take();
-        let place = if count.configuration.is_cancelled() {
-            previous
-                .clone()
-                .filter(|previous| !previous.configuration.is_cancelled())
-        } else {
-            Some(count)
-        };
-        let count = place.map(|place| CountedIn {
-            status: circuit.phase.status(),
-            ..place
-        });
-        circuit.counted_in.clone_from(&count);
-        drop(circuit);
-        (count, previous)
+        let status = circuit.phase.status();
+        if !configuration.is_cancelled() {
+            let previous = circuit.count.replace(Count {
+                levels: hold(),
+                configuration: Arc::clone(configuration),
+            });
+            drop(previous);
+        }
+        if let Some(count) = &mut circuit.count {
+            count.levels.set(status);
+        }
     }
 
-    /// The count of a circuit that no longer exists.
-    pub(crate) fn into_count(self) -> Option<CountedIn> {
-        self.0.into_inner().counted_in
-    }
-
-    /// Lets go of the sink of a configuration that is no longer in use.
+    /// Takes the circuit out of the metrics if the configuration that counted it
+    /// is no longer in use.
     pub(crate) fn drop_ended_count(&self) {
-        self.0
+        let _ended = self
+            .0
             .lock()
-            .counted_in
+            .count
             .take_if(|count| count.configuration.is_cancelled());
     }
 

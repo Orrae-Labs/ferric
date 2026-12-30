@@ -1377,6 +1377,7 @@ fn events_keep_the_metadata_of_their_own_host() {
         &config,
         tokio_util::sync::CancellationToken::new(),
         &ferric_observability::CompositeEventSink::new(Vec::new()),
+        Box::new(Vec::new),
     );
     for tenant in ["first", "second"] {
         let event = TraceEvent::StartSpan {

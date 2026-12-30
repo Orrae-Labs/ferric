@@ -52,8 +52,10 @@ Ferric maps its OpenTelemetry-style metric events to StatsD types:
 | ------------------ | ----------- | --------------------------------- |
 | `Counter`          | `c`         | Increment delta                   |
 | `Gauge`            | `g`         | Absolute value                    |
-| `UpDownCounter`    | `g`         | Signed delta (`+3\|g` or `-3\|g`) |
+| `UpDownCounter`    | `g`         | Absolute value, every 10 seconds  |
 | `Histogram`        | `ms` or `h` | Single observation                |
+
+The values of an `UpDownCounter` are [levels](/docs/configuration/observability/metrics#levels). A StatsD server keeps the last value of a gauge, so Ferric sends `0` once when a level is gone, for example that of a removed backend. Without `datadog` there are no tags, so the gauge is the sum over all attributes.
 
 Histogram metrics become timers with the `ms` type. When the metric unit is seconds, the module converts the value to milliseconds, which matches the StatsD timer convention.
 

@@ -5,8 +5,8 @@ use ferric_http::client_ip::split_unquoted;
 use ferric_http::trace_context::TraceId;
 use ferric_http::{HttpErrorContext, HttpRequest};
 use ferric_observability::{
-    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
-    MetricAttributeValue, SpanLink, TraceAttributeValue,
+    CompositeEventSink, Event, EventTraceContext, LevelEnd, LevelGuard, LevelMetric,
+    LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, SpanLink, TraceAttributeValue,
 };
 use http::header::{InvalidHeaderValue, ToStrError};
 use http::uri::{InvalidUri, InvalidUriParts};
@@ -534,53 +534,19 @@ pub(super) fn convert_control_plane_span_links(
         .collect()
 }
 
-pub(super) struct ActiveRequestGuard<'a> {
-    attrs: Vec<(&'static str, MetricAttributeValue)>,
-    trace_ctx: Option<EventTraceContext>,
-    events: &'a CompositeEventSink,
-}
+static ACTIVE_REQUESTS: LevelMetric = LevelMetric {
+    name: "http.server.active_requests",
+    unit: "{request}",
+    description: "Number of active HTTP server requests.",
+};
 
-impl<'a> ActiveRequestGuard<'a> {
-    #[inline]
-    #[must_use]
-    pub(super) fn new(
-        attrs: Vec<(&'static str, MetricAttributeValue)>,
-        trace_ctx: Option<EventTraceContext>,
-        events: &'a CompositeEventSink,
-    ) -> Self {
-        events.emit(Event::Metric(ferric_observability::MetricEvent {
-            name: "http.server.active_requests",
-            attributes: attrs.clone(),
-            measurement: ferric_observability::Measurement::UpDownCounter(
-                ferric_observability::SignedOrFloat::I64(1),
-            ),
-            unit: Some("{request}"),
-            description: Some("Number of active HTTP server requests."),
-            trace_context: trace_ctx.clone(),
-        }));
-        Self {
-            attrs,
-            trace_ctx,
-            events,
-        }
-    }
-}
-
-impl Drop for ActiveRequestGuard<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.events
-            .emit(Event::Metric(ferric_observability::MetricEvent {
-                name: "http.server.active_requests",
-                attributes: std::mem::take(&mut self.attrs),
-                measurement: ferric_observability::Measurement::UpDownCounter(
-                    ferric_observability::SignedOrFloat::I64(-1),
-                ),
-                unit: Some("{request}"),
-                description: Some("Number of active HTTP server requests."),
-                trace_context: self.trace_ctx.take(),
-            }));
-    }
+/// Counts a request as active until the guard is dropped.
+#[inline]
+pub(super) fn hold_active_request(
+    events: &CompositeEventSink,
+    attributes: Vec<(&'static str, MetricAttributeValue)>,
+) -> LevelGuard {
+    events.hold_level(&ACTIVE_REQUESTS, attributes, 1, LevelEnd::Zero)
 }
 
 #[cfg(test)]

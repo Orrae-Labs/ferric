@@ -9,7 +9,7 @@
 //! Aggregators:
 //!
 //! - counters: monotonic running sum, cumulative from the first observation.
-//! - up-down counters: non-monotonic running sum (i64/f64).
+//! - levels: non-monotonic sums, read from their holders at each collection.
 //! - gauges: the last recorded value.
 //! - histograms: Base2 exponential buckets (`max_scale 20`, `max_size 160`)
 //!   by default, or explicit-boundary buckets with the
@@ -29,7 +29,7 @@ mod bin;
 pub(crate) mod histogram;
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, btree_map};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Once};
@@ -40,7 +40,7 @@ use ferric_core::cast::u64_to_f64;
 use ferric_observability::baggage::{
     BaggageKeyPromotion, DistinctValueTracker, SignalSet, extract_promoted_keys,
 };
-use ferric_observability::{Measurement, MetricEvent, MetricValue, SignedOrFloat, UnsignedOrFloat};
+use ferric_observability::{LevelReading, Measurement, MetricEvent, MetricValue, UnsignedOrFloat};
 
 use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
@@ -116,7 +116,7 @@ impl Scalar {
 /// The aggregate of one metric series.
 #[derive(Debug)]
 enum Aggregate {
-    Sum { value: Scalar, monotonic: bool },
+    Counter { value: Scalar },
     Gauge { value: Scalar },
     Histogram(HistogramAgg),
 }
@@ -144,19 +144,11 @@ impl Aggregate {
     #[inline]
     fn for_measurement(measurement: &Measurement, layout: HistogramLayout) -> Self {
         match measurement {
-            Measurement::Counter(delta) => Self::Sum {
+            Measurement::Counter(delta) => Self::Counter {
                 value: match delta {
                     UnsignedOrFloat::F64(_) => Scalar::Double(0.0),
                     UnsignedOrFloat::U64(_) => Scalar::Uint(0),
                 },
-                monotonic: true,
-            },
-            Measurement::UpDownCounter(delta) => Self::Sum {
-                value: match delta {
-                    SignedOrFloat::F64(_) => Scalar::Double(0.0),
-                    SignedOrFloat::I64(_) => Scalar::Int(0),
-                },
-                monotonic: false,
             },
             Measurement::Gauge(level) => Self::Gauge {
                 value: match level {
@@ -179,25 +171,14 @@ impl Aggregate {
 
 /// Apply one measurement to a series aggregate. Returns `false`, leaving the
 /// aggregate untouched, when the instrument type does not match the
-/// aggregate, or when the aggregate refuses the value (see [`add_to_counter`],
-/// [`add_to_up_down_counter`] and [`HistogramAgg::record`]). A gauge takes any value kind.
+/// aggregate, or when the aggregate refuses the value (see [`add_to_counter`]
+/// and [`HistogramAgg::record`]). A gauge takes any value kind.
 #[inline]
 fn apply(aggregate: &mut Aggregate, measurement: &Measurement) -> bool {
     match (measurement, aggregate) {
-        (
-            Measurement::Counter(delta),
-            Aggregate::Sum {
-                value: sum,
-                monotonic: true,
-            },
-        ) => add_to_counter(sum, *delta),
-        (
-            Measurement::UpDownCounter(delta),
-            Aggregate::Sum {
-                value: sum,
-                monotonic: false,
-            },
-        ) => add_to_up_down_counter(sum, *delta),
+        (Measurement::Counter(delta), Aggregate::Counter { value: sum }) => {
+            add_to_counter(sum, *delta)
+        }
         (Measurement::Gauge(level), Aggregate::Gauge { value: last }) => {
             *last = Scalar::of(*level);
             true
@@ -207,24 +188,11 @@ fn apply(aggregate: &mut Aggregate, measurement: &Measurement) -> bool {
                 UnsignedOrFloat::F64(sample) => *sample,
                 UnsignedOrFloat::U64(sample) => u64_to_f64(*sample),
             }),
-        (
-            Measurement::Counter(_),
-            Aggregate::Sum {
-                monotonic: false, ..
-            }
-            | Aggregate::Gauge { .. }
-            | Aggregate::Histogram(_),
-        )
-        | (
-            Measurement::UpDownCounter(_),
-            Aggregate::Sum {
-                monotonic: true, ..
-            }
-            | Aggregate::Gauge { .. }
-            | Aggregate::Histogram(_),
-        )
-        | (Measurement::Gauge(_), Aggregate::Sum { .. } | Aggregate::Histogram(_))
-        | (Measurement::Histogram { .. }, Aggregate::Sum { .. } | Aggregate::Gauge { .. }) => false,
+        (Measurement::Counter(_), Aggregate::Gauge { .. } | Aggregate::Histogram(_))
+        | (Measurement::Gauge(_), Aggregate::Counter { .. } | Aggregate::Histogram(_))
+        | (Measurement::Histogram { .. }, Aggregate::Counter { .. } | Aggregate::Gauge { .. }) => {
+            false
+        }
     }
 }
 
@@ -250,28 +218,6 @@ fn add_to_counter(sum: &mut Scalar, delta: UnsignedOrFloat) -> bool {
         }
         (Scalar::Int(_) | Scalar::Uint(_), UnsignedOrFloat::F64(_))
         | (Scalar::Double(_) | Scalar::Int(_), UnsignedOrFloat::U64(_)) => false,
-    }
-}
-
-/// Add an up-down counter delta to a sum. Returns `false`, leaving the sum
-/// untouched, for a value kind other than the one the sum was created with
-/// or an `I64` overflow.
-#[inline]
-fn add_to_up_down_counter(sum: &mut Scalar, delta: SignedOrFloat) -> bool {
-    match (sum, delta) {
-        (Scalar::Double(sum), SignedOrFloat::F64(delta)) => {
-            *sum += delta;
-            true
-        }
-        (Scalar::Int(sum), SignedOrFloat::I64(delta)) => {
-            let Some(total) = sum.checked_add(delta) else {
-                return false;
-            };
-            *sum = total;
-            true
-        }
-        (Scalar::Int(_) | Scalar::Uint(_), SignedOrFloat::F64(_))
-        | (Scalar::Double(_) | Scalar::Uint(_), SignedOrFloat::I64(_)) => false,
     }
 }
 
@@ -334,17 +280,14 @@ impl Series {
         let attributes = self.attributes.clone();
         let exemplars = self.exemplar.iter().copied().map(exemplar_proto).collect();
         match &self.aggregate {
-            Aggregate::Sum { value, monotonic } => SeriesPoint::Sum {
-                monotonic: *monotonic,
-                point: NumberDataPoint {
-                    attributes,
-                    start_time_unix_nano: self.start_time,
-                    time_unix_nano: now,
-                    exemplars,
-                    flags: 0,
-                    value: Some(number_value(*value)),
-                },
-            },
+            Aggregate::Counter { value } => SeriesPoint::Counter(NumberDataPoint {
+                attributes,
+                start_time_unix_nano: self.start_time,
+                time_unix_nano: now,
+                exemplars,
+                flags: 0,
+                value: Some(number_value(*value)),
+            }),
             Aggregate::Gauge { value } => SeriesPoint::Gauge(NumberDataPoint {
                 attributes,
                 start_time_unix_nano: self.start_time,
@@ -405,10 +348,8 @@ fn exemplar_proto(
 /// kind it belongs to.
 enum SeriesPoint {
     Gauge(NumberDataPoint),
-    Sum {
-        monotonic: bool,
-        point: NumberDataPoint,
-    },
+    Counter(NumberDataPoint),
+    Level(NumberDataPoint),
     Exponential(ExponentialHistogramDataPoint),
     Explicit(HistogramDataPoint),
 }
@@ -482,8 +423,8 @@ impl<P> KindGroups<P> {
 #[derive(Default)]
 struct MetricGroups {
     gauges: KindGroups<NumberDataPoint>,
-    monotonic_sums: KindGroups<NumberDataPoint>,
-    up_down_sums: KindGroups<NumberDataPoint>,
+    counters: KindGroups<NumberDataPoint>,
+    levels: KindGroups<NumberDataPoint>,
     exponential_histograms: KindGroups<ExponentialHistogramDataPoint>,
     explicit_histograms: KindGroups<HistogramDataPoint>,
     points_seen: usize,
@@ -498,19 +439,12 @@ impl MetricGroups {
             SeriesPoint::Gauge(point) => {
                 self.gauges.push(first_seen, name, description, unit, point);
             }
-            SeriesPoint::Sum {
-                monotonic: true,
-                point,
-            } => {
-                self.monotonic_sums
+            SeriesPoint::Counter(point) => {
+                self.counters
                     .push(first_seen, name, description, unit, point);
             }
-            SeriesPoint::Sum {
-                monotonic: false,
-                point,
-            } => {
-                self.up_down_sums
-                    .push(first_seen, name, description, unit, point);
+            SeriesPoint::Level(point) => {
+                self.levels.push(first_seen, name, description, unit, point);
             }
             SeriesPoint::Exponential(point) => {
                 self.exponential_histograms
@@ -530,14 +464,14 @@ impl MetricGroups {
         let mut metrics: Vec<(usize, Metric)> = self
             .gauges
             .into_metrics(|data_points| metric::Data::Gauge(Gauge { data_points }))
-            .chain(self.monotonic_sums.into_metrics(|data_points| {
+            .chain(self.counters.into_metrics(|data_points| {
                 metric::Data::Sum(Sum {
                     data_points,
                     aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
                     is_monotonic: true,
                 })
             }))
-            .chain(self.up_down_sums.into_metrics(|data_points| {
+            .chain(self.levels.into_metrics(|data_points| {
                 metric::Data::Sum(Sum {
                     data_points,
                     aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
@@ -572,7 +506,13 @@ pub(crate) struct MetricStore {
     inner: Arc<MetricStoreInner>,
 }
 
+/// Reads the levels of the blocks that share a pipeline.
+pub(crate) type LevelSource = Box<dyn Fn() -> Vec<LevelReading> + Send + Sync>;
+
 struct MetricStoreInner {
+    levels: LevelSource,
+    /// The start time of all levels, in UNIX epoch nanoseconds.
+    started_at: u64,
     series: DashMap<String, Series, foldhash::fast::RandomState>,
     exemplar_capture: ExemplarCapture,
     histogram_layout: HistogramLayout,
@@ -580,9 +520,15 @@ struct MetricStoreInner {
 
 impl MetricStore {
     #[inline]
-    fn new(exemplar_capture: ExemplarCapture, histogram_layout: HistogramLayout) -> Self {
+    pub(crate) fn new(
+        exemplar_capture: ExemplarCapture,
+        histogram_layout: HistogramLayout,
+        levels: LevelSource,
+    ) -> Self {
         Self {
             inner: Arc::new(MetricStoreInner {
+                levels,
+                started_at: nanos(SystemTime::now()),
                 series: DashMap::default(),
                 exemplar_capture,
                 histogram_layout,
@@ -644,7 +590,40 @@ impl MetricStore {
                 series.export(now),
             );
         }
+        for (reading, attributes) in self.levels() {
+            let LevelReading { metric, amount, .. } = reading;
+            let point = NumberDataPoint {
+                attributes,
+                start_time_unix_nano: self.inner.started_at,
+                time_unix_nano: now,
+                exemplars: Vec::new(),
+                flags: 0,
+                value: Some(number_value(Scalar::Uint(amount))),
+            };
+            let point = SeriesPoint::Level(point);
+            groups.push(metric.name, metric.description, metric.unit, point);
+        }
         groups.finish()
+    }
+
+    /// The present levels. Those of several blocks with the same attributes are
+    /// one time series.
+    fn levels(&self) -> impl Iterator<Item = (LevelReading, Vec<KeyValue>)> {
+        let mut levels: BTreeMap<String, (LevelReading, Vec<KeyValue>)> = BTreeMap::new();
+        for reading in (self.inner.levels)() {
+            let mut attributes = metric_key_values(&reading.attributes);
+            attributes.sort_unstable_by(|kv1, kv2| kv1.key.cmp(&kv2.key));
+            match levels.entry(series_key(reading.metric.name, &attributes)) {
+                btree_map::Entry::Occupied(mut entry) => {
+                    let (sum, _) = entry.get_mut();
+                    sum.amount = sum.amount.saturating_add(reading.amount);
+                }
+                btree_map::Entry::Vacant(entry) => {
+                    entry.insert((reading, attributes));
+                }
+            }
+        }
+        levels.into_values()
     }
 }
 
@@ -850,10 +829,8 @@ impl MetricPipeline {
         cancel: tokio_util::sync::CancellationToken,
         interval: Duration,
         export_timeout: Duration,
-        exemplar_capture: ExemplarCapture,
-        histogram_layout: HistogramLayout,
+        store: MetricStore,
     ) -> Self {
-        let store = MetricStore::new(exemplar_capture, histogram_layout);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let reader = MetricReader {
             store: store.clone(),

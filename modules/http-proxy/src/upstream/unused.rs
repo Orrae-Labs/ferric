@@ -11,7 +11,6 @@ use dashmap::{DashMap, Entry};
 use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 
-use super::circuit::report_forgotten_circuit;
 use super::lb::EwmaStateMap;
 use crate::types::ConnectionsTrackState;
 use crate::types::circuit::CircuitBreakerStateMap;
@@ -69,12 +68,13 @@ impl BackendMemory<'_> {
     /// Forgets the backend, except for what a new request has needed since
     /// [`Self::is_needed`].
     fn forget(self, upstream: &Arc<ResolvedUpstream>, now: Instant) {
-        if let Some((_, circuit)) = self
+        // The metrics count the circuit until it is dropped.
+        if self
             .circuits
             .remove_if(upstream, |_, circuit| circuit.can_be_forgotten(now))
+            .is_some()
         {
             self.flapping.remove(upstream);
-            report_forgotten_circuit(upstream, circuit);
         }
         self.connections
             .remove_if(upstream, |_, tracker| Arc::strong_count(tracker) == 1);
@@ -175,9 +175,6 @@ impl Sweeper {
             (backends, can_forget)
         };
         backends.retain(|upstream| {
-            if let Some(circuit) = memory.circuits.get(upstream) {
-                circuit.drop_ended_count();
-            }
             let is_forgotten = can_forget
                 && !memory.is_needed(upstream, now)
                 && self

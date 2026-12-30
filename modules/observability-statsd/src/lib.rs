@@ -4,11 +4,12 @@ mod config;
 mod validator;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::loader::ModuleLoader;
@@ -22,8 +23,8 @@ use ferric_observability::module::{
     provider_blocks,
 };
 use ferric_observability::{
-    Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
-    ObservabilityContext,
+    Event, EventSink, LevelStore, LevelStores, Measurement, MetricAttributeValue, MetricEvent,
+    MetricValue, ObservabilityContext,
 };
 
 use crate::config::{Dialect, StatsdBackendConfig};
@@ -55,37 +56,32 @@ impl EventSink for StatsdEventSink {
             self.events.send(event);
         }
     }
+
+    #[inline]
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        Some(self.events.levels())
+    }
 }
 
-fn format_metric_name(event: &MetricEvent, config: &StatsdBackendConfig) -> String {
-    config.prefix.as_ref().map_or_else(
-        || event.name.to_string(),
-        |prefix| format!("{}.{}", prefix, event.name),
-    )
+fn format_metric_name(name: &str, config: &StatsdBackendConfig) -> String {
+    config
+        .prefix
+        .as_ref()
+        .map_or_else(|| name.to_string(), |prefix| format!("{prefix}.{name}"))
 }
 
 /// Format a numeric metric value for the `StatsD` protocol.
 ///
 /// Returns `None` when the value cannot be represented (NaN or infinity).
-fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
+fn format_value(value: MetricValue) -> Option<String> {
     let rendered = match value {
         MetricValue::U64(v) => v.to_string(),
-        MetricValue::I64(v) => {
-            if signed_delta && v > 0 {
-                format!("+{v}")
-            } else {
-                v.to_string()
-            }
-        }
+        MetricValue::I64(v) => v.to_string(),
         MetricValue::F64(v) => {
             if !v.is_finite() {
                 return None;
             }
-            if signed_delta && v > 0.0 {
-                format!("+{v}")
-            } else {
-                v.to_string()
-            }
+            v.to_string()
         }
     };
     Some(rendered)
@@ -110,20 +106,10 @@ fn sanitize_tag_value(s: &str) -> String {
     cleaned
 }
 
-/// Render the metric attributes as `DogStatsD` tags (`|#key:value,key:value`).
-///
-/// Returns `None` when there are no attributes. Control plane metadata is
-/// included with the `ferric_control_plane_` key prefix. Promoted W3C Baggage
-/// keys are added as tags using `tracker` to cap distinct values.
-fn format_tags(
-    event: &MetricEvent,
-    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
-    promotions: &[BaggageKeyPromotion],
-    tracker: &mut DistinctValueTracker,
-) -> Option<String> {
-    let mut tags: Vec<(String, String)> = Vec::new();
+type Tags = Vec<(String, String)>;
 
-    for (key, value) in &event.attributes {
+fn attribute_tags(attributes: &[(&'static str, MetricAttributeValue)]) -> Tags {
+    let render = |value: &MetricAttributeValue| {
         let rendered: Cow<'_, str> = match value {
             MetricAttributeValue::String(s) => Cow::Borrowed(s),
             MetricAttributeValue::StaticStr(s) => Cow::Borrowed(s),
@@ -131,8 +117,47 @@ fn format_tags(
             MetricAttributeValue::I64(i) => Cow::Owned(i.to_string()),
             MetricAttributeValue::F64(f) => Cow::Owned(f.to_string()),
         };
-        tags.push((key.to_string(), sanitize_tag_value(&rendered)));
+        sanitize_tag_value(&rendered)
+    };
+    attributes
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), render(value)))
+        .collect()
+}
+
+fn add_metadata_tags(tags: &mut Tags, metadata: Option<&Arc<BTreeMap<String, String>>>) {
+    for (key, value) in metadata.into_iter().flat_map(|metadata| metadata.iter()) {
+        tags.push((
+            format!("ferric_control_plane_{key}"),
+            sanitize_tag_value(value),
+        ));
     }
+}
+
+/// The tags as the end of a datagram, which is empty without tags.
+fn join_tags(tags: &Tags) -> String {
+    let mut out = String::new();
+    for (key, value) in tags {
+        out.push_str(if out.is_empty() { "|#" } else { "," });
+        out.push_str(key);
+        out.push(':');
+        out.push_str(value);
+    }
+    out
+}
+
+/// Render the metric attributes as `DogStatsD` tags (`|#key:value,key:value`).
+///
+/// The text is empty when there are no attributes. Control plane metadata is
+/// included with the `ferric_control_plane_` key prefix. Promoted W3C Baggage
+/// keys are added as tags using `tracker` to cap distinct values.
+fn format_tags(
+    event: &MetricEvent,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
+    promotions: &[BaggageKeyPromotion],
+    tracker: &mut DistinctValueTracker,
+) -> String {
+    let mut tags = attribute_tags(&event.attributes);
 
     if let Some(baggage_str) = event
         .trace_context
@@ -153,29 +178,8 @@ fn format_tags(
         }
     }
 
-    if let Some(metadata) = control_plane_metadata {
-        for (key, value) in metadata.iter() {
-            tags.push((
-                format!("ferric_control_plane_{key}"),
-                sanitize_tag_value(value),
-            ));
-        }
-    }
-
-    if tags.is_empty() {
-        return None;
-    }
-
-    let mut out = String::from("|#");
-    for (i, (key, value)) in tags.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(key);
-        out.push(':');
-        out.push_str(value);
-    }
-    Some(out)
+    add_metadata_tags(&mut tags, control_plane_metadata);
+    join_tags(&tags)
 }
 
 /// Format a metric event as a `StatsD` datagram string.
@@ -188,22 +192,21 @@ fn format_metric_datagram(
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     tracker: &mut DistinctValueTracker,
 ) -> Option<String> {
-    let name = format_metric_name(event, config);
+    let name = format_metric_name(event.name, config);
 
-    let (type_suffix, signed_delta, scale) = match &event.measurement {
-        Measurement::Counter(_) => ("c", false, 1.0),
-        Measurement::Gauge(_) => ("g", false, 1.0),
-        Measurement::UpDownCounter(_) => ("g", true, 1.0),
+    let (type_suffix, scale) = match &event.measurement {
+        Measurement::Counter(_) => ("c", 1.0),
+        Measurement::Gauge(_) => ("g", 1.0),
         Measurement::Histogram { .. } => match &config.dialect {
             Dialect::Vanilla => {
                 // Vanilla StatsD has no histogram type; timers use `ms`. Values
                 // with a seconds unit are converted to milliseconds.
                 let scale = if event.unit == Some("s") { 1000.0 } else { 1.0 };
-                ("ms", false, scale)
+                ("ms", scale)
             }
             Dialect::DogStatsd { .. } => {
                 // DogStatsD histogram type. No unit conversion is applied.
-                ("h", false, 1.0)
+                ("h", 1.0)
             }
         },
     };
@@ -213,18 +216,19 @@ fn format_metric_datagram(
         other @ (MetricValue::U64(_) | MetricValue::I64(_)) => other,
     };
 
-    let value = format_value(scaled, signed_delta)?;
+    let value = format_value(scaled)?;
 
     let mut datagram = format!("{name}:{value}|{type_suffix}");
 
     match &config.dialect {
         Dialect::Vanilla => {}
         Dialect::DogStatsd { baggage_promotions } => {
-            if let Some(tags) =
-                format_tags(event, control_plane_metadata, baggage_promotions, tracker)
-            {
-                datagram.push_str(&tags);
-            }
+            datagram.push_str(&format_tags(
+                event,
+                control_plane_metadata,
+                baggage_promotions,
+                tracker,
+            ));
         }
     }
 
@@ -236,6 +240,7 @@ struct StatsdObservabilityModule {
     cancel_token: tokio_util::sync::CancellationToken,
     /// The servers of every `statsd` block in a configuration.
     servers: Arc<PerConfiguration<Targets<Server>>>,
+    levels: LevelStores,
 }
 
 impl Module for StatsdObservabilityModule {
@@ -249,10 +254,11 @@ impl Module for StatsdObservabilityModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.servers));
+        let levels = LevelReports::new(self.levels.clone(), Arc::clone(&self.servers));
 
         runtime.spawn_secondary_task(async move {
             cancel_token
-                .run_until_cancelled(run_statsd_consumer(events))
+                .run_until_cancelled(run_statsd_consumer(events, levels))
                 .await;
         });
 
@@ -273,99 +279,27 @@ fn config_with_server(block: &ServerConfigurationBlock) -> (StatsdBackendConfig,
     (config, server)
 }
 
-struct ConnectedTarget {
-    host: String,
-    port: NonZeroU16,
-    socket: tokio::net::UdpSocket,
-}
+/// The connection to the server that got the last datagram.
+#[derive(Default)]
+struct Connection(Option<(Server, tokio::net::UdpSocket)>);
 
-/// Consume metric events from the channel and send them to the `StatsD` server
-/// as UDP datagrams. The UDP socket is recreated when the target address
-/// changes, and after a reload.
-async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
-    let mut target: Option<ConnectedTarget> = None;
-    let mut baggage_tracker = DistinctValueTracker::new();
-
-    // FIXME: the whole config is parsed again for every metric event, and
-    // the consumer keeps one socket and one distinct-value tracker for all
-    // observability blocks. Two blocks with different targets rebind the
-    // socket on alternating events and share `max_distinct` caps. Parse once
-    // per config generation and keep a socket and tracker per target.
-    while let Some(event) = events.recv(config_with_server).await {
-        let (msg, config) = match event {
-            TargetEvent::Event(msg, config, _server) => (msg, config),
-            TargetEvent::Reloaded(_servers) => {
-                target = None;
-                baggage_tracker = DistinctValueTracker::new();
-                continue;
-            }
-        };
-
-        let needs_socket = match target.as_ref() {
-            Some(connected) => connected.host != config.host || connected.port != config.port,
-            None => true,
-        };
-
-        if needs_socket {
-            let Some(addr) = resolve_target(&config.host, config.port).await else {
-                ferric_core::log_warn!(
-                    "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
-                    config.host,
-                    config.port
-                );
-                continue;
-            };
-            match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
-                Ok(socket) => match socket.connect(addr).await {
-                    Ok(()) => {
-                        target = Some(ConnectedTarget {
-                            host: config.host.clone(),
-                            port: config.port,
-                            socket,
-                        });
-                    }
-                    Err(err) => {
-                        ferric_core::log_warn!(
-                            "Failed to connect to StatsD server at `{}`: {}",
-                            addr,
-                            err
-                        );
-                        continue;
-                    }
-                },
-                Err(err) => {
-                    ferric_core::log_warn!("Failed to create UDP socket for StatsD: {}", err);
-                    continue;
-                }
-            }
-        }
-
-        let Some(ConnectedTarget { socket, .. }) = target.as_ref() else {
-            continue;
-        };
-
-        let Event::Metric(metric_event) = &*msg.event else {
-            continue;
-        };
-
-        let Some(datagram) = format_metric_datagram(
-            metric_event,
-            &config,
-            msg.control_plane_metadata.as_ref(),
-            &mut baggage_tracker,
-        ) else {
-            continue;
-        };
-
+impl Connection {
+    /// Sends a datagram, and connects before that if the server is another one.
+    async fn send(&mut self, server: &Server, metric: &str, datagram: &str) {
         if datagram.len() > MAX_DATAGRAM_LEN {
             ferric_core::log_warn!(
                 "StatsD datagram for metric `{}` exceeds {} bytes and was dropped",
-                metric_event.name,
+                metric,
                 MAX_DATAGRAM_LEN
             );
-            continue;
+            return;
         }
-
+        if self.0.as_ref().is_none_or(|(current, _)| current != server) {
+            self.0 = connect(server).await.map(|socket| (server.clone(), socket));
+        }
+        let Some((_, socket)) = &self.0 else {
+            return;
+        };
         if let Err(err) = socket.send(datagram.as_bytes()).await {
             FAILED_DATAGRAM_SEND.call_once(move || {
                 ferric_core::log_warn!(
@@ -376,6 +310,156 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>) {
                     err
                 );
             });
+        }
+    }
+}
+
+/// Logs why there is no connection if it returns `None`.
+async fn connect((host, port): &Server) -> Option<tokio::net::UdpSocket> {
+    let Some(addr) = resolve_target(host, *port).await else {
+        ferric_core::log_warn!(
+            "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
+            host,
+            port
+        );
+        return None;
+    };
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0")
+        .await
+        .inspect_err(|err| {
+            ferric_core::log_warn!("Failed to create UDP socket for StatsD: {}", err);
+        })
+        .ok()?;
+    socket
+        .connect(addr)
+        .await
+        .inspect_err(|err| {
+            ferric_core::log_warn!("Failed to connect to StatsD server at `{}`: {}", addr, err);
+        })
+        .ok()?;
+    Some(socket)
+}
+
+/// How often the servers get the levels. This is the default flush interval of
+/// `StatsD`, which has no use for more than one value of a gauge in between.
+const LEVEL_REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// A gauge of a `StatsD` server.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LevelSeries {
+    server: Server,
+    name: String,
+    /// The end of the datagram.
+    tags: String,
+}
+
+/// Sends the levels as gauges.
+struct LevelReports {
+    stores: LevelStores,
+    servers: Arc<PerConfiguration<Targets<Server>>>,
+    /// What the last report had. A server keeps a gauge until it gets a new one.
+    reported: BTreeSet<LevelSeries>,
+}
+
+impl LevelReports {
+    const fn new(stores: LevelStores, servers: Arc<PerConfiguration<Targets<Server>>>) -> Self {
+        Self {
+            stores,
+            servers,
+            reported: BTreeSet::new(),
+        }
+    }
+
+    /// The levels for the servers of the configuration in use. Those of several
+    /// blocks with the same name and tags are one gauge.
+    fn read(&self, servers: &Targets<Server>) -> BTreeMap<LevelSeries, u64> {
+        let mut levels: BTreeMap<LevelSeries, u64> = BTreeMap::new();
+        for store in self.stores.in_use() {
+            let (config, server) = config_with_server(store.log_config());
+            if !servers.contains(&server) {
+                continue;
+            }
+            for reading in store.readings() {
+                let tags = match &config.dialect {
+                    Dialect::Vanilla => String::new(),
+                    Dialect::DogStatsd { .. } => {
+                        let mut tags = attribute_tags(&reading.attributes);
+                        add_metadata_tags(&mut tags, store.control_plane_metadata());
+                        join_tags(&tags)
+                    }
+                };
+                let series = LevelSeries {
+                    server: server.clone(),
+                    name: format_metric_name(reading.metric.name, &config),
+                    tags,
+                };
+                let sum = levels.entry(series).or_default();
+                *sum = sum.saturating_add(reading.amount);
+            }
+        }
+        levels
+    }
+
+    async fn send(&mut self, connection: &mut Connection) {
+        let Some((_, servers)) = self.servers.get() else {
+            return;
+        };
+        let mut levels = self.read(&servers);
+        let present: BTreeSet<_> = levels.keys().cloned().collect();
+        for gone in std::mem::replace(&mut self.reported, present) {
+            if servers.contains(&gone.server) {
+                levels.entry(gone).or_insert(0);
+            }
+        }
+        for (LevelSeries { server, name, tags }, amount) in levels {
+            let datagram = format!("{name}:{amount}|g{tags}");
+            connection.send(&server, &name, &datagram).await;
+        }
+    }
+}
+
+/// Consume metric events from the channel and send them to the `StatsD` server
+/// as UDP datagrams, and report the levels now and then. The UDP socket is
+/// recreated when the target address changes, and after a reload.
+async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: LevelReports) {
+    let mut connection = Connection::default();
+    let mut baggage_tracker = DistinctValueTracker::new();
+    let mut level_reports = tokio::time::interval(LEVEL_REPORT_INTERVAL);
+    level_reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    // FIXME: the whole config is parsed again for every metric event, and
+    // the consumer keeps one socket and one distinct-value tracker for all
+    // observability blocks. Two blocks with different targets rebind the
+    // socket on alternating events and share `max_distinct` caps. Parse once
+    // per config generation and keep a socket and tracker per target.
+    loop {
+        let event = tokio::select! {
+            event = events.recv(config_with_server) => event,
+            _ = level_reports.tick() => {
+                levels.send(&mut connection).await;
+                continue;
+            }
+        };
+        let (msg, config, server) = match event {
+            Some(TargetEvent::Event(msg, config, server)) => (msg, config, server),
+            Some(TargetEvent::Reloaded(_servers)) => {
+                connection = Connection::default();
+                baggage_tracker = DistinctValueTracker::new();
+                continue;
+            }
+            None => break,
+        };
+        let Event::Metric(metric_event) = &*msg.event else {
+            continue;
+        };
+        let datagram = format_metric_datagram(
+            metric_event,
+            &config,
+            msg.control_plane_metadata.as_ref(),
+            &mut baggage_tracker,
+        );
+        if let Some(datagram) = datagram {
+            connection.send(&server, metric_event.name, &datagram).await;
         }
     }
 }
@@ -449,6 +533,7 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
                 inner: self.shared.receiver(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 servers: Arc::default(),
+                levels: self.shared.levels().clone(),
             });
             module.servers.set(servers);
 
@@ -543,7 +628,7 @@ mod tests {
 
     use ferric_core::config::validator::ConfigurationValidatorDiagnosticKind;
     use ferric_observability::baggage::SignalSet;
-    use ferric_observability::{SignedOrFloat, UnsignedOrFloat};
+    use ferric_observability::{CompositeEventSink, LevelEnd, LevelMetric, UnsignedOrFloat};
 
     use super::*;
     use crate::config::StatsdBackendConfig;
@@ -660,54 +745,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(datagram, "ferric.admin.connections_active:42|g");
-    }
-
-    #[test]
-    fn up_down_counter_uses_signed_delta() {
-        let pos = metric(
-            "ferric.test.updown",
-            Measurement::UpDownCounter(SignedOrFloat::I64(3)),
-            None,
-            vec![],
-        );
-        let datagram = format_metric_datagram(
-            &pos,
-            &config(None, Dialect::Vanilla),
-            None,
-            &mut DistinctValueTracker::new(),
-        )
-        .unwrap();
-        assert_eq!(datagram, "ferric.test.updown:+3|g");
-
-        let neg = metric(
-            "ferric.test.updown",
-            Measurement::UpDownCounter(SignedOrFloat::I64(-3)),
-            None,
-            vec![],
-        );
-        let datagram = format_metric_datagram(
-            &neg,
-            &config(None, Dialect::Vanilla),
-            None,
-            &mut DistinctValueTracker::new(),
-        )
-        .unwrap();
-        assert_eq!(datagram, "ferric.test.updown:-3|g");
-
-        let zero = metric(
-            "ferric.test.updown",
-            Measurement::UpDownCounter(SignedOrFloat::I64(0)),
-            None,
-            vec![],
-        );
-        let datagram = format_metric_datagram(
-            &zero,
-            &config(None, Dialect::Vanilla),
-            None,
-            &mut DistinctValueTracker::new(),
-        )
-        .unwrap();
-        assert_eq!(datagram, "ferric.test.updown:0|g");
     }
 
     #[test]
@@ -1018,9 +1055,11 @@ mod tests {
                 vec![],
             )));
         }
+        let servers = servers(port(&server));
+        let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         drop(events);
 
-        run_statsd_consumer(TargetEvents::new(received, servers(port(&server)))).await;
+        run_statsd_consumer(TargetEvents::new(received, servers), levels).await;
 
         let mut datagram = [0; 64];
         let length = server.recv(&mut datagram).unwrap();
@@ -1029,16 +1068,80 @@ mod tests {
         assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock);
     }
 
+    // Requirement: a level is a gauge with its present value in each report. A server keeps the last
+    // value of a gauge, so one that is gone is set to 0 once. Without tags, all attributes share one
+    // gauge. A server that the configuration in use does not have gets nothing.
+    #[tokio::test]
+    async fn levels_are_gauges() {
+        static ACTIVE: LevelMetric = LevelMetric {
+            name: "active",
+            unit: "{request}",
+            description: "",
+        };
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let received = || {
+            let mut datagram = [0; 64];
+            let next = || {
+                socket
+                    .recv(&mut datagram)
+                    .ok()
+                    .map(|length| String::from_utf8(datagram[..length].to_vec()).unwrap())
+            };
+            std::iter::from_fn(next).collect::<Vec<_>>()
+        };
+        for (is_datadog, with_both, with_one) in [
+            (false, vec!["active:5|g"], vec!["active:3|g"]),
+            (
+                true,
+                vec!["active:3|g|#method:GET", "active:2|g|#method:PUT"],
+                vec!["active:3|g|#method:GET", "active:0|g|#method:PUT"],
+            ),
+        ] {
+            let events = SharedEventChannel::new();
+            let context = ObservabilityContext::new(Arc::new(block(vec![
+                ("host", entry(vec![string("127.0.0.1")], None)),
+                ("port", entry(vec![number(i64::from(port))], None)),
+                ("datadog", entry(vec![boolean(is_datadog)], None)),
+            ])));
+            let sink = CompositeEventSink::new(vec![Arc::new(StatsdEventSink {
+                events: events.sender(&context, "statsd"),
+            })]);
+            let hold = |method, amount| {
+                let attributes = vec![("method", MetricAttributeValue::StaticStr(method))];
+                sink.hold_level(&ACTIVE, attributes, amount, LevelEnd::Gone)
+            };
+            let mut connection = Connection::default();
+            let mut reports = LevelReports::new(events.levels().clone(), servers(port));
+            let _get = hold("GET", 3);
+            let put = hold("PUT", 2);
+            reports.send(&mut connection).await;
+            assert_eq!(received(), with_both);
+            drop(put);
+            reports.send(&mut connection).await;
+            assert_eq!(received(), with_one);
+            reports.send(&mut connection).await;
+            assert_eq!(received(), with_one[..1]);
+
+            reports.servers = servers(1);
+            reports.send(&mut connection).await;
+            assert_eq!(received(), [""; 0]);
+        }
+    }
+
     #[tokio::test]
     async fn round_trip_sends_datagram_over_udp() {
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let target = receiver.local_addr().unwrap();
 
         let events = SharedEventChannel::new();
-        let consumer = tokio::spawn(run_statsd_consumer(TargetEvents::new(
-            events.receiver(),
-            servers(target.port()),
-        )));
+        let servers = servers(target.port());
+        let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
+        let consumer = tokio::spawn(run_statsd_consumer(
+            TargetEvents::new(events.receiver(), servers),
+            levels,
+        ));
 
         // Feed a metric event through the sink machinery. The consumer parses
         // the target address from the event's log configuration.

@@ -614,7 +614,7 @@ async fn serve_tls(socket: zincio::net::PollTcpStream, accepted: AcceptedTcp) {
 
     let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
     let _active =
-        record_handshake_success(&tls_observability, host, handshake_duration, &negotiated);
+        record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
     serve_tls_stream(
         tls_stream,
         accepted,

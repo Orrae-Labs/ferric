@@ -34,7 +34,7 @@ A configuration reload closes the open connections of the endpoint, after at mos
 
 The metrics of an endpoint go on after a reload if the new configuration has an endpoint with the same `endpoint_listen`, whatever its other settings are. Only the histograms start again if `endpoint_native_histograms` changes. Requests that are still running at the reload are counted as well.
 
-The metrics of a new address start at zero. A gauge that Ferric reports as changes, such as `http_server_active_requests` or `process_memory_usage_bytes`, then has only the changes since the reload. Restart Ferric after you add or move an endpoint if you need these gauges.
+The counters and histograms of a new address start at zero. Its gauges start with the next value that Ferric reports. The [levels](/docs/configuration/observability/metrics#levels), such as `process_memory_usage_bytes`, are right with the first scrape.
 
 Ferric opens the endpoints when the configuration starts, before the first request.
 
@@ -119,7 +119,7 @@ Example output in text format:
 ```text
 # HELP http_server_active_requests Number of active HTTP requests
 # TYPE http_server_active_requests gauge
-http_server_active_requests 5.0
+http_server_active_requests 5
 
 # HELP http_server_request_duration_seconds Duration of HTTP requests in seconds
 # TYPE http_server_request_duration_seconds histogram
@@ -152,7 +152,7 @@ Ferric converts OpenTelemetry metric names and types to Prometheus format:
 - OpenTelemetry metric names become snake_case.
 - The unit becomes a suffix, unless the name already ends with it: `_seconds` for `s`, `_bytes` for `By`, and `_ratio` for `1` on a gauge. The name of a counter ends with `_total`. For example, `process.cpu.time` becomes `process_cpu_time_seconds_total`.
 - Attributes, promoted baggage keys and control plane metadata become Prometheus labels.
-- Counters, gauges, and histograms keep their type.
+- Counters, gauges, and histograms keep their type. An `UpDownCounter` becomes a gauge.
 
 In a label name, every character other than an ASCII letter, a digit or `_` becomes `_`, so the baggage key `user-tier` becomes `user_tier`. A name that then starts with a digit or `_`, and the name `le`, gets the prefix `exported_`, because Prometheus reserves these names or doesn't accept them.
 

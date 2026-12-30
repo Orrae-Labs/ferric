@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferric_observability::{
-    CompositeEventSink, Event, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
-    SignedOrFloat, UnsignedOrFloat,
+    CompositeEventSink, Event, LevelEnd, LevelGuard, LevelMetric, Measurement,
+    MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
 use num_bigint::ToBigInt;
 use rustls_pki_types::CertificateDer;
@@ -122,7 +122,11 @@ pub const HANDSHAKE_DURATION_METRIC: &str = "ferric.tls.handshake.duration";
 
 pub const HANDSHAKE_TOTAL_METRIC: &str = "ferric.tls.handshake.total";
 
-pub const CONNECTIONS_ACTIVE_METRIC: &str = "ferric.tls.connections.active";
+static CONNECTIONS_ACTIVE: LevelMetric = LevelMetric {
+    name: "ferric.tls.connections.active",
+    unit: "{connection}",
+    description: "Currently open TLS connections",
+};
 
 /// Emit a `ferric.tls.handshake.duration` histogram for a TLS handshake.
 ///
@@ -197,22 +201,18 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
     }));
 }
 
-pub fn emit_connections_active(event_sink: &CompositeEventSink, host: &str, delta: i64) {
-    if event_sink.is_empty() {
-        return;
-    }
-
-    event_sink.emit(Event::Metric(MetricEvent {
-        name: CONNECTIONS_ACTIVE_METRIC,
-        attributes: vec![(
+/// Counts a TLS connection as active until the guard is dropped.
+pub fn hold_active_connection(event_sink: &CompositeEventSink, host: &str) -> LevelGuard {
+    // Clients choose the names, so nothing stays of one that is not in use.
+    event_sink.hold_level(
+        &CONNECTIONS_ACTIVE,
+        vec![(
             "ferric.host",
             MetricAttributeValue::String(host.to_string()),
         )],
-        measurement: Measurement::UpDownCounter(SignedOrFloat::I64(delta)),
-        unit: Some("{connection}"),
-        description: Some("Currently open TLS connections"),
-        trace_context: None,
-    }));
+        1,
+        LevelEnd::Gone,
+    )
 }
 
 #[cfg(test)]

@@ -63,8 +63,8 @@ use ferric_observability::module::{
     provider_blocks,
 };
 use ferric_observability::{
-    CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
-    ObservabilityContext, build_composite_sink,
+    CompositeEventSink, Event, EventSink, LevelStore, LevelStores, LogAttributeValue, LogEvent,
+    LogLevel, ObservabilityContext, build_composite_sink,
 };
 
 use crate::config::{OtlpBackendConfig, SignalConfig};
@@ -72,7 +72,9 @@ use crate::convert::{
     CorrelationContext, build_access_log_record, build_log_record, convert_trace_event,
 };
 use crate::pipeline::logs::{LogExporter, LogPipeline, LogScope};
-use crate::pipeline::metrics::{ExemplarCapture, HistogramLayout, MetricExporter, MetricPipeline};
+use crate::pipeline::metrics::{
+    ExemplarCapture, HistogramLayout, LevelSource, MetricExporter, MetricPipeline, MetricStore,
+};
 use crate::pipeline::traces::{TraceExporter, TracePipeline};
 use crate::pipeline::{
     BatchConfig, DEFAULT_BATCH_SIZE, DEFAULT_EXPORT_TIMEOUT, DEFAULT_FLUSH_INTERVAL,
@@ -124,10 +126,16 @@ impl EventSink for OtlpEventSink {
     fn processes_access(&self) -> bool {
         self.has_logs
     }
+
+    #[inline]
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        self.has_metrics.then(|| self.events.levels())
+    }
 }
 
 struct OtlpObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
+    levels: LevelStores,
     cancel_token: tokio_util::sync::CancellationToken,
     event_sink: Arc<CompositeEventSink>,
     /// The [`config_cache_key`] of every `otlp` block in a configuration.
@@ -231,6 +239,7 @@ impl MetricPipelineEntry {
         config: &OtlpBackendConfig,
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: &CompositeEventSink,
+        levels: LevelSource,
     ) -> Self {
         let pipeline = config
             .metrics
@@ -244,16 +253,19 @@ impl MetricPipelineEntry {
                         cancel_token,
                         signal.read_interval.unwrap_or(DEFAULT_READ_INTERVAL),
                         DEFAULT_EXPORT_TIMEOUT,
-                        if signal.exemplars.unwrap_or(true) {
-                            ExemplarCapture::Enabled
-                        } else {
-                            ExemplarCapture::Disabled
-                        },
-                        if signal.native_histograms.unwrap_or(true) {
-                            HistogramLayout::Exponential
-                        } else {
-                            HistogramLayout::Explicit
-                        },
+                        MetricStore::new(
+                            if signal.exemplars.unwrap_or(true) {
+                                ExemplarCapture::Enabled
+                            } else {
+                                ExemplarCapture::Disabled
+                            },
+                            if signal.native_histograms.unwrap_or(true) {
+                                HistogramLayout::Exponential
+                            } else {
+                                HistogramLayout::Explicit
+                            },
+                            levels,
+                        ),
                     ))
                 }
                 Err(err) => {
@@ -267,6 +279,18 @@ impl MetricPipelineEntry {
             baggage_tracker: DistinctValueTracker::new(),
         }
     }
+}
+
+/// Reads the levels of the blocks with this [`config_cache_key`].
+fn level_source(stores: LevelStores, key: String) -> LevelSource {
+    Box::new(move || {
+        stores
+            .in_use()
+            .iter()
+            .filter(|store| config_with_cache_key(store.log_config()).1 == key)
+            .flat_map(|store| store.readings())
+            .collect()
+    })
 }
 
 /// The pipelines of one OTLP configuration, one per signal.
@@ -283,11 +307,12 @@ impl PipelineEntries {
         config: &OtlpBackendConfig,
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: &CompositeEventSink,
+        levels: LevelSource,
     ) -> Self {
         Self {
             trace: TracePipelineEntry::init(config, cancel_token.clone(), event_sink),
             log: LogPipelineEntry::init(config, cancel_token.clone(), event_sink),
-            metrics: MetricPipelineEntry::init(config, cancel_token.clone(), event_sink),
+            metrics: MetricPipelineEntry::init(config, cancel_token.clone(), event_sink, levels),
             cancel_token,
         }
     }
@@ -392,6 +417,7 @@ impl Module for OtlpObservabilityModule {
         let cancel_token = self.cancel_token.clone();
         let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
         let event_sink = Arc::clone(&self.event_sink);
+        let levels = self.levels.clone();
 
         runtime.spawn_secondary_task(async move {
             let mut pipelines: Pipelines = HashMap::default();
@@ -413,8 +439,9 @@ impl Module for OtlpObservabilityModule {
                     }
                 };
 
-                let entries = pipelines.entry(key).or_insert_with(|| {
-                    PipelineEntries::init(&config, cancel_token.child_token(), &event_sink)
+                let entries = pipelines.entry(key).or_insert_with_key(|key| {
+                    let levels = level_source(levels.clone(), key.clone());
+                    PipelineEntries::init(&config, cancel_token.child_token(), &event_sink, levels)
                 });
 
                 route_event(&msg, entries);
@@ -604,6 +631,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
 
             let module = Arc::new(OtlpObservabilityModule {
                 inner: self.shared.receiver(),
+                levels: self.shared.levels().clone(),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 event_sink,
                 pipeline_keys: Arc::default(),

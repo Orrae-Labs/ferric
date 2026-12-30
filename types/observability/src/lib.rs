@@ -28,6 +28,7 @@ mod config;
 pub mod control_plane;
 mod event;
 mod hex_id;
+mod level;
 #[cfg(feature = "module")]
 pub mod module;
 mod provider;
@@ -43,6 +44,7 @@ static CONFIGURATION_LOADS: parking_lot::Mutex<()> = parking_lot::Mutex::new(())
 pub use config::*;
 pub use event::*;
 pub use hex_id::*;
+pub use level::*;
 pub use provider::*;
 pub use sink::*;
 pub use sink_builder::*;

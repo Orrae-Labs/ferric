@@ -145,6 +145,79 @@ fn circuits_stay_in_the_metrics_after_a_reload() {
     wait_until("the circuits count again", is_counted);
 }
 
+// Requirement: a backend that a reload removes leaves the metrics of an endpoint
+// that stays, about a minute later. An endpoint that the reload adds has the
+// circuits of the present backends.
+#[test]
+fn metrics_are_right_after_a_reload_that_changes_backends_and_endpoints() {
+    let lab = Lab::new();
+    let [kept, removed] = [(); 2].map(|()| free_port());
+    let upstream = |port| format!("upstream \"http://127.0.0.1:{port}\"");
+    let breaker = "circuit_breaker {\nmax_fails 1\nopen_duration \"1h\"\n}";
+    let mut edge = Edge::start(
+        lab.path(),
+        &format!("{breaker}\n{}\n{}", upstream(kept), upstream(removed)),
+    );
+    let request = |edge: &Edge| {
+        get(edge.port, "app.example", &[]);
+        edge.circuits("open")
+    };
+    wait_until("both circuits are open", || request(&edge) == Some(2));
+
+    let added = free_port();
+    let endpoint = format!(
+        "observability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{added}\"\n}}\n"
+    );
+    edge.config = edge.config.replacen(&upstream(removed), "", 1).replacen(
+        "proxy {",
+        &format!("{endpoint}proxy {{"),
+        1,
+    );
+    edge.ferric.reload_with(&edge.config);
+    let old = edge.metrics;
+    wait_until("the new endpoint answers", || {
+        get_path(added, "/metrics").is_ok()
+    });
+    assert_eq!(edge.circuits("open"), Some(2));
+    edge.metrics = added;
+    wait_until("the new endpoint has the circuit", || {
+        request(&edge) == Some(1)
+    });
+    std::thread::sleep(Duration::from_secs(62));
+    assert_eq!(edge.circuits("open"), Some(1));
+    edge.metrics = old;
+    assert_eq!(request(&edge), Some(1));
+}
+
+// Requirement: an endpoint that a reload adds or moves has the present memory use
+// of the process, not the change since the reload.
+#[test]
+fn a_new_endpoint_has_the_levels_of_the_process() {
+    let lab = Lab::new();
+    let port = free_port();
+    let config = |metrics| {
+        let endpoint = format!(
+            "observability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{metrics}\"\n}}\n}}"
+        );
+        let global = GLOBAL.trim_end().strip_suffix('}').unwrap();
+        format!("{global}\n{endpoint}\n*:{port} {{\nstatus 200\n}}\n")
+    };
+    let memory = |metrics| -> Option<u64> {
+        let response = get_path(metrics, "/metrics").ok()?;
+        let is_memory = |line: &&str| line.starts_with("process_memory_usage_bytes ");
+        whole_value(response.text.lines().find(is_memory)?)
+    };
+    let [first, second] = [(); 2].map(|()| free_port());
+    let ferric = Ferric::start(lab.path(), "edge", port, &config(first));
+    let is_whole = |bytes| bytes > 4 << 20;
+    wait_until("the memory use is known", || {
+        memory(first).is_some_and(is_whole)
+    });
+    ferric.reload_with(&config(second));
+    wait_until("the new endpoint has it", || memory(second).is_some());
+    assert!(memory(second).is_some_and(is_whole));
+}
+
 // Requirement: backends that Ferric has forgotten are no longer in the metrics.
 // It forgets them after a minute, so the test takes longer than that.
 #[test]

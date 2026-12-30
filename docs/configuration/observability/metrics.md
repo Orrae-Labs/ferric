@@ -26,7 +26,18 @@ Ferric uses OpenTelemetry metric types. The type determines the correct PromQL o
 | --------------- | ---------------------------------------------------------- | ------------------------------------------- |
 | `Counter`       | Monotonically increases. Resets to zero on process restart. | Request counts, error counts, reload counts |
 | `Gauge`         | Goes up or down. Absolute value at measurement time.        | Active connections, queue length, uptime    |
-| `UpDownCounter` | Goes up or down. Delta since the last measurement.          | Memory usage, file descriptor count         |
+| `UpDownCounter` | Goes up or down. The present level, which can be summed.    | Memory usage, requests in progress          |
+
+### Levels
+
+Ferric reads the value of an `UpDownCounter` when a backend exports it, like an observable instrument of OpenTelemetry. The value does not depend on earlier exports or on events that were dropped:
+
+- An observability backend that a reload adds has the right level with its first export. Prometheus reads it at each scrape, OTLP at each `read_interval`, and StatsD gets it every 10 seconds.
+- A request that is still running after a reload counts at the backends of the configuration that accepted it, if they are still in use.
+- `http.server.active_requests` stays at 0 when no request is in progress. The other levels leave the metrics when nothing counts for them any more, for example `ferric.tls.connections.active` of a host without connections.
+- Circuits of a [reverse proxy](/docs/configuration/proxy/reverse-proxy#metrics) move to the new configuration with the first request that could use the backend.
+
+OTLP exports start with the first other metric, log or trace for the endpoint. Levels have no exemplars and no promoted baggage, because they describe the server and not one request.
 
 ## Exponential histograms
 
@@ -67,9 +78,9 @@ The module supports Linux and Windows. On other platforms it does nothing.
 | ----------------------------------- | ------------- | ----------------------------------- | ----------------------------------------------------------------- |
 | `process.cpu.time`                  | Counter       | `cpu.mode` (`"user"` or `"system"`) | Total CPU seconds by mode                                         |
 | `process.cpu.utilization`           | Gauge         | `cpu.mode` (`"user"` or `"system"`) | CPU use since the last measurement, from the second one on        |
-| `process.memory.usage`              | UpDownCounter | None                                | Change in physical memory (RSS) since the last measurement        |
-| `process.memory.virtual`            | UpDownCounter | None                                | Change in committed virtual memory (VMS) since the last measurement |
-| `process.unix.file_descriptor.count` | UpDownCounter | None                               | Change in open Unix file descriptors since the last measurement (Linux only) |
+| `process.memory.usage`              | UpDownCounter | None                                | Physical memory in use (RSS)                                      |
+| `process.memory.virtual`            | UpDownCounter | None                                | Committed virtual memory (VMS)                                    |
+| `process.unix.file_descriptor.count` | UpDownCounter | None                               | Open Unix file descriptors (Linux only) |
 
 `process.cpu.utilization` is a share of the CPUs that Ferric can use. On Linux, the CPU affinity and a cgroup quota count, such as `--cpus` of Docker. A quota is rounded down to whole CPUs, but not below one, so with a quota of 1.5 CPUs the user and system values together can reach 1.5.
 

@@ -32,8 +32,8 @@ use ferric_http::{
     HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse, trace_context,
 };
 use ferric_observability::{
-    CompositeEventSink, Event, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
-    TraceAttributeValue, TraceEvent, UnsignedOrFloat,
+    CompositeEventSink, Event, LevelGuard, LogEvent, LogLevel, Measurement, MetricAttributeValue,
+    MetricEvent, TraceAttributeValue, TraceEvent, UnsignedOrFloat,
 };
 use http::{HeaderValue, Response};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -54,9 +54,9 @@ use self::observability::{
 };
 use self::pipeline::{PipelineRun, execute_pipeline_stages};
 use self::request_utils::{
-    ActiveRequestGuard, ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response,
-    check_backslash_in_path, convert_control_plane_span_links, emit_error_with_trace,
-    execute_error_pipeline, get_http_nested_boolean, is_extended_connect, is_http3_tunnel,
+    ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response, check_backslash_in_path,
+    convert_control_plane_span_links, emit_error_with_trace, execute_error_pipeline,
+    get_http_nested_boolean, hold_active_request, is_extended_connect, is_http3_tunnel,
     is_options_star_request, normalize_host_header, normalize_http2_http3_request,
     remove_connection_fields, sanitize_request_url,
 };
@@ -784,13 +784,9 @@ pub async fn request_handler(
         .requests_total
         .fetch_add(1, Ordering::Relaxed);
 
-    let active_request_guard = metadata.as_ref().map(|metadata| {
-        ActiveRequestGuard::new(
-            metadata.metric_attrs.clone(),
-            event_trace_context.clone(),
-            events,
-        )
-    });
+    let active_request = metadata
+        .as_ref()
+        .map(|metadata| hold_active_request(events, metadata.metric_attrs.clone()));
 
     // Before `request` moves into `request_handler_inner`.
     let request_headers = access_log_headers(events, &request);
@@ -806,7 +802,7 @@ pub async fn request_handler(
             trace_context: event_trace_context,
             started: std::time::Instant::now(),
         }),
-        active_request_guard,
+        active_request,
         saved_report: &saved_report,
     };
 
@@ -898,7 +894,7 @@ fn add_response_headers(
 struct PendingCompletion<'a> {
     /// `None` without event sinks, and once it is reported.
     completion: Option<Completion<'a>>,
-    active_request_guard: Option<ActiveRequestGuard<'a>>,
+    active_request: Option<LevelGuard>,
     saved_report: &'a RefCell<RequestReport>,
 }
 
@@ -908,9 +904,8 @@ impl PendingCompletion<'_> {
     }
 
     fn emit(&mut self, response: &ResponseSummary) {
-        // Decrement active requests before the request metrics are emitted.
-        // It would happen even when the pipeline timed out...
-        drop(self.active_request_guard.take());
+        // The request is over once its metrics are sent, also after a timeout.
+        drop(self.active_request.take());
         if let Some(completion) = self.completion.take() {
             emit_request_completion(completion, self.saved_report.take(), response);
         }

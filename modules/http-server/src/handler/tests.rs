@@ -9,7 +9,7 @@ use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
 use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
-    AccessVisitor, CompositeEventSink, Event, EventSink, Measurement, SignedOrFloat, TraceEvent,
+    AccessVisitor, CompositeEventSink, Event, EventSink, LevelStore, TraceEvent,
 };
 use ferric_tls::config::TlsClientAuthConfig;
 use http::Response;
@@ -136,7 +136,8 @@ impl Stage<HttpContext> for Wait {
 #[derive(Default)]
 struct Recorder {
     lines: Mutex<Vec<String>>,
-    metrics: Mutex<Vec<(&'static str, bool)>>,
+    metrics: Mutex<Vec<&'static str>>,
+    levels: Arc<LevelStore>,
     has_traces: bool,
     /// The spans that have started and not ended.
     open_spans: Mutex<Vec<(String, String)>>,
@@ -152,13 +153,7 @@ impl EventSink for Recorder {
                 let Line { user, ip, status } = line;
                 self.lines.lock().push(format!("{user} {ip} {status}"));
             }
-            Event::Metric(metric) => {
-                let is_decrease = matches!(
-                    metric.measurement,
-                    Measurement::UpDownCounter(SignedOrFloat::I64(-1))
-                );
-                self.metrics.lock().push((metric.name, is_decrease));
-            }
+            Event::Metric(metric) => self.metrics.lock().push(metric.name),
             Event::Trace(TraceEvent::StartSpan { key, name, .. }) => {
                 self.open_spans
                     .lock()
@@ -179,6 +174,10 @@ impl EventSink for Recorder {
 
     fn processes_access(&self) -> bool {
         true
+    }
+
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        Some(&self.levels)
     }
 }
 
@@ -1016,9 +1015,20 @@ async fn a_cancelled_request_is_logged_counted_and_traced() {
         ..Recorder::default()
     });
 
-    let waiting = server.get("/wait");
-    let elapsed = tokio::time::timeout(std::time::Duration::from_millis(20), waiting).await;
+    let levels = Arc::clone(&server.recorder.levels);
+    let active_requests = || {
+        let readings = levels.readings();
+        readings
+            .iter()
+            .map(|level| (level.metric.name, level.amount))
+            .collect::<Vec<_>>()
+    };
+    let mut waiting = Box::pin(server.get("/wait"));
+    let elapsed = tokio::time::timeout(std::time::Duration::from_millis(20), &mut waiting).await;
     assert!(elapsed.is_err(), "the request waits");
+    assert_eq!(active_requests(), [("http.server.active_requests", 1)]);
+    drop(waiting);
+    assert_eq!(active_requests(), [("http.server.active_requests", 0)]);
     assert_eq!(
         std::mem::take(&mut *server.recorder.lines.lock()),
         ["alice 203.0.113.9 499"]
@@ -1041,11 +1051,8 @@ async fn a_cancelled_request_is_logged_counted_and_traced() {
     assert_eq!(server.get("/s.txt").await.0, 200);
     assert_eq!(*server.recorder.lines.lock(), ["- 127.0.0.1 200"]);
     assert!(server.cancelled.lock().is_empty());
-    // The gauge of the active requests goes down before the others are sent.
     assert_eq!(cancelled, *server.recorder.metrics.lock());
-    assert_eq!(cancelled[0], ("http.server.active_requests", false));
-    assert_eq!(cancelled[1], ("http.server.active_requests", true));
-    assert!(cancelled.len() > 2, "{cancelled:?}");
+    assert_ne!(cancelled, [""; 0]);
 }
 
 // Requirement: the sampled flag only changes together with the parent id (W3C Trace Context, section

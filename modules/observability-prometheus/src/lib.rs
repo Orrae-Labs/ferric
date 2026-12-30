@@ -2,6 +2,7 @@
 
 mod config;
 mod endpoint;
+mod levels;
 mod mutex;
 mod validator;
 
@@ -25,8 +26,8 @@ use ferric_observability::module::{
     ConfiguredEvent, EventSender, SharedEventChannel, provider_blocks,
 };
 use ferric_observability::{
-    Event, EventSink, Measurement, MetricAttributeValue, MetricEvent, MetricValue,
-    ObservabilityContext, SignedOrFloat, UnsignedOrFloat,
+    Event, EventSink, LevelStore, LevelStores, Measurement, MetricAttributeValue, MetricEvent,
+    MetricValue, ObservabilityContext, UnsignedOrFloat,
 };
 use prometheus_client::encoding::{
     EncodeLabelKey, EncodeLabelSet, EncodeLabelValue, EncodeMetric, MetricEncoder,
@@ -41,6 +42,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{PrometheusBackendConfig, listen_address, parse_baggage_promotions};
 use crate::endpoint::{EndpointState, ScrapeMetrics, endpoint_listener_fn};
+use crate::levels::LevelCollector;
 use crate::mutex::ListenerMutexGuard;
 
 const DEFAULT_BUCKETS: [f64; 11] = [
@@ -49,7 +51,7 @@ const DEFAULT_BUCKETS: [f64; 11] = [
 
 /// The labels of a time series, sorted so that their order in an event does not
 /// make another series.
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct DynamicLabels(Vec<(String, String)>);
 
 impl From<Vec<(String, String)>> for DynamicLabels {
@@ -94,6 +96,11 @@ impl EventSink for PrometheusEventSink {
             self.events.send(event);
         }
     }
+
+    #[inline]
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        Some(self.events.levels())
+    }
 }
 
 struct PrometheusObservabilityModule {
@@ -101,6 +108,7 @@ struct PrometheusObservabilityModule {
     /// The endpoints of this configuration.
     configs: Arc<[PrometheusBackendConfig]>,
     stores: EndpointStores,
+    levels: LevelStores,
     /// Cancelled once another configuration has replaced this one.
     configuration_token: Arc<tokio_util::sync::CancellationToken>,
 }
@@ -118,6 +126,7 @@ impl Module for PrometheusObservabilityModule {
         let rx = self.inner.clone();
         let configs = Arc::clone(&self.configs);
         let stores = Arc::clone(&self.stores);
+        let levels = self.levels.clone();
 
         runtime.spawn_secondary_task(async move {
             // The task of the previous configuration has the metrics until it ends.
@@ -137,7 +146,11 @@ impl Module for PrometheusObservabilityModule {
                         store
                     }
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(EndpointMetrics::new(native_histograms))
+                        let levels = LevelCollector {
+                            stores: levels.clone(),
+                            listen: config.listen,
+                        };
+                        entry.insert(EndpointMetrics::new(native_histograms, levels))
                     }
                 };
                 open_endpoint(config, configuration_token.clone(), store, &listener_mutex);
@@ -181,8 +194,8 @@ impl Module for PrometheusObservabilityModule {
     }
 }
 
-/// The metrics of the endpoints by address. They outlive a configuration, since
-/// an up/down counter reports only changes, which need the level before a reload.
+/// The metrics of the endpoints by address. They outlive a configuration, so that
+/// a reload does not reset the counters.
 type EndpointStores = Arc<tokio::sync::Mutex<HashMap<SocketAddr, EndpointMetrics>>>;
 
 /// The metrics of one endpoint.
@@ -192,19 +205,23 @@ struct EndpointMetrics {
     metrics: HashMap<&'static str, RegisteredMetric>,
     baggage_tracker: DistinctValueTracker,
     native_histograms: bool,
+    levels: Arc<LevelCollector>,
 }
 
 impl EndpointMetrics {
-    fn new(native_histograms: bool) -> Self {
+    fn new(native_histograms: bool, levels: LevelCollector) -> Self {
+        let levels = Arc::new(levels);
         let scrapes = ScrapeMetrics::default();
         let mut registry = prometheus_client::registry::Registry::default();
         scrapes.register(&mut registry);
+        registry.register_collector(Box::new(Arc::clone(&levels)));
         Self {
             registry: Arc::new(tokio::sync::RwLock::new(registry)),
             scrapes,
             metrics: HashMap::new(),
             baggage_tracker: DistinctValueTracker::new(),
             native_histograms,
+            levels,
         }
     }
 
@@ -223,6 +240,7 @@ impl EndpointMetrics {
         // A registry cannot remove a metric.
         let mut registry = prometheus_client::registry::Registry::default();
         self.scrapes.register(&mut registry);
+        registry.register_collector(Box::new(Arc::clone(&self.levels)));
         for registered in self.metrics.values() {
             registered.register(&mut registry);
         }
@@ -240,11 +258,16 @@ struct RegisteredMetric {
 
 impl RegisteredMetric {
     fn new(event: &MetricEvent, native_histograms: bool) -> Self {
-        let (name, unit) = name_and_unit(event);
+        let suffixes = match event.measurement {
+            Measurement::Counter(_) => Suffixes::Counter,
+            Measurement::Gauge(_) => Suffixes::Gauge,
+            Measurement::Histogram { .. } => Suffixes::Unit,
+        };
+        let (name, unit) = name_and_unit(event.name, event.unit, suffixes);
         Self {
             name,
             unit,
-            help: format_description(event),
+            help: help_text(event.description, event.unit),
             metric: new_cached_metric(&event.measurement, native_histograms),
         }
     }
@@ -378,7 +401,6 @@ fn exemplar_labels(event: &MetricEvent) -> Option<LabelPairs> {
 #[derive(Clone, Copy)]
 enum MetricUpdate {
     CounterInc(f64),
-    GaugeInc(f64),
     GaugeSet(f64),
     Observe(f64),
 }
@@ -396,13 +418,6 @@ impl MetricUpdate {
                 let amount = unsigned(amount);
                 (amount.is_finite() && amount >= 0.0).then_some(Self::CounterInc(amount))
             }
-            Measurement::UpDownCounter(delta) => {
-                let delta = match delta {
-                    SignedOrFloat::F64(delta) => *delta,
-                    SignedOrFloat::I64(delta) => i64_to_f64(*delta),
-                };
-                delta.is_finite().then_some(Self::GaugeInc(delta))
-            }
             Measurement::Gauge(level) => Some(Self::GaugeSet(match level {
                 MetricValue::F64(level) => *level,
                 MetricValue::I64(level) => i64_to_f64(*level),
@@ -416,6 +431,17 @@ impl MetricUpdate {
     }
 }
 
+/// The suffixes that the kind of a metric gives its name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suffixes {
+    /// `_total`, and the unit.
+    Counter,
+    /// The unit, or `_ratio` for `1`.
+    Gauge,
+    /// The unit.
+    Unit,
+}
+
 /// The name and the unit of a metric for Prometheus. The registry appends the
 /// unit to the name, and `_total` to the name of a counter.
 ///
@@ -423,20 +449,17 @@ impl MetricUpdate {
 /// `OpenTelemetry`: a unit becomes a suffix in words, unless the name has it. An
 /// annotation in braces, such as `{request}`, is no unit, and `1` is a ratio only
 /// for a gauge.
-fn name_and_unit(event: &MetricEvent) -> (String, Option<Unit>) {
-    let mut name = event.name.replace('.', "_");
-    let (is_counter, is_gauge) = match event.measurement {
-        Measurement::Counter(_) => (true, false),
-        Measurement::Gauge(_) => (false, true),
-        Measurement::UpDownCounter(_) | Measurement::Histogram { .. } => (false, false),
-    };
-    if is_counter && let Some(stem) = name.strip_suffix("_total") {
+fn name_and_unit(name: &str, unit: Option<&str>, suffixes: Suffixes) -> (String, Option<Unit>) {
+    let mut name = name.replace('.', "_");
+    if suffixes == Suffixes::Counter
+        && let Some(stem) = name.strip_suffix("_total")
+    {
         name.truncate(stem.len());
     }
-    let unit = match event.unit {
+    let unit = match unit {
         Some("s") => Unit::Seconds,
         Some("By") => Unit::Bytes,
-        Some("1") if is_gauge => Unit::Other("ratio".to_string()),
+        Some("1") if suffixes == Suffixes::Gauge => Unit::Other("ratio".to_string()),
         Some(_) | None => return (name, None),
     };
     let stem = name.strip_suffix(unit.as_str());
@@ -477,6 +500,29 @@ fn add_label(labels: &mut Vec<(String, String)>, name: String, value: String) {
     }
 }
 
+fn attribute_labels(attributes: &[(&'static str, MetricAttributeValue)]) -> LabelPairs {
+    let mut labels: LabelPairs = Vec::with_capacity(attributes.len());
+    for (attribute, value) in attributes {
+        let raw = match value {
+            MetricAttributeValue::F64(number) => number.to_string(),
+            MetricAttributeValue::I64(number) => number.to_string(),
+            MetricAttributeValue::String(text) => text.to_owned(),
+            MetricAttributeValue::StaticStr(text) => (*text).to_string(),
+            MetricAttributeValue::Bool(flag) => u8::from(*flag).to_string(),
+        };
+        let value = baggage::sanitize_attribute_value(&raw);
+        add_label(&mut labels, label_name(attribute), value);
+    }
+    labels
+}
+
+fn add_metadata(labels: &mut LabelPairs, metadata: Option<&Arc<BTreeMap<String, String>>>) {
+    for (key, value) in metadata.into_iter().flat_map(|metadata| metadata.iter()) {
+        let name = label_name(&format!("ferric_control_plane_{key}"));
+        add_label(labels, name, value.clone());
+    }
+}
+
 /// Build the label set for one event: its own attributes, promoted W3C
 /// Baggage keys (capped by `tracker`), and control plane metadata. Of several
 /// labels with one name, the first in this order stays.
@@ -486,24 +532,7 @@ fn build_labels(
     tracker: &mut DistinctValueTracker,
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
 ) -> LabelPairs {
-    let mut labels: LabelPairs = Vec::with_capacity(event.attributes.len());
-    for (attribute, value) in &event.attributes {
-        let raw = match value {
-            MetricAttributeValue::F64(number) => number.to_string(),
-            MetricAttributeValue::I64(number) => number.to_string(),
-            MetricAttributeValue::String(text) => text.to_owned(),
-            MetricAttributeValue::StaticStr(text) => (*text).to_string(),
-            MetricAttributeValue::Bool(flag) => {
-                if *flag {
-                    "1".to_string()
-                } else {
-                    "0".to_string()
-                }
-            }
-        };
-        let value = baggage::sanitize_attribute_value(&raw);
-        add_label(&mut labels, label_name(attribute), value);
-    }
+    let mut labels = attribute_labels(&event.attributes);
 
     if let Some(baggage_str) = event
         .trace_context
@@ -527,13 +556,7 @@ fn build_labels(
         }
     }
 
-    if let Some(metadata) = control_plane_metadata {
-        for (key, value) in metadata.iter() {
-            let name = label_name(&format!("ferric_control_plane_{key}"));
-            add_label(&mut labels, name, value.clone());
-        }
-    }
-
+    add_metadata(&mut labels, control_plane_metadata);
     labels
 }
 
@@ -545,9 +568,7 @@ fn build_labels(
 fn new_cached_metric(measurement: &Measurement, native_histograms: bool) -> CachedMetric {
     match measurement {
         Measurement::Counter(_) => CachedMetric::Counter(Family::default()),
-        Measurement::Gauge(_) | Measurement::UpDownCounter(_) => {
-            CachedMetric::Gauge(Family::default())
-        }
+        Measurement::Gauge(_) => CachedMetric::Gauge(Family::default()),
         Measurement::Histogram { buckets, .. } => {
             let buckets = buckets.clone();
             if native_histograms {
@@ -576,9 +597,6 @@ fn apply_update(
             let counter = family.get_or_create(&labels());
             counter.0.inc_by(amount, exemplar_labels(event), None);
         }
-        (CachedMetric::Gauge(family), MetricUpdate::GaugeInc(delta)) => {
-            family.get_or_create(&labels()).inc_by(delta);
-        }
         (CachedMetric::Gauge(family), MetricUpdate::GaugeSet(level)) => {
             family.get_or_create(&labels()).set(level);
         }
@@ -589,14 +607,11 @@ fn apply_update(
             let histogram = family.get_or_create(&labels());
             histogram.observe(sample, exemplar_labels(event), None);
         }
-        (
-            CachedMetric::Counter(_),
-            MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_) | MetricUpdate::Observe(_),
-        )
+        (CachedMetric::Counter(_), MetricUpdate::GaugeSet(_) | MetricUpdate::Observe(_))
         | (CachedMetric::Gauge(_), MetricUpdate::CounterInc(_) | MetricUpdate::Observe(_))
         | (
             CachedMetric::NativeHistogram(_) | CachedMetric::Histogram(_),
-            MetricUpdate::CounterInc(_) | MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_),
+            MetricUpdate::CounterInc(_) | MetricUpdate::GaugeSet(_),
         ) => {}
     }
 }
@@ -624,16 +639,10 @@ async fn emit_metric(
     apply_update(&registered.metric, labels, update, event);
 }
 
-fn format_description(event: &MetricEvent) -> String {
-    let base = event.description.as_ref().map_or_else(
-        || "No description provided".to_string(),
-        |d| d.to_string().trim_end_matches('.').to_string(),
-    );
-    let unit_suffix = event
-        .unit
-        .as_ref()
-        .map_or_else(String::new, |unit| format!(" (unit: {unit})"));
-    format!("{base}{unit_suffix}")
+fn help_text(description: Option<&str>, unit: Option<&str>) -> String {
+    let base = description.map_or("No description provided", |text| text.trim_end_matches('.'));
+    let unit = unit.map_or_else(String::new, |unit| format!(" (unit: {unit})"));
+    format!("{base}{unit}")
 }
 
 struct PrometheusObservabilityProvider {
@@ -716,6 +725,7 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
             inner: self.shared.receiver(),
             configs,
             stores: Arc::clone(&self.stores),
+            levels: self.shared.levels().clone(),
             configuration_token: CONFIGURATION_TOKEN.load_full(),
         }));
 
@@ -818,6 +828,7 @@ mod tests {
         ServerConfigurationValue,
     };
     use ferric_core::runtime::{Runtime, RuntimeSettings};
+    use ferric_observability::{CompositeEventSink, LevelEnd, LevelMetric};
 
     use super::*;
 
@@ -892,6 +903,7 @@ mod tests {
             inner: loader.shared.receiver(),
             configs,
             stores: Arc::clone(&loader.stores),
+            levels: loader.shared.levels().clone(),
             configuration_token: Arc::clone(&configuration_token),
         };
         module.start(runtime).unwrap();
@@ -910,40 +922,60 @@ mod tests {
         }
     }
 
-    // Requirement: an up/down counter has the sum of all its changes, also of those before a
-    // reload. An address that a configuration does not have loses its metrics.
+    // Requirement: the counters of an address go on after a reload, and an address that a
+    // configuration does not have loses its metrics. A level is the same in every endpoint that has
+    // it, whether a reload keeps or adds the endpoint, and goes with its last holder.
     #[test]
-    fn metrics_stay_after_a_reload_while_the_address_does() {
-        let listen = free_address();
+    fn metrics_are_right_after_a_reload() {
+        static ACTIVE: LevelMetric = LevelMetric {
+            name: "active.memory",
+            unit: "By",
+            description: "In use.",
+        };
+        let [listen, added] = [(); 2].map(|()| free_address());
         let loader = PrometheusObservabilityModuleLoader::default();
         let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
-        let shared = Arc::clone(&loader.shared);
-        let report = |token, delta| {
+        let sink = |listen, token| {
             let provider = PrometheusObservabilityProvider {
-                shared: Arc::clone(&shared),
+                shared: Arc::clone(&loader.shared),
             };
             let mut context = ObservabilityContext::new(Arc::new(endpoint_block(listen, token)));
             provider.execute(&mut context).unwrap();
-            let delta = Measurement::UpDownCounter(SignedOrFloat::I64(delta));
-            let metric = event("active", delta, vec![]);
-            context.sink.unwrap().emit(Event::Metric(metric));
+            CompositeEventSink::new(vec![context.sink.unwrap()])
+        };
+        let count = |listen, token| {
+            let one = Measurement::Counter(UnsignedOrFloat::U64(1));
+            sink(listen, token).emit(Event::Metric(event("count", one, vec![])));
+        };
+        let hold = |listen, token, amount| {
+            sink(listen, token).hold_level(&ACTIVE, vec![], amount, LevelEnd::Zero)
         };
 
         let first = start(&loader, &mut runtime, vec![endpoint_block(listen, "a")]);
-        report("a", 3);
-        wait_for(listen, "a", "active 3.0");
+        count(listen, "a");
+        let old_request = hold(listen, "a", 3);
+        wait_for(listen, "a", "active_memory_bytes 3");
+        wait_for(listen, "a", "count_total 1.0");
 
         first.cancel();
-        let second = start(&loader, &mut runtime, vec![endpoint_block(listen, "b")]);
-        report("a", -2);
-        wait_for(listen, "b", "active 1.0");
+        let blocks = [listen, added].map(|listen| endpoint_block(listen, "b"));
+        let second = start(&loader, &mut runtime, blocks.into());
+        count(listen, "a");
+        wait_for(listen, "b", "count_total 2.0");
+        let requests = [listen, added].map(|listen| hold(listen, "b", 2));
+        wait_for(listen, "b", "active_memory_bytes 5");
+        wait_for(added, "b", "active_memory_bytes 2");
+        drop(old_request);
+        wait_for(listen, "b", "active_memory_bytes 2");
+        drop(requests);
+        assert!(!scrape(listen, "b").unwrap().contains("active_memory"));
 
         second.cancel();
         let third = start(&loader, &mut runtime, vec![]);
         third.cancel();
         let _fourth = start(&loader, &mut runtime, vec![endpoint_block(listen, "c")]);
-        report("c", 1);
-        wait_for(listen, "c", "active 1.0");
+        count(listen, "c");
+        wait_for(listen, "c", "count_total 1.0");
     }
 
     // Requirement: another kind of histograms does not change what counters and gauges say.
@@ -962,7 +994,7 @@ mod tests {
                 vec![],
             ),
         ];
-        let mut store = EndpointMetrics::new(false);
+        let mut store = new_metrics(false);
         for event in &events {
             emit_metric(&mut store, event, &[], None).await;
         }
@@ -1122,11 +1154,19 @@ mod tests {
     }
 
     async fn render_as(events: &[MetricEvent], native_histograms: bool) -> String {
-        let mut store = EndpointMetrics::new(native_histograms);
+        let mut store = new_metrics(native_histograms);
         for event in events {
             emit_metric(&mut store, event, &[], None).await;
         }
         encode(&store).await
+    }
+
+    fn new_metrics(native_histograms: bool) -> EndpointMetrics {
+        let levels = LevelCollector {
+            stores: LevelStores::default(),
+            listen: ([127, 0, 0, 1], 1).into(),
+        };
+        EndpointMetrics::new(native_histograms, levels)
     }
 
     async fn encode(store: &EndpointMetrics) -> String {
@@ -1213,7 +1253,7 @@ mod tests {
     // recorded does not use one up.
     #[tokio::test]
     async fn a_dropped_event_does_not_count_for_max_distinct() {
-        let mut store = EndpointMetrics::new(false);
+        let mut store = new_metrics(false);
         let promotions = [BaggageKeyPromotion {
             max_distinct: Some(1),
             ..promotion("tenant", None)
@@ -1266,7 +1306,6 @@ mod tests {
         for amount in [-1.0, f64::NAN, f64::INFINITY] {
             let mut measurements = vec![Measurement::Counter(UnsignedOrFloat::F64(amount))];
             if !amount.is_finite() {
-                measurements.push(Measurement::UpDownCounter(SignedOrFloat::F64(amount)));
                 measurements.push(Measurement::Histogram {
                     buckets: None,
                     sample: UnsignedOrFloat::F64(amount),
@@ -1288,25 +1327,6 @@ mod tests {
             let text = render(&[event("load", Measurement::Gauge(level), vec![])]).await;
             assert!(text.lines().any(|line| line == sample), "{text}");
         }
-    }
-
-    #[tokio::test]
-    async fn up_down_counter_accumulates_signed_deltas_per_label() {
-        let label = || vec![("cpu.mode", MetricAttributeValue::StaticStr("user"))];
-        let text = render(&[
-            event(
-                "mem.use",
-                Measurement::UpDownCounter(SignedOrFloat::I64(10)),
-                label(),
-            ),
-            event(
-                "mem.use",
-                Measurement::UpDownCounter(SignedOrFloat::F64(-4.0)),
-                label(),
-            ),
-        ])
-        .await;
-        assert!(text.contains("mem_use{cpu_mode=\"user\"} 6.0"), "{text}");
     }
 
     #[tokio::test]

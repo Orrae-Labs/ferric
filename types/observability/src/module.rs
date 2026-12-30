@@ -10,7 +10,7 @@ use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Event, ObservabilityContext};
+use crate::{Event, LevelStore, LevelStores, ObservabilityContext};
 
 /// An event bundled with its configuration for channel transport.
 ///
@@ -48,14 +48,16 @@ pub struct SharedEventChannel {
     /// The configuration that took a sender last, with its warning about lost
     /// events.
     drop_warning: Mutex<Option<(Arc<CancellationToken>, Arc<Once>)>>,
+    levels: LevelStores,
 }
 
 impl SharedEventChannel {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             cell: std::sync::OnceLock::new(),
             drop_warning: Mutex::new(None),
+            levels: LevelStores::default(),
         }
     }
 
@@ -78,11 +80,20 @@ impl SharedEventChannel {
             control_plane_metadata: ctx.control_plane_metadata.clone(),
             backend,
             drop_warning: self.drop_warning(),
+            levels: self
+                .levels
+                .of_block(&ctx.log_config, ctx.control_plane_metadata.as_ref()),
         }
     }
 
     pub fn receiver(&self) -> async_channel::Receiver<ConfiguredEvent> {
         self.get_or_init().1.clone()
+    }
+
+    /// The levels that the sinks of this backend hold, for its exports.
+    #[must_use]
+    pub const fn levels(&self) -> &LevelStores {
+        &self.levels
     }
 
     /// The warning of the configuration that is being loaded.
@@ -115,9 +126,16 @@ pub struct EventSender {
     /// Shared by the senders of one backend in one configuration, so that the
     /// first event that each of them loses is in the log.
     drop_warning: Arc<Once>,
+    levels: Arc<LevelStore>,
 }
 
 impl EventSender {
+    /// The levels of the observability block.
+    #[must_use]
+    pub const fn levels(&self) -> &Arc<LevelStore> {
+        &self.levels
+    }
+
     /// Queues the event, or drops it if the backend is too far behind.
     pub fn send(&self, event: Arc<Event>) {
         let event = ConfiguredEvent {

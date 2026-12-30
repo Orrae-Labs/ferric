@@ -863,6 +863,8 @@ In the table, `backend` is the backend URL or Unix socket path. `ip` is the reso
 | `ferric.proxy.dns.cache_entries`               | Gauge     | none                                                                                          | Active DNS cache entries                                                                                                                                                  |
 | `ferric.proxy.upstream.response_truncated`     | Counter   | `backend`                                                                                     | Upstream responses that ended before the declared Content-Length                                                                                                          |
 
+Every circuit is in one state of `ferric.proxy.circuit.partial_state`, and the other states of its backend have the value 0 unless other circuits are in them. After a reload, a circuit counts in the metrics of the new configuration from the first request that could use the backend. Until then it stays in those of the previous configuration if their target is still in use. About a minute after the reload, circuits that no request has needed, such as those of removed backends, leave the metrics.
+
 > [!note]
 > The connection pool and DNS result cache are process wide. Ferric reports `ferric.proxy.pool.*` and `ferric.proxy.dns.cache_*` once for the whole server, and only to an observability backend configured in the global block. A provider configured inside a host block receives that host's per-request proxy metrics, active health check probe metrics, and circuit breaker metrics, but not the process-wide pool and DNS cache metrics.
 

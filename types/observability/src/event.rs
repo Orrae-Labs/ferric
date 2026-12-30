@@ -81,12 +81,12 @@ pub struct MetricEvent {
 }
 
 /// The kind of a metric with the number that the event reports for it.
+///
+/// A total that can also shrink is a [level](crate::LevelMetric), not an event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Measurement {
     /// An amount to add to a total that only grows.
     Counter(UnsignedOrFloat),
-    /// A change of a total that can also shrink.
-    UpDownCounter(SignedOrFloat),
     /// The current level.
     Gauge(MetricValue),
     Histogram {
@@ -107,12 +107,10 @@ impl Measurement {
                 ..
             } => MetricValue::U64(*value),
             Self::Counter(UnsignedOrFloat::F64(value))
-            | Self::UpDownCounter(SignedOrFloat::F64(value))
             | Self::Histogram {
                 sample: UnsignedOrFloat::F64(value),
                 ..
             } => MetricValue::F64(*value),
-            Self::UpDownCounter(SignedOrFloat::I64(value)) => MetricValue::I64(*value),
             Self::Gauge(value) => *value,
         }
     }
@@ -121,12 +119,6 @@ impl Measurement {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnsignedOrFloat {
     U64(u64),
-    F64(f64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SignedOrFloat {
-    I64(i64),
     F64(f64),
 }
 

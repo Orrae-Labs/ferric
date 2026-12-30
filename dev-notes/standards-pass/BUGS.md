@@ -223,8 +223,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-metrics-process
 
-- `modules/metrics-process/src/linux.rs:102` (high confidence): Real bug. `ProcessState::default()` sets the previous CPU times to 0.0, so the first state is "no sample yet" stored as zeros (an implicit state, §2.5). On the first tick the increase is all CPU time used since the process started, but `elapsed` is only about 1 s. The first `process.cpu.utilization` gauge is then far too high. Example: 4 s of startup CPU on 2 cores reports a utilization of 2.0 (200%). The cumulative counters and up-down counters are correct when they start from 0. Only the utilization gauge is wrong. windows.rs:123 has the same bug.
-- `modules/metrics-process/src/linux.rs:64` (high confidence): `unwrap_or(0)` hides a failed reading (procfs-0.18.0/src/process/mod.rs:452 returns `ProcResult<usize>`). One failed `fd_count` reports 0 open descriptors. The `process.unix.file_descriptor.count` up-down counter then gets `-N` on that tick and `+N` on the next. A failed reading looks like real churn instead of "unknown" (§5.1, §5.2).
 - `modules/metrics-process/src/linux.rs:88` (medium confidence): `std::thread::available_parallelism` replaces the `num_cpus` crate, and the rest of the workspace already uses it (core/src/runtime.rs:194, modules/http-proxy/src/connections/mod.rs:207). windows.rs:109 has the same call. This is the only use of `num_cpus` in these crates.
 
 ### ferron-observability-consolelog
@@ -478,6 +476,5 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
-- The circuit gauges (`open_total`, `partial_state`) drift when a circuit changes state after a reload, or through another host that shares the backend: the change is subtracted in a sink that never counted the old state. (from reading)
 - The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
 - `rewrite` checks whether a file exists with the percent-encoded path. (from reading)

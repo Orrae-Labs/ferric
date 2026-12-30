@@ -4,7 +4,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use ferric_observability::{
-    CompositeEventSink, Event, EventSink, Measurement, MetricAttributeValue, SignedOrFloat,
+    CompositeEventSink, Event, EventSink, LevelStore, MetricAttributeValue,
 };
 
 use crate::config::CircuitBreakerConfig;
@@ -46,11 +46,15 @@ fn config(open_duration: Duration) -> CircuitBreakerConfig {
 }
 
 #[derive(Default)]
-struct Recorder(parking_lot::Mutex<Vec<Event>>);
+struct Recorder(parking_lot::Mutex<Vec<Event>>, Arc<LevelStore>);
 
 impl EventSink for Recorder {
     fn emit(&self, event: Event) {
         self.0.lock().push(event);
+    }
+
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        Some(&self.1)
     }
 }
 
@@ -129,30 +133,19 @@ impl Fixture {
         self.circuits.get(&self.upstream).expect("circuit").status()
     }
 
-    /// The current value of an up-down counter, with the given circuit state
-    /// if it has that attribute.
-    fn counter(&self, name: &str, state: Option<&str>) -> i64 {
+    /// The value of a level, with the given circuit state if it has that
+    /// attribute.
+    fn level(&self, name: &str, state: Option<&str>) -> u64 {
+        let in_state = |value: &MetricAttributeValue| matches!(value, MetricAttributeValue::StaticStr(value) if Some(*value) == state);
         self.recorder
-            .0
-            .lock()
+            .1
+            .readings()
             .iter()
-            .filter_map(|event| {
-                let Event::Metric(metric) = event else {
-                    return None;
-                };
-                let in_state = state.is_none_or(|state| {
-                    metric.attributes.iter().any(|(_, value)| {
-                        matches!(value, MetricAttributeValue::StaticStr(value) if *value == state)
-                    })
-                });
-                if let Measurement::UpDownCounter(SignedOrFloat::I64(change)) = metric.measurement
-                    && metric.name == name
-                    && in_state
-                {
-                    return Some(change);
-                }
-                None
+            .filter(|level| level.metric.name == name)
+            .filter(|level| {
+                state.is_none() || level.attributes.iter().any(|(_, value)| in_state(value))
             })
+            .map(|level| level.amount)
             .sum()
     }
 
@@ -289,7 +282,7 @@ fn only_one_of_many_concurrent_requests_gets_the_trial() {
             fixture.logs("Upstream circuit transitioned to half-open"),
             1
         );
-        assert_eq!(fixture.counter("ferric.proxy.circuit.open_total", None), 0);
+        assert_eq!(fixture.level("ferric.proxy.circuit.open_total", None), 0);
     }
 }
 
@@ -342,8 +335,8 @@ fn a_circuit_recovers_from_any_interleaving() {
     assert!(fixture.breaker(&config).is_available(&fixture.upstream));
     let status = fixture.status();
     assert_eq!(
-        fixture.counter("ferric.proxy.circuit.open_total", None),
-        i64::from(status == CircuitStatus::Open)
+        fixture.level("ferric.proxy.circuit.open_total", None),
+        u64::from(status == CircuitStatus::Open)
     );
     for state in [
         CircuitStatus::Closed,
@@ -351,8 +344,8 @@ fn a_circuit_recovers_from_any_interleaving() {
         CircuitStatus::HalfOpen,
     ] {
         assert_eq!(
-            fixture.counter("ferric.proxy.circuit.partial_state", Some(state.label())),
-            i64::from(status == state),
+            fixture.level("ferric.proxy.circuit.partial_state", Some(state.label())),
+            u64::from(status == state),
             "{state:?}"
         );
     }
@@ -500,7 +493,7 @@ fn the_gauges_follow_the_circuit() {
             ("ferric.proxy.circuit.partial_state", Some("open")),
             ("ferric.proxy.circuit.partial_state", Some("half_open")),
         ]
-        .map(|(name, state)| fixture.counter(name, state))
+        .map(|(name, state)| fixture.level(name, state))
     };
     for _ in 0..2 {
         let admission = fixture.admit(&config);
@@ -533,7 +526,7 @@ fn a_circuit_leaves_the_gauges_that_have_it() {
             ("ferric.proxy.circuit.partial_state", Some("open")),
             ("ferric.proxy.circuit.partial_state", Some("half_open")),
         ]
-        .map(|(name, state)| fixture.counter(name, state))
+        .map(|(name, state)| fixture.level(name, state))
     };
     let admission = host.admit(&config);
     host.fail(&config, admission);
@@ -544,14 +537,14 @@ fn a_circuit_leaves_the_gauges_that_have_it() {
     assert_eq!([&host, &other_host].map(gauges), [[1, 1, 0], [0; 3]]);
 
     let (_, circuit) = host.circuits.remove(&host.upstream).expect("circuit");
-    report_forgotten_circuit(&host.upstream, circuit);
+    drop(circuit);
     assert_eq!([&host, &other_host].map(gauges), [[0; 3]; 2]);
 }
 
 // Requirement: the metrics of a new configuration have a circuit from before
-// the reload as soon as a request looks at it, whatever its state. A request
-// that outlives its configuration moves the circuit there, and is never the
-// reason that it is missing.
+// the reload as soon as a request looks at it, whatever its state. Until then,
+// the ones that had it still do, so that a target of both has it exactly once.
+// A request that outlives its configuration changes it where it is.
 #[test]
 fn a_reload_does_not_take_circuits_out_of_the_gauges() {
     let gauges = |fixture: &Fixture| {
@@ -560,7 +553,7 @@ fn a_reload_does_not_take_circuits_out_of_the_gauges() {
             ("ferric.proxy.circuit.partial_state", Some("closed")),
             ("ferric.proxy.circuit.partial_state", Some("open")),
         ]
-        .map(|(name, state)| fixture.counter(name, state))
+        .map(|(name, state)| fixture.level(name, state))
     };
     let config = config(LONG);
     let old = Fixture::new();
@@ -570,19 +563,17 @@ fn a_reload_does_not_take_circuits_out_of_the_gauges() {
     };
     let unfinished = old.admit(&config);
     old.configuration.cancel();
-    let counted_before = gauges(&old);
 
     // Before and after a request of the new configuration.
     old.admit(&config);
-    assert_eq!(gauges(&new), [0, 0, 0]);
+    assert_eq!([&old, &new].map(gauges), [[0, 1, 0], [0; 3]]);
     for _ in 0..2 {
         new.admit(&config);
-        assert_eq!(gauges(&new), [0, 1, 0]);
+        assert_eq!([&old, &new].map(gauges), [[0; 3], [0, 1, 0]]);
         old.admit(&config);
     }
     old.fail(&config, unfinished);
-    assert_eq!(gauges(&new), [1, 0, 1]);
-    assert_eq!(gauges(&old), counted_before);
+    assert_eq!([&old, &new].map(gauges), [[0; 3], [1, 0, 1]]);
 
     // The circuit stays open during another reload, so nobody is admitted.
     new.configuration.cancel();
@@ -592,8 +583,34 @@ fn a_reload_does_not_take_circuits_out_of_the_gauges() {
     };
     for _ in 0..2 {
         assert!(!newest.breaker(&config).is_available(&newest.upstream));
-        assert_eq!(gauges(&newest), [1, 0, 1]);
+        assert_eq!([&new, &newest].map(gauges), [[0; 3], [1, 0, 1]]);
     }
+}
+
+// Requirement: a circuit that no request needs after a reload leaves the metrics
+// a while later, also if nothing is forgotten, and comes back with a request.
+#[tokio::test(start_paused = true)]
+async fn an_unused_circuit_leaves_the_gauges_after_a_reload() {
+    let config = config(LONG);
+    let [removed, used] = [Fixture::new(), Fixture::new()];
+    for fixture in [&removed, &used] {
+        let admission = fixture.admit(&config);
+        fixture.fail(&config, admission);
+    }
+    let open = |fixture: &Fixture| fixture.level("ferric.proxy.circuit.open_total", None);
+    removed.configuration.cancel();
+    assert_eq!([&removed, &used].map(open), [1, 1]);
+    drop_ended_counts(Arc::clone(&removed.circuits)).await;
+    drop_ended_counts(Arc::clone(&used.circuits)).await;
+    assert_eq!([&removed, &used].map(open), [0, 1]);
+    assert_eq!(removed.recorder.1.readings(), []);
+
+    let next = Fixture {
+        circuits: Arc::clone(&removed.circuits),
+        ..Fixture::new()
+    };
+    assert!(!next.breaker(&config).is_available(&next.upstream));
+    assert_eq!(open(&next), 1);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ferric_observability::MetricEvent;
+use ferric_observability::{LevelMetric, MetricAttributeValue, MetricEvent};
 use tokio::sync::Mutex;
 
 use super::histogram::EXPO_MAX_SCALE;
@@ -97,8 +97,7 @@ fn spawn_pipeline_with(
         cancel.clone(),
         interval,
         Duration::from_secs(5),
-        exemplar_capture,
-        histogram_layout,
+        MetricStore::new(exemplar_capture, histogram_layout, Box::new(Vec::new)),
     );
     (pipeline, cancel)
 }
@@ -202,7 +201,7 @@ async fn monotonic_counter_drops_negative_deltas() {
 
 fn sum_value(aggregate: &Aggregate) -> Option<Scalar> {
     match aggregate {
-        Aggregate::Sum { value, .. } => Some(*value),
+        Aggregate::Counter { value } => Some(*value),
         Aggregate::Gauge { .. } | Aggregate::Histogram(_) => None,
     }
 }
@@ -212,9 +211,8 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     // Requirement: a sum changes only for its own instrument type and the
     // value kind it was created with; an integer sum refuses an overflowing
     // delta.
-    let mut counter = Aggregate::Sum {
+    let mut counter = Aggregate::Counter {
         value: Scalar::Double(1.0),
-        monotonic: true,
     };
     assert!(!apply(
         &mut counter,
@@ -234,7 +232,7 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     // OTLP `Sum.is_monotonic`: a monotonic sum never decreases.
     assert!(!apply(
         &mut counter,
-        &Measurement::UpDownCounter(SignedOrFloat::F64(-0.5))
+        &Measurement::Counter(UnsignedOrFloat::F64(-0.5))
     ));
     assert_eq!(sum_value(&counter), Some(Scalar::Double(1.0)));
     assert!(apply(
@@ -243,9 +241,8 @@ fn sums_refuse_other_instruments_and_value_kinds() {
     ));
     assert_eq!(sum_value(&counter), Some(Scalar::Double(3.0)));
 
-    let mut uint_counter = Aggregate::Sum {
+    let mut uint_counter = Aggregate::Counter {
         value: Scalar::Uint(u64::MAX),
-        monotonic: true,
     };
     assert!(!apply(
         &mut uint_counter,
@@ -256,33 +253,6 @@ fn sums_refuse_other_instruments_and_value_kinds() {
         &Measurement::Counter(UnsignedOrFloat::F64(1.0))
     ));
     assert_eq!(sum_value(&uint_counter), Some(Scalar::Uint(u64::MAX)));
-
-    let mut up_down = Aggregate::Sum {
-        value: Scalar::Int(5),
-        monotonic: false,
-    };
-    assert!(!apply(
-        &mut up_down,
-        &Measurement::UpDownCounter(SignedOrFloat::F64(1.0))
-    ));
-    assert!(!apply(
-        &mut up_down,
-        &Measurement::UpDownCounter(SignedOrFloat::I64(i64::MAX))
-    ));
-    assert_eq!(sum_value(&up_down), Some(Scalar::Int(5)));
-    assert!(apply(
-        &mut up_down,
-        &Measurement::UpDownCounter(SignedOrFloat::I64(-7))
-    ));
-    assert_eq!(sum_value(&up_down), Some(Scalar::Int(-2)));
-    let mut up_down = Aggregate::Sum {
-        value: Scalar::Double(5.0),
-        monotonic: false,
-    };
-    assert!(!apply(
-        &mut up_down,
-        &Measurement::Counter(UnsignedOrFloat::F64(1.0))
-    ));
 }
 
 #[test]
@@ -806,6 +776,64 @@ fn first_sum_point(metrics: &[Metric], name: &str) -> NumberDataPoint {
     sum.data_points[0].clone()
 }
 
+// Requirement: a level is a cumulative sum that is not monotonic (OTLP `Sum`), with the present
+// value of its holders, and its start time stays the same. Blocks with one pipeline and the same
+// attributes share a time series. An observable instrument reports only what is observed.
+#[test]
+fn levels_are_read_at_each_collection() {
+    static ACTIVE: LevelMetric = LevelMetric {
+        name: "active",
+        unit: "{request}",
+        description: "In progress.",
+    };
+    let reading = |method, amount| LevelReading {
+        metric: &ACTIVE,
+        attributes: vec![("method", MetricAttributeValue::StaticStr(method))],
+        amount,
+    };
+    let levels = Arc::new(parking_lot::Mutex::new(vec![
+        reading("GET", 2),
+        reading("PUT", 0),
+        reading("GET", 3),
+    ]));
+    let source = Arc::clone(&levels);
+    let store = MetricStore::new(
+        ExemplarCapture::Enabled,
+        HistogramLayout::Explicit,
+        Box::new(move || source.lock().clone()),
+    );
+    let points = || {
+        let metrics = store.collect()?;
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(
+            (&*metrics[0].name, &*metrics[0].unit),
+            ("active", "{request}")
+        );
+        let Some(metric::Data::Sum(sum)) = &metrics[0].data else {
+            panic!("not a sum");
+        };
+        assert!(!sum.is_monotonic);
+        let cumulative = i32::from(AggregationTemporality::Cumulative);
+        assert_eq!(sum.aggregation_temporality, cumulative);
+        Some(sum.data_points.clone())
+    };
+    let first = points().unwrap();
+    let values: Vec<_> = first.iter().map(|point| point.value.unwrap()).collect();
+    assert_eq!(values, [5, 0].map(number_data_point::Value::AsInt));
+
+    *levels.lock() = vec![reading("GET", 1)];
+    let second = points().unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].value, Some(number_data_point::Value::AsInt(1)));
+    assert_eq!(
+        second[0].start_time_unix_nano,
+        first[0].start_time_unix_nano
+    );
+
+    levels.lock().clear();
+    assert_eq!(points(), None);
+}
+
 #[test]
 fn groups_points_by_name_and_kind_in_first_seen_order() {
     // Requirement: one `Metric` per metric name and aggregation kind,
@@ -817,25 +845,9 @@ fn groups_points_by_name_and_kind_in_first_seen_order() {
     };
     let mut groups = MetricGroups::default();
     groups.push("a", "", "", SeriesPoint::Gauge(point(1)));
-    groups.push(
-        "b",
-        "",
-        "",
-        SeriesPoint::Sum {
-            monotonic: true,
-            point: point(2),
-        },
-    );
+    groups.push("b", "", "", SeriesPoint::Counter(point(2)));
     groups.push("a", "", "", SeriesPoint::Gauge(point(3)));
-    groups.push(
-        "a",
-        "",
-        "",
-        SeriesPoint::Sum {
-            monotonic: false,
-            point: point(4),
-        },
-    );
+    groups.push("a", "", "", SeriesPoint::Level(point(4)));
 
     let metrics = groups.finish().unwrap();
     let summary: Vec<(&str, &str, usize)> = metrics

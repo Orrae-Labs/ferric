@@ -5,15 +5,29 @@ mod tests;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferric_observability::{LevelEnd, LevelMetric, MetricAttributeValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
-    Admission, CircuitBreakerState, CircuitBreakerStateMap, CircuitReading, CircuitStatus,
-    CircuitTransition, CountedIn, Refusal,
+    Admission, CircuitBreakerState, CircuitBreakerStateMap, CircuitLevels, CircuitReading,
+    CircuitStatus, CircuitTransition, Refusal,
 };
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::unused::KEEP_UNUSED;
+
+static PARTIAL_STATE: LevelMetric = LevelMetric {
+    name: "ferric.proxy.circuit.partial_state",
+    unit: "{circuit}",
+    description: "Number of circuit breakers in each state for each backend.",
+};
+
+static OPEN_TOTAL: LevelMetric = LevelMetric {
+    name: "ferric.proxy.circuit.open_total",
+    unit: "{circuit}",
+    description: "Number of open circuit breakers for each backend.",
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Acquisition {
@@ -254,30 +268,35 @@ impl<'a> CircuitBreaker<'a> {
             }));
     }
 
-    /// Moves the circuit to its present state in the metrics that count
-    /// circuits by state. Another host or an earlier configuration can have
-    /// counted it before.
+    /// Counts the circuit in its present state in the metrics of this host, and
+    /// no longer in those of another host or an earlier configuration.
     fn count(&self, upstream: &Arc<ResolvedUpstream>) {
-        let counts = self
-            .state
-            .and_then(|circuits| circuits.get(upstream))
-            .map(|circuit| {
-                circuit.count_in(CountedIn {
-                    status: circuit.status(),
-                    event_sink: self.event_sink.clone(),
-                    metrics_resolved_ip: self.metrics_resolved_ip,
-                    configuration: Arc::clone(self.configuration),
-                })
-            });
-        let Some((count, previous)) = counts else {
-            return;
-        };
-        let trace_context = self.event_trace_context.as_ref();
-        if let Some(previous) = previous {
-            emit_count(upstream, &previous, -1, trace_context);
+        if let Some(circuit) = self.state.and_then(|circuits| circuits.get(upstream)) {
+            circuit.count(self.configuration, || self.hold_levels(upstream));
         }
-        if let Some(count) = count {
-            emit_count(upstream, &count, 1, trace_context);
+    }
+
+    fn hold_levels(&self, upstream: &Arc<ResolvedUpstream>) -> CircuitLevels {
+        let hold = |metric, state: Option<CircuitStatus>| {
+            let mut attributes =
+                crate::metrics::backend_metric_attributes(upstream, self.metrics_resolved_ip);
+            attributes.extend(state.map(|state| {
+                (
+                    "ferric.proxy.upstream.circuit_state",
+                    MetricAttributeValue::StaticStr(state.label()),
+                )
+            }));
+            self.event_sink
+                .hold_level(metric, attributes, 0, LevelEnd::Gone)
+        };
+        CircuitLevels {
+            in_state: [
+                CircuitStatus::Closed,
+                CircuitStatus::Open,
+                CircuitStatus::HalfOpen,
+            ]
+            .map(|state| (state, hold(&PARTIAL_STATE, Some(state)))),
+            open: hold(&OPEN_TOTAL, None),
         }
     }
 
@@ -374,80 +393,16 @@ pub(crate) fn emit_circuit_metric(
     }));
 }
 
-fn emit_partial_state(
-    event_sink: &ferric_observability::CompositeEventSink,
-    upstream: &Arc<ResolvedUpstream>,
-    state: CircuitStatus,
-    change: i64,
-    trace_context: Option<ferric_observability::EventTraceContext>,
-    metrics_resolved_ip: bool,
-) {
-    use ferric_observability::{Event, MetricAttributeValue, MetricEvent};
-
-    let mut attributes = crate::metrics::backend_metric_attributes(upstream, metrics_resolved_ip);
-    attributes.push((
-        "ferric.proxy.upstream.circuit_state",
-        MetricAttributeValue::StaticStr(state.label()),
-    ));
-    event_sink.emit(Event::Metric(MetricEvent {
-        name: "ferric.proxy.circuit.partial_state",
-        attributes,
-        measurement: ferric_observability::Measurement::UpDownCounter(
-            ferric_observability::SignedOrFloat::I64(change),
-        ),
-        unit: Some("{circuit}"),
-        description: Some("Number of circuit breakers in each state for each backend."),
-        trace_context,
-    }));
-}
-
-/// Adds the circuit to the metrics as `count` says, or takes it out. The
-/// metrics of a configuration that is no longer in use stay as they are.
-fn emit_count(
-    upstream: &Arc<ResolvedUpstream>,
-    count: &CountedIn,
-    change: i64,
-    trace_context: Option<&ferric_observability::EventTraceContext>,
-) {
-    let CountedIn {
-        status,
-        event_sink,
-        metrics_resolved_ip,
-        configuration,
-    } = count;
-    if configuration.is_cancelled() {
-        return;
-    }
-    emit_partial_state(
-        event_sink,
-        upstream,
-        *status,
-        change,
-        trace_context.cloned(),
-        *metrics_resolved_ip,
-    );
-    match status {
-        CircuitStatus::Open => emit_circuit_metric(
-            event_sink,
-            upstream,
-            "ferric.proxy.circuit.open_total",
-            ferric_observability::Measurement::UpDownCounter(
-                ferric_observability::SignedOrFloat::I64(change),
-            ),
-            trace_context.cloned(),
-            *metrics_resolved_ip,
-        ),
-        CircuitStatus::Closed | CircuitStatus::HalfOpen => {}
-    }
-}
-
-/// Takes a circuit that no longer exists out of the metrics.
-pub(super) fn report_forgotten_circuit(
-    upstream: &Arc<ResolvedUpstream>,
-    circuit: CircuitBreakerState,
-) {
-    if let Some(count) = circuit.into_count() {
-        emit_count(upstream, &count, -1, None);
+/// Takes the circuits out of the metrics that no request has counted again since
+/// a reload, a while after it. The new configuration can be without the backend.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn drop_ended_counts(circuits: CircuitBreakerStateMap) {
+    tokio::time::sleep(KEEP_UNUSED).await;
+    for circuit in circuits.iter() {
+        circuit.drop_ended_count();
     }
 }
 

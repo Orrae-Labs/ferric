@@ -325,6 +325,10 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             configuration: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
             sink: build_composite_sink(&registry, &config.global_config, None),
             dns_caches: Arc::clone(&self.dns_caches),
+            circuits: self
+                .state
+                .as_ref()
+                .map(|state| Arc::clone(&state.circuit_breaker_state)),
         }));
         Ok(())
     }
@@ -335,6 +339,7 @@ struct ReverseProxyModule {
     configuration: Arc<tokio_util::sync::CancellationToken>,
     sink: Arc<ferric_observability::CompositeEventSink>,
     dns_caches: Arc<DnsCaches>,
+    circuits: Option<types::circuit::CircuitBreakerStateMap>,
 }
 
 impl Module for ReverseProxyModule {
@@ -353,6 +358,9 @@ impl Module for ReverseProxyModule {
             Arc::clone(&self.dns_caches),
             Arc::clone(&self.configuration),
         ));
+        if let Some(circuits) = &self.circuits {
+            secondary_handle.spawn(upstream::circuit::drop_ended_counts(Arc::clone(circuits)));
+        }
 
         Ok(())
     }

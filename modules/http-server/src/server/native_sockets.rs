@@ -4,8 +4,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use ferric_observability::{
-    CompositeEventSink, Event, LogAttributeValue, Measurement, MetricAttributeValue, MetricEvent,
-    UnsignedOrFloat,
+    CompositeEventSink, Event, LevelGuard, LogAttributeValue, Measurement, MetricAttributeValue,
+    MetricEvent, UnsignedOrFloat,
 };
 use ferric_tls::TlsConnectionParams;
 use ferric_tls::observability::HandshakeResult;
@@ -245,43 +245,34 @@ pub(super) fn report_handshake_failure(
 /// Counts a TLS connection as active until it is dropped.
 #[must_use = "the connection counts as active only until this is dropped"]
 pub(super) struct ActiveTlsConnection {
-    observability: CompositeEventSink,
-    host: String,
+    _level: LevelGuard,
 }
 
 impl ActiveTlsConnection {
-    fn new(observability: CompositeEventSink, host: String) -> Self {
-        ferric_tls::observability::emit_connections_active(&observability, &host, 1);
+    fn new(observability: &CompositeEventSink, host: &str) -> Self {
         Self {
-            observability,
-            host,
+            _level: ferric_tls::observability::hold_active_connection(observability, host),
         }
-    }
-}
-
-impl Drop for ActiveTlsConnection {
-    fn drop(&mut self) {
-        ferric_tls::observability::emit_connections_active(&self.observability, &self.host, -1);
     }
 }
 
 /// Records a completed handshake and counts the connection as active.
 pub(super) fn record_handshake_success(
     observability: &CompositeEventSink,
-    host: String,
+    host: &str,
     duration: std::time::Duration,
     negotiated: &NegotiatedTls,
 ) -> ActiveTlsConnection {
     ferric_tls::observability::emit_handshake_duration(
         observability,
-        &host,
+        host,
         duration,
         &negotiated.params.protocol_version,
         &negotiated.params.cipher_suite,
         HandshakeResult::Success,
     );
-    ferric_tls::observability::emit_handshake_total(observability, &host, HandshakeResult::Success);
-    ActiveTlsConnection::new(observability.clone(), host)
+    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
+    ActiveTlsConnection::new(observability, host)
 }
 
 impl NegotiatedTls {
@@ -802,7 +793,7 @@ where
 mod tests {
     use std::task::{Context, Poll, Waker};
 
-    use ferric_observability::{Event, EventSink, Measurement, SignedOrFloat};
+    use ferric_observability::{Event, EventSink, LevelStore};
 
     use super::*;
 
@@ -848,18 +839,14 @@ mod tests {
         assert!(!is_server_fault(&std::io::ErrorKind::UnexpectedEof.into()));
     }
 
-    /// The sum of the changes of `tls.server.connections_active`.
     #[derive(Default)]
-    struct ActiveConnections(std::sync::atomic::AtomicI64);
+    struct ActiveConnections(Arc<LevelStore>);
 
     impl EventSink for ActiveConnections {
-        fn emit(&self, event: Event) {
-            if let Event::Metric(metric) = event
-                && let Measurement::UpDownCounter(SignedOrFloat::I64(change)) = metric.measurement
-            {
-                self.0
-                    .fetch_add(change, std::sync::atomic::Ordering::Relaxed);
-            }
+        fn emit(&self, _event: Event) {}
+
+        fn levels(&self) -> Option<&Arc<LevelStore>> {
+            Some(&self.0)
         }
     }
 
@@ -868,10 +855,10 @@ mod tests {
     #[test]
     fn a_connection_that_is_dropped_is_not_active() {
         let sink = Arc::new(ActiveConnections::default());
-        let active = || sink.0.load(std::sync::atomic::Ordering::Relaxed);
+        let active = || -> u64 { sink.0.readings().iter().map(|level| level.amount).sum() };
         let observability = CompositeEventSink::new(vec![sink.clone()]);
         let mut connection = Box::pin(async move {
-            let _active = ActiveTlsConnection::new(observability, "a.test".to_owned());
+            let _active = ActiveTlsConnection::new(&observability, "a.test");
             std::future::pending::<()>().await;
         });
         let mut cx = Context::from_waker(Waker::noop());

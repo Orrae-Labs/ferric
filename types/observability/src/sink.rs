@@ -4,7 +4,9 @@ use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use tokio_util::sync::CancellationToken;
 
 use crate::sampler::TraceSampler;
-use crate::{Event, TraceEvent};
+use crate::{
+    Event, LevelEnd, LevelGuard, LevelMetric, LevelStore, MetricAttributeValue, TraceEvent,
+};
 
 /// A sink that receives and processes observability events.
 ///
@@ -39,6 +41,12 @@ pub trait EventSink: Send + Sync {
     #[inline]
     fn processes_access(&self) -> bool {
         false
+    }
+
+    /// The levels for the target of this sink, `None` if it has no metrics.
+    #[inline]
+    fn levels(&self) -> Option<&Arc<LevelStore>> {
+        None
     }
 }
 
@@ -89,6 +97,32 @@ impl CompositeEventSink {
             .filter(|token| token.is_cancelled())
             .and_then(|_| GLOBAL_SINK.get())
             .map(|(_, sink)| sink)
+    }
+
+    /// This sink, or the one that has replaced it after a reload.
+    ///
+    /// A [`LevelGuard`] stays with the sinks that it was made for, so a holder
+    /// that a reload does not stop has to hold its level again in the new ones.
+    #[must_use]
+    pub fn in_use(self: &Arc<Self>) -> Arc<Self> {
+        self.successor().unwrap_or_else(|| Arc::clone(self))
+    }
+
+    /// Holds a part of the level of `metric` in all targets with metrics.
+    ///
+    /// A level is a fact about the server, so it has no promoted baggage of a
+    /// request.
+    pub fn hold_level(
+        &self,
+        metric: &'static LevelMetric,
+        attributes: Vec<(&'static str, MetricAttributeValue)>,
+        amount: u64,
+        end: LevelEnd,
+    ) -> LevelGuard {
+        let successor = self.successor();
+        let sinks = successor.as_ref().map_or(&self.sinks, |sink| &sink.sinks);
+        let stores = sinks.iter().filter_map(|sink| sink.levels());
+        LevelGuard::new(stores, metric, attributes, amount, end)
     }
 
     #[inline]
