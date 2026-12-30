@@ -12,13 +12,13 @@ use tracing::{debug, error, trace, trace_span, warn};
 
 use crate::{
     Dir, Duration, EndpointConfig, Frame, Instant, MAX_CID_SIZE, MAX_STREAM_COUNT,
-    MIN_INITIAL_SIZE, Side, StreamId, TIMER_GRANULARITY, TokenStore, Transmit, TransportError,
+    MIN_INITIAL_SIZE, Side, StreamId, TIMER_GRANULARITY, Transmit, TransportError,
     TransportErrorCode, VarInt,
     cast::{as_micros, from_usize, to_u16},
     cid_generator::ConnectionIdGenerator,
     cid_queue::{CidQueue, InsertError},
     coding::BufMutExt,
-    config::{ServerConfig, TransportConfig},
+    config::TransportConfig,
     congestion::Controller,
     crypto::{self, HeaderKey, KeyPair, Keys, PacketKey},
     frame::{self, Close, Datagram, FrameStruct, NewConnectionId, NewToken, StreamMetaVec},
@@ -47,6 +47,7 @@ mod packet_builder;
 mod packet_crypto;
 mod paths;
 mod send_buffer;
+mod side;
 mod spaces;
 mod state;
 mod stats;
@@ -63,6 +64,7 @@ use datagrams::DatagramState;
 use packet_builder::{PacketBuilder, PacketStart};
 use packet_crypto::{PrevCrypto, ZeroRttCrypto};
 use paths::{Challenge, PathData, PathResponse, PathResponses};
+use side::ConnectionSide;
 use spaces::{
     PacketNumberFilter, PacketSpace, Retransmits, SendableFrames, SentPacket, ThinRetransmits,
 };
@@ -74,6 +76,7 @@ pub use assembler::Chunk;
 pub use datagrams::{Datagrams, SendDatagramError};
 pub use error::ConnectionError;
 pub use paths::RttEstimator;
+pub(crate) use side::{NewConnection, SideArgs};
 pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
 pub use streams::{
     Chunks, ClosedStream, FinishError, ReadError, RecvStream, SendStream, ShouldTransmit,
@@ -4020,63 +4023,6 @@ impl fmt::Debug for Connection {
     }
 }
 
-/// Fields of `Connection` specific to it being client-side or server-side
-enum ConnectionSide {
-    Client {
-        /// Sent in every outgoing Initial packet. Always empty after Initial keys are discarded
-        token: Bytes,
-        token_store: Arc<dyn TokenStore>,
-        server_name: String,
-    },
-    Server {
-        server_config: Arc<ServerConfig>,
-    },
-}
-
-impl ConnectionSide {
-    fn remote_may_migrate(&self) -> bool {
-        match self {
-            Self::Server { server_config } => server_config.migration,
-            Self::Client { .. } => false,
-        }
-    }
-
-    fn is_client(&self) -> bool {
-        self.side().is_client()
-    }
-
-    fn is_server(&self) -> bool {
-        self.side().is_server()
-    }
-
-    const fn side(&self) -> Side {
-        match *self {
-            Self::Client { .. } => Side::Client,
-            Self::Server { .. } => Side::Server,
-        }
-    }
-}
-
-impl From<SideArgs> for ConnectionSide {
-    fn from(side: SideArgs) -> Self {
-        match side {
-            SideArgs::Client {
-                token_store,
-                server_name,
-            } => Self::Client {
-                token: token_store.take(&server_name).unwrap_or_default(),
-                token_store,
-                server_name,
-            },
-            SideArgs::Server {
-                server_config,
-                pref_addr_cid: _,
-                path_validated: _,
-            } => Self::Server { server_config },
-        }
-    }
-}
-
 /// Logs a frame, but not the payload that it carries
 fn trace_frame(frame: &Frame) {
     if let Frame::Crypto(f) = frame {
@@ -4087,56 +4033,6 @@ fn trace_frame(frame: &Frame) {
         trace!(len = f.data.len(), "got datagram frame");
     } else {
         trace!("got frame {:?}", frame);
-    }
-}
-
-/// What [`Connection::new`] needs to know about one connection
-pub(crate) struct NewConnection {
-    pub(crate) version: u32,
-    /// The connection ID to which the client sends its first packet
-    pub(crate) init_cid: ConnectionId,
-    pub(crate) loc_cid: ConnectionId,
-    pub(crate) rem_cid: ConnectionId,
-    pub(crate) addresses: FourTuple,
-    pub(crate) now: Instant,
-    pub(crate) crypto: Box<dyn crypto::Session>,
-    pub(crate) config: Arc<TransportConfig>,
-    pub(crate) side_args: SideArgs,
-}
-
-/// Parameters to `Connection::new` specific to it being client-side or server-side
-pub(crate) enum SideArgs {
-    Client {
-        token_store: Arc<dyn TokenStore>,
-        server_name: String,
-    },
-    Server {
-        server_config: Arc<ServerConfig>,
-        pref_addr_cid: Option<ConnectionId>,
-        path_validated: bool,
-    },
-}
-
-impl SideArgs {
-    pub(crate) const fn pref_addr_cid(&self) -> Option<ConnectionId> {
-        match *self {
-            Self::Client { .. } => None,
-            Self::Server { pref_addr_cid, .. } => pref_addr_cid,
-        }
-    }
-
-    pub(crate) const fn path_validated(&self) -> bool {
-        match *self {
-            Self::Client { .. } => true,
-            Self::Server { path_validated, .. } => path_validated,
-        }
-    }
-
-    pub(crate) const fn side(&self) -> Side {
-        match *self {
-            Self::Client { .. } => Side::Client,
-            Self::Server { .. } => Side::Server,
-        }
     }
 }
 
