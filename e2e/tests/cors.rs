@@ -295,11 +295,14 @@ async fn test_cors_vary_origin_header() {
         .expect("GET failed");
 
     assert_eq!(resp.status(), 200, "Expected 200 OK");
-    let vary = resp
+    // The header may come more than once, which means the same as one list (RFC 9110, 5.3).
+    let vary: Vec<_> = resp
         .headers()
-        .get("vary")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .get_all("vary")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    let vary = vary.join(", ");
     assert!(
         vary.to_lowercase().contains("origin"),
         "Vary header should contain Origin, got: {vary}"
