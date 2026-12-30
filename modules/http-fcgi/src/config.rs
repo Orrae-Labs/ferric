@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 use ferric_http::HttpContext;
@@ -10,7 +10,7 @@ use ferric_http::HttpContext;
 pub(crate) struct FcgiConfiguration {
     pub mode: Mode,
     pub backend_server: String,
-    pub environment: HashMap<String, String>,
+    pub environment: BTreeMap<String, String>,
     pub keepalive: bool,
     pub local_limit: Option<usize>,
     /// The most bytes of a body without a length to keep in the memory.
@@ -62,7 +62,7 @@ impl FcgiConfiguration {
                     DirectiveKind::FcgiPhp => php_scripts(),
                 },
                 backend_server: backend_server?,
-                environment: HashMap::new(),
+                environment: BTreeMap::new(),
                 local_limit: None,
                 keepalive: false,
                 request_buffer: ferric_http::cgi::request_buffer(None),
@@ -87,20 +87,6 @@ impl FcgiConfiguration {
             None
         };
 
-        let mut environment = HashMap::new();
-        if let Some(entries) = cgi_children.directives.get("environment") {
-            for entry in entries {
-                let mut args_iter = entry.args.iter();
-                if let Some(name) = args_iter.next().and_then(|v| v.as_str())
-                    && let Some(value) = args_iter
-                        .next()
-                        .and_then(|v| v.as_string_with_interpolations(ctx))
-                {
-                    environment.insert(name.to_string(), value);
-                }
-            }
-        }
-
         let mode = match kind {
             DirectiveKind::FcgiPhp => php_scripts(),
             DirectiveKind::Fcgi => {
@@ -123,7 +109,7 @@ impl FcgiConfiguration {
         Some(Self {
             mode,
             backend_server: backend_server?,
-            environment,
+            environment: ferric_http::cgi::environment(Some(cgi_children), ctx),
             local_limit,
             keepalive,
             request_buffer: ferric_http::cgi::request_buffer(Some(cgi_children)),

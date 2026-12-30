@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -258,7 +258,7 @@ async fn absolute_path(path: &Path) -> PathBuf {
 async fn build_environment<B>(
     ctx: &HttpFileContext,
     request: &http::Request<B>,
-    environment: &HashMap<String, String>,
+    environment: &BTreeMap<String, String>,
 ) -> cegla_cgi::client::CgiBuilder {
     let original_request_uri = ctx
         .http

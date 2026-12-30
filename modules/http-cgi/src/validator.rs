@@ -60,7 +60,8 @@ impl ferric_core::config::validator::ConfigurationValidator for CgiConfiguration
                 }
             }
 
-            ferric_core::validate_nested!(cgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_http::cgi::validate_environment(cgi)?;
+            sub.insert("environment".to_string());
             for entry in cgi.directives.get("output_timeout").into_iter().flatten() {
                 sub.insert("output_timeout".to_string());
                 let is_usable =

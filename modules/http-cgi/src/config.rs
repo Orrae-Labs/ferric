@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use ferric_core::config::ServerConfigurationValue;
@@ -23,7 +23,7 @@ use ferric_http::HttpContext;
 pub(crate) struct CgiConfiguration {
     pub additional_extensions: HashSet<String>,
     pub interpreters: HashMap<String, InterpreterSetting>,
-    pub environment: HashMap<String, String>,
+    pub environment: BTreeMap<String, String>,
     /// `None` means no limit.
     pub output_timeout: Option<Duration>,
     /// The most bytes of a body without a length to keep in the memory.
@@ -54,7 +54,7 @@ impl CgiConfiguration {
             return Some(Self {
                 additional_extensions: HashSet::new(),
                 interpreters: HashMap::new(),
-                environment: HashMap::new(),
+                environment: BTreeMap::new(),
                 output_timeout: default_output_timeout(ctx),
                 request_buffer: ferric_http::cgi::request_buffer(None),
                 passes_authorization: ferric_http::cgi::passes_authorization(None),
@@ -93,20 +93,6 @@ impl CgiConfiguration {
             }
         }
 
-        let mut environment = HashMap::new();
-        if let Some(entries) = cgi_children.directives.get("environment") {
-            for entry in entries {
-                let mut args_iter = entry.args.iter();
-                if let Some(name) = args_iter.next().and_then(|v| v.as_str())
-                    && let Some(value) = args_iter
-                        .next()
-                        .and_then(|v| v.as_string_with_interpolations(ctx))
-                {
-                    environment.insert(name.to_string(), value);
-                }
-            }
-        }
-
         let output_timeout = cgi_children
             .get_value("output_timeout")
             .and_then(parse_output_timeout)
@@ -115,7 +101,7 @@ impl CgiConfiguration {
         Some(Self {
             additional_extensions,
             interpreters,
-            environment,
+            environment: ferric_http::cgi::environment(Some(cgi_children), ctx),
             output_timeout,
             request_buffer: ferric_http::cgi::request_buffer(Some(cgi_children)),
             passes_authorization: ferric_http::cgi::passes_authorization(Some(cgi_children)),

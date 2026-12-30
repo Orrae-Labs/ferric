@@ -1,7 +1,7 @@
 //! Steps shared by the `FastCGI` pass and file stages.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use cegla_fcgi::client::{
@@ -80,7 +80,7 @@ pub(super) fn base_environment(
 pub(super) fn finish_environment(
     mut env_builder: cegla_fcgi::client::CgiBuilder,
     http: &HttpContext,
-    environment: &HashMap<String, String>,
+    environment: &BTreeMap<String, String>,
 ) -> cegla_fcgi::client::CgiBuilder {
     if let Some(addr) = http.local_address {
         env_builder = env_builder.server_address(std::net::SocketAddr::new(

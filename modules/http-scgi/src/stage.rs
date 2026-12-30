@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use cegla_scgi::client::InvalidResponse;
@@ -175,7 +175,7 @@ const REQUEST_UNIT: &str = "{request}";
 fn build_environment<B>(
     ctx: &HttpContext,
     request: &http::Request<B>,
-    environment: &HashMap<String, String>,
+    environment: &BTreeMap<String, String>,
 ) -> cegla_scgi::client::CgiBuilder {
     let original_request_uri = ctx.original_uri.as_ref().unwrap_or_else(|| request.uri());
     let mut env_builder = cegla_scgi::client::CgiBuilder::new();
@@ -404,6 +404,7 @@ fn record_success(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::sync::Arc;
 

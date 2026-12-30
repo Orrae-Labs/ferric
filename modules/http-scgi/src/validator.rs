@@ -16,7 +16,8 @@ impl ferric_core::config::validator::ConfigurationValidator for ScgiConfiguratio
         ferric_core::validate_directive!(config, used_directives, scgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
             ferric_core::validate_nested!(scgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
-            ferric_core::validate_nested!(scgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_http::cgi::validate_environment(scgi)?;
+            sub.insert("environment".to_string());
             ferric_http::cgi::validate_request_buffer(scgi)?;
             sub.insert("request_buffer".to_string());
             ferric_http::cgi::validate_pass_authorization(scgi)?;

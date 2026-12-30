@@ -1,5 +1,9 @@
 //! What a request passes to CGI, `FastCGI` and SCGI programs.
 
+mod environment;
+
+pub use environment::{environment, validate_environment};
+
 use std::net::IpAddr;
 
 use bytes::BytesMut;

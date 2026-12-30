@@ -21,7 +21,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-http-fcgi
 
 - A non-positive limit is not validated; a negative value means unbounded.
-- An interpolated environment variable name is dropped.
 - An `fcgi` block without a backend is silently disabled.
 - `canonicalize` vs absolute path handling differs.
 - stderr is read with `unwrap_or_default`.
@@ -141,12 +140,10 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-scgi
 
-- `modules/http-scgi/src/config.rs:47` (high confidence): The validator (validator.rs:19) accepts `InterpolatedString` for the environment name. `as_str` returns `None` for it, so the `environment` entry is skipped without any error.
 - `modules/http-scgi/src/config.rs:27` (medium confidence): `scgi { environment "A" "B" }` without a `backend` passes validation, because the validator does not require a backend. At runtime `backend_server?` returns `None`, and the stage returns `Ok(true)` (stage.rs:47-50), so SCGI is silently not applied. A misconfiguration becomes "not configured".
 - `modules/http-scgi/src/stage.rs:81` (medium confidence): Errors in the backend URL (parse failure, missing host or port, a scheme other than tcp or unix, lines 81-111) are configuration errors. They are found on every request and returned as free-form `PipelineError::custom` strings. The validator only checks that the argument is a string (validator.rs:16-18). A bad `backend` passes validation and fails every request. On non-Unix platforms a `unix://` backend also fails only at request time (util.rs:59-64).
 - `modules/http-scgi/src/stage.rs:120` (medium confidence): The `ferron.scgi.failures` counter is described as "Number of SCGI requests that failed before a backend response was returned" (lines 262-265). It is only incremented on the 503 path. Other connect errors (this line), URL errors, and errors from `client_handle_scgi` (line 131) return without counting, so the metric undercounts its own description.
 - `modules/http-scgi/src/util.rs:62` (high confidence): The user-visible error text has a typo ("supports"). It is also a free-form string where `ErrorKind::Unsupported` already carries the class.
-- `modules/http-scgi/src/stage.rs:212` (low confidence): `environment` is a `HashMap`, and `CgiBuilder::var` uppercases the key (cegla-0.2.3/src/client/request.rs:25-27). If two configured names differ only in case (`environment "a" "1"` and `environment "A" "2"`), which value wins depends on HashMap iteration order. The order of the SCGI header block also varies between runs.
 
 ### ferron-http-traceid
 

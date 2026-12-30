@@ -82,7 +82,7 @@ example.com {
 }
 ```
 
-Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name. Ferric changes the name to uppercase, so a script can't get a variable such as `http_proxy` this way.
+Values use the same interpolation syntax as other directives, but names can't have variables. The name is always changed to uppercase; if two directives have the same name, the last one counts. Some variables [can't be changed](#environment-variables).
 
 A script does not get the environment of the Ferric process, because that can hold secrets for the configuration. It gets only:
 
@@ -231,7 +231,17 @@ Ferric sets these CGI environment variables automatically.
 | `SERVER_ADMIN`    | Administrator email from `admin_email`.                            |
 | `HTTPS`           | `on` when the connection is encrypted.                             |
 
-An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
+An `environment` directive overrides an automatically set variable with the same name, for example `SCRIPT_NAME` or `QUERY_STRING`. These variables can't be changed, and an `environment` directive for one of them is a configuration error:
+
+| Variable                                     | Reason                                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GATEWAY_INTERFACE`                          | Programs tell from it that they run for a web server.                                                  |
+| `HTTP_PROXY`                                 | Programs ignore it or take it from a request header ([httpoxy](https://httpoxy.org/)).                  |
+| `REMOTE_ADDR`, `REMOTE_HOST`, `REMOTE_PORT`  | Applications trust them for access rules and logs. Behind a proxy, use `client_ip_from_header`.          |
+| `CONTENT_LENGTH`                             | With another length, an application takes a part of the body for the whole, or waits for more.         |
+| `SCGI`                                       | It names the protocol.                                                                                 |
+
+`environment` also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
 ## Redirects
 

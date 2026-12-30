@@ -45,7 +45,8 @@ impl ferric_core::config::validator::ConfigurationValidator for FcgiConfiguratio
             let mut sub = std::collections::HashSet::new();
             ferric_core::validate_nested!(fcgi, used(sub), backend, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
             ferric_core::validate_nested!(fcgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
-            ferric_core::validate_nested!(fcgi, used(sub), environment, args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
+            ferric_http::cgi::validate_environment(fcgi)?;
+            sub.insert("environment".to_string());
             ferric_core::validate_nested!(fcgi, used(sub), pass, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             ferric_core::validate_nested!(fcgi, used(sub), keepalive, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
             if fcgi.directives.contains_key("limit") {
@@ -61,6 +62,7 @@ impl ferric_core::config::validator::ConfigurationValidator for FcgiConfiguratio
 
         ferric_core::validate_directive!(config, used_directives, fcgi_php, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
             validate_limit(fcgi_php)?;
+            ferric_http::cgi::validate_environment(fcgi_php)?;
             ferric_http::cgi::validate_request_buffer(fcgi_php)?;
             ferric_http::cgi::validate_pass_authorization(fcgi_php)?;
         });

@@ -64,7 +64,7 @@ example.com {
 }
 ```
 
-Values use the same interpolation syntax as other directives. Variables set here override existing variables with the same name.
+Values use the same interpolation syntax as other directives, but names can't have variables. The name is always changed to uppercase; if two directives have the same name, the last one counts. Some variables [can't be changed](#environment-variables).
 
 Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpoxy.org/) vulnerability, and the headers that are only for the connection of the client: `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`. It sets `SERVER_SOFTWARE`, `SERVER_NAME`, `SERVER_ADDR`, `SERVER_PORT`, `REQUEST_URI`, `QUERY_STRING`, `PATH_INFO`, `SCRIPT_NAME`, `AUTH_TYPE`, `REMOTE_USER`, and `SERVER_ADMIN` automatically.
 
@@ -133,7 +133,17 @@ Ferric sets these SCGI environment variables automatically.
 
 If the application runs below a prefix and builds links from `SCRIPT_NAME`, set the prefix, for example with `environment SCRIPT_NAME "/app"` in `location /app`. `REQUEST_URI` always has the path that the client asked for.
 
-An `environment` directive overrides an automatically set variable with the same name, except `GATEWAY_INTERFACE`, `QUERY_STRING`, `REQUEST_METHOD` and `SERVER_PROTOCOL`. It also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
+An `environment` directive overrides an automatically set variable with the same name, for example `SCRIPT_NAME` or `QUERY_STRING`. These variables can't be changed, and an `environment` directive for one of them is a configuration error:
+
+| Variable                                     | Reason                                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GATEWAY_INTERFACE`                          | Programs tell from it that they run for a web server.                                                  |
+| `HTTP_PROXY`                                 | Programs ignore it or take it from a request header ([httpoxy](https://httpoxy.org/)).                  |
+| `REMOTE_ADDR`, `REMOTE_HOST`, `REMOTE_PORT`  | Applications trust them for access rules and logs. Behind a proxy, use `client_ip_from_header`.          |
+| `CONTENT_LENGTH`                             | With another length, an application takes a part of the body for the whole, or waits for more.         |
+| `SCGI`                                       | It names the protocol.                                                                                 |
+
+`environment` also replaces the variable of a request header: with `environment HTTP_X_FOO "value"`, a client can't change `HTTP_X_FOO` with an `X-Foo` header.
 
 SCGI applications receive `REMOTE_USER` and `AUTH_TYPE` only with a module that sets the authenticated user, such as `http-basicauth`.
 

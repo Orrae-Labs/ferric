@@ -853,6 +853,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`REMOTE_HOST` is set**: applications got only `REMOTE_ADDR` and `REMOTE_PORT`. `REMOTE_HOST` now has the address of the client as well, because Ferric doesn't look up its name.
 - **A CGI program is stopped also if Windows does not tell whether it runs**: when the check for the end of a program failed, Ferric took the program for ended and did not stop it, so it could go on after its client had disconnected or its time had run out. Ferric now stops it, and logs the error.
 - **Headers with other bytes than UTF-8 reach the application unchanged**: Ferric replaced such bytes in a request header, for example the `é` of an old Latin-1 client, with the replacement character `U+FFFD`. On Unix, CGI, FastCGI and SCGI applications now get the bytes that the client sent.
+- **`environment` does what it says or is an error**: an `environment` with a variable in its name was ignored, and one for `QUERY_STRING`, `REQUEST_METHOD` or `SERVER_PROTOCOL` had no effect; these three can now be set. If two names differed only in their case, a random one of the values counted; now the last one does. Names that no program can read, such as an empty one, are a configuration error.
+- **Breaking: `environment` can't change what applications rely on for their security**: `CONTENT_LENGTH`, `GATEWAY_INTERFACE`, `HTTP_PROXY`, `REMOTE_ADDR`, `REMOTE_HOST`, `REMOTE_PORT` and `SCGI` are now a configuration error. To give applications the address of the client behind a proxy, use `client_ip_from_header`.
 
 #### FastCGI
 

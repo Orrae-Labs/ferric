@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use ferric_http::HttpContext;
 
@@ -8,7 +8,7 @@ use ferric_http::HttpContext;
 )]
 pub(crate) struct ScgiConfiguration {
     pub backend_server: String,
-    pub environment: HashMap<String, String>,
+    pub environment: BTreeMap<String, String>,
     /// The most bytes of a body without a length to keep in the memory.
     pub request_buffer: usize,
     /// Whether the program gets the `Authorization` that Ferric has accepted.
@@ -30,35 +30,14 @@ impl ScgiConfiguration {
                 .get_value("backend")
                 .and_then(|v| v.as_string_with_interpolations(ctx))
         })?;
-        let environment = scgi_children.map_or_else(HashMap::new, |children| {
-            environment_variables(children, ctx)
-        });
 
         Some(Self {
             backend_server,
-            environment,
+            environment: ferric_http::cgi::environment(scgi_children, ctx),
             request_buffer: ferric_http::cgi::request_buffer(scgi_children),
             passes_authorization: ferric_http::cgi::passes_authorization(scgi_children),
         })
     }
-}
-
-fn environment_variables(
-    scgi_children: &ferric_core::config::ServerConfigurationBlock,
-    ctx: &HttpContext,
-) -> HashMap<String, String> {
-    scgi_children
-        .directives
-        .get("environment")
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let mut args_iter = entry.args.iter();
-            let name = args_iter.next()?.as_str()?;
-            let value = args_iter.next()?.as_string_with_interpolations(ctx)?;
-            Some((name.to_string(), value))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -129,7 +108,7 @@ mod tests {
         assert_eq!(config.backend_server, "unix:///run/app.sock");
         assert_eq!(
             config.environment,
-            HashMap::from([
+            BTreeMap::from([
                 ("A".to_string(), "B".to_string()),
                 ("C".to_string(), "D".to_string()),
             ])
