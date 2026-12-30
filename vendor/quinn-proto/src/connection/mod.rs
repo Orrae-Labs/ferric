@@ -583,7 +583,10 @@ impl Connection {
                             self.local_cid_state.retire_prior_to()
                         );
                         self.endpoint_events
-                            .push_back(EndpointEventInner::NeedIdentifiers(now, num_new_cid));
+                            .push_back(EndpointEventInner::NeedIdentifiers {
+                                now,
+                                count: num_new_cid,
+                            });
                     }
                 }
                 Timer::MaxAckDelay => {

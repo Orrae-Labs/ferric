@@ -68,10 +68,14 @@ pub(crate) enum EndpointEventInner {
     /// The reset token and/or address eligible for generating resets has been updated
     ResetToken(SocketAddr, ResetToken),
     /// The connection needs connection identifiers
-    NeedIdentifiers(Instant, u64),
+    NeedIdentifiers { now: Instant, count: u64 },
     /// Stop routing connection ID for this sequence number to the connection
-    /// When `bool == true`, a new connection ID will be issued to peer
-    RetireConnectionId(Instant, u64, bool),
+    RetireConnectionId {
+        now: Instant,
+        sequence: u64,
+        /// Whether the peer may have another connection ID instead
+        allow_more_cids: bool,
+    },
 }
 
 /// Protocol-level identifier for a connection.

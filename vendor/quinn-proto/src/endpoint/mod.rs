@@ -122,8 +122,8 @@ impl Endpoint {
     ) -> Option<ConnectionEvent> {
         use EndpointEventInner::{Drained, NeedIdentifiers, ResetToken, RetireConnectionId};
         match event.0 {
-            NeedIdentifiers(now, n) => {
-                return self.send_new_identifiers(now, ch, n);
+            NeedIdentifiers { now, count } => {
+                return self.send_new_identifiers(now, ch, count);
             }
             ResetToken(remote, token) => {
                 let meta = self.connections.get_mut(ch.0)?;
@@ -134,9 +134,13 @@ impl Endpoint {
                     warn!("duplicate reset token");
                 }
             }
-            RetireConnectionId(now, seq, allow_more_cids) => {
-                if let Some(cid) = self.connections.get_mut(ch.0)?.loc_cids.remove(&seq) {
-                    trace!("peer retired CID {}: {}", seq, cid);
+            RetireConnectionId {
+                now,
+                sequence,
+                allow_more_cids,
+            } => {
+                if let Some(cid) = self.connections.get_mut(ch.0)?.loc_cids.remove(&sequence) {
+                    trace!("peer retired CID {}: {}", sequence, cid);
                     self.index.retire(cid);
                     if allow_more_cids {
                         return self.send_new_identifiers(now, ch, 1);

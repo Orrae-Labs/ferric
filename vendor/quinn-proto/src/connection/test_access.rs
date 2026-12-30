@@ -147,7 +147,7 @@ impl Connection {
     pub(crate) fn rotate_local_cid(&mut self, retire_prior_to: u64, now: Instant) {
         let count = self.local_cid_state.assign_retire_seq(retire_prior_to);
         self.endpoint_events
-            .push_back(EndpointEventInner::NeedIdentifiers(now, count));
+            .push_back(EndpointEventInner::NeedIdentifiers { now, count });
     }
 
     /// Check the current active remote CID sequence

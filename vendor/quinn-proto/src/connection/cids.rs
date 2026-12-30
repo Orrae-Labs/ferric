@@ -24,11 +24,11 @@ impl Connection {
             .new_cids
             .retain(|cid| cid.sequence != sequence);
         self.endpoint_events
-            .push_back(EndpointEventInner::RetireConnectionId(
+            .push_back(EndpointEventInner::RetireConnectionId {
                 now,
                 sequence,
                 allow_more_cids,
-            ));
+            });
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl Connection {
             count -= 1;
         }
         self.endpoint_events
-            .push_back(EndpointEventInner::NeedIdentifiers(now, count));
+            .push_back(EndpointEventInner::NeedIdentifiers { now, count });
     }
 
     pub(super) fn reset_cid_retirement(&mut self) {
