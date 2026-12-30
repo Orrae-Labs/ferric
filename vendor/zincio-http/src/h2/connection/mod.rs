@@ -546,8 +546,18 @@ where
         ResE: std::error::Error + 'static,
     {
         self.apply_options(options);
-        match self.read_preface().await? {
-            None => return Ok(()), // preface timeout: close quietly
+        let shutdown = self.shutdown.clone();
+        let preface = {
+            let mut read_preface = pin!(self.read_preface().fuse());
+            let mut shutdown = pin!(cancelled(shutdown).fuse());
+            futures_util::select_biased! {
+                preface = read_preface => preface?,
+                () = shutdown => None,
+            }
+        };
+        match preface {
+            // Preface timeout, or a shutdown before the client has said anything: close quietly
+            None => return Ok(()),
             Some(false) => {
                 // Invalid preface: connection error PROTOCOL_ERROR
                 // (RFC 9113 Section 3.4), then close.

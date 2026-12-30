@@ -520,6 +520,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Each `limit` in `auth_to` applies**: the first limit that Ferric met for a backend URL counted for all other blocks with this URL, also for those without a limit or with another Unix socket.
 - **An invalid backend URL is in the log**: the message was only `Failed to get headers for auth request`.
 
+#### Stopping the server
+
+- **A stop ends HTTP/2 connections that never sent a request**: over HTTP/2 without TLS, a client that had only connected could hold its connection for 10 seconds.
+
 #### Daemon mode
 
 - **Standard streams stay open in daemon mode**: when Ferron detached into the background, it pointed stdin, stdout and stderr at `/dev/null` and then closed them by mistake, so the daemon ran with no standard streams and a file it opened later could take descriptor 0, 1 or 2. They now stay open on `/dev/null`.

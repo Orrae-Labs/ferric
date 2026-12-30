@@ -385,6 +385,23 @@ fn a_graceful_shutdown_announces_itself_before_it_names_the_last_stream() {
         });
 }
 
+// Requirement: a shutdown does not wait for a client that has sent nothing yet,
+// not even the preface.
+#[test]
+fn a_shutdown_ends_a_connection_without_a_preface() {
+    let runtime = zincio::RuntimeBuilder::new().enable_timer(true).build();
+    runtime.unwrap().block_on(async {
+        let (_client, server) = tokio::io::duplex(1 << 16);
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        let conn = Connection::new(server, None).with_shutdown(shutdown);
+        zincio::time::timeout(Duration::from_secs(5), Box::pin(conn.drive()))
+            .await
+            .expect("the connection still waits for the preface")
+            .unwrap();
+    });
+}
+
 // Requirement: the time for new streams has an end, also for a client that never
 // answers the PING, whether the shutdown or the idle timeout began it. A client
 // that closes the connection instead causes no error.
