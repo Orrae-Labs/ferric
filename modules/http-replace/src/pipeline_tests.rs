@@ -1,6 +1,7 @@
 //! The stage between dynamic compression, the cache, a backend and the static
 //! file server, in the order in which the server runs them.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read as _};
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use ferric_compression_dictionary::{DictionaryCoding, DictionaryHash, sidecar_fi
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-    ServerConfigurationValue,
+    ServerConfigurationHostFilters, ServerConfigurationPort, ServerConfigurationValue,
 };
 use ferric_core::loader::ModuleLoader;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
@@ -92,6 +93,7 @@ enum Source {
 struct Server {
     runtime: zincio::Runtime,
     dir: tempfile::TempDir,
+    global: Arc<ServerConfigurationBlock>,
     block: Arc<ServerConfigurationBlock>,
     backend: Arc<Backend>,
     pipeline: Arc<Pipeline<HttpContext>>,
@@ -157,8 +159,17 @@ impl Server {
         });
 
         let config = Arc::new(ServerConfiguration {
-            global_config: Arc::clone(&block),
-            ports: std::collections::BTreeMap::new(),
+            global_config: Arc::default(),
+            ports: BTreeMap::from([(
+                "http".to_owned(),
+                vec![ServerConfigurationPort {
+                    port: Some(443),
+                    hosts: vec![(
+                        ServerConfigurationHostFilters::default(),
+                        ServerConfigurationBlock::clone(&block),
+                    )],
+                }],
+            )]),
         });
         let backend = Arc::new(Backend::default());
         let mut loaders: [Box<dyn ModuleLoader>; 4] = [
@@ -197,6 +208,7 @@ impl Server {
         Self {
             runtime: zincio::RuntimeBuilder::new().build().unwrap(),
             dir,
+            global: Arc::clone(&config.global_config),
             block,
             backend,
             pipeline: Arc::new(pipeline),
@@ -217,8 +229,7 @@ impl Server {
         ctx.original_uri = Some("/page.html".parse().unwrap());
         ctx.configuration = LayeredConfiguration::new();
         // The global configuration is the first layer, the host the second.
-        ctx.configuration
-            .add_layer(Arc::new(ServerConfigurationBlock::default()));
+        ctx.configuration.add_layer(Arc::clone(&self.global));
         ctx.configuration.add_layer(Arc::clone(&self.block));
         ctx.configuration_id = Some(ConfigurationId::from_bytes([1; 16]));
         ctx.hostname = Some("example.com".to_owned());
