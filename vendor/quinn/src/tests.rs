@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 use udp::{RecvMeta, Transmit};
 
 use super::{
-    AsyncUdpSocket, Connection, ConnectionError, Endpoint, EndpointConfig, RecvStream,
+    AsyncUdpSocket, Connection, ConnectionError, Endpoint, EndpointConfig, ReadError, RecvStream,
     Runtime as _, SendStream, TransportConfig, UdpPoller, tls,
 };
 
@@ -1331,6 +1331,32 @@ async fn a_stream_that_was_read_to_its_end_keeps_no_waker() {
     drop(waker);
     assert_eq!(recv.read_to_end(5).await.unwrap(), b"hello");
     assert_eq!(Arc::strong_count(&wake_counter), 1);
+}
+
+// Requirement: a stream that the peer has reset is not a complete one, however often and in whatever
+// way the application asks (RFC 9000 Section 3.2).
+#[tokio::test]
+async fn a_reset_is_told_each_time() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    for waits_for_reset in [false, true] {
+        let mut send = client.open_uni().await.unwrap();
+        send.write_all(b"hello").await.unwrap();
+        let mut recv = soon(server.accept_uni()).await.unwrap();
+        let mut buffer = [0; 8];
+        assert_eq!(soon(recv.read(&mut buffer)).await, Ok(Some(5)));
+        let code = 7u32.into();
+        send.reset(code).unwrap();
+        if waits_for_reset {
+            assert_eq!(soon(recv.received_reset()).await, Ok(Some(code)));
+        }
+        for _ in 0..2 {
+            let read = soon(recv.read(&mut buffer)).await;
+            assert_eq!(read, Err(ReadError::Reset(code)));
+            assert_eq!(soon(recv.received_reset()).await, Ok(Some(code)));
+        }
+    }
 }
 
 // Requirement: whoever waits for a stream to be stopped learns that this side has reset it.

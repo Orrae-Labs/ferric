@@ -53,8 +53,18 @@ pub struct RecvStream {
     conn: ConnectionRef,
     stream: StreamId,
     is_0rtt: bool,
-    all_data_read: bool,
-    reset: Option<VarInt>,
+    progress: Progress,
+}
+
+/// How far the application got with a stream
+#[derive(Debug, Clone, Copy)]
+enum Progress {
+    /// There can be something to read
+    Open,
+    /// The peer has reset it, which is all that there is to tell from now on
+    Reset(VarInt),
+    /// It was read to its end, or stopped
+    Over,
 }
 
 impl RecvStream {
@@ -63,8 +73,7 @@ impl RecvStream {
             conn,
             stream,
             is_0rtt,
-            all_data_read: false,
-            reset: None,
+            progress: Progress::Open,
         }
     }
 
@@ -297,7 +306,7 @@ impl RecvStream {
         }
         conn.inner.recv_stream(self.stream).stop(error_code)?;
         conn.wake();
-        self.all_data_read = true;
+        self.progress = Progress::Over;
         // Clean up shared state that might be left over from a cancalled read
         // operation, so `drop` doesn't have to
         conn.blocked_readers.remove(&self.stream);
@@ -339,7 +348,7 @@ impl RecvStream {
                 return Poll::Ready(Err(ResetError::ZeroRttRejected));
             }
 
-            if let Some(code) = self.reset {
+            if let Progress::Reset(code) = self.progress {
                 return Poll::Ready(Ok(Some(code)));
             }
 
@@ -349,6 +358,7 @@ impl RecvStream {
                     // Stream state has just now been freed, so the connection may need to issue new
                     // stream ID flow control credit
                     conn.wake();
+                    self.progress = Progress::Reset(error_code);
                     Poll::Ready(Ok(Some(error_code)))
                 }
                 Ok(None) => {
@@ -387,7 +397,7 @@ impl RecvStream {
         T: FnMut(&mut Chunks) -> ReadStatus<U>,
     {
         use proto::ReadError::{Blocked, Reset};
-        if self.all_data_read {
+        if matches!(self.progress, Progress::Over) {
             return Poll::Ready(Ok(None));
         }
 
@@ -396,9 +406,7 @@ impl RecvStream {
             conn.check_0rtt().map_err(|()| ReadError::ZeroRttRejected)?;
         }
 
-        // If we stored an error during a previous call, return it now. This can happen if a
-        // `read_fn` both wants to return data and also returns an error in its final stream status.
-        let status = if let Some(code) = self.reset {
+        let status = if let Progress::Reset(code) = self.progress {
             ReadStatus::Failed(None, Reset(code))
         } else {
             let mut recv = conn.inner.recv_stream(self.stream);
@@ -413,7 +421,7 @@ impl RecvStream {
         match status {
             ReadStatus::Readable(read) => Poll::Ready(Ok(Some(read))),
             ReadStatus::Finished(read) => {
-                self.all_data_read = true;
+                self.progress = Progress::Over;
                 // One can be left over from a canceled `received_reset`
                 conn.blocked_readers.remove(&self.stream);
                 Poll::Ready(Ok(read))
@@ -429,17 +437,14 @@ impl RecvStream {
                     Poll::Pending
                 }
             }
-            ReadStatus::Failed(read, Reset(error_code)) => match read {
-                None => {
-                    self.all_data_read = true;
-                    self.reset = Some(error_code);
-                    Poll::Ready(Err(ReadError::Reset(error_code)))
-                }
-                done => {
-                    self.reset = Some(error_code);
-                    Poll::Ready(Ok(done))
-                }
-            },
+            ReadStatus::Failed(read, Reset(error_code)) => {
+                // With data in `read`, the next call tells the error.
+                self.progress = Progress::Reset(error_code);
+                Poll::Ready(match read {
+                    None => Err(ReadError::Reset(error_code)),
+                    read => Ok(read),
+                })
+            }
         }
     }
 }
@@ -562,7 +567,7 @@ impl tokio::io::AsyncRead for RecvStream {
 
 impl Drop for RecvStream {
     fn drop(&mut self) {
-        if self.all_data_read {
+        if !matches!(self.progress, Progress::Open) {
             return;
         }
         let mut conn = self.conn.state.lock();
