@@ -504,7 +504,10 @@ mod tests {
         future::poll_fn,
         net::UdpSocket,
         rc::Rc,
-        sync::Arc,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
         task::{Context, Poll, Waker},
         time::Duration,
     };
@@ -758,6 +761,70 @@ mod tests {
     #[test]
     fn wakers_can_use_the_iocp_driver() {
         enter_from_wakers(AnyDriver::new_iocp().expect("a driver"));
+    }
+
+    struct CountingWaker(AtomicUsize);
+
+    impl std::task::Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Requirement: one task can wait to read from a socket while another waits to write to it.
+    /// Each is woken for its own direction, whichever began to wait first.
+    fn wait_in_both_directions(driver: AnyDriver) {
+        const SOON: Duration = Duration::from_secs(5);
+        let driver = Rc::new(driver);
+        let sender = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        for read_first in [true, false] {
+            let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+            let handle = register(&driver, &socket, RegistrationMode::Poll);
+            let [reader, writer] = [(); 2].map(|()| Arc::new(CountingWaker(AtomicUsize::new(0))));
+            let mut waits = [(&reader, Interest::READABLE), (&writer, Interest::WRITABLE)];
+            if !read_first {
+                waits.reverse();
+            }
+            for (waker, interest) in waits {
+                driver
+                    .submit_poll(&handle, Waker::from(Arc::clone(waker)), interest)
+                    .expect("a poll");
+            }
+            let wait_for = |waker: &CountingWaker| {
+                let start = std::time::Instant::now();
+                while waker.0.load(Ordering::Relaxed) == 0 && start.elapsed() < SOON {
+                    driver.wait(Some(Duration::from_millis(50)));
+                }
+                waker.0.load(Ordering::Relaxed)
+            };
+
+            assert_eq!(wait_for(&writer), 1);
+            assert_eq!(reader.0.load(Ordering::Relaxed), 0);
+            let address = socket.local_addr().expect("an address");
+            sender.send_to(b"ping", address).expect("a datagram");
+            assert_eq!(wait_for(&reader), 1);
+            assert_eq!(writer.0.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn both_directions_can_wait_on_mio() {
+        wait_in_both_directions(AnyDriver::new_mio().expect("a driver"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn both_directions_can_wait_on_uring() {
+        wait_in_both_directions(AnyDriver::new_uring().expect("a driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_directions_can_wait_on_iocp() {
+        wait_in_both_directions(AnyDriver::new_iocp().expect("a driver"));
     }
 
     /// A buffer that tells whether it is still there.

@@ -181,16 +181,48 @@ struct AfdIoStatusCtx {
 
 struct PollOp {
     registration_token: usize,
+    direction: Direction,
     io_status: Box<AfdIoStatusCtx>,
     _input: Box<AfdPollInfo>,
     _output: Box<AfdPollInfo>,
 }
 
+/// What a poll waits for. One task can wait to read from a socket while another waits to write.
+#[derive(Clone, Copy)]
+enum Direction {
+    Read,
+    Write,
+}
+
+impl Direction {
+    const fn afd_events(self) -> u32 {
+        let of_direction = match self {
+            Self::Read => AFD_POLL_RECEIVE | AFD_POLL_RECEIVE_EXPEDITED | AFD_POLL_ACCEPT,
+            Self::Write => AFD_POLL_SEND | AFD_POLL_CONNECT | AFD_POLL_CONNECT_FAIL,
+        };
+        of_direction | AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE
+    }
+}
+
+#[derive(Default)]
+struct DirectionPoll {
+    waiter: Option<Waker>,
+    poll_token: Option<usize>,
+}
+
 struct PollRegistration {
     socket: SOCKET,
-    waiter: Option<Waker>,
-    interest: Interest,
-    poll_token: Option<usize>,
+    read: DirectionPoll,
+    write: DirectionPoll,
+}
+
+impl PollRegistration {
+    const fn direction_mut(&mut self, direction: Direction) -> &mut DirectionPoll {
+        match direction {
+            Direction::Read => &mut self.read,
+            Direction::Write => &mut self.write,
+        }
+    }
 }
 
 enum HandleRegistration {
@@ -384,24 +416,6 @@ impl IocpDriver {
     }
 
     #[inline]
-    const fn interest_to_afd_events(interest: Interest) -> u32 {
-        let mut events = AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE;
-
-        if interest.is_readable() {
-            events |= AFD_POLL_RECEIVE | AFD_POLL_RECEIVE_EXPEDITED | AFD_POLL_ACCEPT;
-        }
-        if interest.is_writable() {
-            events |= AFD_POLL_SEND | AFD_POLL_CONNECT | AFD_POLL_CONNECT_FAIL;
-        }
-
-        if events == (AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE) {
-            events |= AFD_POLL_RECEIVE | AFD_POLL_SEND | AFD_POLL_ACCEPT | AFD_POLL_CONNECT;
-        }
-
-        events
-    }
-
-    #[inline]
     fn get_base_socket(socket: SOCKET, ioctl: u32) -> Result<SOCKET, io::Error> {
         let mut base_socket: SOCKET = INVALID_SOCKET;
         let mut bytes: u32 = 0;
@@ -534,17 +548,16 @@ impl IocpDriver {
         &self,
         registration_token: usize,
         socket: SOCKET,
-        interest: Interest,
+        direction: Direction,
     ) -> Result<(), io::Error> {
         let afd_handle = self.ensure_afd_handle()?;
-        let poll_events = Self::interest_to_afd_events(interest);
 
         let (poll_token, io_status_ptr, input_ptr, output_ptr) = {
             let mut state = self.state.borrow_mut();
 
-            match state.registrations.get(registration_token) {
+            match state.registrations.get_mut(registration_token) {
                 Some(HandleRegistration::Poll(registration)) => {
-                    if registration.poll_token.is_some() {
+                    if registration.direction_mut(direction).poll_token.is_some() {
                         return Ok(());
                     }
                 }
@@ -566,7 +579,7 @@ impl IocpDriver {
                 }
             }
 
-            let mut input = Box::new(AfdPollInfo::new(socket, poll_events));
+            let mut input = Box::new(AfdPollInfo::new(socket, direction.afd_events()));
             let mut output = Box::new(AfdPollInfo::new(socket, 0));
 
             let poll_entry = state.poll_ops.vacant_entry();
@@ -582,6 +595,7 @@ impl IocpDriver {
 
             poll_entry.insert(PollOp {
                 registration_token,
+                direction,
                 io_status,
                 _input: input,
                 _output: output,
@@ -589,7 +603,7 @@ impl IocpDriver {
             if let Some(HandleRegistration::Poll(registration)) =
                 state.registrations.get_mut(registration_token)
             {
-                registration.poll_token = Some(poll_token);
+                registration.direction_mut(direction).poll_token = Some(poll_token);
             }
 
             (poll_token, io_status_ptr, input_ptr, output_ptr)
@@ -622,9 +636,7 @@ impl IocpDriver {
         if let Some(HandleRegistration::Poll(registration)) =
             state.registrations.get_mut(registration_token)
         {
-            if registration.poll_token == Some(poll_token) {
-                registration.poll_token = None;
-            }
+            registration.direction_mut(direction).poll_token = None;
         }
 
         Err(Self::ntstatus_to_io_error(status))
@@ -719,10 +731,12 @@ impl IocpDriver {
                     if let Some(HandleRegistration::Poll(registration)) =
                         state.registrations.get_mut(poll.registration_token)
                     {
-                        if registration.poll_token == Some(poll_token) {
-                            registration.poll_token = None;
+                        let ended = registration.direction_mut(poll.direction);
+                        // The canceled poll of a handle that is gone can name its successor.
+                        if ended.poll_token == Some(poll_token) {
+                            ended.poll_token = None;
+                            finished.wakers.extend(ended.waiter.take());
                         }
-                        finished.wakers.extend(registration.waiter.take());
                     }
                 }
                 continue;
@@ -836,7 +850,7 @@ impl Driver for IocpDriver {
     fn register_handle_with_mode(
         &self,
         handle: &InnerRawHandle,
-        interest: Interest,
+        _interest: Interest,
         mode: RegistrationMode,
     ) -> Result<Token, io::Error> {
         match mode {
@@ -879,9 +893,8 @@ impl Driver for IocpDriver {
                 let token = Token(entry.key());
                 entry.insert(HandleRegistration::Poll(PollRegistration {
                     socket: base_socket,
-                    waiter: None,
-                    interest,
-                    poll_token: None,
+                    read: DirectionPoll::default(),
+                    write: DirectionPoll::default(),
                 }));
                 Ok(token)
             }
@@ -895,9 +908,11 @@ impl Driver for IocpDriver {
             .borrow_mut()
             .registrations
             .try_remove(handle.token.0);
-        let poll_token = match registration {
-            Some(HandleRegistration::Completion) => None,
-            Some(HandleRegistration::Poll(registration)) => registration.poll_token,
+        let poll_tokens = match registration {
+            Some(HandleRegistration::Completion) => [None, None],
+            Some(HandleRegistration::Poll(registration)) => {
+                [registration.read.poll_token, registration.write.poll_token]
+            }
             None => {
                 return Err(io::Error::new(
                     ErrorKind::NotFound,
@@ -909,7 +924,7 @@ impl Driver for IocpDriver {
             }
         };
 
-        if let Some(poll_token) = poll_token {
+        for poll_token in poll_tokens.into_iter().flatten() {
             self.cancel_poll_operation(poll_token);
         }
         self.disassociate_iocp_handle(handle);
@@ -971,6 +986,11 @@ impl Driver for IocpDriver {
         waker: Waker,
         interest: Interest,
     ) -> Result<(), io::Error> {
+        let direction = if interest.is_writable() {
+            Direction::Write
+        } else {
+            Direction::Read
+        };
         let (socket, should_arm, replaced) = {
             let mut state = self.state.borrow_mut();
             let registration = state.registrations.get_mut(handle.token.0).ok_or_else(|| {
@@ -993,18 +1013,15 @@ impl Driver for IocpDriver {
                 ));
             };
 
-            registration.interest = interest;
-            let replaced = Self::update_waiter(&mut registration.waiter, waker);
-            (
-                registration.socket,
-                registration.poll_token.is_none(),
-                replaced,
-            )
+            let socket = registration.socket;
+            let poll = registration.direction_mut(direction);
+            let replaced = Self::update_waiter(&mut poll.waiter, waker);
+            (socket, poll.poll_token.is_none(), replaced)
         };
         drop(replaced);
 
         if should_arm {
-            self.arm_poll_operation(handle.token.0, socket, interest)?;
+            self.arm_poll_operation(handle.token.0, socket, direction)?;
         }
 
         Ok(())
