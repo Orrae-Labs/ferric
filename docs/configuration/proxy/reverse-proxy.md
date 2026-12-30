@@ -592,10 +592,9 @@ HTTP/3 always uses TLS, so the URL has to start with `https://`, and the name of
 > Open the port of the backend for UDP in the firewalls between Ferric and the backend. UDP does not say when nobody listens on a port or a firewall drops the packets. Ferric then only notices it after `connection_timeout`, and the client gets `504`.
 
 - If a host has several addresses, Ferric tries the next one when an address fails or has not answered for 250 ms, and uses the first that answers.
-- Ferric sends a small packet on an open connection every 5 seconds. If a backend no longer answers, for example because its machine has crashed, new requests go to a new connection about 1 second after the first request without an answer, or after four round trips if that is longer. Ferric gives the old connection up after 10 to 15 seconds, and the requests on it fail.
-- If the headers of a request are larger than the backend accepts (`SETTINGS_MAX_FIELD_SECTION_SIZE`), the client gets `431`. Ferric does not send such a request, tries no other backend, and does not count this as a failure of the backend.
+- Ferric sends a small packet on an open connection every 5 seconds. If a backend no longer answers, for example because its machine has crashed, Ferric gives the connection up after 10 to 15 seconds, and its requests fail.
 - Large responses need more CPU time than over HTTP/2. In a test on one machine, downloads of 20 MB from another Ferric server were about half as fast. Small responses under load were equally fast. In a network without packet loss, HTTP/2 is often the better choice.
-- The backend can be another Ferric server with [`client_auth`](/docs/use-cases/https/mtls#ferric-as-the-backend). It checks the client certificate over HTTP/3 as over TCP.
+- A Ferric server [never asks for client certificates over HTTP/3](/docs/configuration/security/tls). If the backend is Ferric with `client_auth`, use HTTP/2 or HTTP/1.1.
 
 ### TLS
 
