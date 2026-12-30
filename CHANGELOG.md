@@ -839,6 +839,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 connections recover faster from an outage**: after a long period in which all packets were lost, Cubic aimed for half of the earlier rate instead of 70 % of it, as RFC 9438 section 4.8 says.
 - **HTTP/3 connections grow to the rate that RFC 9438 describes**: Cubic lost a part of each increase of its congestion window by rounding, and followed the window of Reno only roughly on short links.
 - **A repeated reset of a QUIC stream does not end the connection**: when an acknowledgment got lost, the peer sent its reset of a stream again. If other streams had used the receive window in the meantime, the server counted the data of the stream a second time and closed the connection.
+- **A reset HTTP/3 stream returns its window once**: when a client reset a stream whose data was not read, and the server then stopped the stream, the unread bytes were added to the receive window of the connection twice.
 
 #### HTTP basic authentication
 
