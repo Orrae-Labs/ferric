@@ -308,21 +308,32 @@ impl std::error::Error for SendError {
     }
 }
 
-/// The connection to the server that got the last datagram.
+/// How long a server gets nothing after no connection to it was possible. Each
+/// attempt can ask the DNS servers, and metrics can come with every request.
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The connection to one server.
+enum Connection {
+    New,
+    Open(tokio::net::UdpSocket),
+    Failed { at: tokio::time::Instant },
+}
+
 #[derive(Default)]
-struct Connection {
-    socket: Option<(Server, tokio::net::UdpSocket)>,
+struct Connections {
+    by_server: HashMap<Server, Connection>,
     failures: FailureLog,
 }
 
-impl Connection {
-    /// Sends a datagram, and connects before that if the server is another one.
+impl Connections {
+    /// Sends a datagram, and connects before that if this is the first one.
     async fn send(&mut self, server: &Server, metric: &str, datagram: &str) {
         if let Err(error) = self.try_send(server, metric, datagram).await {
             self.failures.report(&error);
         }
     }
 
+    /// Drops the datagram without an error shortly after a failed connection.
     async fn try_send(
         &mut self,
         server: &Server,
@@ -334,15 +345,31 @@ impl Connection {
                 metric: metric.to_owned(),
             });
         }
-        let socket = match self.socket.take() {
-            Some((current, socket)) if current == *server => socket,
-            Some(_) | None => connect(server).await?,
-        };
-        let (_, socket) = self.socket.insert((server.clone(), socket));
-        socket
-            .send(datagram.as_bytes())
-            .await
-            .map_err(|error| SendError::Send(server.clone(), error))?;
+        let connection = self
+            .by_server
+            .entry(server.clone())
+            .or_insert(Connection::New);
+        if let Connection::Failed { at } = connection
+            && at.elapsed() < RECONNECT_INTERVAL
+        {
+            return Ok(());
+        }
+        if !matches!(connection, Connection::Open(_)) {
+            *connection = match connect(server).await {
+                Ok(socket) => Connection::Open(socket),
+                Err(error) => {
+                    let at = tokio::time::Instant::now();
+                    *connection = Connection::Failed { at };
+                    return Err(error);
+                }
+            };
+        }
+        if let Connection::Open(socket) = connection {
+            socket
+                .send(datagram.as_bytes())
+                .await
+                .map_err(|error| SendError::Send(server.clone(), error))?;
+        }
         Ok(())
     }
 }
@@ -443,7 +470,7 @@ impl LevelReports {
         levels
     }
 
-    async fn send(&mut self, connection: &mut Connection) {
+    async fn send(&mut self, connections: &mut Connections) {
         let Some((_, servers)) = self.servers.get() else {
             return;
         };
@@ -456,38 +483,35 @@ impl LevelReports {
         }
         for (LevelSeries { server, name, tags }, amount) in levels {
             let datagram = format!("{name}:{amount}|g{tags}");
-            connection.send(&server, &name, &datagram).await;
+            connections.send(&server, &name, &datagram).await;
         }
     }
 }
 
 /// Consume metric events from the channel and send them to the `StatsD` server
-/// as UDP datagrams, and report the levels now and then. The UDP socket is
-/// recreated when the target address changes, and after a reload.
+/// as UDP datagrams, and report the levels now and then. A reload starts with
+/// new connections.
 async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: LevelReports) {
-    let mut connection = Connection::default();
-    let mut baggage_tracker = DistinctValueTracker::new();
+    let mut connections = Connections::default();
+    let mut baggage_trackers: HashMap<Server, DistinctValueTracker> = HashMap::new();
     let mut level_reports = tokio::time::interval(LEVEL_REPORT_INTERVAL);
     level_reports.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    // FIXME: the whole config is parsed again for every metric event, and
-    // the consumer keeps one socket and one distinct-value tracker for all
-    // observability blocks. Two blocks with different targets rebind the
-    // socket on alternating events and share `max_distinct` caps. Parse once
-    // per config generation and keep a socket and tracker per target.
+    // FIXME: the whole config is parsed again for every metric event. Parse it
+    // once per configuration.
     loop {
         let event = tokio::select! {
             event = events.recv(config_with_server) => event,
             _ = level_reports.tick() => {
-                levels.send(&mut connection).await;
+                levels.send(&mut connections).await;
                 continue;
             }
         };
         let (msg, config, server) = match event {
             Some(TargetEvent::Event(msg, config, server)) => (msg, config, server),
             Some(TargetEvent::Reloaded(_servers)) => {
-                connection = Connection::default();
-                baggage_tracker = DistinctValueTracker::new();
+                connections = Connections::default();
+                baggage_trackers.clear();
                 continue;
             }
             None => break,
@@ -499,10 +523,12 @@ async fn run_statsd_consumer(mut events: TargetEvents<Server>, mut levels: Level
             metric_event,
             &config,
             msg.control_plane_metadata.as_ref(),
-            &mut baggage_tracker,
+            baggage_trackers.entry(server.clone()).or_default(),
         );
         if let Some(datagram) = datagram {
-            connection.send(&server, metric_event.name, &datagram).await;
+            connections
+                .send(&server, metric_event.name, &datagram)
+                .await;
         }
     }
 }
@@ -1007,18 +1033,76 @@ mod tests {
     }
 
     // Requirement: the log tells why a server gets no metrics, for each server.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failure_names_the_server_and_the_reason() {
         let server = ("host.invalid".to_owned(), NonZeroU16::MIN);
-        let error = Connection::default()
-            .try_send(&server, "a", "a:1|c")
-            .await
-            .unwrap_err();
+        let mut connections = Connections::default();
+        let mut send = async || connections.try_send(&server, "a", "a:1|c").await;
+        let error = send().await.unwrap_err();
         std::assert_matches!(&error, SendError::Resolve(..));
         let reason = error.source().unwrap().to_string();
         let message = error.to_string();
         assert!(message.contains("host.invalid:1"), "{message}");
         assert!(message.contains(&reason), "{message}");
+
+        // Requirement: metrics do not repeat the DNS lookup before some time has passed.
+        send().await.unwrap();
+        tokio::time::advance(RECONNECT_INTERVAL).await;
+        std::assert_matches!(send().await, Err(SendError::Resolve(..)));
+    }
+
+    // Requirement: each server has a connection and a limit for baggage of its own.
+    #[tokio::test]
+    async fn servers_do_not_share_a_limit() {
+        let sockets = [(); 2].map(|()| {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            socket
+        });
+        let events = SharedEventChannel::new();
+        let received = events.receiver();
+        let mut targets = std::collections::HashSet::new();
+        for (socket, tenant) in sockets.iter().zip(["a", "b"]) {
+            let port = socket.local_addr().unwrap().port();
+            let limit = entry(vec![number(1)], None);
+            let key = entry(
+                vec![string("tenant")],
+                Some(block(vec![("max_distinct", limit)])),
+            );
+            let context = ObservabilityContext::new(Arc::new(block(vec![
+                ("host", entry(vec![string("127.0.0.1")], None)),
+                ("port", entry(vec![number(i64::from(port))], None)),
+                ("datadog", entry(vec![boolean(true)], None)),
+                ("baggage", entry(vec![], Some(block(vec![("key", key)])))),
+            ])));
+            targets.insert(config_with_server(&context.log_config).1);
+            let sink = StatsdEventSink {
+                events: events.sender(&context, "statsd"),
+            };
+            let one = Measurement::Counter(UnsignedOrFloat::U64(1));
+            let mut event = metric("n", one, None, vec![]);
+            event.trace_context = Some(ferric_observability::EventTraceContext {
+                trace_id: "0".repeat(32).parse().unwrap(),
+                span_id: "0".repeat(16).parse().unwrap(),
+                baggage: Some(format!("tenant={tenant}")),
+                sampled: None,
+                tracestate: None,
+            });
+            sink.emit(Event::Metric(event));
+        }
+        let servers = Arc::new(PerConfiguration::new());
+        servers.set(Arc::new(targets));
+        let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
+        drop(events);
+
+        run_statsd_consumer(TargetEvents::new(received, servers), levels).await;
+
+        for (socket, tenant) in sockets.iter().zip(["a", "b"]) {
+            let mut datagram = [0; 64];
+            let length = socket.recv(&mut datagram).unwrap();
+            let datagram = std::str::from_utf8(&datagram[..length]).unwrap();
+            assert_eq!(datagram, format!("n:1|c|#tenant:{tenant}"));
+        }
     }
 
     #[test]
@@ -1182,20 +1266,20 @@ mod tests {
                 let attributes = vec![("method", MetricAttributeValue::StaticStr(method))];
                 sink.hold_level(&ACTIVE, attributes, amount, LevelEnd::Gone)
             };
-            let mut connection = Connection::default();
+            let mut connections = Connections::default();
             let mut reports = LevelReports::new(events.levels().clone(), servers(port));
             let _get = hold("GET", 3);
             let put = hold("PUT", 2);
-            reports.send(&mut connection).await;
+            reports.send(&mut connections).await;
             assert_eq!(received(), with_both);
             drop(put);
-            reports.send(&mut connection).await;
+            reports.send(&mut connections).await;
             assert_eq!(received(), with_one);
-            reports.send(&mut connection).await;
+            reports.send(&mut connections).await;
             assert_eq!(received(), with_one[..1]);
 
             reports.servers = servers(1);
-            reports.send(&mut connection).await;
+            reports.send(&mut connections).await;
             assert_eq!(received(), [""; 0]);
         }
     }
