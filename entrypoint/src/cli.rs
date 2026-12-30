@@ -127,17 +127,32 @@ pub(crate) enum WinServiceCommands {
     Uninstall,
 }
 
-#[inline]
+/// Parses the `key=value;key2=value2` text of `--config-params`.
+///
+/// # Errors
+///
+/// Returns an error for a part without `=` or a name, and for a repeated name.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn parse_config_params(params_str: &str) -> HashMap<String, String> {
+pub(crate) fn parse_config_params(text: &str) -> anyhow::Result<HashMap<String, String>> {
     let mut params = HashMap::new();
-    for pair in params_str.split(';') {
-        if let Some((key, value)) = pair.split_once('=') {
-            params.insert(key.trim().to_string(), value.trim().to_string());
+    for pair in text
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+    {
+        let (key, value) = pair
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .filter(|(key, _)| !key.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("`{pair}` in `--config-params` is not in the form `key=value`")
+            })?;
+        if params.insert(key.to_owned(), value.to_owned()).is_some() {
+            anyhow::bail!("`--config-params` has the parameter `{key}` more than once");
         }
     }
-    params
+    Ok(params)
 }

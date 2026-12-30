@@ -62,9 +62,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-entrypoint
 
-- `entrypoint/src/service.rs:145` (high confidence): run_service_impl reports Running before the server loads its config, then exits through `?` paths without a terminal status: this early return, and `status_handle.set_service_status(status)?`. The SCM is left believing the service runs while the thread has ended. When crate::run fails, the service reports Stopped with `exit_code: ServiceExitCode::Win32(0)` (success), so a config error looks like a clean stop. service_main writes the error with eprintln!, and a service has no console to show it.
-- `entrypoint/src/cli.rs:203` (high confidence): Malformed `--config-params` input is silently dropped: a segment without '=' (`watch;file=x`) is skipped, an empty key (`=x`) is accepted, and a repeated key silently overwrites the earlier one. The grammar (no escaping for ';' or '=' in values) is not documented next to the parser, and no test covers either side of the boundary.
-- `entrypoint/src/lib.rs:713` (high confidence): `-c/--config` is silently ignored whenever `--config-params` contains any pair. `ferron run -c site.conf --config-params drift_hints=false` drops site.conf and fails with "'file' parameter is required" (config-ferronconf/src/lib.rs:41). The extension of the ignored path still picks the adapter at lines 700-711. load_config_adapters has the same code at lib.rs:456-458.
 - `entrypoint/src/panic.rs:13` (low confidence): If location() were None, the fallback reports the location inside panic_hook as the crash site, a wrong value presented as the real one (also at lines 24-26).
 
 ### ferron-http-abuseban

@@ -264,10 +264,12 @@ Directives inherit from outer blocks to inner blocks. A `location` block starts 
 
 ## Hot reload
 
+`--config-params` takes settings for how Ferric loads the configuration, in the form `name=value;name2=value2`. `file` is another way to name the configuration file, so it cannot be combined with `-c`.
+
 Ferric detects a change to a `.conf` file and reloads the configuration gracefully:
 
 ```bash
-ferric run --config-params 'watch=1;file=ferric.conf' --config-adapter ferricconf
+ferric run -c ferric.conf --config-params 'watch=1'
 ```
 
 Included files count too, and so does a new or removed file that matches the pattern of an `include`, such as `conf.d/*.conf`. To turn `watch` on, use `1` or `true`. To turn it off, use `0` or `false`. Any other value is an error.
@@ -305,7 +307,7 @@ Ferric compares file modification times on a timer and does not re-parse the fil
 Drift hints are on by default. To disable them:
 
 ```bash
-ferric run --config-params 'drift_hints=false;file=ferric.conf' --config-adapter ferricconf
+ferric run -c ferric.conf --config-params 'drift_hints=false'
 ```
 
 The `GET /status` endpoint of the admin API reports the state in the `config_drift` and `config_drift_hints_enabled` fields.

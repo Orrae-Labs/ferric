@@ -421,7 +421,7 @@ JSON configuration files support hot reload. When the file changes, `Configurati
 To enable hot reload, pass the `watch` adapter parameter:
 
 ```bash
-ferric run --config-params 'watch=1;file=ferric.json' --config-adapter json
+ferric run -c ferric.json --config-params 'watch=1'
 ```
 
 ### Configuration drift hints
@@ -429,7 +429,7 @@ ferric run --config-params 'watch=1;file=ferric.json' --config-adapter json
 Hot reload is off by default. Ferric can still detect a JSON file that changed on disk without a reload. Drift hints are on by default. To disable them:
 
 ```bash
-ferric run --config-params 'drift_hints=false;file=ferric.json' --config-adapter json
+ferric run -c ferric.json --config-params 'drift_hints=false'
 ```
 
 See [Configuration drift hints](/docs/configuration/fundamentals/syntax#configuration-drift-hints) for details.

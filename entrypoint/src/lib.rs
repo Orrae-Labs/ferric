@@ -22,7 +22,7 @@ use std::io::Write as _;
 use std::sync::Arc;
 
 use clap::Parser;
-use ferric_core::config::adapter::ConfigurationAdapter;
+use ferric_core::config::adapter::{ConfigurationAdapter, flag_param};
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
@@ -418,25 +418,38 @@ type ConfigAdapterRegistry = HashMap<&'static str, Box<dyn ConfigurationAdapter>
 struct ResolvedAdapter {
     adapter: Box<dyn ConfigurationAdapter>,
     params: HashMap<String, String>,
+    /// Whether Ferric warns about a changed configuration file that it has not loaded.
+    drift_hints: bool,
 }
 
 /// Takes the adapter named by `--config-adapter` out of `registry`, or else
 /// the one that claims the configuration file's extension, and builds its
-/// parameters: those from `--config-params`, or else only `file` set to the
-/// configuration path.
+/// parameters: those from `--config-params`, and `file`, which `--config` sets.
 ///
 /// When several adapters claim the extension, the one with the smallest name
 /// is chosen.
 ///
 /// # Errors
 ///
-/// Fails when no adapter is named and none claims the extension, or when
-/// the named adapter is not registered.
+/// Fails when no adapter is named and none claims the extension, when the named adapter is
+/// not registered, or when a parameter cannot be used.
 fn resolve_config_adapter(
     config: &ConfigSource,
     registry: &mut ConfigAdapterRegistry,
 ) -> Result<ResolvedAdapter, EntrypointError> {
-    let path = config.path.as_deref().unwrap_or("./ferric.conf");
+    let mut params = parse_config_params(config.params.as_deref().unwrap_or_default())?;
+    if let Some(path) = &config.path
+        && let Some(file) = params.insert("file".to_owned(), path.clone())
+    {
+        return Err(anyhow::anyhow!(
+            "Both `--config {path}` and `file={file}` in `--config-params` name the \
+             configuration file. Use only one of them"
+        )
+        .into());
+    }
+    let path = params
+        .entry("file".to_owned())
+        .or_insert_with(|| "./ferric.conf".to_owned());
 
     let adapter_name = config.adapter.as_deref().or_else(|| {
         let extension = std::path::Path::new(path).extension()?.to_str()?;
@@ -446,19 +459,20 @@ fn resolve_config_adapter(
             .map(|(name, _)| *name)
             .min()
     });
-
-    let mut params = config.params.as_deref().map_or_default(parse_config_params);
-    if params.is_empty() {
-        params.insert("file".to_string(), path.to_owned());
-    }
-
     let adapter_name = adapter_name.ok_or(EntrypointError::AdapterNotDetermined)?;
 
     let adapter = registry
         .remove(adapter_name)
         .ok_or(EntrypointError::AdapterNotFound)?;
 
-    Ok(ResolvedAdapter { adapter, params })
+    let drift_hints = flag_param(&params, "drift_hints", true)
+        .map_err(|error| EntrypointError::Failed(Box::new(error)))?;
+
+    Ok(ResolvedAdapter {
+        adapter,
+        params,
+        drift_hints,
+    })
 }
 
 struct ConfigLoadResult {
@@ -479,6 +493,7 @@ fn load_config_adapters(
     let ResolvedAdapter {
         adapter: config_adapter,
         params: adapter_params,
+        drift_hints: _,
     } = resolve_config_adapter(config, &mut config_registry)?;
 
     Ok(ConfigLoadResult {
@@ -828,16 +843,15 @@ pub(crate) fn run(
     let registry = registry_builder.build();
     registry.check().map_err(anyhow::Error::from)?;
 
-    let ResolvedAdapter {
-        adapter: config_adapter,
-        params: config_adapter_params,
-    } = resolve_config_adapter(config, &mut config_registry)?;
+    let adapter = resolve_config_adapter(config, &mut config_registry)?;
+    ferric_core::admin::ADMIN_METRICS
+        .config_drift_hints_enabled
+        .store(adapter.drift_hints, std::sync::atomic::Ordering::Relaxed);
 
     load_modules(
         loaders,
         &registry,
-        config_adapter.as_ref(),
-        &config_adapter_params,
+        &adapter,
         &global_validator_registry,
         &per_protocol_validator_registry,
         &std::rc::Rc::new(scoped_validator_registry),
@@ -1057,8 +1071,7 @@ fn record_successful_load(
 fn load_modules(
     mut loaders: Vec<Box<dyn ModuleLoader>>,
     registry: &Arc<Registry>,
-    config_adapter: &dyn ConfigurationAdapter,
-    config_adapter_params: &HashMap<String, String>,
+    adapter: &ResolvedAdapter,
     global_validator_registry: &[ConfigValidator],
     per_protocol_validator_registry: &PerProtocolValidators,
     scoped_validator_registry: &ScopedValidators,
@@ -1069,13 +1082,6 @@ fn load_modules(
     // them out.
     let mut runtime = None;
     let mut watcher = None;
-
-    let drift_hints_enabled = config_adapter_params
-        .get("drift_hints")
-        .is_none_or(|v| v != "false" && v != "0");
-    ferric_core::admin::ADMIN_METRICS
-        .config_drift_hints_enabled
-        .store(drift_hints_enabled, std::sync::atomic::Ordering::Relaxed);
 
     // One token for all loads: a shutdown can be requested during any of them.
     let shutdown_token = SHUTDOWN_TOKEN.load_full();
@@ -1088,8 +1094,8 @@ fn load_modules(
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
         let (runtime, mut watcher_obtained, stale_watcher) = match load_modules_config(
-            config_adapter,
-            config_adapter_params,
+            adapter.adapter.as_ref(),
+            &adapter.params,
             &mut loaders,
             global_validator_registry,
             per_protocol_validator_registry,
@@ -1363,22 +1369,43 @@ mod tests {
         assert_eq!(resolved.params, file_param("site.json"));
     }
 
+    // Requirement: `--config` works with every other parameter.
     #[test]
-    fn config_params_replace_file_param() {
-        let mut registry = registry(JSON_AND_CONF);
-        let resolved = resolve_config_adapter(
-            &source(Some("site.json"), Some("url = x ; mode=y"), None),
-            &mut registry,
-        )
-        .unwrap();
-        assert_eq!(resolved.adapter.file_extensions(), ["json"]);
-        assert_eq!(
-            resolved.params,
-            HashMap::from([
-                ("url".to_string(), "x".to_string()),
-                ("mode".to_string(), "y".to_string()),
-            ])
-        );
+    fn config_params_add_to_the_path() {
+        for source in [
+            source(Some("site.json"), Some("url = x ; mode=y=z;"), None),
+            source(None, Some("url=x;mode=y=z;file=site.json"), None),
+        ] {
+            let resolved = resolve_config_adapter(&source, &mut registry(JSON_AND_CONF)).unwrap();
+            assert_eq!(resolved.adapter.file_extensions(), ["json"]);
+            let mut params = file_param("site.json");
+            params.insert("url".to_owned(), "x".to_owned());
+            params.insert("mode".to_owned(), "y=z".to_owned());
+            assert_eq!(resolved.params, params);
+        }
+    }
+
+    // Requirement: no part of `--config-params` is ignored.
+    #[test]
+    fn unusable_config_params_are_refused() {
+        for (path, params, named) in [
+            (None, "watch", "`watch`"),
+            (None, "=1", "`=1`"),
+            (None, "watch=1; watch=0", "`watch`"),
+            (Some("a.conf"), "file=b.conf", "`file=b.conf`"),
+            (None, "drift_hints=no", "'drift_hints'"),
+        ] {
+            let source = source(path, Some(params), None);
+            let Err(error) = resolve_config_adapter(&source, &mut registry(JSON_AND_CONF)) else {
+                panic!("`{params}` was accepted");
+            };
+            assert!(error.to_string().contains(named), "{error}");
+        }
+        for (params, drift_hints) in [("drift_hints=0", false), ("drift_hints=true", true)] {
+            let source = source(None, Some(params), None);
+            let resolved = resolve_config_adapter(&source, &mut registry(JSON_AND_CONF)).unwrap();
+            assert_eq!(resolved.drift_hints, drift_hints);
+        }
     }
 
     #[test]
