@@ -99,12 +99,12 @@ impl Incoming {
     }
 
     /// The local IP address which was used when the peer established the connection
-    pub fn local_ip(&self) -> Option<IpAddr> {
+    pub const fn local_ip(&self) -> Option<IpAddr> {
         self.inner().local_ip()
     }
 
     /// The peer's UDP address
-    pub fn remote_address(&self) -> SocketAddr {
+    pub const fn remote_address(&self) -> SocketAddr {
         self.inner().remote_address()
     }
 
@@ -115,7 +115,7 @@ impl Incoming {
     ///
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
-    pub fn remote_address_validated(&self) -> bool {
+    pub const fn remote_address_validated(&self) -> bool {
         self.inner().remote_address_validated()
     }
 
@@ -123,12 +123,12 @@ impl Incoming {
     ///
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
-    pub fn may_retry(&self) -> bool {
+    pub const fn may_retry(&self) -> bool {
         self.inner().may_retry()
     }
 
     /// The original destination CID when initiating the connection
-    pub fn orig_dst_cid(&self) -> ConnectionId {
+    pub const fn orig_dst_cid(&self) -> ConnectionId {
         *self.inner().orig_dst_cid()
     }
 }
