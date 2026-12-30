@@ -21,7 +21,7 @@
 
 mod reaper;
 
-pub(crate) use reaper::{start_zombie_reaper, UnreapedChild};
+pub(crate) use reaper::{reap_zombies, UnreapedChild};
 use reaper::{SharedChild, StatusReceiver};
 
 use std::ffi::OsStr;
@@ -657,9 +657,12 @@ impl Child {
     ///
     /// Returns an error if waiting for the process to exit fails.
     #[inline]
-    #[expect(
-        clippy::future_not_send,
-        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+    #[cfg_attr(
+        unix,
+        expect(
+            clippy::future_not_send,
+            reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
+        )
     )]
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let _ = self.stdin.take(); // Similarly to std::process::Child::wait

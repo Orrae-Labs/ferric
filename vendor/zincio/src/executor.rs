@@ -39,7 +39,7 @@ use crate::blocking::DefaultBlockingThreadPool;
 use crate::blocking::{BlockingThreadPool, SpawnBlockingError};
 use crate::driver::AnyDriver;
 #[cfg(feature = "process")]
-use crate::process::{start_zombie_reaper, UnreapedChild};
+use crate::process::{reap_zombies, UnreapedChild};
 use crate::task::{Message, Scheduler};
 #[cfg(feature = "time")]
 use crate::timer::Timer;
@@ -311,34 +311,23 @@ pub(crate) fn current_timer() -> Option<Rc<Timer>> {
     CURRENT_RUNTIME.with_borrow(|runtime| runtime.as_ref()?.timer.clone())
 }
 
-/// Get the zombie reaper channel for the current runtime.
+/// Get the zombie reaper channel for the current runtime, and start the reaper if there is none.
 ///
-/// Returns `None` if called outside a runtime context or if process support is not enabled.
+/// Returns `None` if called outside a runtime context.
 #[cfg(feature = "process")]
-#[expect(
-    clippy::future_not_send,
-    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
-)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn current_zombie_reaper() -> Option<async_channel::Sender<UnreapedChild>> {
+pub(crate) fn current_zombie_reaper() -> Option<async_channel::Sender<UnreapedChild>> {
     let runtime = CURRENT_RUNTIME.with_borrow(Clone::clone)?;
-    let option = runtime
-        .zombie_reaper
-        .try_borrow()
-        .ok()
-        .and_then(|e| e.as_ref().cloned());
-    if let Some(option) = option {
-        Some(option)
-    } else {
-        let reaper = runtime.spawn(start_zombie_reaper()).await;
-        if let Ok(mut option) = runtime.zombie_reaper.try_borrow_mut() {
-            *option = Some(reaper.clone());
-        }
-        Some(reaper)
-    }
+    let mut reaper = runtime.zombie_reaper.borrow_mut();
+    let sender = reaper.get_or_insert_with(|| {
+        let (sender, children) = async_channel::unbounded();
+        runtime.spawn_detached(reap_zombies(children));
+        sender
+    });
+    Some(sender.clone())
 }
 
 /// Spawn a task on the current runtime.

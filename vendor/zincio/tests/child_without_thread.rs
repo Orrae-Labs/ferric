@@ -28,6 +28,29 @@ fn use_all_descriptors() -> Vec<std::fs::File> {
     std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect()
 }
 
+/// Threads that keep others from starting, until the drop ends them.
+struct AllThreads(Vec<std::thread::JoinHandle<()>>);
+
+impl AllThreads {
+    /// Starts threads until the system refuses one. Without enough address space for a stack, these
+    /// are as many as the ended threads that left theirs to be used again.
+    fn use_all() -> Self {
+        Self(
+            std::iter::from_fn(|| std::thread::Builder::new().spawn(std::thread::park).ok())
+                .collect(),
+        )
+    }
+}
+
+impl Drop for AllThreads {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            thread.thread().unpark();
+            let _a_parked_thread_does_not_panic = thread.join();
+        }
+    }
+}
+
 #[expect(
     clippy::unwrap_used,
     reason = "a test without its fixture cannot run, and the caller is a test"
@@ -65,10 +88,6 @@ fn a_wait_ends_without_a_free_thread(has_timer: bool) {
         .build()
         .unwrap();
     runtime.block_on(async {
-        // Starts what the runtime needs for children.
-        let mut first = Command::new("true").spawn().unwrap();
-        assert!(first.wait().await.unwrap().success());
-
         let mut command = Command::new("sh");
         command.args(["-c", "sleep 0.2; exit 7"]);
         let mut waited = command.spawn().unwrap();
@@ -78,13 +97,13 @@ fn a_wait_ends_without_a_free_thread(has_timer: bool) {
         let address_space = used_address_space() + 512 * 1024;
         let descriptors = use_all_descriptors();
         let previous = limit_address_space(address_space);
-        let is_refused = std::thread::Builder::new().spawn(|| {}).is_err();
+        let threads = AllThreads::use_all();
         drop(dropped);
         let status = waited.wait().await;
         limit_address_space(previous);
         drop(descriptors);
+        drop(threads);
 
-        assert!(is_refused);
         assert_eq!(status.unwrap().code(), Some(7));
         let start = std::time::Instant::now();
         while process.exists() {
@@ -104,16 +123,15 @@ fn a_wait_ends_without_a_free_thread(has_timer: bool) {
 )]
 fn a_child_is_dropped_without_a_free_thread() {
     let runtime = RuntimeBuilder::new().build().unwrap();
-    let is_thread_refused = runtime.block_on(async {
+    runtime.block_on(async {
         let child = Command::new("sleep").arg("0.2").spawn().unwrap();
         // Enough for small allocations, but not for the stack of a thread.
         let previous = limit_address_space(used_address_space() + 512 * 1024);
-        let refused = std::thread::Builder::new().spawn(|| {}).is_err();
+        let threads = AllThreads::use_all();
         drop(child);
         limit_address_space(previous);
-        refused
+        drop(threads);
     });
-    assert!(is_thread_refused);
 }
 
 // Requirement: how long another task waits for its turn does not depend on the number of children.
@@ -129,10 +147,6 @@ fn other_tasks_run_while_many_children_do() {
 
     let runtime = RuntimeBuilder::new().enable_timer(false).build().unwrap();
     runtime.block_on(async {
-        // Starts what the runtime needs for children.
-        let mut first = Command::new("true").spawn().unwrap();
-        assert!(first.wait().await.unwrap().success());
-
         let (children, inputs): (Vec<_>, Vec<_>) = (0..CHILDREN)
             .map(|_| {
                 let mut command = Command::new("cat");
@@ -148,7 +162,7 @@ fn other_tasks_run_while_many_children_do() {
         let address_space = used_address_space() + 512 * 1024;
         let descriptors = use_all_descriptors();
         let previous = limit_address_space(address_space);
-        let is_refused = std::thread::Builder::new().spawn(|| {}).is_err();
+        let threads = AllThreads::use_all();
         drop(children);
         // The reaper and its tasks get the children.
         yield_times(TURNS).await;
@@ -157,8 +171,8 @@ fn other_tasks_run_while_many_children_do() {
         let elapsed = start.elapsed();
         limit_address_space(previous);
         drop(descriptors);
+        drop(threads);
 
-        assert!(is_refused);
         assert!(processes.iter().all(|process| process.exists()));
         assert!(elapsed < LONGEST, "{TURNS} turns took {elapsed:?}");
         drop(inputs);

@@ -5,10 +5,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
+use std::task::Poll;
 use std::time::Duration;
 
-use futures_util::FutureExt;
 #[cfg(target_os = "linux")]
 use mio::Interest;
 use parking_lot::Mutex;
@@ -203,10 +202,6 @@ fn watch_children() {
 /// `requested` is what the reaper answers to. It stays there if this future is dropped, and the next
 /// wait goes on with it.
 #[inline]
-#[expect(
-    clippy::future_not_send,
-    reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
-)]
 pub(super) async fn zombie_wait(
     child: &SharedChild,
     requested: &mut Option<StatusReceiver>,
@@ -219,7 +214,7 @@ pub(super) async fn zombie_wait(
         let receiver = if let Some(receiver) = requested {
             receiver
         } else {
-            let Some(reaper_send) = current_zombie_reaper().await else {
+            let Some(reaper_send) = current_zombie_reaper() else {
                 return child.lock().wait();
             };
             let (sender, receiver) = oneshot::async_channel();
@@ -250,22 +245,9 @@ pub(super) fn zombie_reap_on_drop(child: SharedChild) {
     if child.has_exited() {
         return;
     }
-    if let Poll::Ready(Some(reaper_send)) =
-        Box::pin(current_zombie_reaper()).poll_unpin(&mut Context::from_waker(Waker::noop()))
-    {
+    if let Some(reaper_send) = current_zombie_reaper() {
         let _a_thread_watches_a_refused_child = reaper_send.try_send(child);
     }
-}
-
-#[inline]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) async fn start_zombie_reaper() -> async_channel::Sender<UnreapedChild> {
-    let (tx, rx) = async_channel::unbounded();
-    crate::spawn(zombie_reaper_fn(rx));
-    tx
 }
 
 /// Tells the task that waits for a child about its exit. `None` once this has happened.
@@ -358,7 +340,11 @@ unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out
 
 #[inline]
 #[cfg(windows)]
-async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn reap_zombies(rx: async_channel::Receiver<UnreapedChild>) {
     let fallback = FallbackTask::default();
     while let Ok(child) = rx.recv().await {
         if child.has_exited() {
@@ -382,7 +368,11 @@ async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
 
 #[inline]
 #[cfg(unix)]
-async fn zombie_reaper_fn(rx: async_channel::Receiver<UnreapedChild>) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its users in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn reap_zombies(rx: async_channel::Receiver<UnreapedChild>) {
     // On Linux, prefer the pidfd-based reaper (no signals needed, works with
     // both mio/epoll and io_uring drivers).  Fall back to the generic Unix
     // implementation if pidfd_open is unavailable (kernel < 5.3).
