@@ -1203,6 +1203,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Every rejected request is recorded**: requests that were refused because of an error of Redis or because all buckets were in use could be missing from `ferric.ratelimit.rejected`, the trace and the access log.
 - **A reload closes unused connections to Redis**: after a change of `rate_limit_backend`, Ferric kept the connection to the old server until a restart. It also drops the buckets of rules that no longer exist.
 - **Equal rules take one token**: a host with the same rule as the global `rate_limit` got only half of its limit, because each request took two tokens from one bucket.
+- **A refused configuration no longer resets rate limits**: when a reload failed late, for example in another module, Ferric had already dropped the buckets of the rules that the new configuration doesn't have, although the old one stayed in use.
+- **A reload closes old Redis connections for good**: a request that began before the reload could open the connection to a removed server again, which then stayed open until the next reload.
 
 #### Local TLS
 

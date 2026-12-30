@@ -57,14 +57,21 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 pub(crate) struct RateLimitEngine {
     /// In-memory backends by zone and rule fingerprint.
     memory_backends: Mutex<RuleBackends<MemoryBackend>>,
-    /// Redis backends by backend fingerprint.
-    redis_backends: Mutex<HashMap<String, Arc<RedisBackend>>>,
+    redis_backends: Mutex<RedisBackends>,
     /// Last rejection-log time per zone, rule fingerprint and lookup key.
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
     rejection_logs: DashMap<(RateLimitZoneId, String, String), Instant, FxBuildHasher>,
     /// When `rejection_logs` was last cleared of old entries.
     last_rejection_log_sweep: Mutex<Option<Instant>>,
+}
+
+/// The Redis backends by backend fingerprint.
+#[derive(Default)]
+struct RedisBackends {
+    shared: HashMap<String, Arc<RedisBackend>>,
+    /// The servers of the configuration in use, `None` before the first one.
+    configured: Option<HashSet<String>>,
 }
 
 /// Least time between two sweeps of the rejection-log keys, since each sweep
@@ -76,14 +83,15 @@ impl RateLimitEngine {
     pub(crate) fn new() -> Self {
         Self {
             memory_backends: Mutex::new(HashMap::new()),
-            redis_backends: Mutex::new(HashMap::new()),
+            redis_backends: Mutex::default(),
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
             last_rejection_log_sweep: Mutex::new(None),
         }
     }
 
     /// Drops the buckets and the Redis connections that `limits`, those of a new configuration,
-    /// don't use. A request that began before that can still bring one back, until the next load.
+    /// don't use. A request that began before that can still bring buckets back, until the next
+    /// load.
     pub(crate) fn retain(&self, limits: &ConfiguredLimits) {
         let rules: HashSet<String> = limits.rules.iter().map(Self::rule_fingerprint).collect();
         let servers: HashSet<String> = limits.redis.iter().map(RedisConfig::fingerprint).collect();
@@ -91,9 +99,11 @@ impl RateLimitEngine {
             backends.retain(|fingerprint, _| rules.contains(fingerprint));
             !backends.is_empty()
         });
-        self.redis_backends
-            .lock()
+        let mut backends = self.redis_backends.lock();
+        backends
+            .shared
             .retain(|fingerprint, _| servers.contains(fingerprint));
+        backends.configured = Some(servers);
     }
 
     /// Fingerprint identifying a rule's bucket parameters.
@@ -146,33 +156,42 @@ impl RateLimitEngine {
     }
 
     /// The backend for a Redis server. All rules share it and its connection, so that
-    /// a new connection works for all of them at once.
+    /// a new connection works for all of them at once. A request that began with an earlier
+    /// configuration gets its own one if the server is not configured any more.
     fn redis_backend(
         &self,
         redis_config: &RedisConfig,
     ) -> Result<Arc<RedisBackend>, RedisBackendError> {
         let backend_fingerprint = redis_config.fingerprint();
 
-        if let Some(existing) = self.redis_backends.lock().get(&backend_fingerprint) {
+        if let Some(existing) = self.redis_backends.lock().shared.get(&backend_fingerprint) {
             return Ok(existing.clone());
         }
 
         if redis_config.url.is_empty() {
             return Err(RedisBackendError::MissingUrl);
         }
-        let backend = RedisBackend::new(
+        let backend = Arc::new(RedisBackend::new(
             &redis_config.url,
             redis_config.key_prefix.clone(),
             redis_config.timeout,
-        )?;
+        )?);
 
+        let mut backends = self.redis_backends.lock();
+        let is_configured = backends
+            .configured
+            .as_ref()
+            .is_none_or(|configured| configured.contains(&backend_fingerprint));
+        if !is_configured {
+            return Ok(backend);
+        }
         // Another task may have inserted while we built the client.
-        Ok(self
-            .redis_backends
-            .lock()
-            .entry(backend_fingerprint)
-            .or_insert_with(|| Arc::new(backend))
-            .clone())
+        Ok(Arc::clone(
+            backends
+                .shared
+                .entry(backend_fingerprint)
+                .or_insert(backend),
+        ))
     }
 
     /// Decide whether a rejection for this key may be logged.

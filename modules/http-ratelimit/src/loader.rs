@@ -8,7 +8,7 @@ use ferric_core::registry::RegistryBuilder;
 
 use crate::backends::check;
 use crate::backends::runtime::capture_secondary_handle;
-use crate::config::{RedisConfig, configured_limits};
+use crate::config::{ConfiguredLimits, configured_limits};
 use crate::stage::{RateLimitEngine, RateLimitStage};
 use crate::validator::RateLimitValidator;
 
@@ -21,7 +21,8 @@ pub struct HttpRateLimitModuleLoader {
 /// Runtime module that captures the secondary Tokio handle for Redis I/O, and
 /// checks the Redis servers.
 pub struct HttpRateLimitModule {
-    redis_configs: Vec<RedisConfig>,
+    engine: Arc<RateLimitEngine>,
+    limits: ConfiguredLimits,
 }
 
 impl ferric_core::Module for HttpRateLimitModule {
@@ -35,9 +36,11 @@ impl ferric_core::Module for HttpRateLimitModule {
         &self,
         runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Not before this, because Ferric could still refuse the configuration.
+        self.engine.retain(&self.limits);
         let handle = capture_secondary_handle(runtime);
         // The server starts without waiting, because it also works while Redis is down.
-        for config in self.redis_configs.clone() {
+        for config in self.limits.redis.clone() {
             handle.spawn(async move {
                 if let Err(message) = check(&config).await {
                     ferric_core::log_error!("{message}");
@@ -45,6 +48,13 @@ impl ferric_core::Module for HttpRateLimitModule {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl HttpRateLimitModuleLoader {
+    pub(crate) const fn engine(&self) -> &Arc<RateLimitEngine> {
+        &self.engine
     }
 }
 
@@ -87,10 +97,9 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let limits = configured_limits(&config);
-        self.engine.retain(&limits);
         modules.push(Arc::new(HttpRateLimitModule {
-            redis_configs: limits.redis,
+            engine: Arc::clone(&self.engine),
+            limits: configured_limits(&config),
         }));
         Ok(())
     }

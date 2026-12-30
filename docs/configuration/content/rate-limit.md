@@ -278,7 +278,7 @@ internal.example.com {
 
 ### Configuration reload
 
-In-memory buckets survive a configuration reload if their rule still exists, with the same `rate`, `burst`, `key`, `bucket_ttl` and `max_buckets`. Ferric drops the buckets of other rules, and closes connections to Redis that the new configuration does not use. Redis-backed buckets survive reloads because they live in Redis and expire through `bucket_ttl`.
+In-memory buckets survive a configuration reload if their rule still exists, with the same `rate`, `burst`, `key`, `bucket_ttl` and `max_buckets`. Ferric drops the buckets of other rules, and closes connections to Redis that the new configuration does not use. A configuration that Ferric refuses changes nothing. Redis-backed buckets survive reloads because they live in Redis and expire through `bucket_ttl`.
 
 ## Examples
 

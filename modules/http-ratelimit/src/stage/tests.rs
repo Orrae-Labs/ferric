@@ -1,10 +1,12 @@
 use super::*;
 use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, slow_server, unique_suffix};
+use crate::loader::HttpRateLimitModuleLoader;
 use bytes::Bytes;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
+use ferric_core::loader::ModuleLoader;
 use ferric_http::HttpRequest;
 use ferric_observability::CompositeEventSink;
 use http::Request;
@@ -1027,4 +1029,25 @@ fn a_new_configuration_drops_what_it_does_not_use() {
     engine.retain(&limits(2, "redis://b"));
     assert_eq!(Arc::strong_count(&server), 1);
     assert!(engine.memory_backends.lock().is_empty());
+
+    // A request that began before the reload still gets the old server.
+    let server = engine.redis_backend(&redis("redis://a")).unwrap();
+    assert_eq!(Arc::strong_count(&server), 1);
+}
+
+// Requirement: a configuration that Ferric refuses after it was read changes nothing.
+#[test]
+fn loading_a_configuration_does_not_drop_anything() {
+    let mut loader = HttpRateLimitModuleLoader::default();
+    let engine = Arc::clone(loader.engine());
+    let rule = parse_rate_limit_config(&make_rate_limit_config(1, 0)).remove(0);
+    let fingerprint = RateLimitEngine::rule_fingerprint(&rule);
+    engine.memory_backend(&rule, &RateLimitZoneId::Global, &fingerprint);
+
+    let registry = ferric_core::registry::RegistryBuilder::new().build();
+    let mut modules = Vec::new();
+    loader
+        .register_modules(registry, &mut modules, Arc::default())
+        .unwrap();
+    assert_eq!(engine.memory_backends.lock().len(), 1);
 }
