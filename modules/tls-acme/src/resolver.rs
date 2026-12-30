@@ -91,15 +91,12 @@ use ferric_tls::config::OcspConfig;
 /// `ServerConfig`. If the client sends the `acme-tls/1` ALPN, the resolver looks
 /// up the matching challenge certificate from the shared TLS-ALPN-01 locks.
 pub struct TlsAcmeResolver {
-    tls_config_builder:
-        rustls::ConfigBuilder<rustls::ServerConfig, rustls::server::WantsServerCert>,
+    /// The configuration of every handshake but those of challenges. They share
+    /// it, because it holds the sessions that clients can resume.
+    tls_config: Arc<ServerConfig>,
     acme_resolver: Arc<AcmeResolver>,
     tls_alpn_01_resolvers:
         Option<Arc<parking_lot::RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
-    alpn_protocols: Vec<Vec<u8>>,
-    /// Set when OCSP stapling is enabled.
-    ocsp_handle: OcspHandle,
-    resumption: SessionResumption,
     /// Shared file cache dirs for distributed TLS-ALPN-01 fallback.
     challenge_cache_dirs: Arc<parking_lot::RwLock<Vec<std::path::PathBuf>>>,
 }
@@ -137,13 +134,20 @@ impl TlsAcmeResolver {
             resumption,
         } = serving;
 
+        let mut tls_config = tls_config_builder.with_cert_resolver(acme_resolver.clone());
+        tls_config.alpn_protocols = alpn_protocols;
+        if let Some(handle) = &ocsp_handle {
+            tls_config.cert_resolver = Arc::new(ferric_ocsp::OcspStapler::new(
+                tls_config.cert_resolver,
+                handle,
+            ));
+        }
+        resumption.apply_to(&mut tls_config);
+
         Self {
-            tls_config_builder,
+            tls_config: Arc::new(tls_config),
             acme_resolver,
             tls_alpn_01_resolvers,
-            alpn_protocols,
-            ocsp_handle,
-            resumption,
             challenge_cache_dirs,
         }
     }
@@ -175,33 +179,12 @@ impl TlsAcmeResolver {
         }
         None
     }
-
-    /// Builds a `ServerConfig` for normal ACME certificate serving.
-    fn build_normal_config(&self) -> ServerConfig {
-        let mut config = self
-            .tls_config_builder
-            .clone()
-            .with_cert_resolver(self.acme_resolver.clone());
-        config.alpn_protocols.clone_from(&self.alpn_protocols);
-
-        // Attach OCSP stapler if enabled
-        if let Some(ref handle) = self.ocsp_handle {
-            config.cert_resolver = Arc::new(ferric_ocsp::OcspStapler::new(
-                config.cert_resolver.clone(),
-                handle,
-            ));
-        }
-
-        self.resumption.apply_to(&mut config);
-
-        config
-    }
 }
 
 #[async_trait::async_trait(?Send)]
 impl TlsResolver for TlsAcmeResolver {
     fn get_tls_config(&self) -> Arc<ServerConfig> {
-        Arc::new(self.build_normal_config())
+        Arc::clone(&self.tls_config)
     }
 
     async fn handshake(
@@ -245,9 +228,7 @@ impl TlsResolver for TlsAcmeResolver {
             }
         }
 
-        Ok(Some(
-            io.into_stream(Arc::new(self.build_normal_config())).await?,
-        ))
+        Ok(Some(io.into_stream(Arc::clone(&self.tls_config)).await?))
     }
 
     #[inline]
@@ -326,5 +307,69 @@ mod tests {
         for name in [Some("other.test"), Some("unknown.test"), None] {
             assert_eq!(resolver.get_tls_background_error(name), None);
         }
+    }
+
+    /// A connection over a socket pair, whose server end does a handshake with
+    /// `resolver`. Returns whether the client resumed a session.
+    #[cfg(unix)]
+    fn connect(resolver: &TlsAcmeResolver, client: &Arc<rustls::ClientConfig>) -> bool {
+        use std::io::{Read as _, Write as _};
+
+        let (mut near, mut far) = std::os::unix::net::UnixStream::pair().unwrap();
+        let server_config = resolver.get_tls_config();
+        let server = std::thread::spawn(move || {
+            let mut connection = rustls::ServerConnection::new(server_config).unwrap();
+            let mut stream = rustls::Stream::new(&mut connection, &mut far);
+            stream.write_all(b"x").unwrap();
+        });
+        let name = "resumed.test".try_into().unwrap();
+        let mut connection = rustls::ClientConnection::new(Arc::clone(client), name).unwrap();
+        let mut stream = rustls::Stream::new(&mut connection, &mut near);
+        // The session tickets arrive before the data.
+        stream.read_exact(&mut [0]).unwrap();
+        server.join().unwrap();
+        connection.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
+    }
+
+    // Requirement: a client can resume its session when the sessions are kept in
+    // memory (RFC 8446 section 2.2).
+    #[cfg(unix)]
+    #[test]
+    fn a_session_in_memory_is_resumed() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(vec!["resumed.test".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let signing_key = rustls::crypto::aws_lc_rs::default_provider()
+            .key_provider
+            .load_private_key(key.serialize_der().try_into().unwrap())
+            .unwrap();
+        let served = ServedCertificate::default();
+        *served.key.write() = Some(Arc::new(CertifiedKey::new(
+            vec![certificate.der().clone()],
+            signing_key,
+        )));
+        let resolver = TlsAcmeResolver::new(
+            ferric_tls::builder::server_config_builder()
+                .unwrap()
+                .with_no_client_auth(),
+            AcmeResolverInner::Eager(served),
+            None,
+            TlsServingOptions {
+                alpn_protocols: Vec::new(),
+                ocsp_handle: None,
+                resumption: SessionResumption::InMemory,
+            },
+            None,
+            Arc::default(),
+        );
+        let client = Arc::new(
+            ferric_tls::client::unverified_client_config_builder()
+                .unwrap()
+                .with_no_client_auth(),
+        );
+        assert!(!connect(&resolver, &client));
+        assert!(connect(&resolver, &client));
     }
 }
