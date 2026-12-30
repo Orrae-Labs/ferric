@@ -45,7 +45,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// Helper to construct an endpoint for use with outgoing connections only
+    /// Construct an endpoint for use with outgoing connections only
     ///
     /// Note that `addr` is the *local* address to bind to, which should usually be a wildcard
     /// address like `0.0.0.0:0` or `[::]:0`, which allow communication with any reachable IPv4 or
@@ -54,7 +54,7 @@ impl Endpoint {
     /// If an IPv6 address is provided, attempts to make the socket dual-stack so as to allow
     /// communication with both IPv4 and IPv6 addresses. As such, calling `Endpoint::client` with
     /// the address `[::]:0` is a reasonable default to maximize the ability to connect to other
-    /// address. For example:
+    /// addresses. For example:
     ///
     /// ```
     /// quinn::Endpoint::client((std::net::Ipv6Addr::UNSPECIFIED, 0).into());
@@ -83,13 +83,13 @@ impl Endpoint {
         )
     }
 
-    /// Returns relevant stats from this Endpoint
+    /// What this endpoint has done with attempts to connect
     #[must_use]
     pub fn stats(&self) -> EndpointStats {
         self.inner.state.lock().stats
     }
 
-    /// Helper to construct an endpoint for use with both incoming and outgoing connections
+    /// Construct an endpoint for use with both incoming and outgoing connections
     ///
     /// Platform defaults for dual-stack sockets vary. For example, any socket bound to a wildcard
     /// IPv6 address on Windows will not by default be able to communicate with IPv4
@@ -193,8 +193,7 @@ impl Endpoint {
     /// connection from being intercepted by an attacker with a valid certificate for some other
     /// server.
     ///
-    /// May fail immediately due to configuration errors, or in the future if the connection could
-    /// not be established.
+    /// The [`Connecting`] fails later if the connection cannot be established.
     ///
     /// # Errors
     ///
@@ -281,7 +280,6 @@ impl Endpoint {
         inner.prev_socket = Some(mem::replace(&mut inner.socket, socket));
         inner.is_ipv6 = addr.is_ipv6();
 
-        // Update connection socket references
         for sender in inner.receiver.connections.senders() {
             notify(sender, ConnectionEvent::Rebind(inner.socket.clone()));
         }
@@ -304,7 +302,7 @@ impl Endpoint {
             .set_server_config(server_config.map(Arc::new));
     }
 
-    /// Get the local `SocketAddr` the underlying socket is bound to
+    /// The address that the socket is bound to
     ///
     /// # Errors
     ///
@@ -313,7 +311,7 @@ impl Endpoint {
         self.inner.state.lock().socket.local_addr()
     }
 
-    /// Get the number of connections that are currently open
+    /// How many connections are open now
     #[must_use]
     pub fn open_connections(&self) -> usize {
         self.inner.state.lock().inner.open_connections()
@@ -382,13 +380,13 @@ fn current_runtime() -> io::Result<Arc<dyn Runtime>> {
 #[non_exhaustive]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct EndpointStats {
-    /// Cummulative number of Quic handshakes accepted by this [Endpoint]
+    /// Number of QUIC handshakes accepted by this [Endpoint]
     pub accepted_handshakes: u64,
-    /// Cummulative number of Quic handshakees sent from this [Endpoint]
+    /// Number of QUIC handshakes sent from this [Endpoint]
     pub outgoing_handshakes: u64,
-    /// Cummulative number of Quic handshakes refused on this [Endpoint]
+    /// Number of QUIC handshakes refused on this [Endpoint]
     pub refused_handshakes: u64,
-    /// Cummulative number of Quic handshakes ignored on this [Endpoint]
+    /// Number of QUIC handshakes ignored on this [Endpoint]
     pub ignored_handshakes: u64,
 }
 

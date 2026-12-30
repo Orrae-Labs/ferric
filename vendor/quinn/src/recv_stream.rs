@@ -42,10 +42,7 @@ use crate::{VarInt, connection::StreamHandle};
 /// bidirectional stream 1, the first stream yielded by [`Connection::accept_bi`] on the receiver
 /// will be bidirectional stream 0.
 ///
-/// [`ReadError`]: crate::ReadError
 /// [`stop()`]: RecvStream::stop
-/// [`SendStream::finish`]: crate::SendStream::finish
-/// [`WriteError::Stopped`]: crate::WriteError::Stopped
 /// [`id`]: RecvStream::id
 /// [`Connection::accept_bi`]: crate::Connection::accept_bi
 #[derive(Debug)]
@@ -199,7 +196,7 @@ impl RecvStream {
         .await
     }
 
-    /// Attempts to read a chunk from the stream.
+    /// As [`read_chunk()`](Self::read_chunk)
     ///
     /// On success, returns `Poll::Ready(Ok(Some(chunk)))`. If `Poll::Ready(Ok(None))`
     /// is returned, it implies that EOF has been reached.
@@ -237,7 +234,7 @@ impl RecvStream {
         ReadChunks { stream: self, bufs }.await
     }
 
-    /// Foundation of [`Self::read_chunks`]
+    /// As [`read_chunks()`](Self::read_chunks), which has the error cases
     fn poll_read_chunks(
         &mut self,
         cx: &mut Context,
@@ -263,7 +260,7 @@ impl RecvStream {
         })
     }
 
-    /// Convenience method to read all remaining data into a buffer
+    /// Read all remaining data into a buffer
     ///
     /// Fails with [`ReadToEndError::TooLong`] on reading more than `size_limit` bytes, discarding
     /// all data read. Uses unordered reads to be more efficient than using `AsyncRead` would
@@ -303,23 +300,23 @@ impl RecvStream {
         conn.inner.recv_stream(self.stream.id).stop(error_code)?;
         conn.wake();
         self.progress = Progress::Over;
-        // Clean up shared state that might be left over from a cancalled read
-        // operation, so `drop` doesn't have to
+        // Clean up shared state that might be left over from a canceled read, as
+        // `drop` does nothing for a stream that is over
         conn.blocked_readers.remove(&self.stream.id);
         drop(conn);
         Ok(())
     }
 
-    /// Check if this stream has been opened during 0-RTT.
+    /// Whether this stream was opened during 0-RTT
     ///
-    /// In which case any non-idempotent request should be considered dangerous at the application
-    /// level. Because read data is subject to replay attacks.
+    /// Its data can be a replay by an attacker, so it must not cause anything that is not
+    /// idempotent.
     #[must_use]
     pub const fn is_0rtt(&self) -> bool {
         self.stream.is_0rtt
     }
 
-    /// Get the identity of this stream
+    /// The identity of this stream
     #[must_use]
     pub const fn id(&self) -> StreamId {
         self.stream.id

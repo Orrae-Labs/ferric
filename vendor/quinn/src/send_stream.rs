@@ -117,7 +117,7 @@ impl SendStream {
 
     /// Write a single [`Bytes`] into this stream in its entirety
     ///
-    /// Bytes to write are provided to this method as an single cheaply cloneable chunk. This
+    /// Bytes to write are provided to this method as a single cheaply cloneable chunk. This
     /// method repeatedly calls [`write_chunks`](Self::write_chunks) until all bytes are written,
     /// or an error occurs.
     ///
@@ -198,13 +198,10 @@ impl SendStream {
     ///
     /// To wait for the peer to receive all buffered stream data, see [`stopped()`](Self::stopped).
     ///
-    /// May fail if [`finish()`](Self::finish) or [`reset()`](Self::reset) was previously
-    /// called. This error is harmless and serves only to indicate that the caller may have
-    /// incorrect assumptions about the stream's state.
-    ///
     /// # Errors
     ///
-    /// If the stream was finished or reset before, or if the server refused 0-RTT.
+    /// If the stream was finished or reset before, or if the server refused 0-RTT. The error is
+    /// harmless.
     pub fn finish(&mut self) -> Result<(), ClosedStream> {
         let mut conn = self.stream.conn.state.lock();
         if self.stream.is_refused(&conn) {
@@ -229,13 +226,9 @@ impl SendStream {
     /// previously transmitted data will no longer be retransmitted if lost. If an attempt has
     /// already been made to finish the stream, the peer may still receive all written data.
     ///
-    /// May fail if [`finish()`](Self::finish) or [`reset()`](Self::reset) was previously
-    /// called. This error is harmless and serves only to indicate that the caller may have
-    /// incorrect assumptions about the stream's state.
-    ///
     /// # Errors
     ///
-    /// If the stream was reset, or its end was acknowledged, before.
+    /// If the stream was reset, or its end was acknowledged, before. The error is harmless.
     pub fn reset(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let mut conn = self.stream.conn.state.lock();
         if self.stream.is_refused(&conn) {
@@ -271,7 +264,7 @@ impl SendStream {
             .set_priority(priority)
     }
 
-    /// Get the priority of the send stream
+    /// The priority of the send stream
     ///
     /// # Errors
     ///
@@ -306,8 +299,8 @@ impl SendStream {
         let is_reset = self.is_reset;
         async move {
             // The `Notify::notified` future needs to be created while the lock is being held,
-            // otherwise a wakeup could be missed if triggered inbetween releasing the lock
-            // and creating the future.
+            // otherwise a wakeup could be missed if triggered between the release
+            // of the lock and the creation of the future.
             // The lock may only be held in a block without `await`s, otherwise the future
             // becomes `!Send`. `Notify::notified` is lifetime-bound to `Notify`, therefore
             // we need to declare `notify` outside of the block, and initialize it inside.
@@ -344,7 +337,7 @@ impl SendStream {
         self.stream.conn.state.lock().stopped.len()
     }
 
-    /// Get the identity of this stream
+    /// The identity of this stream
     #[must_use]
     pub const fn id(&self) -> StreamId {
         self.stream.id
@@ -355,7 +348,7 @@ impl SendStream {
     /// On success, returns `Poll::Ready(Ok(num_bytes_written))`.
     ///
     /// If the stream is not ready for writing, the method returns `Poll::Pending` and arranges
-    /// for the current task (via `cx.waker().wake_by_ref()`) to receive a notification when the
+    /// for the current task (via `cx.waker()`) to receive a notification when the
     /// stream becomes writable or is closed.
     pub fn poll_write(
         self: Pin<&mut Self>,
@@ -387,10 +380,7 @@ impl Drop for StopWaiter<'_> {
     }
 }
 
-/// Check if a send stream is stopped.
-///
-/// Returns `Some` if the stream is stopped or the connection is closed.
-/// Returns `None` if the stream is not stopped.
+/// What a wait for a stop yields; `None` while there is nothing to tell
 fn send_stream_stopped(
     conn: &mut State,
     stream: &StreamHandle,

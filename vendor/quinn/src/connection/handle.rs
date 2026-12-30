@@ -128,6 +128,6 @@ pub(crate) struct Shared {
     pub(super) datagram_received: Notify,
     pub(super) datagrams_unblocked: Notify,
     pub(super) closed: Notify,
-    /// Number of live handles that can used to initiate or handle I/O; excludes the driver
+    /// Number of live handles that can be used to initiate or handle I/O; excludes the driver
     pub(super) ref_count: AtomicUsize,
 }

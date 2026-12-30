@@ -15,7 +15,7 @@ use tokio::{
 
 use super::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller};
 
-/// A Quinn runtime for Tokio
+/// The [`Runtime`] for Tokio
 #[derive(Debug)]
 pub struct TokioRuntime;
 
@@ -104,7 +104,7 @@ impl AsyncUdpSocket for UdpSocket {
 }
 
 pin_project_lite::pin_project! {
-    /// Helper adapting a function `MakeFut` that constructs a single-use future `Fut` into a
+    /// Adapts a function `MakeFut` that constructs a single-use future `Fut` into a
     /// [`UdpPoller`] that may be reused indefinitely
     struct UdpPollHelper<MakeFut, Fut> {
         make_fut: MakeFut,

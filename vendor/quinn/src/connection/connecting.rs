@@ -141,9 +141,7 @@ impl Connecting {
     ///
     /// The reason of the end, if the connection ends before the handshake data is there.
     pub async fn handshake_data(&mut self) -> Result<Box<dyn Any>, ConnectionError> {
-        // Taking &mut self allows us to use a single oneshot channel rather than dealing with
-        // potentially many tasks waiting on the same event. It's a bit of a hack, but keeps things
-        // simple.
+        // With `&mut self`, only one task waits, so that one channel is enough.
         if let Some(ready) = &mut self.handshake_data_ready {
             // The sender goes away without a message only together with the connection, whose
             // error then tells more. The receiver stays here until then, so that this function
@@ -159,17 +157,14 @@ impl Connecting {
             .ok_or_else(|| state.close_reason())
     }
 
-    /// The local IP address which was used when the peer established
-    /// the connection
+    /// The local IP address to which the peer sent its attempt to connect
     ///
-    /// This can be different from the address the endpoint is bound to, in case
-    /// the endpoint is bound to a wildcard address like `0.0.0.0` or `::`.
+    /// It tells more than the address of the endpoint if that is a wildcard like `0.0.0.0` or
+    /// `::`. `None` for clients, and if the socket does not tell it.
     ///
-    /// This will return `None` for clients, or when the platform does not expose this
-    /// information. See [`quinn_udp::RecvMeta::dst_ip`](udp::RecvMeta::dst_ip) for a list of
-    /// supported platforms when using [`quinn_udp`](udp) for I/O, which is the default.
+    /// # Panics
     ///
-    /// Will panic if called after `poll` has returned `Ready`.
+    /// If the future has completed.
     #[must_use]
     pub fn local_ip(&self) -> Option<IpAddr> {
         self.conn().state.lock().inner.local_ip()
@@ -177,7 +172,9 @@ impl Connecting {
 
     /// The peer's UDP address
     ///
-    /// Will panic if called after `poll` has returned `Ready`.
+    /// # Panics
+    ///
+    /// If the future has completed.
     #[must_use]
     pub fn remote_address(&self) -> SocketAddr {
         self.conn().state.lock().inner.remote_address()
@@ -217,8 +214,7 @@ pub(super) enum HandshakeOutcome {
 
 /// Future that completes when a connection is fully established
 ///
-/// For clients, the resulting value indicates if 0-RTT was accepted. For servers, the resulting
-/// value is meaningless.
+/// For clients, the resulting value indicates if 0-RTT was accepted. For servers, it means nothing.
 pub struct ZeroRttAccepted(oneshot::Receiver<HandshakeOutcome>);
 
 impl Future for ZeroRttAccepted {

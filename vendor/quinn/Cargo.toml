@@ -9,7 +9,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Versatile QUIC transport protocol implementation"
+description = "QUIC (RFC 9000) for async runtimes"
 keywords = ["quic"]
 categories = [
     "network-programming",

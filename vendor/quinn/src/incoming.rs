@@ -44,7 +44,7 @@ impl Incoming {
             .inner
     }
 
-    /// Attempt to accept this incoming connection (an error may still occur)
+    /// Accept this attempt to connect, whose handshake can still fail
     ///
     /// # Errors
     ///
@@ -76,8 +76,6 @@ impl Incoming {
     }
 
     /// Respond with a retry packet, requiring the client to retry with address validation
-    ///
-    /// Errors if `may_retry()` is false.
     ///
     /// # Errors
     ///
@@ -154,14 +152,14 @@ struct State {
 pub struct RetryError(Box<Incoming>);
 
 impl RetryError {
-    /// Get the [`Incoming`]
+    /// Gives back the attempt, which is still to be decided on
     #[must_use]
     pub fn into_incoming(self) -> Incoming {
         *self.0
     }
 }
 
-/// Basic adapter to let [`Incoming`] be `await`-ed like a [`Connecting`]
+/// Future of an [`Incoming`] that is `await`ed, and so accepted
 #[derive(Debug)]
 pub struct IncomingFuture(Result<Connecting, ConnectionError>);
 

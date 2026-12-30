@@ -158,10 +158,8 @@ impl State {
             }
 
             if datagrams >= MAX_TRANSMIT_DATAGRAMS {
-                // TODO: What isn't ideal here yet is that if we don't poll all
-                // datagrams that could be sent we don't go into the `app_limited`
-                // state and CWND continues to grow until we get here the next time.
-                // See https://github.com/quinn-rs/quinn/issues/1126
+                // More may be ready, so the connection does not count as limited by the application
+                // here, and its congestion window can grow until the next call.
                 return Ok(true);
             }
         }
@@ -176,7 +174,9 @@ impl State {
         }
     }
 
-    /// If this returns `Err`, the endpoint is dead, so the driver should exit immediately.
+    /// Takes what the endpoint sent
+    ///
+    /// If this returns `Err`, the endpoint is gone, so the driver should exit immediately.
     pub(super) fn process_conn_events(
         &mut self,
         shared: &Shared,

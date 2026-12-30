@@ -23,8 +23,8 @@ const IO_LOOP_BOUND: usize = 160;
 #[derive(Debug)]
 pub(crate) struct State {
     pub(super) socket: Arc<dyn AsyncUdpSocket>,
-    /// During an active migration, `abandoned_socket` receives traffic
-    /// until the first packet arrives on the new socket.
+    /// The socket before the last [`rebind`](crate::Endpoint::rebind), which receives until the
+    /// first packet of a connection arrives on the new one
     pub(super) prev_socket: Option<Arc<dyn AsyncUdpSocket>>,
     pub(super) inner: proto::Endpoint,
     pub(super) receiver: RecvState,
@@ -52,7 +52,7 @@ impl State {
         let get_time = || self.runtime.now();
         self.receiver.recv_limiter.start_cycle(get_time);
         if let Some(socket) = &self.prev_socket {
-            // We don't care about the `PollProgress` from old sockets.
+            // The old socket may only end itself, so its progress does not matter.
             let progress =
                 self.receiver
                     .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime);
@@ -66,8 +66,8 @@ impl State {
         self.receiver.recv_limiter.finish_cycle(get_time);
         let progress = progress?;
         if progress.received_connection_packet {
-            // Traffic has arrived on self.socket, therefore there is no need for the abandoned
-            // one anymore. TODO: Account for multiple outgoing connections.
+            // One peer knows the new address. What others still send to the old one is lost, until
+            // they learn the new one from the PING that each connection sends after a rebind.
             self.prev_socket = None;
         }
         Ok(progress.keep_going)

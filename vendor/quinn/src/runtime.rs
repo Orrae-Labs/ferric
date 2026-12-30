@@ -53,10 +53,10 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     /// [`Waker`]: std::task::Waker
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>>;
 
-    /// Send UDP datagrams from `transmits`, or return `WouldBlock` and clear the underlying
-    /// socket's readiness, or return an I/O error
+    /// Send the datagrams of `transmit`
     ///
-    /// If this returns [`io::ErrorKind::WouldBlock`], [`UdpPoller::poll_writable`] must be called
+    /// If this returns [`io::ErrorKind::WouldBlock`], the socket no longer counts as writable, and
+    /// [`UdpPoller::poll_writable`] must be called
     /// to register the calling task to be woken when a send should be attempted again.
     ///
     /// # Errors
@@ -115,7 +115,7 @@ pub trait UdpPoller: Send + Sync + Debug + 'static {
     fn poll_writable(self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>>;
 }
 
-/// Automatically select an appropriate runtime from those enabled at compile time
+/// The runtime in whose context the caller is
 ///
 /// If `runtime-tokio` is enabled and this function is called from within a Tokio runtime context,
 /// then `TokioRuntime` is returned. Otherwise, `None` is returned.

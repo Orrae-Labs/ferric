@@ -29,7 +29,7 @@ pub use streams::{AcceptBi, AcceptUni, OpenBi, OpenUni};
 /// automatically closed with an `error_code` of 0 and an empty `reason`. You can also close the
 /// connection explicitly by calling [`Connection::close()`].
 ///
-/// Closing the connection immediately abandons efforts to deliver data to the peer.  Upon
+/// Closing the connection immediately abandons efforts to deliver data to the peer. Upon
 /// receiving `CONNECTION_CLOSE` the peer *may* drop any stream data not yet delivered to the
 /// application. [`Connection::close()`] describes in more detail how to gracefully close a
 /// connection without losing application data.
@@ -187,15 +187,10 @@ impl Connection {
         self.0.state.lock().inner.remote_address()
     }
 
-    /// The local IP address which was used when the peer established
-    /// the connection
+    /// The local IP address to which the peer sent its attempt to connect
     ///
-    /// This can be different from the address the endpoint is bound to, in case
-    /// the endpoint is bound to a wildcard address like `0.0.0.0` or `::`.
-    ///
-    /// This will return `None` for clients, or when the platform does not expose this
-    /// information. See [`quinn_udp::RecvMeta::dst_ip`](udp::RecvMeta::dst_ip) for a list of
-    /// supported platforms when using [`quinn_udp`](udp) for I/O, which is the default.
+    /// It tells more than the address of the endpoint if that is a wildcard like `0.0.0.0` or
+    /// `::`. `None` for clients, and if the socket does not tell it.
     #[must_use]
     pub fn local_ip(&self) -> Option<IpAddr> {
         self.0.state.lock().inner.local_ip()
@@ -228,10 +223,10 @@ impl Connection {
     /// Parameters negotiated during the handshake
     ///
     /// Guaranteed to return `Some` on fully established connections or after
-    /// [`Connecting::handshake_data()`] succeeds. See that method's documentations for details on
+    /// [`Connecting::handshake_data()`] succeeds. See that method's documentation for details on
     /// the returned value.
     ///
-    /// [`Connection::handshake_data()`]: crate::Connecting::handshake_data
+    /// [`Connecting::handshake_data()`]: crate::Connecting::handshake_data
     #[must_use]
     pub fn handshake_data(&self) -> Option<Box<dyn Any>> {
         self.0.state.lock().inner.crypto_session().handshake_data()
@@ -270,7 +265,7 @@ impl Connection {
     /// same sequence of bytes in `output`. These bytes are cryptographically
     /// strong and pseudorandom, and are suitable for use as keying material.
     ///
-    /// See [RFC5705](https://tools.ietf.org/html/rfc5705) for more information.
+    /// See [RFC 5705](https://www.rfc-editor.org/rfc/rfc5705) for more information.
     ///
     /// # Errors
     ///
