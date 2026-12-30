@@ -443,6 +443,8 @@ fn recv_single(
     Ok(1)
 }
 
+/// The room for the control messages of a datagram, which the assertion below checks for those that
+/// are sent.
 const CMSG_LEN: usize = 88;
 
 const _: () = assert!(
@@ -656,9 +658,13 @@ mod gso {
         major_revision: 18,
     };
 
+    /// `UDP_MAX_SEGMENTS` of the kernel, from `include/linux/udp.h`
+    const UDP_MAX_SEGMENTS: usize = 64;
+
     /// Checks whether GSO support is available by checking the kernel version followed by setting
     /// the `UDP_SEGMENT` option on a socket
     pub(super) fn max_gso_segments() -> usize {
+        // Any size will do, as the socket sends nothing.
         const GSO_SIZE: libc::c_int = 1500;
 
         if !*SUPPORTED_BY_CURRENT_KERNEL {
@@ -669,10 +675,8 @@ mod gso {
             return 1;
         };
 
-        // As defined in linux/udp.h
-        // #define UDP_MAX_SEGMENTS        (1 << 6UL)
         match set_socket_option(&socket, libc::SOL_UDP, libc::UDP_SEGMENT, GSO_SIZE) {
-            Ok(()) => 64,
+            Ok(()) => UDP_MAX_SEGMENTS,
             Err(error) => {
                 tracing::debug!(
                     "failed to set `UDP_SEGMENT` socket option ({error}); setting `max_gso_segments = 1`"
@@ -806,17 +810,19 @@ mod gso {
 mod gro {
     use super::{OPTION_ON, probe_socket, set_socket_option};
 
+    /// `UDP_GRO_CNT_MAX` of the kernel, from `net/ipv4/udp_offload.c`
+    ///
+    /// The kernel cuts off what a buffer has no room for, so no lower number is safe.
+    const UDP_GRO_CNT_MAX: usize = 64;
+
     pub(super) fn gro_segments() -> usize {
-        // As defined in net/ipv4/udp_offload.c
-        // #define UDP_GRO_CNT_MAX 64
-        //
-        // NOTE: this MUST be set to UDP_GRO_CNT_MAX to ensure that the receive buffer size
-        // (get_max_udp_payload_size() * gro_segments()) is large enough to hold the largest GRO
-        // list the kernel might potentially produce. See
-        // https://github.com/quinn-rs/quinn/pull/1354.
         let supported = probe_socket()
             .and_then(|socket| set_socket_option(&socket, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON));
-        if supported.is_ok() { 64 } else { 1 }
+        if supported.is_ok() {
+            UDP_GRO_CNT_MAX
+        } else {
+            1
+        }
     }
 }
 

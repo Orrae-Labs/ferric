@@ -242,8 +242,7 @@ impl UdpSocketState {
     #[inline]
     #[must_use]
     pub const fn gro_segments(&self) -> usize {
-        // Arbitrary reasonable value inspired by Linux and msquic
-        64
+        MAX_COALESCED_DATAGRAMS
     }
 
     /// Whether transmitted datagrams might get fragmented by the IP layer
@@ -396,6 +395,14 @@ fn set_socket_option(
 }
 
 pub(crate) const BATCH_SIZE: usize = 1;
+
+/// How many datagrams a buffer has room for. Windows has no limit of its own; Linux and msquic use
+/// this one.
+const MAX_COALESCED_DATAGRAMS: usize = 64;
+
+/// How many segments Windows takes at once, as found by trying on Windows 11 x64.
+const MAX_SENT_SEGMENTS: usize = 512;
+
 // Enough to store max(IP_PKTINFO + IP_ECN, IPV6_PKTINFO + IPV6_ECN) + max(UDP_SEND_MSG_SIZE, UDP_COALESCED_INFO) bytes (header + data) and some extra margin
 const CMSG_LEN: usize = 128;
 const OPTION_ON: u32 = 1;
@@ -450,6 +457,7 @@ fn recvmsg_pointer(socket: &impl AsRawSocket) -> io::Result<RecvMsg> {
 }
 
 static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
+    // Any size will do, as the socket sends nothing.
     const GSO_SIZE: u32 = 1500;
     let supported = std::net::UdpSocket::bind("[::]:0")
         .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
@@ -461,6 +469,9 @@ static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
                 GSO_SIZE,
             )
         });
-    // Empirically found on Windows 11 x64
-    if supported.is_ok() { 512 } else { 1 }
+    if supported.is_ok() {
+        MAX_SENT_SEGMENTS
+    } else {
+        1
+    }
 });
