@@ -886,3 +886,39 @@ fn empty_stream_survives_retry() {
         Some(stream)
     );
 }
+
+/// A close frame with a long code and a long reason fits, and so does a handshake on a path with
+/// very large datagrams.
+#[test]
+fn close_with_large_code() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (_, server_ch) = pair.connect();
+    pair.drive();
+    let now = pair.time;
+    pair.server_conn_mut(server_ch)
+        .close(now, VarInt::MAX, Bytes::from_static(&[b'x'; 10_000]));
+    pair.server.drive(now, pair.client.addr);
+    let mtu = usize::from(pair.server_conn_mut(server_ch).path_mtu());
+    let sent = drain(&mut pair.server);
+    assert!(sent.iter().all(|&(_, size)| size <= mtu), "{sent:?} {mtu}");
+}
+
+#[test]
+fn handshake_with_large_datagrams() {
+    let _guard = subscribe();
+    let mut transport = TransportConfig::default();
+    transport.initial_mtu(60_000).min_mtu(60_000);
+    let transport = Arc::new(transport);
+    let server = ServerConfig {
+        transport: transport.clone(),
+        ..server_config()
+    };
+    let mut config = EndpointConfig::default();
+    config.max_udp_payload_size(65_000).unwrap();
+    let mut pair = Pair::new(Arc::new(config), server);
+    pair.mtu = 65_000;
+    let mut client = client_config();
+    client.transport_config(transport);
+    pair.connect_with(client);
+}

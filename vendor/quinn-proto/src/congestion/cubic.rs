@@ -79,7 +79,7 @@ impl Cubic {
     #[must_use]
     pub fn new(config: Arc<CubicConfig>, _now: Instant, current_mtu: u16) -> Self {
         Self {
-            window: config.initial_window,
+            window: config.initial_window.max(2 * u64::from(current_mtu)),
             ssthresh: u64::MAX,
             recovery_start_time: None,
             config,

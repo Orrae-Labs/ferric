@@ -486,7 +486,10 @@ impl Connection {
 
         // An address that is not validated may get only a part of a datagram
         let budget = u16::try_from(self.path.amplification_budget()).unwrap_or(u16::MAX);
-        let max_datagram_size = budget.min(self.path.current_mtu());
+        let mut max_datagram_size = budget.min(self.path.current_mtu());
+        if !self.is_handshake_confirmed() {
+            max_datagram_size = max_datagram_size.min(MAX_LONG_HEADER_DATAGRAM_SIZE);
+        }
         let mut segment_size = usize::from(max_datagram_size);
         // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
         let min_mtu = Ord::min(self.config.min_mtu, max_datagram_size);
@@ -4303,6 +4306,9 @@ const fn get_max_ack_delay(params: &TransportParameters) -> Duration {
 
 // Prevents overflow and improves behavior in extreme circumstances
 const MAX_BACKOFF_EXPONENT: u32 = 16;
+
+/// The two bytes that long headers have for the length can't express more
+const MAX_LONG_HEADER_DATAGRAM_SIZE: u16 = (1 << 14) - 1;
 
 /// Minimal remaining size to allow packet coalescing, excluding cryptographic tag
 ///

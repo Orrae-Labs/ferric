@@ -319,8 +319,11 @@ impl ConnectionClose {
         out.write(self.error_code); // <= 8 bytes
         let ty = self.frame_type.map_or(0, |x| x.0);
         out.write_var(ty); // <= 8 bytes
-        let max_len =
-            max_len - 3 - VarInt(ty).size() - VarInt(from_usize(self.reason.len())).size();
+        let max_len = max_len.saturating_sub(
+            1 + VarInt(self.error_code.into()).size()
+                + VarInt(ty).size()
+                + VarInt(from_usize(self.reason.len())).size(),
+        );
         write_reason(&self.reason, max_len, out);
     }
 }
@@ -363,7 +366,9 @@ impl ApplicationClose {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W, max_len: usize) {
         out.write(FrameType::APPLICATION_CLOSE); // 1 byte
         out.write(self.error_code); // <= 8 bytes
-        let max_len = max_len - 3 - VarInt(from_usize(self.reason.len())).size();
+        let max_len = max_len.saturating_sub(
+            1 + self.error_code.size() + VarInt(from_usize(self.reason.len())).size(),
+        );
         write_reason(&self.reason, max_len, out);
     }
 }
