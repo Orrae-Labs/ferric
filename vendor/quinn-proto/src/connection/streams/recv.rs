@@ -98,9 +98,8 @@ impl Recv {
         }
 
         self.end = self.end.max(end);
-        // Don't bother storing data or releasing stream-level flow control credit if the stream's
-        // already stopped
-        if !self.stopped {
+        // Nobody reads the data of a stream that was stopped or reset
+        if !self.stopped && self.is_receiving() {
             self.assembler
                 .insert(frame.offset, frame.data, payload_len)
                 .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
@@ -209,7 +208,12 @@ impl Recv {
                 "lower than high water mark",
             ));
         }
-        if matches!(self.state, RecvState::ResetRecvd { .. }) {
+        if let Some(first) = self.reset_code() {
+            if first != error_code {
+                return Err(TransportError::STREAM_STATE_ERROR(
+                    "reset again with another error code",
+                ));
+            }
             return Ok(false);
         }
         self.credit_consumed_by(final_offset.into(), received, max_data)?;

@@ -852,6 +852,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 connections tell the peer that more streams are needed**: a sender that wants to open more streams than its peer allows now says so (STREAMS_BLOCKED, RFC 9000 section 4.6).
 - **Large HTTP/3 downloads need less CPU time**: for each packet, the server walked over all data of the stream that was not acknowledged yet.
 - **HTTP/3 connections with a small congestion window reach their rate**: the pacing of packets lost a part of the time that had passed each time a packet arrived.
+- **Contradictory frames after the reset of a QUIC stream are refused**: a peer could reset a stream again with another error code, or send data beyond the length that its reset gave. Ferric ignored such frames. It now closes the connection with an error, as RFC 9000 describes (sections 4.5 and 13.3).
 
 #### HTTP basic authentication
 

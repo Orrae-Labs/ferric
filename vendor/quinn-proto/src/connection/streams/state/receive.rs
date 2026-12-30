@@ -34,16 +34,16 @@ impl StreamsState {
             return Ok(ShouldTransmit(false));
         };
 
-        if !rs.is_receiving() {
-            trace!("dropping frame for finished stream");
-            return Ok(ShouldTransmit(false));
-        }
-
+        let is_reset = !rs.is_receiving();
         let Ingested {
             new_bytes,
             is_closed,
         } = rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
         self.data_recvd = self.data_recvd.saturating_add(new_bytes);
+        if is_reset {
+            trace!("dropped data of a stream that was reset");
+            return Ok(ShouldTransmit(false));
+        }
 
         if !rs.stopped {
             self.on_stream_frame(true, id);

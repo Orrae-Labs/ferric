@@ -795,6 +795,24 @@ fn final_size_below_received_data() {
     );
 }
 
+/// RFC 9000 sections 4.5 and 13.3: what comes after a reset has the same final size, and a
+/// repeated reset is the same frame.
+#[test]
+fn frames_after_reset_match_it() {
+    const RESET: &[u8] = &[0x04, 2, 7, 5];
+    let _guard = subscribe();
+    assert_refused(None, &[RESET, RESET, &[0x0e, 2, 4, 1, b'x']]);
+    assert_refused(None, &[RESET, &[0x0f, 2, 5, 0]]);
+    for (code, frame) in [
+        (TransportErrorCode::STREAM_STATE_ERROR, &[0x04, 2, 8, 5][..]),
+        (TransportErrorCode::FINAL_SIZE_ERROR, &[0x04, 2, 7, 6]),
+        (TransportErrorCode::FINAL_SIZE_ERROR, &[0x0e, 2, 5, 1, b'x']),
+        (TransportErrorCode::FINAL_SIZE_ERROR, &[0x0f, 2, 4, 0]),
+    ] {
+        assert_refused(Some(code), &[RESET, frame]);
+    }
+}
+
 /// RFC 9000 sections 4.6, 19.5 and 19.13: frames for streams that can't exist are errors.
 #[test]
 fn frames_of_streams_that_do_not_exist() {
