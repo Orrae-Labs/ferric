@@ -18,6 +18,7 @@ pub mod abuse;
 pub mod access_log;
 #[cfg(feature = "backend")]
 pub mod backend;
+pub mod background;
 pub mod cache_control;
 pub mod cgi;
 pub mod client_ip;
@@ -54,6 +55,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use rustc_hash::FxHashMap;
 use typemap_rev::{TypeMap, TypeMapKey};
 
+use crate::background::BackgroundRequest;
 use crate::configuration_id::ConfigurationId;
 use crate::file_descriptor::ReusedFile;
 
@@ -138,6 +140,8 @@ pub struct HttpContext {
     /// A stage sets it before it waits and takes it back afterwards. If its
     /// future is dropped in between, it has to stay set.
     pub waits_for_backend: bool,
+    /// A request that the HTTP server runs once this one is answered.
+    pub background: Option<Box<BackgroundRequest>>,
     /// Extensible per-request state. Modules store typed values here.
     pub extensions: TypeMap,
 }

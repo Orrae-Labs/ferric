@@ -265,9 +265,18 @@ pub struct ForwardPass<'a, C> {
 ///
 /// Use the `*_without_inverse` variants to do something between the two passes,
 /// such as to turn an error into a response that the inverse pass sees.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Pipeline<C> {
     stages: Vec<Arc<dyn Stage<C>>>,
+}
+
+// The derived impl would need `C: Clone`.
+impl<C> Clone for Pipeline<C> {
+    fn clone(&self) -> Self {
+        Self {
+            stages: self.stages.clone(),
+        }
+    }
 }
 
 impl<C> Pipeline<C> {
@@ -290,6 +299,16 @@ impl<C> Pipeline<C> {
     pub fn add_stage(mut self, stage: Arc<dyn Stage<C>>) -> Self {
         self.stages.push(stage);
         self
+    }
+
+    /// The part of the pipeline that begins with the stage `name`, or `None`
+    /// without such a stage.
+    #[must_use]
+    pub fn starting_at(&self, name: &str) -> Option<Self> {
+        let first = self.stages.iter().position(|stage| stage.name() == name)?;
+        Some(Self {
+            stages: self.stages.iter().skip(first).cloned().collect(),
+        })
     }
 
     /// Execute the pipeline, running inverse operations in reverse order on completion.
@@ -600,6 +619,18 @@ mod tests {
             Ok(())
         );
         assert_eq!(ctx, ["run a", "run b", "inverse a"]);
+    }
+
+    // Requirement: work that a stage put off goes on from that stage, and the stages
+    // before it have no part in it.
+    #[test]
+    fn a_pipeline_can_begin_at_a_stage() {
+        let whole = pipeline(Ok(StageOutcome::Continue));
+        let mut ctx = Vec::new();
+        let rest = whole.starting_at("b").unwrap();
+        assert_eq!(block_on(rest.execute(&mut ctx)), Ok(()));
+        assert_eq!(ctx, ["run b", "run c", "inverse c", "inverse b"]);
+        assert!(whole.starting_at("d").is_none());
     }
 
     #[test]

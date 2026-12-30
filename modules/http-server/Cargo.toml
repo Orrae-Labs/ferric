@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
 zincio = { path = "../../vendor/zincio", default-features = false, features = ["time"] }
 zincio-http = { path = "../../vendor/zincio-http", default-features = false, features = [
     "h1",

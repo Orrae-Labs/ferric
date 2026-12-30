@@ -2,9 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferric_core::pipeline::Pipeline;
+use ferric_http::background::BackgroundRequest;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpFileContext, HttpResponse, trace_context};
 use ferric_observability::{CompositeEventSink, LogAttributeValue, TraceAttributeValue};
+
+use tokio::sync::Semaphore;
 
 use super::observability::{OpenSpan, PerStageSpanHooks, next_span_key};
 
@@ -14,6 +17,17 @@ use super::file_pipeline::{
 };
 use super::request_utils::emit_error_with_trace;
 use super::upload::Upload;
+
+/// The time limit of a background request without a `timeout`, since no client ends
+/// it by going away.
+const DEFAULT_BACKGROUND_TIME_LIMIT: Duration = Duration::from_mins(5);
+
+/// How many background requests can run at once.
+const MAX_BACKGROUND_REQUESTS: usize = 64;
+
+/// The free places for background requests. The client that causes one doesn't wait
+/// for it, so neither its connections nor its streams limit their number.
+pub(super) static BACKGROUND_REQUESTS: Semaphore = Semaphore::const_new(MAX_BACKGROUND_REQUESTS);
 
 /// One run of the main pipeline over a request context.
 pub(super) struct PipelineRun<'a> {
@@ -107,6 +121,69 @@ fn log_file_resolution_error(
     );
 }
 
+/// Runs the pipelines for the request, and starts the background request that a
+/// stage asked for.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: PipelineRun<'_>) {
+    if !strip_location_prefix(ctx, run.path_segments) {
+        return;
+    }
+    run_stages(ctx, &run).await;
+    if let Some(background) = ctx.background.take() {
+        spawn_background_request(*background, &run);
+    }
+}
+
+/// Runs the pipeline from the stage that asked for `background`, without a client.
+/// It is dropped when too many others run already.
+fn spawn_background_request(background: BackgroundRequest, run: &PipelineRun<'_>) {
+    let BackgroundRequest { stage, mut context } = background;
+    let Some(pipeline) = run.pipeline.starting_at(stage) else {
+        return;
+    };
+    let Ok(place) = BACKGROUND_REQUESTS.try_acquire() else {
+        return;
+    };
+    let file_pipeline = run.file_pipeline.clone();
+    let events = run.events.clone();
+    let path_segments = run.path_segments.to_vec();
+    let timeout_duration = run.timeout_duration;
+    let control_plane_metadata = run.control_plane_metadata.clone();
+    zincio::spawn_detached(async move {
+        let _place = place;
+        let run = PipelineRun {
+            pipeline: &pipeline,
+            file_pipeline: &file_pipeline,
+            events: &events,
+            log_prefix: "Background ",
+            path_segments: &path_segments,
+            // The span of the request is over by then.
+            request_span_key: None,
+            timeout_duration,
+            upload: None,
+            control_plane_metadata,
+        };
+        // The time limit of the stages doesn't cover the inverse ones, which can wait
+        // for the body of a response.
+        let time_limit = timeout_duration.unwrap_or(DEFAULT_BACKGROUND_TIME_LIMIT);
+        let trace_context = context
+            .get::<trace_context::TraceContextKey>()
+            .map(trace_context::to_event_trace_context);
+        let end = zincio::time::timeout(time_limit, run_stages(&mut context, &run)).await;
+        if end.is_err() {
+            emit_error_with_trace(
+                &events,
+                "Background request timed out".to_owned(),
+                trace_context,
+                vec![("error.type", LogAttributeValue::StaticStr("timeout"))],
+            );
+        }
+    });
+}
+
 /// Runs the main pipeline, then the file pipeline if no stage produced a
 /// response, then the inverse stages. Errors and timeouts become built-in
 /// error responses in `ctx.res`.
@@ -114,8 +191,8 @@ fn log_file_resolution_error(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: PipelineRun<'_>) {
-    let PipelineRun {
+async fn run_stages(ctx: &mut HttpContext, run: &PipelineRun<'_>) {
+    let &PipelineRun {
         pipeline,
         file_pipeline,
         events,
@@ -132,14 +209,10 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         .get::<trace_context::TraceContextKey>()
         .map(trace_context::to_event_trace_context);
 
-    if !strip_location_prefix(ctx, path_segments) {
-        return;
-    }
-
     let pipeline_span = pipeline_span_key
         .clone()
         .filter(|_| has_traces)
-        .map(|key| start_pipeline_span(&run, key, request_span_key));
+        .map(|key| start_pipeline_span(run, key, request_span_key));
 
     let instant = std::time::Instant::now();
 
@@ -165,12 +238,12 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
     };
     let executed_stages = if let Ok(pass) = pass {
         if let Err(error) = pass.result {
-            log_pipeline_error(&run, &error, log_trace_context.clone());
+            log_pipeline_error(run, &error, log_trace_context.clone());
             ctx.res = Some(HttpResponse::BuiltinError(500, None));
         }
         Some(pass.executed_stages)
     } else {
-        handle_pipeline_timeout(ctx, &run, &mut stage_hooks, log_trace_context.clone());
+        handle_pipeline_timeout(ctx, run, &mut stage_hooks, log_trace_context.clone());
         None
     };
 
@@ -186,7 +259,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
             )
             .await
         {
-            apply_file_pipeline_error(ctx, error, &run, log_trace_context.clone());
+            apply_file_pipeline_error(ctx, error, run, log_trace_context.clone());
         }
 
         if let Err(error) = pipeline

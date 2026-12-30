@@ -50,6 +50,8 @@ A stage that keeps responses or other results for later requests needs to know w
 - `configuration_id: Option<ConfigurationId>`: equal for two requests exactly when the same host, `location`, `if`, `if_not` and `handle_error` blocks match them. It stays the same after a reload. It does not cover the directives in the blocks or the values of interpolated strings.
 - `listener_port: Option<u16>`: the port that Ferric accepted the connection on, or `None` for a Unix socket. The port in `local_address` can come from a PROXY header instead.
 
+A stage can answer the client at once and leave work for the stages after it, for example to refresh a stored response. It sets `ctx.background` to a `BackgroundRequest` with its own name and a context from `ctx.background_get()`. After the request, the server runs the pipeline for that context from the named stage on, and drops the response. It drops the context without running it when 64 others run already. The stage has to recognize the context in `run`, for example by an extension that it put there, and return `Continue`.
+
 ## `Provider<C>` and `DnsClient`, `TlsResolver`, `EventSink`
 
 Traits: `ferric_core::providers::Provider<C>` (`core/src/providers.rs`), plus domain types in `types/tls`, `types/dns`, and `types/observability`.

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
+use ferric_http::background::BackgroundRequest;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
@@ -18,6 +19,7 @@ use http::Response;
 use http_body_util::{BodyExt, Empty, Full};
 use parking_lot::Mutex;
 
+use super::pipeline::BACKGROUND_REQUESTS;
 use super::{ConnectionSecurity, RequestHandlerInput, Upload, request_handler};
 use crate::client_auth::{HostPolicies, PolicyReader, PolicySource};
 use crate::config::testing::{http_hosts, parse};
@@ -1197,4 +1199,97 @@ async fn stages_of_the_error_pipeline_have_spans() {
     );
     let codes = server.recorder.codes.lock().clone();
     assert_eq!(codes, [(stage.to_string(), 404)]);
+}
+
+/// Answers 200 at once, and has the rest of the pipeline run in the background. It
+/// records the status that comes back from there.
+struct AnswerFirst(Arc<Mutex<Vec<u16>>>);
+
+#[async_trait(?Send)]
+impl Stage<HttpContext> for AnswerFirst {
+    fn name(&self) -> &'static str {
+        "test_answer_first"
+    }
+
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        if ctx.variables.contains_key("in_background") {
+            return Ok(StageOutcome::Continue);
+        }
+        let mut context = ctx.background_get().unwrap();
+        let variables = &mut context.variables;
+        variables.insert("in_background".to_owned(), String::new());
+        ctx.background = Some(Box::new(BackgroundRequest {
+            stage: "test_answer_first",
+            context,
+        }));
+        ctx.res = Some(HttpResponse::BuiltinError(200, None));
+        Ok(StageOutcome::Stop)
+    }
+
+    async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
+        if ctx.variables.contains_key("in_background") {
+            // Like a stage that reads the body of a stalled backend.
+            if ctx.req.as_ref().unwrap().uri().path() == "/stalls" {
+                zincio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            let status = match &ctx.res {
+                None => 404,
+                Some(HttpResponse::BuiltinError(status, _)) => *status,
+                Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+                Some(HttpResponse::Abort) => 0,
+            };
+            self.0.lock().push(status);
+        }
+        Ok(())
+    }
+}
+
+// Requirement: a background request runs the stages after the one that asked for it,
+// with the path that the location left, and the file pipeline as any other request. It
+// has a time limit for all of it, and doesn't run when too many others do.
+// The stages before, such as a rate limit, don't count it, and no access log has it.
+#[test]
+fn a_background_request_goes_on_from_the_stage_that_asked() {
+    let (_dir, root) = web_root(&["s.txt"]);
+    for (path, statuses) in [
+        ("/a/s.txt", vec![200]),
+        ("/a/nope", vec![404]),
+        ("/a/guarded", vec![403]),
+        // Cut off by the time limit, so nothing comes back.
+        ("/a/hangs", vec![]),
+        ("/a/stalls", vec![]),
+        ("/a/crowded", vec![]),
+    ] {
+        // No other test has background requests.
+        let _others =
+            (path == "/a/crowded").then(|| BACKGROUND_REQUESTS.try_acquire_many(64).unwrap());
+        let mut server = TestServer::new(&format!(
+            "*:80 {{
+                root {root}
+                location /a {{ }}
+                location /a/guarded {{ test_status 403 }}
+                location /a/hangs {{ test_wait }}
+            }}"
+        ));
+        let before = Arc::new(Mutex::new(Vec::new()));
+        let returned = Arc::new(Mutex::new(Vec::new()));
+        server.pipeline = Pipeline::new()
+            .add_stage(Arc::new(RecordPath(Arc::clone(&before))))
+            .add_stage(Arc::new(AnswerFirst(Arc::clone(&returned))))
+            .add_stage(Arc::new(RecordPath(Arc::clone(&server.seen_paths))))
+            .add_stage(Arc::new(Guard))
+            .add_stage(Arc::new(Wait(Arc::clone(&server.cancelled))));
+        server.timeout = Some(std::time::Duration::from_millis(100));
+
+        let runtime = zincio::RuntimeBuilder::new().enable_timer(true).build();
+        runtime.unwrap().block_on(async move {
+            assert_eq!(server.get(path).await, (200, vec![]), "{path}");
+            zincio::time::sleep(std::time::Duration::from_millis(250)).await;
+            assert_eq!(*returned.lock(), statuses, "{path}");
+            let runs = usize::from(path != "/a/crowded");
+            assert_eq!(server.seen_paths.lock().len(), runs);
+            assert_eq!(before.lock().len(), 1);
+            assert_eq!(server.recorder.lines.lock().len(), 1);
+        });
+    }
 }
