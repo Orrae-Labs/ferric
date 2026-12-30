@@ -196,6 +196,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`status` content passes bans, rate limits and compression**: the same rules now also come after `abuse_protection` and `rate_limit`, on hosts without a login too. A banned client gets a `403` instead of the content, and a health check can get a `429`. If a monitoring system polls a health check, allow for that in `rate_limit`, and list its address in the `allowlist` of `abuse_protection`. `dynamic_compressed` now applies to the content.
 - **A warning for error pages that open a host**: `basic_auth false` or `auth_to false` in a `handle_error` block runs the request again without a login, so a `status` for one `url` left all other paths public. `ferron validate`, `ferron doctor` and every load now report this unless a `status` answers every path.
 - **Early hints come after the login**: with `basic_auth` or `auth_to`, a client without a login could get the `103` response with the `Link` headers of `early_hints` before the `401`. Ferron now sends it only after authentication.
+- **`early_hints false` turns early hints off**: Ferric sent the links of the outer blocks, and those in a block of `early_hints false` itself, which is now a configuration error.
+- **Mistakes in `status` and `early_hints` are reported**: a wrong name in a `status` block, such as `boby`, had no effect and gave no warning. A `location` without a `3xx` status, a `body` with `204`, `205` or `304`, a second value, a `1xx` status, a `location` or `link` that a header cannot hold, and an `early_hints` without a `link` are now configuration errors.
+- **`$1` in a request is plain text**: in a `status` with `regex` and a `location` such as `"https://example.com{{request.uri}}"`, a `$1` in the URL of the client was replaced by the first group.
 
 #### Precompression utility
 

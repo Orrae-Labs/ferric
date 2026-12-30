@@ -311,6 +311,27 @@ impl ServerConfigurationValue {
         }
     }
 
+    /// The replacement for `Regex::replace`, with resolved variables. `$1` refers to a
+    /// group only in the text of the configuration, and not in the value of a variable, which
+    /// can come from the client.
+    pub fn as_regex_replacement(&self, variables: &impl Variables) -> Option<String> {
+        match self {
+            Self::String(text, _) => Some(text.clone()),
+            Self::InterpolatedString(parts, _) => Some(
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        ServerConfigurationInterpolatedStringPart::String(text) => text.clone(),
+                        ServerConfigurationInterpolatedStringPart::Variable(_) => {
+                            part.resolve(variables).replace('$', "$$")
+                        }
+                    })
+                    .collect(),
+            ),
+            Self::Number(..) | Self::Float(..) | Self::Boolean(..) => None,
+        }
+    }
+
     /// Get this value as a string with variable interpolation applied.
     ///
     /// Supports two types of variables:
@@ -546,6 +567,30 @@ mod tests {
         fn resolve_env(&self, name: &str) -> Option<String> {
             (name == "PORT").then(|| "8080".to_string())
         }
+    }
+
+    // Requirement: a client cannot refer to a group with a `$` in what it sends.
+    #[test]
+    fn the_value_of_a_variable_has_no_group_references() {
+        struct FromClient;
+        impl Variables for FromClient {
+            fn resolve(&self, _name: &str) -> Option<String> {
+                Some("$1".to_string())
+            }
+        }
+        let value = ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::String("$1-".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("request.uri".to_string()),
+            ],
+            None,
+        );
+        assert_eq!(
+            value.as_regex_replacement(&FromClient).as_deref(),
+            Some("$1-$$1")
+        );
+        let number = ServerConfigurationValue::Number(1, None);
+        assert_eq!(number.as_regex_replacement(&FromClient), None);
     }
 
     // Requirement: `{{env.NAME}}` resolves through the caller's variables,

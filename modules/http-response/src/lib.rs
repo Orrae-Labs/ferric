@@ -93,13 +93,11 @@ fn register_access_directives(registry: &mut ferric_core::directives::DirectiveR
                 },
                 DirectiveSubblock::default(),
             )
-            // FIXME: the description says `allow` bypasses block rules, but an address in both lists
-            // is denied (block wins), as IpAccessConfig::is_blocked and the docs say.
             .register(
                 Directive {
                     name: "allow",
                     usage: "allow <ip-or-cidr>...",
-                    description: "This directive allows access from specified IPs or CIDR ranges, bypassing block rules.",
+                    description: "This directive allows access only from specified IPs or CIDR ranges. An address that is also in `block` is denied.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
                     subblock_link: None,

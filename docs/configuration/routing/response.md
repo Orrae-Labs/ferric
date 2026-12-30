@@ -10,7 +10,7 @@ description: "Custom status codes, connection aborting, IP-based access control,
 
 ## Custom status codes
 
-`status <code: integer>` returns an HTTP status code. The block form supports nested `url`, `regex`, `body`, `location`, and `name` directives. Default: none.
+`status <code: integer>` returns an HTTP status code from 200 to 599. The block form supports nested `url`, `regex`, `body`, `location`, and `name` directives. Default: none.
 
 | Nested directive | Arguments  | Description                                                                                                                | Default                                    |
 | ---------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
@@ -48,6 +48,10 @@ example.com {
     }
 }
 ```
+
+A `location` with a status that is not `3xx`, and a `body` with `204`, `205` or `304`, are configuration errors.
+
+With `regex`, `$1` in `location` is the text of the first group. `$1` in the value of a variable is plain text.
 
 You can define multiple `status` directives. Ferric evaluates them in order, and the first matching rule wins.
 
@@ -142,7 +146,7 @@ Clients of a `unix` listener have no IP address, also when a proxy sends `X-Forw
 
 | Subdirective | Arguments  | Description                                                                                                    | Default |
 | ------------ | ---------- | -------------------------------------------------------------------------------------------------------------- | ------- |
-| `link`       | `<string>` | A `Link` header value for the 103 response. Multiple `link` entries produce multiple `Link` headers.            | none    |
+| `link`       | `<string>` | A `Link` header value for the 103 response, without variables. Multiple `link` entries produce multiple `Link` headers.            | none    |
 
 ```ferric
 example.com {
@@ -156,7 +160,19 @@ example.com {
 
 With `basic_auth` or `auth_to`, Ferric sends the early hints only after authentication.
 
-You can define multiple `link` entries in one `early_hints` block. You can also define multiple `early_hints` blocks at different scopes: host, `location`, and `if` or `if_not`.
+You can define multiple `link` entries in one `early_hints` block. You can also define multiple `early_hints` blocks at different scopes: host, `location`, and `if` or `if_not`. Ferric sends the links of all of them, those of the outer scopes first. `early_hints false` turns off the links of the outer scopes:
+
+```ferric
+example.com {
+    early_hints {
+        link "</assets/main.css>; rel=preload; as=style"
+    }
+
+    location /api {
+        early_hints false
+    }
+}
+```
 
 ### HTTP/1.1 support
 
@@ -196,6 +212,5 @@ The response control stages set these attributes on the `ferric.stage.http_respo
 
 | Attribute                   | Type   | Description                                                              |
 | --------------------------- | ------ | ------------------------------------------------------------------------ |
-| `ferric.response.action`    | string | Action taken: `abort`, `ip_block`, or `status_rule`.                     |
+| `ferric.response.action`    | string | Action taken: `abort`, `block`, or `status`.                             |
 | `http.response.status_code` | int    | HTTP status code returned to the client.                                 |
-| `error.type`                | string | Set when the action results in an error, for trace UI highlighting.      |

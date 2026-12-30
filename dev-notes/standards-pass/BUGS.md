@@ -26,7 +26,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-rewrite/src/config.rs:126`: An interpolated replacement passes validation (the validator accepts InterpolatedString), but parse_rewrite_entry calls as_str(), which returns None for it, so the rule is silently dropped. Marked with a FIXME; no test pins the current behaviour.
 - `modules/http-rewrite/src/config.rs:276`: The double-slash collapse also runs on the query string: /a/b?u=<http://x> was rewritten to /c/b?u=http:/x (checked with a throwaway probe test). Marked with a FIXME; no test added.
 - `modules/http-rewrite/src/config.rs:301`: A non-origin-form target such as `*` (OPTIONS *) fails the starts_with('/') check even when no rule matched, so it returns a 400 (checked with a probe: run returned false with a response set). Marked with a FIXME; no test added.
-- `modules/http-response/src/lib.rs:95`: The user-facing `allow` directive description says it allows access 'bypassing block rules', but an address in both lists is denied (block wins), per is_blocked and docs/configuration/routing/response.md. Not changed because it is user-facing text; a FIXME is at the registration, and the code's real behaviour is pinned by address_in_allow_and_block_is_denied.
 
 ### ferron-config-ferronconf
 
@@ -51,15 +50,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 
 
-### ferron-http-response
-
-- `modules/http-response/src/config.rs:162` (high confidence): get_entries(.., true) returns entries from every layer, most specific first (core/src/config/layer.rs:127-143). An `abort false` entry does not stop the loop, so it falls through to an inherited `abort` and returns abort=true. Failure: host block has `abort`, a nested `location /health { abort false }` still aborts /health. LayeredConfiguration::get_flag (layer.rs:344) returns the first layer's value, so this module disagrees with core's flag semantics.
-- `modules/http-response/src/lib.rs:102` (high confidence): The directive description says allow bypasses block, but is_blocked and the docs make block win. Directive help text misleads operators.
-- `modules/http-response/src/stage.rs:103` (medium confidence): docs/configuration/routing/response.md:158 documents span attribute values `abort`, `ip_block`, `status_rule` and an `error.type` attribute; the code emits `block` (line 105) and `status` (line 161) and never sets `error.type`. No test pins these strings although dashboards match them (5.1: matched text needs a test).
-- `modules/http-response/src/validator.rs:130` (medium confidence): Unknown directives inside a `status` block are accepted with no diagnostic (a typo like `boby "x"` silently does nothing). The `http_status` subblock link in lib.rs is not read by any validator (only DirectiveRegistry stores subblock_link). early_hints in the same validator uses check_unused_subdirectives!.
-- `modules/http-response/src/stage.rs:390` (medium confidence): A `link` value that is not a valid header value (control characters) passes validation (validator.rs only checks it is a String) and is dropped on every request with no log. The operator's config is ignored silently.
-- `modules/http-response/src/validator.rs:177` (medium confidence): The validator accepts `early_hints false { link ... }`, but parse_early_hints_config (config.rs:301) never reads the boolean, so hints are still sent. An accepted argument that does nothing.
-- `modules/http-response/src/config.rs:30` (low confidence): `location` only means something for 3xx codes; on any other code it is silently ignored (stage.rs:229-276), and the validator does not reject or warn on it.
 
 ### ferron-http-rewrite
 

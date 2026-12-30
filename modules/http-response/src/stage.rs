@@ -22,8 +22,9 @@ use ferric_observability::{
     TraceAttributeValue, UnsignedOrFloat,
 };
 use http::header::LOCATION;
-use http::{HeaderMap, HeaderValue, Response};
-use http_body_util::{BodyExt, Empty, Full};
+use http::{HeaderMap, Response};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full};
 use rustc_hash::FxBuildHasher;
 use typemap_rev::TypeMapKey;
 
@@ -275,62 +276,18 @@ impl MatchedStatus {
                 .map_or(Cow::Borrowed(location.as_str()), |regex| {
                     regex.replace(request_path, location.as_str())
                 });
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                LOCATION,
-                HeaderValue::from_str(&location)
-                    .map_err(|e| PipelineError::custom(e.to_string()))?,
-            );
-
-            if let Some(body) = rule.body {
-                let body_bytes = Bytes::from(body);
-                let content_length = body_bytes.len();
-                headers.insert(
-                    http::header::CONTENT_LENGTH,
-                    HeaderValue::from(content_length),
-                );
-
-                let mut response = Response::builder()
-                    .status(status_code)
-                    .body(
-                        Full::new(body_bytes)
-                            .map_err(|e: std::convert::Infallible| match e {})
-                            .boxed_unsync(),
-                    )
-                    .map_err(|e| PipelineError::custom(e.to_string()))?;
-                *response.headers_mut() = headers;
-
-                return Ok(HttpResponse::Custom(response));
-            }
-            let mut response = Response::builder()
+            let response = Response::builder()
                 .status(status_code)
-                .body(
-                    Empty::new()
-                        .map_err(|e: std::convert::Infallible| match e {})
-                        .boxed_unsync(),
-                )
+                .header(LOCATION, &*location)
+                .body(full_body(rule.body.unwrap_or_default()))
                 .map_err(|e| PipelineError::custom(e.to_string()))?;
-            *response.headers_mut() = headers;
-
             return Ok(HttpResponse::Custom(response));
         }
 
         if let Some(body) = rule.body {
-            let body_bytes = Bytes::from(body);
-            let content_length = body_bytes.len();
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                http::header::CONTENT_LENGTH,
-                HeaderValue::from(content_length),
-            );
-
             let response = Response::builder()
                 .status(status_code)
-                .body(
-                    Full::new(body_bytes)
-                        .map_err(|e: std::convert::Infallible| match e {})
-                        .boxed_unsync(),
-                )
+                .body(full_body(body))
                 .map_err(|e| PipelineError::custom(e.to_string()))?;
 
             Ok(HttpResponse::Custom(response))
@@ -338,6 +295,12 @@ impl MatchedStatus {
             Ok(HttpResponse::BuiltinError(status_code.as_u16(), None))
         }
     }
+}
+
+fn full_body(text: String) -> UnsyncBoxBody<Bytes, std::io::Error> {
+    Full::new(Bytes::from(text))
+        .map_err(|e: std::convert::Infallible| match e {})
+        .boxed_unsync()
 }
 
 #[async_trait::async_trait(?Send)]
@@ -469,14 +432,8 @@ impl Stage<HttpContext> for EarlyHintsStage {
         }
 
         let mut headers = HeaderMap::new();
-        for link in &early_hints.links {
-            if let Ok(value) = HeaderValue::from_str(link) {
-                headers.append(http::header::LINK, value);
-            }
-        }
-
-        if headers.is_empty() {
-            return Ok(StageOutcome::Continue);
+        for link in early_hints.links {
+            headers.append(http::header::LINK, link);
         }
 
         // Attempt to send 103 Early Hints. If it fails (e.g., not supported on
@@ -508,6 +465,7 @@ mod tests {
     };
     use ferric_observability::CompositeEventSink;
     use http::{Request, StatusCode};
+    use http_body_util::Empty;
     use rustc_hash::FxHashMap;
 
     fn make_value_number(n: i64) -> ServerConfigurationValue {

@@ -8,7 +8,7 @@ use ferric_core::config::ServerConfigurationValue;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_http::HttpContext;
 use ferric_http::client_ip::canonical_cidr;
-use http::StatusCode;
+use http::{HeaderValue, StatusCode};
 use regex::Regex;
 
 use crate::ResponseEngine;
@@ -44,7 +44,8 @@ pub(crate) struct StatusRule {
     pub url: Option<String>,
     /// Optional regex match against the request path.
     pub regex: Option<Arc<Regex>>,
-    /// Optional redirect destination for 3xx responses.
+    /// Optional redirect destination for 3xx responses. With a `regex`, it is a replacement in
+    /// which `$1` refers to a group.
     pub location: Option<String>,
     pub body: Option<String>,
 }
@@ -110,8 +111,8 @@ impl IpAccessConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct EarlyHintsConfig {
-    /// Raw `Link` header values to send in a 103 Early Hints response.
-    pub links: Vec<String>,
+    /// `Link` header values to send in a 103 Early Hints response.
+    pub links: Vec<HeaderValue>,
 }
 
 impl AbortConfig {
@@ -184,9 +185,6 @@ impl StatusRule {
                     .get_value("url")
                     .and_then(|v| v.as_string_with_interpolations(ctx))
                     .map(|url| ferric_http::path::escape_path(&url).into_owned());
-                location = children
-                    .get_value("location")
-                    .and_then(|v| v.as_string_with_interpolations(ctx));
                 body = children
                     .get_value("body")
                     .and_then(|v| v.as_string_with_interpolations(ctx));
@@ -197,6 +195,13 @@ impl StatusRule {
                     };
                     regex = Some(compiled);
                 }
+                location = children.get_value("location").and_then(|value| {
+                    if regex.is_some() {
+                        value.as_regex_replacement(ctx)
+                    } else {
+                        value.as_string_with_interpolations(ctx)
+                    }
+                });
             }
 
             rules.push(Self {
@@ -214,31 +219,43 @@ impl StatusRule {
 }
 
 impl EarlyHintsConfig {
+    /// Collects the links of every scope. `early_hints false` drops those before it, which are
+    /// the ones of the outer scopes.
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let mut links = Vec::new();
-        let early_hints_entries = config.get_entries("early_hints", true);
-
-        for entry in &early_hints_entries {
-            if let Some(children) = &entry.children
-                && let Some(link_entries) = children.directives.get("link")
-            {
-                for link_entry in link_entries {
-                    for arg in &link_entry.args {
-                        if let Some(link_value) = arg.as_str() {
-                            links.push(link_value.to_string());
-                        }
-                    }
-                }
+        for entry in config.get_entries_in_application_order("early_hints", true) {
+            if !entry.get_flag() {
+                links.clear();
+                continue;
             }
+            let link_entries = entry
+                .children
+                .iter()
+                .filter_map(|children| children.directives.get("link"));
+            links.extend(
+                link_entries
+                    .flatten()
+                    .flat_map(|link_entry| &link_entry.args)
+                    .filter_map(parse_link),
+            );
         }
-
         Self { links }
     }
+}
+
+/// The value as a `Link` header, or `None` if it is not text that a header can hold.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_link(value: &ServerConfigurationValue) -> Option<HeaderValue> {
+    HeaderValue::from_str(value.as_str()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 
     // Requirement: a network in its IPv6 form is for the IPv4 clients in it.
     #[test]
@@ -253,6 +270,47 @@ mod tests {
         ] {
             let value = ServerConfigurationValue::String(text.to_owned(), None);
             assert_eq!(parse_ip_from_value(&value), network.parse().ok(), "{text}");
+        }
+    }
+
+    // Requirement (docs): the links of all scopes are sent, and `early_hints false` turns off
+    // those of the outer scopes.
+    #[test]
+    fn early_hints_false_drops_the_links_of_outer_scopes() {
+        let entry = |args: Vec<_>, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_string(), vec![entry])).collect()),
+            ..ServerConfigurationBlock::default()
+        };
+        let with_link = |link: &str| {
+            let link = ServerConfigurationValue::String(link.to_string(), None);
+            let children = block("link", entry(vec![link], None));
+            Arc::new(block("early_hints", entry(vec![], Some(children))))
+        };
+        let off = Arc::new(block(
+            "early_hints",
+            entry(vec![ServerConfigurationValue::Boolean(false, None)], None),
+        ));
+        for (layers, expected) in [
+            (
+                vec![with_link("</a>"), with_link("</b>")],
+                vec!["</a>", "</b>"],
+            ),
+            (vec![with_link("</a>"), Arc::clone(&off)], vec![]),
+            (
+                vec![with_link("</a>"), off, with_link("</b>")],
+                vec!["</b>"],
+            ),
+        ] {
+            let mut config = LayeredConfiguration::new();
+            for layer in layers {
+                config.add_layer(layer);
+            }
+            assert_eq!(EarlyHintsConfig::from_config(&config).links, expected);
         }
     }
 }
