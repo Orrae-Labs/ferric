@@ -726,6 +726,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 packet loss**: with several connections from one client address and port, Ferric could lose packets that arrived together.
 - **Large transfers**: a WebSocket or CONNECT tunnel that uses all of a thread is a little faster, because it gives way to other connections less often.
 - **An open tunnel has no `Content-Length`**: over HTTP/2 and HTTP/3, a 2xx answer to a `CONNECT`, such as for a WebSocket, could carry the `Content-Length` of a backend. HTTP does not allow that, and a client could take the tunnel for a response with content of that length.
+- **Clean-up after a stage that failed**: if a step of a request failed with an error, such as a CGI script that did not start, Ferric skipped the clean-up of the steps before it. The 500 response had no headers of the `header` and CORS directives and no trace ID, and `abuse_protection` did not count it. All of this now works as for any other response.
 
 #### HTTP basic authentication
 

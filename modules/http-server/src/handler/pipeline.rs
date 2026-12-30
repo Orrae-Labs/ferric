@@ -150,7 +150,7 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         control_plane_metadata.clone(),
     );
 
-    let executed_stages = match if let Some(timeout_duration) =
+    let pass = if let Some(timeout_duration) =
         timeout_duration.map(|d| d.saturating_sub(instant.elapsed()))
     {
         zincio::time::timeout(
@@ -162,17 +162,16 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
         Ok(pipeline
             .execute_without_inverse_with_hooks(ctx, &mut stage_hooks)
             .await)
-    } {
-        Ok(Ok(executed_stages)) => Some(executed_stages),
-        Ok(Err(error)) => {
+    };
+    let executed_stages = if let Ok(pass) = pass {
+        if let Err(error) = pass.result {
             log_pipeline_error(&run, &error, log_trace_context.clone());
             ctx.res = Some(HttpResponse::BuiltinError(500, None));
-            None
         }
-        Err(_) => {
-            handle_pipeline_timeout(ctx, &run, &mut stage_hooks, log_trace_context.clone());
-            None
-        }
+        Some(pass.executed_stages)
+    } else {
+        handle_pipeline_timeout(ctx, &run, &mut stage_hooks, log_trace_context.clone());
+        None
     };
 
     if let Some(executed_stages) = executed_stages {

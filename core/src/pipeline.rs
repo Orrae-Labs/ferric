@@ -15,8 +15,8 @@
 //!    - `Ok(StageOutcome::Continue)` -- continue to the next stage.
 //!    - `Ok(StageOutcome::Stop)` -- stop the pipeline gracefully (no error).
 //!    - `Err(PipelineError)` -- stop the pipeline with an error.
-//! 2. After the forward pass, `run_inverse` is called for every stage that
-//!    successfully ran, in reverse order.
+//! 2. After the forward pass, also one that ended with an error, `run_inverse`
+//!    is called for every stage that successfully ran, in reverse order.
 //! 3. If any `run_inverse` returns `Err`, the pipeline stops immediately.
 
 use async_trait::async_trait;
@@ -238,6 +238,15 @@ pub trait StageHooks<C>: Send + Sync {
     }
 }
 
+/// What a forward pass without its inverse pass leaves to do.
+#[must_use = "the inverse pass still has to run for the executed stages"]
+pub struct ForwardPass<'a, C> {
+    /// The stages whose `run` returned `Ok`, for [`Pipeline::execute_inverse`].
+    pub executed_stages: Vec<&'a Arc<dyn Stage<C>>>,
+    /// The error of the stage that ended the pass.
+    pub result: Result<(), PipelineError>,
+}
+
 /// An ordered sequence of [`Stage`] instances to be executed.
 ///
 /// Pipelines are built by [`StageRegistry::build_all`](crate::registry::StageRegistry::build_all)
@@ -254,8 +263,8 @@ pub trait StageHooks<C>: Send + Sync {
 /// | [`execute_without_inverse`](Self::execute_without_inverse) | manual | no |
 /// | [`execute_without_inverse_with_hooks`](Self::execute_without_inverse_with_hooks) | manual | yes |
 ///
-/// Use the `*_without_inverse` variants when you need fine-grained control
-/// over when cleanup runs (e.g. to hold a lock across the entire pipeline).
+/// Use the `*_without_inverse` variants to do something between the two passes,
+/// such as to turn an error into a response that the inverse pass sees.
 #[derive(Clone, Default)]
 pub struct Pipeline<C> {
     stages: Vec<Arc<dyn Stage<C>>>,
@@ -293,7 +302,7 @@ impl<C> Pipeline<C> {
     ///
     /// # Errors
     ///
-    /// Returns the first stage error, or the first `run_inverse` error.
+    /// Returns the first stage error, or else the first `run_inverse` error.
     #[inline]
     #[expect(
         clippy::future_not_send,
@@ -303,23 +312,16 @@ impl<C> Pipeline<C> {
         self.execute_with_hooks(ctx, &mut NoHooks).await
     }
 
-    /// Execute stages without running inverse operations, returning the executed stages.
+    /// Execute stages without running inverse operations.
     ///
-    /// This gives you manual control over when cleanup runs. Use the returned
-    /// stage list with [`execute_inverse`](Self::execute_inverse) later.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first stage error. Stages that ran before it are not cleaned up.
+    /// Pass the stages of the returned [`ForwardPass`] to
+    /// [`execute_inverse`](Self::execute_inverse), also if a stage failed.
     #[inline]
     #[expect(
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
     )]
-    pub async fn execute_without_inverse<'a>(
-        &'a self,
-        ctx: &mut C,
-    ) -> Result<Vec<&'a Arc<dyn Stage<C>>>, PipelineError> {
+    pub async fn execute_without_inverse<'a>(&'a self, ctx: &mut C) -> ForwardPass<'a, C> {
         self.execute_without_inverse_with_hooks(ctx, &mut NoHooks)
             .await
     }
@@ -393,7 +395,7 @@ impl<C> Pipeline<C> {
     ///
     /// # Errors
     ///
-    /// Returns the first stage error, or the first `run_inverse` error.
+    /// Returns the first stage error, or else the first `run_inverse` error.
     #[inline]
     #[expect(
         clippy::future_not_send,
@@ -404,19 +406,20 @@ impl<C> Pipeline<C> {
         ctx: &mut C,
         hooks: &mut H,
     ) -> Result<(), PipelineError> {
-        let executed_stages = self.execute_without_inverse_with_hooks(ctx, hooks).await?;
-        self.execute_inverse_with_hooks(ctx, executed_stages, hooks)
-            .await
+        let ForwardPass {
+            executed_stages,
+            result,
+        } = self.execute_without_inverse_with_hooks(ctx, hooks).await;
+        let inverse_result = self
+            .execute_inverse_with_hooks(ctx, executed_stages, hooks)
+            .await;
+        result.and(inverse_result)
     }
 
     /// Execute stages without running inverse operations, with per-stage hooks.
     ///
     /// Behaves identically to [`execute_without_inverse`](Self::execute_without_inverse),
     /// but invokes the provided `hooks` before and after each stage's `run` method.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first stage error. Stages that ran before it are not cleaned up.
     #[inline]
     #[expect(
         clippy::future_not_send,
@@ -426,23 +429,31 @@ impl<C> Pipeline<C> {
         &'a self,
         ctx: &mut C,
         hooks: &mut H,
-    ) -> Result<Vec<&'a Arc<dyn Stage<C>>>, PipelineError> {
+    ) -> ForwardPass<'a, C> {
         let mut executed_stages = Vec::with_capacity(self.stages.len());
         for stage in &self.stages {
             hooks.before_stage(stage.as_ref()).await;
             let result = stage.run(ctx).await;
             hooks.after_stage(stage.as_ref(), &result, ctx).await;
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    return ForwardPass {
+                        executed_stages,
+                        result: Err(error),
+                    };
+                }
+            };
             executed_stages.push(stage);
-            match result {
-                Ok(StageOutcome::Continue) => {}
-                Ok(StageOutcome::Stop) => break,
-                // FIXME: the Stage::run and Stage::run_inverse docs promise
-                // that stages which already ran are cleaned up after an
-                // error, but this returns without running any run_inverse.
-                Err(e) => return Err(e),
+            match outcome {
+                StageOutcome::Continue => {}
+                StageOutcome::Stop => break,
             }
         }
-        Ok(executed_stages)
+        ForwardPass {
+            executed_stages,
+            result: Ok(()),
+        }
     }
 }
 
@@ -457,7 +468,7 @@ mod tests {
 
     struct RecordingStage {
         name: &'static str,
-        outcome: StageOutcome,
+        outcome: Result<StageOutcome, PipelineError>,
     }
 
     #[async_trait(?Send)]
@@ -468,7 +479,7 @@ mod tests {
 
         async fn run(&self, ctx: &mut Vec<String>) -> Result<StageOutcome, PipelineError> {
             ctx.push(format!("run {}", self.name));
-            Ok(self.outcome)
+            self.outcome.clone()
         }
 
         async fn run_inverse(&self, ctx: &mut Vec<String>) -> Result<(), PipelineError> {
@@ -510,20 +521,21 @@ mod tests {
         }
     }
 
+    /// The stages `a`, `b` and `c`, of which `b` has this outcome.
+    fn pipeline(outcome_of_b: Result<StageOutcome, PipelineError>) -> Pipeline<Vec<String>> {
+        [
+            ("a", Ok(StageOutcome::Continue)),
+            ("b", outcome_of_b),
+            ("c", Ok(StageOutcome::Continue)),
+        ]
+        .into_iter()
+        .fold(Pipeline::new(), |pipeline, (name, outcome)| {
+            pipeline.add_stage(Arc::new(RecordingStage { name, outcome }))
+        })
+    }
+
     fn stopping_pipeline() -> Pipeline<Vec<String>> {
-        Pipeline::new()
-            .add_stage(Arc::new(RecordingStage {
-                name: "a",
-                outcome: StageOutcome::Continue,
-            }))
-            .add_stage(Arc::new(RecordingStage {
-                name: "b",
-                outcome: StageOutcome::Stop,
-            }))
-            .add_stage(Arc::new(RecordingStage {
-                name: "c",
-                outcome: StageOutcome::Continue,
-            }))
+        pipeline(Ok(StageOutcome::Stop))
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -570,14 +582,35 @@ mod tests {
         );
     }
 
+    // Requirement: after an error, run_inverse runs for the stages that ran
+    // before the failed one, and the caller gets the error of the stage.
+    #[test]
+    fn an_error_unwinds_the_stages_before_it() {
+        let error = PipelineError::custom("b failed");
+        let pipeline = pipeline(Err(error.clone()));
+        let mut ctx = Vec::new();
+        assert_eq!(block_on(pipeline.execute(&mut ctx)), Err(error.clone()));
+        assert_eq!(ctx, ["run a", "run b", "inverse a"]);
+
+        let mut ctx = Vec::new();
+        let pass = block_on(pipeline.execute_without_inverse(&mut ctx));
+        assert_eq!(pass.result, Err(error));
+        assert_eq!(
+            block_on(pipeline.execute_inverse(&mut ctx, pass.executed_stages)),
+            Ok(())
+        );
+        assert_eq!(ctx, ["run a", "run b", "inverse a"]);
+    }
+
     #[test]
     fn split_execution_matches_execute() {
         let pipeline = stopping_pipeline();
         let mut ctx = Vec::new();
-        let executed = block_on(pipeline.execute_without_inverse(&mut ctx)).unwrap();
+        let pass = block_on(pipeline.execute_without_inverse(&mut ctx));
+        assert_eq!(pass.result, Ok(()));
         assert_eq!(ctx, ["run a", "run b"]);
         assert_eq!(
-            block_on(pipeline.execute_inverse(&mut ctx, executed)),
+            block_on(pipeline.execute_inverse(&mut ctx, pass.executed_stages)),
             Ok(())
         );
         assert_eq!(ctx, STOPPED_AT_B);

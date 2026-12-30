@@ -522,32 +522,19 @@ async fn apply_resolved_file_to_context(
         "file",
         control_plane_metadata,
     );
-    let pipeline_result = if let Some(timeout) = timeout {
+    let execution = async {
         if has_traces {
-            zincio::time::timeout(timeout, async {
-                let executed_stages = file_pipeline
-                    .execute_without_inverse_with_hooks(&mut file_ctx, &mut stage_hooks)
-                    .await?;
-                file_pipeline
-                    .execute_inverse_with_hooks(&mut file_ctx, executed_stages, &mut stage_hooks)
-                    .await
-            })
-            .await
-        } else {
-            zincio::time::timeout(timeout, file_pipeline.execute(&mut file_ctx)).await
-        }
-    } else if has_traces {
-        Ok(async {
-            let executed_stages = file_pipeline
-                .execute_without_inverse_with_hooks(&mut file_ctx, &mut stage_hooks)
-                .await?;
             file_pipeline
-                .execute_inverse_with_hooks(&mut file_ctx, executed_stages, &mut stage_hooks)
+                .execute_with_hooks(&mut file_ctx, &mut stage_hooks)
                 .await
+        } else {
+            file_pipeline.execute(&mut file_ctx).await
         }
-        .await)
+    };
+    let pipeline_result = if let Some(timeout) = timeout {
+        zincio::time::timeout(timeout, execution).await
     } else {
-        Ok(file_pipeline.execute(&mut file_ctx).await)
+        Ok(execution.await)
     };
 
     drop(stage_hooks);

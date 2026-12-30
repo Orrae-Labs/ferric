@@ -239,7 +239,8 @@ impl Server {
         let file_pipeline = Arc::clone(&self.file_pipeline);
         let root = self.dir.path().to_path_buf();
         self.runtime.block_on(async move {
-            let executed = pipeline.execute_without_inverse(&mut ctx).await.unwrap();
+            let pass = pipeline.execute_without_inverse(&mut ctx).await;
+            pass.result.unwrap();
             if ctx.res.is_none() {
                 let mut file_ctx = HttpFileContext::default();
                 file_ctx.http = ctx;
@@ -258,7 +259,10 @@ impl Server {
                 file_pipeline.execute(&mut file_ctx).await.unwrap();
                 ctx = file_ctx.http;
             }
-            pipeline.execute_inverse(&mut ctx, executed).await.unwrap();
+            pipeline
+                .execute_inverse(&mut ctx, pass.executed_stages)
+                .await
+                .unwrap();
             let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
                 panic!("no custom response");
             };
