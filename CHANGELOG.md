@@ -830,6 +830,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`no_verification` accepts ML-DSA certificates**: in an `otlp` or `auth_to` block, the TLS handshake failed when the server had a certificate with an ML-DSA key.
 - **The log says why an OTLP export failed**: Ferric wrote one general warning until a restart. It now logs each reason, such as a refused connection or the answer of the collector, at most once a minute. For an export that ended after 30 seconds, it names the last failed attempt. An exporter that cannot be set up is in the log of Ferric too, no longer only in the `observability` backends, which could be the one that failed.
 - **A shutdown exports the last OTLP data**: Ferric stopped without the logs, traces and metrics that waited for the next export. It now waits up to 5 seconds for them, also for those of an `otlp` block that a reload has just removed.
+- **A shutdown sends the last StatsD metrics**: Ferric stopped without the counters and timers that waited to be sent. It now sends them first, and waits up to 5 seconds for that.
 - **An untrusted OTLP certificate is not retried**: the export was tried three times, as for a receiver that cannot be reached.
 - **Malformed gRPC retry delays are ignored**: a `RetryInfo` with a delay such as `-5s 1ns` led to a retry without a wait. Ferric now uses its own delay.
 - **Prometheus settings that were ignored**: `endpoint_native_histograms` without a value now turns native histograms on, and a second `baggage` block is a configuration error.

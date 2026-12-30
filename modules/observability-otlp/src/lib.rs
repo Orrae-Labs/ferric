@@ -452,32 +452,13 @@ impl Module for OtlpObservabilityModule {
             Arc::clone(&self.pipeline_keys),
             parse_block,
         );
-        let queue = self.inner.clone();
         let levels = self.levels.clone();
         let unfinished = finish_before_exit("otlp", cancel_token.clone());
 
         runtime.spawn_secondary_task(async move {
             let mut pipelines = Pipelines::default();
-            // How many of the queued events are left once the server shuts down.
-            let mut left = None;
 
-            loop {
-                if cancel_token.is_cancelled() {
-                    let left = left.get_or_insert_with(|| queue.len());
-                    if *left == 0 {
-                        break;
-                    }
-                    *left -= 1;
-                }
-                let event = tokio::select! {
-                    // The queued events come before the end.
-                    biased;
-                    event = events.recv() => event,
-                    () = cancel_token.cancelled() => None,
-                };
-                let Some(event) = event else {
-                    break;
-                };
+            while let Some(event) = events.recv_until(&cancel_token).await {
                 let (msg, block) = match event {
                     TargetEvent::Event(msg, block) => (msg, block),
                     TargetEvent::Reloaded(keys) => {

@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
+use std::pin::pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
+use std::task::Poll;
 use std::time::Duration;
 
 use ferric_core::config::ServerConfigurationBlock;
@@ -209,6 +211,8 @@ pub struct TargetEvents<C, T> {
     targets: Arc<PerConfiguration<Targets<T>>>,
     phase: Phase<T>,
     blocks: ParsedBlocks<C, T>,
+    /// How many events from before the shutdown are left, once it has begun.
+    left: Option<usize>,
 }
 
 /// What a backend needs of an observability block.
@@ -311,7 +315,32 @@ impl<C: Send + Sync, T: Eq + Hash + Send + Sync> TargetEvents<C, T> {
                 parse,
                 by_address: HashMap::new(),
             },
+            left: None,
         }
+    }
+
+    /// Like [`recv`](Self::recv), but returns `None` once `shutdown` is cancelled
+    /// and the events that were queued by then are received.
+    pub async fn recv_until(&mut self, shutdown: &CancellationToken) -> Option<TargetEvent<C, T>> {
+        if shutdown.is_cancelled() && *self.left.get_or_insert(self.events.len()) == 0 {
+            return None;
+        }
+        let event = {
+            let mut received = pin!(self.recv());
+            let mut cancelled = pin!(shutdown.cancelled());
+            std::future::poll_fn(|context| {
+                // The queued events come before the end.
+                if let Poll::Ready(event) = received.as_mut().poll(context) {
+                    return Poll::Ready(event);
+                }
+                cancelled.as_mut().poll(context).map(|()| None)
+            })
+            .await
+        };
+        if let (Some(left), Some(TargetEvent::Event(..))) = (&mut self.left, &event) {
+            *left = left.saturating_sub(1);
+        }
+        event
     }
 
     /// Waits for the next event or reload. `None` means that no event can follow.
@@ -460,8 +489,7 @@ pub fn format_metadata_prefix(metadata: Option<&BTreeMap<String, String>>) -> St
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Waker};
 
     use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use ferric_core::shutdown::ConfigurationLoad;
@@ -530,6 +558,35 @@ mod tests {
         let second = ConfigurationLoad::begin();
         assert!(!Arc::ptr_eq(&console_warning, &warning(&console)));
         second.accept();
+    }
+
+    // Requirement: a shutdown ends a backend after the events that were queued
+    // before it, also when others follow.
+    #[test]
+    fn a_shutdown_leaves_no_queued_event() {
+        let _loads = crate::CONFIGURATION_LOADS.lock();
+        let sender = SharedEventChannel::new();
+        let targets: Arc<PerConfiguration<Targets<String>>> = Arc::default();
+        let load = ConfigurationLoad::begin();
+        targets.set(Arc::new(["target".to_owned()].into()));
+        load.accept();
+        let mut events = TargetEvents::new(sender.receiver(), Arc::clone(&targets), parse);
+        let shutdown = CancellationToken::new();
+        let mut is_event = || match pin!(events.recv_until(&shutdown))
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Pending => None,
+            Poll::Ready(event) => Some(event.is_some()),
+        };
+
+        assert_eq!(is_event(), None);
+        send(&sender, "target", "1");
+        send(&sender, "target", "2");
+        shutdown.cancel();
+        assert_eq!(is_event(), Some(true));
+        send(&sender, "target", "3");
+        assert_eq!(is_event(), Some(true));
+        assert_eq!(is_event(), Some(false));
     }
 
     // Requirement: the events of one block have it parsed once, and a block that is

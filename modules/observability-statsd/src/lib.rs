@@ -21,12 +21,13 @@ use ferric_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTrac
 use ferric_observability::log_output::FailureLog;
 use ferric_observability::module::{
     ConfiguredEvent, EventSender, ParsedBlock, SharedEventChannel, TargetEvent, TargetEvents,
-    Targets, provider_blocks,
+    Targets, finish_before_exit, provider_blocks,
 };
 use ferric_observability::{
     Event, EventSink, LevelStore, LevelStores, Measurement, MetricAttributeValue, MetricEvent,
     MetricValue, ObservabilityContext,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{Dialect, StatsdBackendConfig};
 
@@ -227,7 +228,7 @@ fn format_metric_datagram(
 
 struct StatsdObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
-    cancel_token: tokio_util::sync::CancellationToken,
+    cancel_token: CancellationToken,
     /// The servers of every `statsd` block in a configuration.
     servers: Arc<PerConfiguration<Targets<Server>>>,
     levels: LevelStores,
@@ -246,10 +247,11 @@ impl Module for StatsdObservabilityModule {
         let events = target_events(self.inner.clone(), Arc::clone(&self.servers));
         let levels = LevelReports::new(self.levels.clone(), Arc::clone(&self.servers));
 
+        let unfinished = finish_before_exit("statsd", cancel_token.clone());
+
         runtime.spawn_secondary_task(async move {
-            cancel_token
-                .run_until_cancelled(run_statsd_consumer(events, levels))
-                .await;
+            run_statsd_consumer(events, levels, cancel_token).await;
+            drop(unfinished);
         });
 
         Ok(())
@@ -502,8 +504,12 @@ impl LevelReports {
 
 /// Consume metric events from the channel and send them to the `StatsD` server
 /// as UDP datagrams, and report the levels now and then. A reload starts with
-/// new connections.
-async fn run_statsd_consumer(mut events: StatsdEvents, mut levels: LevelReports) {
+/// new connections. Ends after the queued events once `shutdown` is cancelled.
+async fn run_statsd_consumer(
+    mut events: StatsdEvents,
+    mut levels: LevelReports,
+    shutdown: CancellationToken,
+) {
     let mut connections = Connections::default();
     let mut baggage_trackers: HashMap<Server, DistinctValueTracker> = HashMap::new();
     let mut level_reports = tokio::time::interval(LEVEL_REPORT_INTERVAL);
@@ -511,7 +517,7 @@ async fn run_statsd_consumer(mut events: StatsdEvents, mut levels: LevelReports)
 
     loop {
         let event = tokio::select! {
-            event = events.recv() => event,
+            event = events.recv_until(&shutdown) => event,
             _ = level_reports.tick() => {
                 levels.send(&mut connections).await;
                 continue;
@@ -606,7 +612,7 @@ impl ModuleLoader for StatsdObservabilityModuleLoader {
         } else if !servers.is_empty() {
             let module = Arc::new(StatsdObservabilityModule {
                 inner: self.shared.receiver(),
-                cancel_token: tokio_util::sync::CancellationToken::new(),
+                cancel_token: CancellationToken::new(),
                 servers: Arc::default(),
                 levels: self.shared.levels().clone(),
             });
@@ -1107,7 +1113,12 @@ mod tests {
         let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         drop(events);
 
-        run_statsd_consumer(target_events(received, servers), levels).await;
+        run_statsd_consumer(
+            target_events(received, servers),
+            levels,
+            CancellationToken::new(),
+        )
+        .await;
 
         for (socket, tenant) in sockets.iter().zip(["a", "b"]) {
             let mut datagram = [0; 64];
@@ -1225,7 +1236,12 @@ mod tests {
         let levels = LevelReports::new(events.levels().clone(), Arc::clone(&servers));
         drop(events);
 
-        run_statsd_consumer(target_events(received, servers), levels).await;
+        run_statsd_consumer(
+            target_events(received, servers),
+            levels,
+            CancellationToken::new(),
+        )
+        .await;
 
         let mut datagram = [0; 64];
         let length = server.recv(&mut datagram).unwrap();
@@ -1307,6 +1323,7 @@ mod tests {
         let consumer = tokio::spawn(run_statsd_consumer(
             target_events(events.receiver(), servers),
             levels,
+            CancellationToken::new(),
         ));
 
         // Feed a metric event through the sink machinery. The consumer parses
@@ -1685,6 +1702,44 @@ mod tests {
             let config = block(vec![(directive, entry(vec![value], None))]);
             let error = try_validate(&config).unwrap_err();
             assert!(error.contains(&format!("`{directive}`")), "{error}");
+        }
+    }
+
+    // Requirement: a shutdown waits until the metrics that were reported before it
+    // are sent.
+    #[test]
+    fn a_shutdown_sends_what_is_left() {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let shared = Arc::new(SharedEventChannel::new());
+        let module = StatsdObservabilityModule {
+            inner: shared.receiver(),
+            cancel_token: CancellationToken::new(),
+            servers: servers(port),
+            levels: shared.levels().clone(),
+        };
+        let context = ObservabilityContext::new(Arc::new(block(vec![
+            ("host", entry(vec![string("127.0.0.1")], None)),
+            ("port", entry(vec![number(i64::from(port))], None)),
+        ])));
+        let sink = StatsdEventSink {
+            events: shared.sender(&context, "statsd"),
+        };
+        for value in 0..100 {
+            let value = Measurement::Counter(UnsignedOrFloat::U64(value));
+            sink.emit(Event::Metric(metric("n", value, None, vec![])));
+        }
+
+        let settings = ferric_core::runtime::RuntimeSettings::default();
+        let mut runtime = ferric_core::runtime::Runtime::new(&settings).unwrap();
+        module.start(&mut runtime).unwrap();
+        ferric_core::shutdown::run_exit_hooks();
+
+        for value in 0..100 {
+            let mut datagram = [0; 64];
+            let length = server.recv(&mut datagram).unwrap();
+            assert_eq!(datagram[..length], *format!("n:{value}|c").as_bytes());
         }
     }
 }

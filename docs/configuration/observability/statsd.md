@@ -33,7 +33,7 @@ Ferric sends each metric as a separate UDP datagram and does not wait for acknow
 After a configuration reload, Ferric sends the metrics collected so far to their server. After that, it sends metrics only to the servers in the new configuration. Requests that are still running at the reload are counted if their server is one of them, and not counted otherwise.
 
 > [!note]
-> UDP is a best-effort protocol. Ferric notices only some failures, such as a host name without an address or a closed port. It reports them in its own log, at most once a minute for each reason. After a host name could not be resolved, Ferric drops the metrics for this server and tries again after 10 seconds. Monitor the StatsD server health separately.
+> UDP is a best-effort protocol. Ferric notices only some failures, such as a host name without an address or a closed port. It reports them in its own log, at most once a minute for each reason. After a host name could not be resolved, Ferric drops the metrics for this server and tries again after 10 seconds. When Ferric stops, it sends the metrics that are still queued, and waits up to 5 seconds for that. Monitor the StatsD server health separately.
 
 `host` and `prefix` can have variables of the environment, such as `"{{env.STATSD_HOST}}"`. A variable without a value is a configuration error.
 
