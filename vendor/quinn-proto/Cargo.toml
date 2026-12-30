@@ -67,11 +67,6 @@ rustls-ring = [
 name = "quinn_proto"
 path = "src/lib.rs"
 
-[dependencies.arbitrary]
-version = "1.0.1"
-features = ["derive"]
-optional = true
-
 [dependencies.aws-lc-rs]
 version = "1.9"
 optional = true
@@ -147,8 +142,3 @@ features = [
     "local-time",
 ]
 default-features = false
-
-[lints.rust.unexpected_cfgs]
-level = "warn"
-priority = 0
-check-cfg = ["cfg(fuzzing)"]

@@ -513,13 +513,6 @@ impl TestEndpoint {
             .expect("server experienced error connecting")
     }
 
-    pub(super) fn assert_accept_error(&mut self) -> ConnectionError {
-        self.accepted
-            .take()
-            .expect("server didn't try connecting")
-            .expect_err("server did unexpectedly connect without error")
-    }
-
     pub(super) fn assert_no_accept(&self) {
         assert!(self.accepted.is_none(), "server did unexpectedly connect")
     }

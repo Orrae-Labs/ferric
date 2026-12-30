@@ -24,8 +24,7 @@ use send::{BytesSource, Send, SendState};
 pub use send::{FinishError, WriteError, Written};
 
 mod state;
-#[allow(unreachable_pub)] // fuzzing only
-pub use state::StreamsState;
+pub(super) use state::StreamsState;
 
 /// Access to streams
 pub struct Streams<'a> {
@@ -33,13 +32,7 @@ pub struct Streams<'a> {
     pub(super) conn_state: &'a super::State,
 }
 
-#[allow(clippy::needless_lifetimes)] // Needed for cfg(fuzzing)
 impl<'a> Streams<'a> {
-    #[cfg(fuzzing)]
-    pub fn new(state: &'a mut StreamsState, conn_state: &'a super::State) -> Self {
-        Self { state, conn_state }
-    }
-
     /// Open a single stream if possible
     ///
     /// Returns `None` if the streams in the given direction are currently exhausted.
@@ -76,11 +69,6 @@ impl<'a> Streams<'a> {
         }
 
         Some(StreamId::new(!self.state.side, dir, x))
-    }
-
-    #[cfg(fuzzing)]
-    pub fn state(&mut self) -> &mut StreamsState {
-        self.state
     }
 
     /// The number of streams that may have unacknowledged data.
@@ -200,23 +188,7 @@ pub struct SendStream<'a> {
     pub(super) conn_state: &'a super::State,
 }
 
-#[allow(clippy::needless_lifetimes)] // Needed for cfg(fuzzing)
 impl<'a> SendStream<'a> {
-    #[cfg(fuzzing)]
-    pub fn new(
-        id: StreamId,
-        state: &'a mut StreamsState,
-        pending: &'a mut Retransmits,
-        conn_state: &'a super::State,
-    ) -> Self {
-        Self {
-            id,
-            state,
-            pending,
-            conn_state,
-        }
-    }
-
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
