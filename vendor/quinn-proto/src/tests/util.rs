@@ -776,3 +776,41 @@ impl TokenLog for SimpleTokenLog {
         }
     }
 }
+
+/// Generate a big fat certificate that can't fit inside the initial anti-amplification limit
+pub(super) fn big_cert_and_key() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    let cert = rcgen::generate_simple_self_signed(
+        iter::once("localhost".into())
+            .chain((0..1000).map(|x| format!("foo_{x}")))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+
+    (
+        cert.cert.into(),
+        PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
+    )
+}
+
+pub(super) fn stream_chunks(mut recv: RecvStream) -> Vec<u8> {
+    let mut buf = Vec::new();
+
+    let mut chunks = recv.read().unwrap();
+    while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
+        buf.extend(chunk.bytes);
+    }
+
+    drop(chunks);
+
+    buf
+}
+
+/// Pad a client's ALPN list so that its `ClientHello` spans two datagrams, as post-quantum key
+/// shares make browsers' `ClientHellos` do. The server must accept the final protocol, `"h3"`.
+pub(super) fn client_config_with_split_client_hello() -> ClientConfig {
+    let alpn = (0..60)
+        .map(|i| format!("padding-protocol-{i:03}").into_bytes())
+        .chain([b"h3".to_vec()])
+        .collect();
+    ClientConfig::new(Arc::new(client_crypto_with_alpn(alpn)))
+}
